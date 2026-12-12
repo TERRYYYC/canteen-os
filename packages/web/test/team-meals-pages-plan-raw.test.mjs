@@ -261,6 +261,37 @@ test('a confirmed selection survives a language redraw during save and consumes 
  }finally{release?.();f.cleanup();globalThis.history=previousHistory;}
 });
 
+for(const [scenario,date,edit,expectedDates,consumed] of [
+ ['discard the Thursday addition','2026-09-17',el=>remove(el,3).click(),['2026-09-14'],false],
+ ['replace the Thursday dish','2026-09-17',el=>input(el,'dish-3','stew','change'),['2026-09-14'],false],
+ ['remove the new identical lunch','2026-09-14',el=>remove(el,3).click(),['2026-09-14'],false],
+ ['remove the old identical lunch','2026-09-14',el=>remove(el,0).click(),['2026-09-14'],true],
+ ['keep only the first of two new lunches','2026-09-17',el=>{
+   cls(el,'tm-add-form')[0].dispatch('submit');remove(el,4).click();
+ },['2026-09-14','2026-09-17'],true],
+]){
+ test('selection follows the added row when we '+scenario,async()=>{
+  const original=seed(),rest='week-a/select/'+frozenDishRef,link='#/admin/plan/'+rest+'?plan=week-a';
+  original.meals[0].dishRef=frozenDishRef;
+  delete original.meals[0].plannedServings;
+  const f=await setup({read:u=>u.pathname.startsWith('/source/plan')
+   ?Response.json({content:original,commit:A,blobSha:'before'}):undefined});
+  const previousHistory=globalThis.history;
+  globalThis.history={replaceState(_s,_t,hash){location.hash=hash;}};
+  try{
+   location.hash=link;
+   const el=await f.mount(rest);
+   input(el,'add-date',date);input(el,'add-meal','lunch','change');
+   cls(el,'tm-add-form')[0].dispatch('submit');
+   edit(el);input(el,'servings-1','15');save(el).click();await f.flush();
+   assert.equal(f.writes.length,1);
+   const saved=f.writes[0].body.meals.filter(row=>row.dishRef===frozenDishRef);
+   assert.deepEqual(saved,expectedDates.map(date=>({date,mealType:'lunch',dishRef:frozenDishRef})));
+   assert.equal(location.hash,consumed?'#/admin/plan/week-a':link);
+  }finally{globalThis.history=previousHistory;f.cleanup();}
+ });
+}
+
 test('an uncertain selection keeps its link until the saved meal has been verified',async()=>{
  let saved;const rest='week-a/select/'+frozenDishRef;
  const f=await setup({
@@ -274,6 +305,8 @@ test('an uncertain selection keeps its link until the saved meal has been verifi
   const el=await f.mount(rest);
   cls(el,'tm-add-form')[0].dispatch('submit');save(el).click();await f.flush();
   assert.equal(location.hash,link);
+  // A later local deletion must not rewrite what the server is about to confirm.
+  remove(el,3).click();
   const recover=walk(el).find(x=>x.tagName==='BUTTON'&&x.textContent==='Verify save outcome');
   assert.ok(recover);recover.click();await f.flush();
   assert.equal(f.writes.length,1);assert.equal(location.hash,'#/admin/plan/week-a');

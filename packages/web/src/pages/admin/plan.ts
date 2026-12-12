@@ -24,7 +24,22 @@ export { createPlanForm } from './plan-form';
 // toSavePlan intentionally remains local: the regression probe exercises the real page serializer.
 void toSavePlan;
 const meals:MealType[]=['breakfast','lunch','dinner'];
-interface View { preview?:boolean; editing?:number; addExpanded?:boolean; catalogCommit?:string; pendingSelection?:string; addedSelection?:{dish:string;generation:number}; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
+// Import sorts days and meal types, but preserves row order within each meal.
+// Track that position across all dishes, even if two lunches are byte-identical.
+type Slot = {date:string;mealType:MealType};
+type SelectedRow = Slot & {position:number};
+interface AddedSelection {
+  dish:string;
+  rows:SelectedRow[];
+  submitted?:{generation:number;rows:readonly SelectedRow[]};
+}
+const sameSlot=(a:Slot,b:Slot)=>a.date===b.date&&a.mealType===b.mealType;
+function selectedRow(list:AnyMenuPlan['meals'],index:number):SelectedRow {
+  const {date,mealType}=list[index]!;
+  const position=list.slice(0,index).filter(row=>sameSlot(row,{date,mealType})).length;
+  return {date,mealType,position};
+}
+interface View { preview?:boolean; editing?:number; addExpanded?:boolean; catalogCommit?:string; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
 export interface PlanAuxiliaryState { readonly ownerId:string; readonly identity:{readonly kind:'plan';readonly id:string}; readonly generation:number; readonly dirty:boolean; readonly phase:'idle'|'busy' }
 const placePending=(view:View)=>view.addDate!==view.addBaseline[0]||view.addMeal!==view.addBaseline[1];
 const addPending=(view:View)=>placePending(view)||view.addDish!==view.addBaseline[2];
@@ -108,16 +123,23 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const sourceKey=()=>view.catalogCommit??owner.session.getState().source?.commit??'current-unsaved';
     // Bind what actually arrived, never whichever source happens to be current after an await.
     const catalogKey=(value:TeamCatalog|null)=>sourceKey()==='current-unsaved'?'current-unsaved':value?.commit;
+    const imported=()=>{view.addedSelection=undefined;drafts.clearDraftPlan(id);};
     async function persist(context:number,action:'save'|'reconcileUnknown'){
       const added=view.addedSelection;
+      // A retry verifies the original request, even if rows have since been deleted.
+      if(added&&action==='save'){
+        const state=owner.session.getState();
+        if(state.contextId===context&&!state.operationId)added.submitted={generation:state.generation,rows:added.rows};
+      }
+      const submitted=added?.submitted;
       const result=await owner.session[action](context);
-      if(!added||added!==view.addedSelection||!selectedDish||added.dish!==selectedDish||
+      if(!added||!submitted||added!==view.addedSelection||!selectedDish||added.dish!==selectedDish||
         !result.operationId||owner!==form||auth!==api.sessionKey())return;
       // A language redraw makes the original callback stale. Only the exact write
       // recorded on this document can retire the link, including a verified retry.
       const {identity,lastSave,source}=owner.session.getState();
-      if(identity?.id!==id||lastSave?.operationId!==result.operationId||lastSave.generation<added.generation||
-        !source?.content.meals.some(meal=>meal.dishRef===selectedDish))return;
+      if(identity?.id!==id||lastSave?.operationId!==result.operationId||lastSave.generation!==submitted.generation||!source)return;
+      if(!submitted.rows.some(row=>source.content.meals.filter(meal=>sameSlot(meal,row))[row.position]?.dishRef===selectedDish))return;
       view.addedSelection=undefined;
       if(location.hash.split('?')[0]!==adminHref('plan',id,'select',selectedDish))return;
       if(ctx.planSelection?.consumeDish)ctx.planSelection.consumeDish(selectedDish);
@@ -339,6 +361,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         view.invalid=new Map([...previous].filter(([row])=>row!==index).map(([row,raw])=>[row>index?row-1:row,raw]));
         if([...previous.keys()].some(row=>row>=index))touch(view);
         if(!owner.remove(index,captured))view.invalid=previous;
+        else if(view.addedSelection){
+          const removed=selectedRow(s.draft!.meals,index);
+          view.addedSelection.rows=view.addedSelection.rows.flatMap(row=>{
+            if(!sameSlot(row,removed)||row.position<removed.position)return [row];
+            return row.position===removed.position?[]:[{...row,position:row.position-1}];
+          });
+        }
         paint();
       });
       const dishName=catalog?.dishes[meal.dishRef]?.name,name=pick(dishName,lang)||meal.dishRef;
@@ -387,7 +416,12 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         if(knowledgeChoice(choice)){void fixAndAdd(choice,date.value,meal.value as MealType,captured);return;}
         if(!addable(choice))return;
         if(owner.add(date.value,meal.value as MealType,choice,captured)){
-          if(selectedDish&&choice===selectedDish)view.addedSelection={dish:choice,generation:owner.session.getState().generation};
+          if(selectedDish&&choice===selectedDish){
+            const list=owner.session.getState().draft!.meals;
+            const previous=view.addedSelection;
+            const rows=previous?.dish===choice?previous.rows:[];
+            view.addedSelection={dish:choice,rows:[...rows,selectedRow(list,list.length-1)]};
+          }
           view.addBaseline=[view.addDate,view.addMeal,view.addDish];touch(view);paint();
         }
       });
@@ -557,7 +591,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         const s=owner.session.getState(),captured=s.contextId;
         card.append(h('div',{class:'tm-compare'},comparePlan(tr('local'),s.draft),comparePlan(tr('remote'),remote?.content??null)));
         card.append(h('p',{},lang==='zh'?'保留本地稿会更新保存基线，仍需再次保存；采用远端会替换本地稿。':lang==='en'?'Keeping local changes updates the baseline and requires another save. Using remote content replaces the local draft.':'Локальні зміни отримають нову базу й потребуватимуть збереження. Віддалені дані замінять локальну чернетку.'));
-        card.append(action(tr('keep'),()=>{if(s.draft)owner.session.replace(s.draft,remote??null,captured);}),action(tr('adopt'),()=>{owner.session.replace(remote?toSavePlan({plan:remote.content}):{schemaVersion:'3',meals:[]},remote??null,captured);}));
+        card.append(action(tr('keep'),()=>{if(s.draft)owner.session.replace(s.draft,remote??null,captured);}),action(tr('adopt'),()=>{
+          if(owner.session.replace(remote?toSavePlan({plan:remote.content}):{schemaVersion:'3',meals:[]},remote??null,captured))view.addedSelection=undefined;
+        }));
       }return card;
     }
     function comparePlan(label:string,plan:AnyMenuPlan|null):HTMLElement {
@@ -576,7 +612,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         const key=sourceKey();
         const result=state.identity?.id===id&&state.phase!=='closed'
           ? force?await owner.loadLatestCatalog():await owner.loadCatalog(false)
-          : await owner.load(id,isLive,drafts.getDraftPlan(id)??undefined,()=>drafts.clearDraftPlan(id));
+          : await owner.load(id,isLive,drafts.getDraftPlan(id)??undefined,imported);
         if(isLive()&&owner.session.getState().identity?.id===id&&(state.identity?.id!==id||sourceKey()===key)){
           if(force&&result)view.catalogCommit=result.commit;
           catalog=result;boundKey=catalogKey(result);requestedKey=boundKey;loadError=null;
@@ -589,7 +625,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const stopObserve=onDetached(el,()=>{unsubscribe();disposePhotos();if(owner.session.getState().contextId===contextId)owner.detach();});
     cleanup=()=>{unsubscribe();stopObserve();disposePhotos();};
     try{
-      catalog=await owner.load(id,isLive,drafts.getDraftPlan(id)??undefined,()=>drafts.clearDraftPlan(id));
+      catalog=await owner.load(id,isLive,drafts.getDraftPlan(id)??undefined,imported);
       if(!isLive())return;
       if(selectedDish){
         const latest=await owner.loadLatestCatalog();
