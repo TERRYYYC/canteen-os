@@ -118,7 +118,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
   const states=h('div',{class:'kb-inbox-platforms',role:'group','aria-label':t('菜谱状态','Recipe status','Стан рецепта')});
   for(const [value,label] of [
     ['',t('全部收藏','All favorites','Усе обране')],
-    ['needs_review',t('菜谱草稿','Recipe drafts','Чернетки рецептів')],
+    ['needs_review',localCatalog ? t('待整理','To organize','До опрацювання') : t('菜谱草稿','Recipe drafts','Чернетки рецептів')],
     ['approved',t('已存为菜谱','Saved as a recipe','Збережено як рецепт')],
     ['evidence_ready',t('仅有原始资料','Source only','Лише джерело')],
   ] as const){
@@ -366,7 +366,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         sourcePlayer?.element ?? null,
         !candidates.length && readyCapture?.evidence.segments?.length
           ? sourceTranscript(readyCapture.evidence.segments,sourcePlayer?.playFrom) : null,
-        ...(candidates.length?[h('h4',{},t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...shownCandidates.map(c=>candidateView(c,captures)),otherDrafts]:[h('p',{class:'kb-muted'},localSource ? t('原文已入箱，还没有菜谱草稿。','Source captured. No recipe draft yet.','Джерело збережено. Чернетки рецепта ще немає.') : t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
+        ...(candidates.length?[h('h4',{},localCatalog ? t('菜谱','Recipes','Рецепти') : t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...shownCandidates.map(c=>candidateView(c,captures)),otherDrafts]:[h('p',{class:'kb-muted'},localSource ? t('原文已入箱，还没有菜谱草稿。','Source captured. No recipe draft yet.','Джерело збережено. Чернетки рецепта ще немає.') : t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
         unavailable?h('section',{class:'kb-inbox-recovery'},h('p',{role:'status'},!readyCapture?t('尚无完整来源，不能确认这份草稿。','The complete source is missing; this draft cannot be confirmed.','Повного джерела немає; чернетку не можна підтвердити.'):t('采集需要处理，可补充来源或记录失败原因。','The source needs attention. Add evidence or record the capture failure.','Джерело потребує уваги. Додайте докази або запишіть помилку.')),
           item.lastError?h('p',{role:'alert'},item.lastError):null,recovery):null,
         link?h('a',{href:link,target:'_blank',rel:'noopener noreferrer'},t('打开原作品','Open original post','Відкрити оригінал')):h('span',{},item.url),

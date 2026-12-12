@@ -547,7 +547,9 @@ export function renderFrozenMenu(el: HTMLElement, source: FrozenMealSource, opti
   frozenMenuDisposers.set(el, dispose);
   const root = h("div", { class: "menu-page", "data-frozen-menu": "", "data-source-revision": source.projection.sourceRevision });
   root.append(h("h1", {class:"sr-only"}, t("title")));
-  const sourceInfo=chefOnly(()=>h("details", {class:"raw-source"},h("summary",{},t("source")),h("code",{},source.projection.sourceRevision)));
+  const compact = options.localApp && !!options.recipeHref;
+  if (compact) root.setAttribute("data-compact-menu", "");
+  const sourceInfo=compact ? null : chefOnly(()=>h("details", {class:"raw-source"},h("summary",{},t("source")),h("code",{},source.projection.sourceRevision)));
   if (source.mode === "mock") root.append(h("p", { class: "muted", role: "status" }, t("mock")));
   const selectedIssues = selectFrozenIssues(source.projection.collection.issues, options.selection);
   const issuePanel = renderFrozenIssues(selectedIssues, lang, {}, source.projection);
@@ -557,13 +559,18 @@ export function renderFrozenMenu(el: HTMLElement, source: FrozenMealSource, opti
     const { meal, dish, menuPlanRef, mealIndex } = row;
     const card = h("section", { class: "mlist menu-recipe-row", "data-menu-plan": menuPlanRef, "data-meal-index": mealIndex });
     const name=dish?pick(dish.name,lang):meal.dishRef,recipeHref=options.recipeHref?.(row);
-    const body=h("div",{class:"b"},h("h2",{class:"n1"},name),dish?.description?h("p",{class:"ds"},pick(dish.description,lang)):null);
+    const body=h("div",{class:"b"},h("h2",{class:"n1"},name),!compact&&dish?.description?h("p",{class:"ds"},pick(dish.description,lang)):null);
     const coverState=knowledgeCoverState(dish);
     const missingCover=coverState==='needs-image'?t('imageNeedsImage'):coverState==='rights-pending'?t('imageRightsPending'):coverState==='external-unpinned'?t('external'):coverState==='unavailable'?t('imageMissing'):t('imageUnrecorded');
     const photo=h('div',{class:'menu-thumbnail','data-asset-state':dish?.image?(options.asset?'loading':'unavailable'):coverState},h('span',{},dish?.image?t(options.asset?'imageLoading':'imageMissing'):missingCover));
+    if (compact && dish && !dish.image) {
+      replace(photo, h('span', {class:'menu-initial', 'aria-hidden':'true'}, Array.from(name.trim())[0] || '·'));
+      options.preview?.(photo, dish);
+    }
     const line=recipeHref?.startsWith('#/')?h('a',{class:'mr',href:recipeHref,'aria-label':`${name} · ${t('original')}`,'data-recipe-link':meal.dishRef,'data-recipe-index':mealIndex},photo,body,h('span',{class:'menu-chevron','aria-hidden':'true'},'›')):h('div',{class:'mr'},photo,body);
     card.append(line);root.append(card);
     if (!dish) { body.append(h("p", { class: "issue", role: "status" }, t("missingDish"))); continue; }
+    if (compact && !dish.image) continue;
     const ingredients = (dish.components ?? []).map(component => {
       const record = Object.hasOwn(source.projection.ingredients, component.ingredientRef) ? source.projection.ingredients[component.ingredientRef] : undefined;
       return record ? pick(record.name, lang) : component.ingredientRef;
@@ -572,7 +579,7 @@ export function renderFrozenMenu(el: HTMLElement, source: FrozenMealSource, opti
       h('p',{},`${displayDate(meal.date,lang,{weekday:true})} · ${MEAL[lang][meal.mealType]}${meal.serviceWindow?` · ${meal.serviceWindow}`:''}`),
       h('p',{},`${t('servings')}: ${meal.plannedServings===undefined?t('missing'):meal.plannedServings}`),
       h('p',{},`${t('ingredients')}: ${ingredients.length?ingredients.join(' · '):t('missing')}`));
-    card.append(recorded);
+    if (!compact) card.append(recorded);
     if(dish.image&&options.asset){
       const ref=dish.image;
       recorded.append(h('p',{},`${ref.license} · ${ref.author??t('missing')}`));

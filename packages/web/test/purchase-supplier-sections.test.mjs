@@ -276,3 +276,40 @@ for(const lang of ['zh','en','uk'])test(`${lang}: saved list keeps the judgment 
   assert.ok(area.value.length>0);
  }finally{f.cleanup();}
 });
+
+test('Mac table keeps a concise estimate beside each item, expanding the exact ingredient, packs and sources',()=>{
+ for(const [lang,column,qty,detail] of [['zh','参考量','95 千克','19 包'],['en','Estimate','95 kg','19 packs'],['uk','Орієнтир','95 кг','19 уп.']]){
+  const v=view(buyAll),el=render(v,lang,{tabular:true,href:(kind,id)=>kind+'/'+id});
+  const tables=walk(el).filter(n=>n.tagName==='TABLE');
+  assert.equal(tables.length,2);
+  assert.ok(tables.every(table=>walk(table).some(n=>n.attrs.scope==='col'&&n.textContent===column)));
+  assert.equal(cls(el,'tm-material').length,5);
+  const row=card(el,'tomato'),[main,source]=row.children;
+  assert.equal(main.tagName,'TR');
+  assert.ok(main.textContent.includes(qty));
+  assert.ok(main.textContent.includes('¥541.50'));
+  assert.ok(!main.textContent.includes(detail));
+  assert.equal(source.hidden,true);
+  assert.ok(source.textContent.includes(detail));
+  assert.ok(walk(source).some(n=>n.attrs.href==='ingredient/tomato'));
+  assert.ok(walk(source).some(n=>n.attrs.href==='dish/tomato-egg-stir-fry'));
+  assert.ok(cls(el,'tm-supplier-summary')[0].textContent.includes('¥1525.50'));
+ }
+});
+
+test('Mac table omits empty totals and a lone unassigned header, distinguishes unknown quantities from confirmed stock',()=>{
+ const inputs=structuredClone(seed);
+ for(const item of Object.values(inputs.ingredients))delete item.purchase;
+ const el=render(view([],inputs),'zh',{tabular:true});
+ assert.equal(cls(el,'tm-supplier-head').length,0);
+ assert.equal(cls(el,'tm-supplier-summary').length,0);
+ assert.equal(cls(el,'tm-material').length,5);
+ const [main,source]=card(el,'tomato').children;
+ assert.equal(cls(main,'tm-estimate-value')[0].textContent,'待定');
+ assert.ok(!main.textContent.includes('采购规格未录'));
+ assert.ok(source.textContent.includes('采购规格未录'));
+ const stocked=structuredClone(seed);
+ stocked.ingredients.salt.onHand=1000;
+ const covered=card(render(view([],stocked),'zh',{tabular:true}),'salt');
+ assert.equal(cls(covered,'tm-estimate-value')[0].textContent,'库存够');
+});

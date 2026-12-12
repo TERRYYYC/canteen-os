@@ -192,3 +192,17 @@ test('Prep meal links and ingredient/dish/date links agree with the target slot 
  assert.equal(nodes(el,'[data-meal="dinner"]')[0].getAttribute('aria-current'),'true');
  assert.ok(nodes(el,'a').some(link=>link.getAttribute('href')?.includes(`/${state.rest}/dinner/tomato?plan=week-41&meal=dinner`)));el.remove();
 });
+
+test('Mac menu goes straight to ingredients when there is no introduction, keeping steps accessible',async()=>{
+ const s=setup('menu-empty-recipe'), ctx=await context(s,'menu');
+ const meal=fixtures['menu-empty-recipe'].projection.menuPlans['week-41'].meals[0];
+ ctx.refreshLocalPublication=()=>{};
+ ctx.rest=`${meal.date}/${meal.dishRef}`;
+ const el=mount(); await mod.menu(el,ctx);
+ assert.equal(nodes(el,'[data-menu-recipe-tab="about"]').length,0);
+ assert.equal(nodes(el,'[data-menu-recipe-tab="ingredients"]')[0].getAttribute('aria-pressed'),'true');
+ assert(nodes(el,'[data-component-index]').length);
+ nodes(el,'[data-menu-recipe-tab="steps"]')[0].dispatch('click');
+ assert.equal(nodes(el,'[data-menu-recipe-panel="steps"]')[0].hidden,false);
+ el.remove();
+});

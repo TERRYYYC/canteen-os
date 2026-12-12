@@ -5,12 +5,14 @@ import { h, replace } from '../../../dom';
 import { pick } from '../../../i18n';
 import { onRoute } from '../../../router';
 import type { PageCtx } from '../../../types';
+import { createFoodPreviews } from '../../local-food-preview';
 import { inboxBuffer, writeInbox } from './inbox-state';
 import { SYSTEM_REVIEWER, SYSTEM_NOTE } from './review-label';
-import { button, field, words, type Words } from './ui';
+import { button, words, type Words } from './ui';
 import './inbox.css';
+import './catalog-table.css';
 
-type Summary = { candidateId:string; title:I18n; status:string; ingredientCount:number; stepCount:number };
+type Summary = { candidateId:string; title:I18n; status:string; ingredientCount:number; stepCount:number; thumbnailAssetId?:string|null };
 type List = { items:{candidateSummary:Summary}[]; nextCursor:string|null };
 type Candidate = { id:string; status:string; recipe:Recipe; recipeId?:string };
 const recipeHref = (id:string) => '#/admin/knowledge/'+encodeURIComponent(id);
@@ -19,8 +21,14 @@ const recipeHref = (id:string) => '#/admin/knowledge/'+encodeURIComponent(id);
 // Keep a way to replay the exact request even when the card is no longer in the list.
 const pending = new Map<string,I18n>();
 let update: ((saved?:string)=>void) | undefined;
-onRoute(() => { update=undefined; },false);
-onAuthSessionChange(() => { pending.clear(); update=undefined; });
+let draftPreviews:ReturnType<typeof createFoodPreviews>|undefined;
+function detach() {
+  update=undefined;
+  draftPreviews?.dispose();
+  draftPreviews=undefined;
+}
+onRoute(detach,false);
+onAuthSessionChange(() => { pending.clear(); detach(); });
 
 function amount(row:Ingredient,t:Words):string {
   if (row.amount?.kind==='exact') return row.amount.value+' '+row.amount.unit;
@@ -31,25 +39,49 @@ function amount(row:Ingredient,t:Words):string {
   return t('用量未说明','Amount not specified','Кількість не вказано');
 }
 
+export function recipeTable(t:Words,draftsOnly:boolean,...sections:HTMLTableSectionElement[]) {
+  const columns=draftsOnly
+    ? [t('菜名','Dish','Страва'),t('食材','Items','Склад'),t('步骤','Steps','Кроки')]
+    : [t('菜名','Dish','Страва'),t('摘要','Details','Відомості'),t('状态','Status','Статус')];
+  return h('table',{class:'kb-catalog'+(draftsOnly?' kb-catalog-pending':''),
+    'aria-label':draftsOnly?t('待整理','To organize','До опрацювання'):t('菜谱库','Recipe library','Бібліотека рецептів')},
+    h('thead',{},h('tr',{},...columns.map(label=>h('th',{scope:'col'},label)))),...sections);
+}
+
 export async function renderTeamDrafts(root:HTMLElement,ctx:PageCtx,current:()=>boolean,shared?:{q:string}) {
-  ctx.setReloadCoverage?.('tracked');
-  const t=words(ctx.lang), api=getKnowledgeApi(), name=(v?:I18n)=>pick(v,ctx.lang);
-  const info=h('div'), cards=h('div',{class:'kb-inbox-list'}), receipts=h('div');
-  const search=h('input',{type:'search',maxlength:200});
-  let term=shared?.q??'', cursor:string|null=null, generation=0, lastSave=0;
-  const seen=new Set<string>();
-  search.value=term;
-  const more=button(t('继续加载','Load more','Завантажити ще'),()=>void load(cursor));
-  const form=h('form',{class:'kb-panel kb-inbox-search'},
-    field(t('按菜名、食材或做法搜索','Search by dish, ingredient or method','Шукати за назвою, інгредієнтом чи способом приготування'),search),
-    h('button',{type:'submit',class:'kb-primary'},t('搜索草稿','Search drafts','Шукати в чернетках')));
+  const t=words(ctx.lang);
+  const label=t('菜名、食材或做法','Dish, ingredient or method','Страва, інгредієнт або спосіб');
+  const search=h('input',{type:'search',maxlength:200,'aria-label':label,placeholder:t('菜名、食材或做法','Find a recipe','Знайти рецепт')});
+  search.value=shared?.q??'';
+  const form=h('form',{class:'kb-catalog-search'},
+    search,h('button',{type:'submit',class:'kb-primary'},t('搜索','Search','Шукати')));
+  const list=createTeamDraftRows(ctx,current);
+  const table=recipeTable(t,true,list.rows);
+  const submit=async()=>{
+    const term=search.value.trim();
+    if(shared)shared.q=term;
+    await list.search(term);
+  };
   form.addEventListener('submit',event=>{
     event.preventDefault();
-    term=search.value.trim();
-    if(shared)shared.q=term;
-    void load(null);
+    void submit();
   });
-  root.append(form,receipts,info,cards,more);
+  root.append(form,list.receipts,list.info,table,list.more);
+  await submit();
+}
+
+// Both views use the same candidate reads and preserve the original write ticket.
+// Only the standalone view owns its previews. The full table also loads saved covers.
+export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
+  previews:()=>ReturnType<typeof createFoodPreviews>|undefined;
+  changed:()=>void;
+}) {
+  ctx.setReloadCoverage?.('tracked');
+  const t=words(ctx.lang), api=getKnowledgeApi(), name=(v?:I18n)=>pick(v,ctx.lang);
+  const info=h('div'), rows=h('tbody',{class:'kb-inbox-list'}), receipts=h('div');
+  let term='', cursor:string|null=null, generation=0, lastSave=0;
+  const seen=new Set<string>();
+  const more=button(combined?t('更多待整理','More to organize','Більше до впорядкування'):t('继续加载','Load more','Завантажити ще'),()=>void load(cursor));
 
   const loading=()=>h('p',{role:'status'},t('正在加载…','Loading…','Завантаження…'));
   const failure=(error:unknown,retry:()=>void)=>{
@@ -92,12 +124,19 @@ export async function renderTeamDrafts(root:HTMLElement,ctx:PageCtx,current:()=>
     else update?.(saved.recipeId);
   }
 
-  function card(item:Summary) {
+  function appendRow(item:Summary) {
     const id=item.candidateId;
-    const panel=h('div',{class:'kb-full-recipe'});
+    const title=name(item.title);
+    const panel=h('div',{class:'kb-full-recipe',id:'candidate-'+id});
+    const extra=h('tr',{hidden:true,class:'kb-catalog-extra'},h('td',{colspan:3},panel));
     const counts=t(`食材 ${item.ingredientCount} · 步骤 ${item.stepCount}`,`Ingredients ${item.ingredientCount} · Steps ${item.stepCount}`,`Інгредієнтів ${item.ingredientCount} · Кроків ${item.stepCount}`);
-    const row=h('details',{class:'kb-inbox-item'},h('summary',{},h('span',{class:'kb-inbox-summary-text'},
-      h('strong',{},name(item.title)),h('small',{},counts))),panel);
+    const cover=h('span',{class:'kb-card-cover','data-asset-state':'not-recorded'},[...title][0]??'');
+    const row=h('details',{class:'kb-inbox-item'},h('summary',{'aria-controls':panel.id},cover,h('strong',{},title)));
+    rows.append(h('tr',{},h('th',{scope:'row'},row),
+      h('td',{},combined?counts:String(item.ingredientCount)),
+      h('td',{},combined?h('span',{class:'kb-catalog-badge pending'},t('待整理','To organize','До опрацювання')):String(item.stepCount))),extra);
+    const previews=combined?combined.previews():draftPreviews;
+    previews?.observe(cover,{candidateId:id,thumbnailAssetId:item.thumbnailAssetId},title);
     let loaded=false;
     async function details() {
       if(!current()||!row.isConnected||loaded)return;
@@ -114,7 +153,7 @@ export async function renderTeamDrafts(root:HTMLElement,ctx:PageCtx,current:()=>
             action.setAttribute('disabled','');
             void save(id,recipe.title);
           },true)
-          :h('p',{role:'status'},t('草稿已变更，请重新搜索。','Draft changed. Search again.','Чернетка змінилася. Повторіть пошук.'));
+          :h('p',{role:'status'},t('这条做法已变更，请重新搜索。','Recipe changed. Search again.','Рецепт змінився. Повторіть пошук.'));
         replace(panel,recipe.description&&h('p',{},name(recipe.description)),
           h('p',{class:'kb-muted'},recipe.baseServings?t(`原方 ${recipe.baseServings} 份`,`Original servings · ${recipe.baseServings}`,`Порцій у рецепті · ${recipe.baseServings}`)
             :t('原方没说几份','Servings not specified','Кількість порцій не вказана')),
@@ -129,14 +168,16 @@ export async function renderTeamDrafts(root:HTMLElement,ctx:PageCtx,current:()=>
         if(current()&&row.isConnected)replace(panel,failure(error,()=>{loaded=false;void details();}));
       }
     }
-    row.addEventListener('toggle',()=>{if(row.open)void details();});
-    return row;
+    row.addEventListener('toggle',()=>{extra.hidden=!row.open;if(row.open)void details();});
   }
 
   async function load(after:string|null) {
     if(!current())return;
     const ticket=++generation;
-    if(!after){replace(cards);seen.clear();}
+    if(!after){
+      replace(rows);seen.clear();
+      if(!combined){draftPreviews?.dispose();draftPreviews=createFoodPreviews(ctx.lang);}
+    }
     more.hidden=true;
     replace(info,loading());
     const params=new URLSearchParams({state:'needs_review'});
@@ -147,14 +188,21 @@ export async function renderTeamDrafts(root:HTMLElement,ctx:PageCtx,current:()=>
       if(!current()||ticket!==generation)return;
       for(const {candidateSummary:item} of data.items){
         if(item?.status!=='needs_review'||seen.has(item.candidateId))continue;
-        seen.add(item.candidateId);cards.append(card(item));
+        seen.add(item.candidateId);appendRow(item);
       }
       cursor=data.nextCursor;
       more.hidden=!cursor;
-      replace(info,seen.size?null:h('p',{role:'status'},t('没有找到菜谱草稿。','No recipe drafts found.','Чернеток рецептів не знайдено.')));
+      replace(info,combined||seen.size?null:h('p',{role:'status'},t('没有待整理的菜谱。','No recipes to organize.','Немає рецептів для впорядкування.')));
     } catch(error) {
       if(current()&&ticket===generation)replace(info,failure(error,()=>void load(after)));
+    } finally {
+      if(current()&&ticket===generation)combined?.changed();
     }
   }
-  await load(null);
+  return {rows,receipts,info,more,search(q:string|null){
+    // Tags only exist on saved recipes. Invalidate any older candidate response.
+    if(q===null){generation++;seen.clear();replace(rows);replace(info);more.hidden=true;return;}
+    term=q;
+    return load(null);
+  }};
 }

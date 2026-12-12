@@ -1,6 +1,7 @@
 /** Team shopping: C1 owns writes, C2 owns basis/collection/review/estimate. */
 import './admin/plan.css';
 import './purchase.css';
+import './purchase-table.css';
 import {normalizeSelection,projectTeamMeals,estimateShoppingList,type AnyMenuPlan,type ShoppingSelection,type ShoppingList} from '@canteenos/core';
 import {getTeamMealsApi,type TeamMealsApi,type ShoppingListIndex,type ShoppingListSummary,type ShoppingDecisionCounts} from '../api/team-meals';
 import {ApiError,type Source} from '../api/types';
@@ -65,6 +66,8 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    controller=createPurchaseForm(api,{at:new Date().toISOString()});
   }
   const form=controller,lang=ctx.lang,t=(key:ShoppingWord)=>shoppingText(lang,key),tr=(key:Parameters<typeof text>[1])=>text(lang,key);
+  const tabular=!!ctx.refreshLocalPublication;
+  if(tabular)el.classList.add('tm-table-view');
   const [routeId='',detailKind='',detailId='',rangeDate='',extra]=ctx.rest.split('/');
   const creating=!routeId||routeId==='new';
   const range=creating&&detailId?detailId:'all';
@@ -182,7 +185,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    const dates=[...new Set(list.basis.selection.map(slot=>slot.date))].sort(),meals=[...new Set(list.basis.selection.map(slot=>tr(slot.mealType)))];
    const scopeTitle=`${dates.length>1?displayDateRange(dates[0]!,dates.at(-1)!,lang):dates[0]?displayDate(dates[0],lang):t('scope')} · ${meals.join(' / ')}`;
    nodes.push(h('section',{class:'tm-purchase-intro tm-purchase-loaded'},h('h2',{},t('title')),
-    h('details',{class:'tm-purchase-scope'},h('summary',{},scopeTitle),...list.basis.selection.map(slot=>h('p',{},scopeLabel(slot))))));
+    panel('dates',{class:'tm-purchase-scope'},scopeTitle,...list.basis.selection.map(slot=>h('p',{},scopeLabel(slot))))));
    const counts=countDecisions(list);
    nodes.push(h('div',{class:'tm-purchase-metrics',role:'group','aria-label':t('summary')},...(['check','buy','available','bought'] as const).map(decision=>h('div',{},h('small',{},t(decision)),h('b',{'data-decision-count':decision},String(counts[decision]))))));
    if(s.phase==='outcome-unknown'){const recover=action(tr('recover'),()=>void run(()=>form.reconcileUnknown(s.contextId),'c1'));recover.disabled=s.recovering||busy;nodes.push(recover);}
@@ -203,9 +206,15 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     else if(found.keptCovered)copied.card.append(keptNote(found.keptCovered));
     return copied.card;
    };
-   nodes.push(renderCandidates({lang,...basis.projection,estimate:basis.estimate,compact:true,sections,sectionCopy,
-    href:(kind,id)=>hrefOf('purchase',`${list.id}/${kind}/${id}`),controls:(id)=>decisions(id,list)}));
+   // A choice repaints the list. Keep keyboard focus on that same control and row.
+   const focused=tabular?document.activeElement?.getAttribute('data-purchase-focus'):null;
+   let row=0;
+   nodes.push(renderCandidates({lang,...basis.projection,estimate:basis.estimate,compact:true,tabular,openRows:view.panels,sections,sectionCopy,
+    href:(kind,id)=>hrefOf('purchase',`${list.id}/${kind}/${id}`),controls:(id)=>decisions(id,list,row++)}));
    nodes.push(record,panel('scope',{class:'tm-purchase-advanced'},t('apply'),scopeForm(true)));replace(body,...nodes);
+   if(focused&&/^[0-9]+-(check|buy|available|bought)$/.test(focused)){
+    body.querySelector<HTMLElement>(`[data-purchase-focus="${focused}"]`)?.focus({preventScroll:true});
+   }
   }
   function listReference(id:string){return h('p',{class:'tm-list-reference'},w('清单编号','List number','Номер списку'),' · ',h('code',{},id));}
   function savedLink(item:ShoppingListSummary,continuing=false){
@@ -325,12 +334,27 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     },'read',false,'scope-apply'),true);apply.disabled=generated||busy||(!existing&&indexBusy)||!scope.selected.length||!validId(view.listId)||view.planIds!==scope.planIds||(existing&&!form.canRebase);card.append(apply,...failed('scope-apply'));
    }return card;
   }
-  function decisions(id:string,list:ShoppingList){
+  function decisions(id:string,list:ShoppingList,row:number){
    const busy=view.active>0;
    const item=list.items.find(x=>x.ingredientRef===id)!,s=form.session.getState(),captured=s.contextId;
    const group=h('div',{class:'tm-decisions'});
-   for(const decision of ['check','buy','available'] as const){const button=action(t(decision),()=>{try{form.decide(id,decision,undefined,captured);}catch(e){error=e;paint();}});button.setAttribute('aria-pressed',String(item.decision===decision));button.disabled=busy||!form.canDecide||(decision!=='check'&&!Object.hasOwn(form.basis!.projection.ingredients,id));group.append(button);}
-   if(item.decision==='buy'){const bought=h('input',{type:'checkbox',checked:item.bought===true});bought.disabled=busy||!form.canDecide;bought.addEventListener('change',()=>{try{form.decide(id,'buy',bought.checked,captured);}catch(e){error=e;paint();}});group.append(h('label',{class:'tm-slot'},bought,t('bought')));}
+   for(const decision of ['check','buy','available'] as const){
+    const button=action(t(decision),()=>{try{form.decide(id,decision,undefined,captured);}catch(e){error=e;paint();}});
+    if(tabular)button.setAttribute('data-purchase-focus',`${row}-${decision}`);
+    button.setAttribute('aria-pressed',String(item.decision===decision));
+    button.disabled=busy||!form.canDecide||(decision!=='check'&&!Object.hasOwn(form.basis!.projection.ingredients,id));
+    group.append(button);
+   }
+   if(tabular||item.decision==='buy'){
+    const bought=h('input',{type:'checkbox',checked:item.bought===true});
+    if(tabular)bought.setAttribute('data-purchase-focus',`${row}-bought`);
+    bought.disabled=item.decision!=='buy'||busy||!form.canDecide;
+    bought.addEventListener('change',()=>{
+     if(bought.disabled)return;
+     try{form.decide(id,'buy',bought.checked,captured);}catch(e){error=e;paint();}
+    });
+    group.append(h('label',{class:'tm-slot'},bought,t('bought')));
+   }
    if(item.previous)group.append(h('p',{class:'muted'},`${t('previous')}: ${t(item.previous.decision)}${item.previous.bought?` · ${t('bought')}`:''} · ${item.previous.basis.sourceRevision.slice(0,8)}`));return group;
   }
   function conflictPanel(list:ShoppingList){
@@ -364,7 +388,8 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   // Suppliers get forwardable orders only; the unchanged full record stays one step aside for the kitchen.
   function copyPanels(list:ShoppingList){
    const basis=form.basis!,orders=supplierCopy(list,basis.projection,lang,basis.estimate),{check,bought}=countDecisions(list);
-   const scope=h('p',{class:'muted'},t(orders.items?'copySuppliersScope':bought?'copySuppliersDone':'copySuppliersNone'),check?w(`另有 ${check} 项待核对，未列入。`,` ${check} still to check, not included.`,` Ще до перевірки: ${check}, не включено.`):'');
+   const scope=tabular?h('p',{class:'muted'},orders.items?w(`只复制待买的 ${orders.items} 项`,`Copy only items left to buy (${orders.items})`,`Копіюються лише позиції для купівлі (${orders.items})`):t(bought?'copySuppliersDone':'copySuppliersNone'))
+    :h('p',{class:'muted'},t(orders.items?'copySuppliersScope':bought?'copySuppliersDone':'copySuppliersNone'),check?w(`另有 ${check} 项待核对，未列入。`,` ${check} still to check, not included.`,` Ще до перевірки: ${check}, не включено.`):'');
    const suppliers=copyAction('suppliers',t('copySuppliers'),orders.text,scope,...(orders.keptCovered?[keptNote(orders.keptCovered)]:[]));suppliers.button.disabled=!orders.items;
    const record=copyAction('record',t('copyRecord'),shoppingCopy(list,basis.projection,lang,basis.estimate));
    return [suppliers.card,record.card];
@@ -402,6 +427,7 @@ function copyCard(lang:Lang,kind:'suppliers'|'record'|'section',label:string,con
  * work list and does not inherit that list's basis or decisions. No saved/private API is read.
  */
 async function renderPublishedOnly(el:HTMLElement,ctx:PageCtx,scope:{range:string;date:string;savedList:boolean;shared:boolean}):Promise<void>{
+ const tabular=!!ctx.refreshLocalPublication;
  const lang=ctx.lang,t=(key:ShoppingWord)=>shoppingText(lang,key),tr=(key:Parameters<typeof text>[1])=>text(lang,key);
  el.classList.add('tm-page');el.classList.add('tm-purchase');
  const body=h('div',{});
@@ -443,9 +469,9 @@ async function renderPublishedOnly(el:HTMLElement,ctx:PageCtx,scope:{range:strin
  replace(body,
   scope.savedList?h('p',{class:'tm-status',role:'status','data-purchase-saved-unavailable':'true'},t(scope.shared?'sharedSaved':'readonlySaved')):null,
   summary,
-  h('div',{class:'tm-purchase-actions','data-purchase-writes':'blocked'},blocked(t('save')),blocked(t('read')),h('p',{class:'muted'},t('readonlyWrites'))),
+  tabular?null:h('div',{class:'tm-purchase-actions','data-purchase-writes':'blocked'},blocked(t('save')),blocked(t('read')),h('p',{class:'muted'},t('readonlyWrites'))),
   h('div',{class:'tm-purchase-actions'},suppliers.card),
-  renderCandidates({lang,...projection,estimate,compact:true,controls:decisions,sections:previewSections,sectionCopy:section=>{
+  renderCandidates({lang,...projection,estimate,compact:true,tabular,controls:tabular?undefined:decisions,sections:previewSections,sectionCopy:section=>{
    // As on a saved list: a section whose items are all covered by stock is no order, so it is greyed with that reason.
    const order=hasOrder(section);
    const copied=copyCard(lang,'section',t('copySection'),order?supplierSectionText(section,lang,selection.map(slot=>slot.date)):'',order?[]:[h('p',{class:'muted','data-copy-section-covered':''},t('copySectionPreviewCovered'))],()=>el.isConnected);

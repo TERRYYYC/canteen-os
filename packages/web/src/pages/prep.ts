@@ -319,6 +319,9 @@ export interface FrozenMealSelection {
 }
 export type FrozenImageResult = RevisionAsset | PublishedAsset;
 export interface FrozenMealRenderOptions {
+  localApp?: boolean;
+  /** Mac team reader only. Never use private frames to repair a public asset. */
+  preview?: (box: HTMLElement, dish: NonNullable<FrozenMealRow['dish']>) => void;
   /** Compact task hierarchy for the public Prep entry; other recipe consumers keep their layout. */
   layout?: "cooking";
   /** Publication-owned UI choices only; no recipe data is stored here. */
@@ -555,7 +558,9 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
     const owner = `data/dishes/${meal.dishRef}.json`;
     const recipeRecord = h("details", { class: "prep-recipe-record" }, h("summary", {}, word(lang,"配方资料与来源","Recipe record and source","Дані й джерело рецепта")));
     if (cooking) recipeRecord.append(context, fact(t("planned"), meal.plannedServings));
-    (cooking ? recipeRecord : section).append(names(dish.name), fact(t("base"), dish.baseServings), fact(t("status"), recordValue(dish.status, lang)), h("p", {}, pick(dish.description, lang)), image(dish.image, owner, "/image", undefined, undefined, knowledgeCoverState(dish)));
+    const cover = image(dish.image, owner, "/image", undefined, undefined, knowledgeCoverState(dish));
+    (cooking ? recipeRecord : section).append(names(dish.name), fact(t("base"), dish.baseServings), fact(t("status"), recordValue(dish.status, lang)), h("p", {}, pick(dish.description, lang)), cover);
+    if (!dish.image) options.preview?.(cover, dish);
     section.append(h("h3", { class: "section-label" }, cooking && options.ingredientRef ? t("selectedComponents") : t("components")), h("p", { class: "muted prep-quantity-basis" }, t("original")));
     if (cooking && dish.baseServings === undefined) recipeRecord.append(attention(word(lang,"配方基准份数未录，暂不能按计划份数换算；本次用多少问师傅。","Recipe servings are not recorded; quantities cannot be scaled to the plan. Ask the chef how much this meal needs.","Базові порції рецепта не записано; кількості не можна перерахувати за планом. Запитайте кухаря, скільки потрібно."), "dish", meal.dishRef));
     if (cooking && meal.plannedServings === undefined) recipeRecord.append(attention(word(lang,"计划份数未录，无法确认本次用量；此页仍为原配方用量。","Planned servings are not recorded; this meal’s amounts cannot be confirmed. This page shows original quantities.","Порції в плані не записано; потрібну кількість не можна підтвердити. На цій сторінці наведено вихідні кількості."), "plan", menuPlanRef));

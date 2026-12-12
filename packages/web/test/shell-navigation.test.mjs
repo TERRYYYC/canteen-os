@@ -309,13 +309,13 @@ test('one Mac navigation groups browsing, planning and publishing, preserving th
    assert.equal(bar.querySelector('[aria-current="page"]')?.textContent,sub);
    assert.doesNotMatch(e.root.textContent,/后台/);
  };
- visit('admin','knowledge','菜谱','已存菜谱');
+ visit('admin','knowledge','菜谱','菜谱库');
  assert.equal(bar.querySelector('select'),null);
  assert.equal(e.root.querySelector('.t').textContent,'菜谱');
  assert.ok(bar.querySelector('a[href="#/admin/knowledge/drafts"]'));
  assert.ok(bar.querySelector('a[href="#/dishes?plan=week-41"]'));
- visit('admin','knowledge/drafts','菜谱','菜谱草稿');
- visit('admin','knowledge/recipe-id/revisions/1','菜谱','已存菜谱');
+ visit('admin','knowledge/drafts','菜谱','待整理');
+ visit('admin','knowledge/recipe-id/revisions/1','菜谱','菜谱库');
  visit('dishes','dish-a','菜谱','菜单菜品');
  assert.equal(bar.querySelector('select').value,'week-41');
  visit('menu','','菜单','看菜单');
@@ -342,7 +342,7 @@ test('Mac kitchen members share the same routes and saved menu selector without 
  const nav=e.root.querySelector('.core-nav');
  assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜谱','备料','采购']);
  assert.equal(nav.children[1].getAttribute('href'),'#/admin/knowledge');
- assert.equal(e.root.querySelector('a[href="#/admin/knowledge/drafts"]').textContent,'菜谱草稿');
+ assert.equal(e.root.querySelector('a[href="#/admin/knowledge/drafts"]').textContent,'待整理');
  e.shell.setActive('menu');
  assert.ok(e.root.querySelector('a[href="#/admin/plan/week-41?plan=week-41"]'));
 });

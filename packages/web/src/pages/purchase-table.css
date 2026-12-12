@@ -1,0 +1,181 @@
+/* Local team shopping. Keep a decision and its estimate on the same line
+   where space permits. On a phone, put the controls below that same row. */
+.tm-purchase.tm-table-view {
+  max-width: 960px;
+  padding-inline: clamp(10px, 3vw, 20px);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.tm-table-view .tm-purchase-intro {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  margin: 4px 0;
+  padding: 0;
+  background: transparent;
+}
+.tm-table-view .tm-purchase-intro > small { display: none; }
+.tm-table-view .tm-purchase-intro h2 { margin: 0; font-size: 19px; }
+.tm-table-view .tm-purchase-scope { font-size: 13px; }
+.tm-table-view .tm-purchase-scope p { margin: 3px 0; }
+.tm-table-view .tm-purchase-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 6px 0 10px;
+}
+.tm-table-view .tm-purchase-metrics > div {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+.tm-table-view .tm-purchase-metrics small { font-size: 12px; }
+.tm-table-view .tm-purchase-metrics b { margin: 0; font-size: 16px; }
+.tm-table-view .tm-purchase-actions {
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 5px 8px;
+}
+.tm-table-view .tm-purchase-actions .tm-button {
+  padding: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tm-table-view .tm-purchase-actions [data-copy] > :not(.tm-button) { order: 1; }
+.tm-table-view .tm-purchase-actions:has(> [data-copy]:only-child) { grid-template-columns: 1fr; }
+.tm-table-view .tm-supplier-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 14px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+.tm-table-view .tm-supplier-summary p { margin: 0; }
+.tm-table-view .tm-supplier-summary .muted { font-size: 12px; }
+.tm-table-view .tm-supplier-head { padding: 5px 12px; }
+.tm-table-view .tm-supplier-head > div { display: flex; gap: 2px 10px; flex-wrap: wrap; align-items: baseline; }
+.tm-table-view .tm-supplier-head [data-copy] p { margin: 0; max-width: 28em; }
+
+.tm-shopping-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  line-height: 1.4;
+  text-align: start;
+}
+.tm-shopping-table th, .tm-shopping-table td {
+  text-align: start;
+  padding: 5px 12px;
+  vertical-align: middle;
+}
+.tm-shopping-table thead th {
+  padding-block: 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.tm-shopping-table thead th:nth-child(2) { width: 20%; }
+.tm-shopping-table thead th:nth-child(3) { width: 45%; }
+.tm-table-view .tm-shopping-table .tm-material {
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 0;
+}
+.tm-shopping-table .tm-material > tr > th h3 { margin: 0; }
+.tm-shopping-table .tm-estimate-value { color: var(--muted); }
+.tm-estimate-value span { color: var(--ink); display: block; }
+.tm-estimate-value small { display: block; font-size: 12px; color: var(--muted); }
+.tm-source-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.tm-source-toggle::before {
+  content: "";
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  flex: 0 0 6px;
+  height: 6px;
+  transform: rotate(-45deg);
+}
+.tm-source-toggle[aria-expanded=true]::before { transform: rotate(45deg); }
+.tm-source-toggle:hover, .tm-source-toggle[aria-expanded=true] { color: var(--accent); }
+.tm-shopping-table .tm-material-source td { padding: 12px 16px; background: var(--bg); }
+.tm-shopping-table .tm-material-reference { font-size: 13px; }
+.tm-shopping-table .tm-material-reference ul { margin-block: 0; padding-inline-start: 20px; }
+.tm-shopping-table .tm-material-reference p { margin: 3px 0; }
+.tm-shopping-table .tm-material-reference .tm-material-heading a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.tm-shopping-table .tm-material-reference .tm-material-heading { gap: 4px; flex-wrap: wrap; }
+.tm-table-view .tm-decisions {
+  display: grid;
+  align-items: stretch;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 2px;
+  max-width: none;
+  margin: 0;
+}
+.tm-table-view .tm-decisions > .tm-button {
+  border-color: transparent;
+  padding: 3px 1px;
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.tm-table-view .tm-decisions > .tm-button:hover:not(:disabled) { border-color: var(--accent); }
+.tm-table-view .tm-decisions > .tm-button[aria-pressed=true] {
+  background: var(--ok-bg);
+  color: var(--ok);
+  font-weight: 700;
+}
+.tm-table-view .tm-decisions > .tm-slot {
+  grid-column: auto;
+  font-size: 12px;
+  gap: 5px;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.tm-table-view .tm-slot input[type=checkbox] {
+  margin: 0;
+  padding: 0;
+  height: 18px;
+  width: 18px;
+  min-height: 18px;
+}
+.tm-table-view .tm-decisions .tm-slot:has(:disabled) { color: var(--muted); cursor: default; }
+
+@media (max-width: 700px) {
+  .tm-shopping-table, .tm-shopping-table thead, .tm-shopping-table tbody { display: block; }
+  .tm-shopping-table tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,32%); }
+  .tm-shopping-table th, .tm-shopping-table td { padding: 2px 10px; align-self: center; }
+  .tm-shopping-table thead th:nth-child(2) { width: auto; }
+  .tm-shopping-table thead th:nth-child(3) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; }
+  .tm-shopping-table .tm-judgment { grid-column: 1/-1; padding: 0 6px 6px; }
+  .tm-shopping-table .tm-material-source td { grid-column: 1/-1; padding: 10px; }
+  .tm-table-view .tm-purchase-metrics { gap: 4px 10px; }
+  .tm-table-view .tm-purchase-metrics b { font-size: 14px; }
+  .tm-table-view .tm-purchase-actions .tm-button { padding-inline: 4px; }
+}
+@media (max-width: 420px) {
+  .tm-table-view:lang(uk) .tm-decisions { grid-template-columns: 1.25fr 1fr 1.1fr 1fr; }
+  .tm-table-view:lang(uk) .tm-purchase-actions { grid-template-columns: 2fr 3fr; }
+  .tm-table-view:lang(uk) .tm-purchase-actions [data-copy="record"] > .tm-button { grid-column: 1/-1; }
+}

@@ -1,0 +1,82 @@
+/* The Mac catalog shares one search and one table across saved and incoming recipes. */
+.kb .kb-catalog-search {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:stretch;
+  gap:10px;
+  margin:12px 0 16px;
+}
+.kb .kb-catalog-all {grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto auto}
+.kb .kb-catalog-search label {margin:0}
+.kb .kb-catalog-search label>span {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+.kb .kb-catalog-search input {min-width:0;min-height:44px;background:var(--surface);height:100%}
+.kb .kb-catalog-search :is(a,button) {display:flex;align-items:center;justify-content:center;min-height:44px;overflow-wrap:anywhere;text-align:center;font-weight:600}
+.kb .kb-catalog-search a {border-color:var(--accent)}
+.kb .kb-catalog {
+  width:100%;
+  table-layout:fixed;
+  border:1px solid var(--line);
+  border-radius:14px;
+  border-spacing:0;
+  background:var(--surface);
+  overflow-wrap:anywhere;
+  margin-bottom:12px;
+  text-align:left;
+}
+.kb .kb-catalog :is(th,td) {padding:9px 14px;text-align:inherit;vertical-align:middle}
+.kb .kb-catalog thead th {font-size:13px;color:var(--muted);background:var(--surface-2);font-weight:600}
+.kb .kb-catalog thead th:first-child {border-top-left-radius:13px}
+.kb .kb-catalog thead th:nth-child(2) {width:26%}
+.kb .kb-catalog thead th:last-child {width:22%;border-top-right-radius:13px}
+.kb .kb-catalog tbody :is(th,td) {border-top:1px solid var(--line)}
+.kb .kb-catalog tbody td {color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+.kb .kb-catalog-badge {display:inline-block;padding:3px 9px;background:var(--ok-bg);color:var(--ok);border-radius:8px;font-size:13px;font-weight:600}
+.kb .kb-catalog-badge.pending {background:var(--warn-bg);color:var(--warn)}
+.kb .kb-catalog :is(.kb-inbox-item,.kb-card) {border:0;background:none;padding:0;margin:0}
+.kb .kb-catalog :is(.kb-inbox-item>summary,.kb-card) {
+  display:flex;
+  flex-wrap:nowrap;
+  align-items:center;
+  gap:12px;
+  color:var(--ink);
+  min-height:44px;
+  font-size:16px;
+  text-decoration:none;
+}
+.kb .kb-catalog :is(.kb-inbox-item>summary,.kb-card):hover {color:var(--accent)}
+.kb .kb-catalog :is(.kb-inbox-item>summary,.kb-card)::after {
+  content:'';
+  width:7px;
+  height:7px;
+  border:solid var(--muted);
+  border-width:0 1.5px 1.5px 0;
+  transform:rotate(-45deg);
+  flex:none;
+  margin-left:auto;
+  margin-right:3px;
+}
+.kb .kb-catalog .kb-inbox-item>summary::after {transform:rotate(45deg)}
+.kb .kb-catalog .kb-inbox-item[open]>summary::after {transform:rotate(225deg)}
+.kb .kb-catalog .kb-inbox-item>summary::-webkit-details-marker {display:none}
+.kb .kb-catalog .kb-card-cover {width:64px;min-width:64px;height:52px;aspect-ratio:auto}
+.kb .kb-catalog .kb-card-cover img {width:100%;height:100%;object-fit:cover}
+.kb .kb-catalog .kb-card-body small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:400;font-size:13px;margin-top:2px}
+.kb .kb-catalog .kb-full-recipe {padding:0;color:var(--ink)}
+.kb .kb-catalog .kb-full-recipe-grid {margin-bottom:10px}
+.kb .kb-catalog~button {margin:0 8px 8px 0}
+@media(max-width:700px){
+  .kb .kb-catalog-all {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .kb .kb-catalog-search :is(a,button) {padding:8px}
+  .kb .kb-catalog :is(th,td) {padding:8px}
+  /* Keep the physical second column. The expanded recipe spans three columns. */
+  .kb .kb-catalog:not(.kb-catalog-pending) :is(th,td):nth-child(2) {
+    width:0;padding:0;visibility:hidden;font-size:0;
+  }
+  .kb .kb-catalog thead th:last-child {width:36%}
+  .kb .kb-catalog-pending thead th:is(:last-child,:nth-child(2)) {width:18%;padding-inline:3px;text-align:center;font-size:12px}
+  .kb .kb-catalog-pending tbody td:not([colspan]) {text-align:center}
+  .kb .kb-catalog :is(.kb-inbox-item>summary,.kb-card) {font-size:15px;gap:8px}
+  .kb .kb-catalog .kb-card-cover {width:52px;min-width:52px;height:44px}
+  .kb .kb-catalog-badge {padding:3px 3px;font-size:12px;text-align:center}
+  .kb .kb-catalog .kb-recipe-ingredient {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}

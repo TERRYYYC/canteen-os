@@ -1,3 +1,4 @@
+import { createFoodPreviews, menuReference } from './local-food-preview';
 import {renderRecordNotice} from './record-notices';
 import {publishedPlanPicker} from './published-plan-picker';
 import { getAuthSessionVersion, onAuthSessionChange, peekAuthSessionVersion } from '../admin/token';
@@ -179,11 +180,14 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   // Prep: the "what to prepare" list comes right after the date and meal, before the dish buttons and full recipes.
   const prepList = h('div', { class: 'prep-list-slot' });
   if (page==='prep') root.append(h('div',{class:'prep-context-controls'},datesNav,mealsNav),prepList,dishNav,body,publicationInfo);
-  else root.append(datesNav, mealsNav, dishNav, body, publicationInfo);
+  else {
+    if (ctx.refreshLocalPublication && dates.length === 1) root.setAttribute('data-single-menu-day','');
+    root.append(datesNav, mealsNav, dishNav, body, publicationInfo);
+  }
   let stopBody: (() => void) | undefined;
   children.push(() => stopBody?.());
   function options(row?: FrozenMealRow): FrozenMealRenderOptions {
-    return { lang, ...(page==='prep'?{disclosureState:memory.disclosures}:{}), selection: { menuPlanRef: plan.planId, date, mealType: selectedMeal, ...(row ? { mealIndex: row.mealIndex } : {}) },
+    return { lang, localApp:!!ctx.refreshLocalPublication, ...(page==='prep'?{disclosureState:memory.disclosures}:{}), selection: { menuPlanRef: plan.planId, date, mealType: selectedMeal, ...(row ? { mealIndex: row.mealIndex } : {}) },
       asset: plan.kind === 'saved' ? plan.asset : query => {
         if (query.revision !== plan.sourceRevision) return Promise.reject(new Error('revision_mismatch'));
         const owner = /^data\/(dishes|ingredients)\/([a-z][a-z0-9-]*)\.json$/.exec(query.owner);
@@ -198,6 +202,14 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
       href: (kind, id) => kind === 'dish' ? href('menu', date, id) : href('prep', date, selectedMeal ?? '', id),
     };
   }
+  function withPreviews(draw: Presenter, target: HTMLElement, opts: FrozenMealRenderOptions) {
+    if (plan.kind !== 'saved') return draw(target, source, opts);
+    const previews = createFoodPreviews(lang);
+    const stop = draw(target, source, {
+      ...opts, preview: (box, dish) => previews.observe(box, menuReference(dish), pick(dish.name, lang)),
+    });
+    return () => { previews.dispose(); stop(); };
+  }
   function paint(): void {
     if (!current()) return;
     if(selectedMeal)ctx.planSelection?.selectSlot?.(date,selectedMeal);
@@ -205,7 +217,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     stopBody?.(); replace(body); replace(dishNav); replace(prepList);
     const rows = selectRows(source, { menuPlanRef: plan.planId, date, mealType: selectedMeal });
     if (page === 'menu') {
-      stopBody = present(body, source, { ...options(), recipeHref: row => href('menu', row.meal.date, row.meal.dishRef) });
+      stopBody = withPreviews(present, body, { ...options(), recipeHref: row => href('menu', row.meal.date, row.meal.dishRef) });
       for (const link of body.querySelectorAll<HTMLAnchorElement>('[data-recipe-link]')) link.addEventListener('click', () => { openedByLink = link.getAttribute('href'); memory.menuRow = Number(link.getAttribute('data-recipe-index')); });
       if (focusDish) { const link = [...body.querySelectorAll<HTMLElement>('[data-recipe-link]')].find(node => node.getAttribute('data-recipe-link') === focusDish); if (link && (!document.activeElement || document.activeElement === document.body)) link.focus(); focusDish = null; }
       return;
@@ -255,7 +267,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     const dialog = h('div', { class: 'dsheet menu-recipe-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': recipeLabel, tabindex: '-1' }, close, content);
     const scrim = h('div', { class: 'dsheet-scrim' });
     root.setAttribute('inert', ''); const overflow = document.body.style.overflow; document.body.style.overflow = 'hidden'; el.append(scrim, dialog);
-    children.push(recipe(content, source, options(requestedDish)));
+    children.push(withPreviews(recipe, content, options(requestedDish)));
     const dismiss = () => { focusDish = requestedDish.meal.dishRef; if (openedByLink === location.hash) { openedByLink = null; history.back(); } else location.replace(href('menu', date)); };
     close.addEventListener('click', dismiss); scrim.addEventListener('click', dismiss);
     dialog.addEventListener('keydown', event => {

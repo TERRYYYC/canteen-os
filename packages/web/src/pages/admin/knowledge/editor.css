@@ -1,0 +1,118 @@
+/* Compact local recipe sheet. All selectors are scoped to the Mac editor. */
+.kb-edit-sheet .kb-panel {margin:12px 0;padding:16px}
+.kb-edit-sheet.kb-edit-idle .kb-savebar {position:static}
+.kb-edit-sheet .kb-header {justify-content:flex-start;gap:10px;margin:14px 0}
+.kb-edit-sheet .kb-header>div:not(.kb-edit-cover) {flex:1 1 160px;min-width:0}
+.kb-edit-sheet .kb-header h2 {display:inline;margin:0 8px 0 0}
+.kb-edit-sheet .kb-header a {display:block;font-size:14px;margin-bottom:4px}
+.kb-edit-sheet .kb-header .kb-field {margin:0;gap:3px}
+.kb-edit-sheet .kb-header :is(button,select) {padding:7px 10px;font-size:14px;min-height:42px;background:var(--surface)}
+.kb-edit-sheet .kb-edit-cover {position:relative;flex:none;width:88px;height:72px;border-radius:10px;overflow:hidden}
+.kb-edit-sheet .kb-edit-cover :is(div,img) {width:100%;height:100%;object-fit:cover}
+.kb-edit-sheet .kb-edit-cover small {position:absolute;bottom:3px;left:4px;right:4px;font-size:11px;color:white;background:#13291fc4;padding:1px 4px;border-radius:4px;text-align:center}
+.kb-edit-sheet .kb-edit-cover:not(:has(img)) {display:none}
+.kb-edit-sheet :is(.kb-maintenance,.kb-amount-help) {font-size:14px;color:var(--muted);margin:8px 0}
+.kb-edit-sheet [data-testid="recipe-adoption"] {display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 16px}
+.kb-edit-sheet [data-testid="recipe-adoption"]>h3 {display:none}
+.kb-edit-sheet [data-testid="recipe-adoption"]>button {margin:0}
+.kb-edit-sheet [data-testid="recipe-adoption"]>p {margin:4px 0}
+.kb-edit-sheet [data-testid="freeze-unsaved"]:empty {display:none}
+.kb-edit-sheet :is(.kb-standards,.kb-origin)>summary {padding:8px 0;color:var(--accent);font-weight:600}
+.kb-edit-sheet :is(.kb-standards,.kb-origin)[open] {width:100%}
+.kb-edit-sheet .kb-standards>.kb-panel {border:0;padding:0}
+.kb-edit-sheet .kb-standards>.kb-panel>h3 {display:none}
+.kb-edit-sheet .kb-one-language {display:block;margin:0}
+.kb-edit-sheet .kb-one-language>.kb-field {display:block;margin:0}
+.kb-edit-sheet .kb-one-language>legend {margin:0 0 6px;padding:0}
+.kb-edit-sheet :is(.kb-one-language>.kb-field>span,.kb-row .kb-one-language>legend,.kb-ingredient-role .kb-field>span) {
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)
+}
+.kb-edit-sheet .kb-edit-basics {display:grid;grid-template-columns:1fr 1fr;gap:10px 20px}
+.kb-edit-sheet .kb-edit-basics>h3 {display:none}
+.kb-edit-sheet .kb-edit-basics :is(.kb-field, .kb-grid) {margin:0;align-self:end}
+.kb-edit-sheet .kb-edit-basics .kb-one-language:nth-of-type(2) {grid-row:2;grid-column:1/-1}
+.kb-edit-sheet .kb-edit-basics p {grid-column:1/-1;margin:0}
+.kb-edit-sheet .kb-edit-basics textarea {height:44px}
+.kb-edit-sheet .kb-ingredients-table {border-spacing:0;table-layout:fixed;width:100%;margin-bottom:12px;line-height:1.4}
+.kb-edit-sheet .kb-ingredients-table :is(th,td) {text-align:left;vertical-align:middle;padding:7px 5px}
+.kb-edit-sheet .kb-ingredients-table th {font-size:13px;font-weight:600;color:var(--muted)}
+.kb-edit-sheet .kb-ingredients-table thead th {background:var(--surface-2)}
+.kb-edit-sheet .kb-ingredients-table thead th:first-child {border-radius:8px 0 0 8px;width:36px;text-align:center}
+.kb-edit-sheet .kb-ingredients-table thead th:nth-child(2) {width:24%}
+.kb-edit-sheet .kb-ingredients-table thead th:nth-child(3) {width:15%}
+.kb-edit-sheet .kb-ingredients-table thead th:nth-child(4) {width:12%}
+.kb-edit-sheet .kb-ingredients-table thead th:nth-child(5) {width:11%}
+.kb-edit-sheet .kb-ingredients-table thead th:last-child {width:196px;border-radius:0 8px 8px 0}
+.kb-edit-sheet .kb-ingredients-table tbody th {text-align:center}
+.kb-edit-sheet .kb-ingredients-table .kb-row>* {border-bottom:1px solid var(--line)}
+.kb-edit-sheet .kb-ingredients-table .kb-row .kb-field {margin:0}
+.kb-edit-sheet .kb-ingredients-table .kb-row :is(input,select,textarea) {
+  padding:7px;background:transparent;border-color:transparent;min-height:40px;font-size:15px
+}
+.kb-edit-sheet .kb-row .kb-ingredient-name input {font-weight:600}
+.kb-edit-sheet .kb-row .kb-ingredient-prep textarea {height:40px;resize:none}
+.kb-edit-sheet .kb-ingredients-table .kb-row :is(input,select,textarea):is(:focus,:hover) {background:var(--bg);border-color:var(--line)}
+.kb-edit-sheet .kb-row :is(.kb-original-qty,.kb-net-qty) {font-variant-numeric:tabular-nums}
+.kb-edit-sheet .kb-original-qty {color:var(--muted)}
+.kb-edit-sheet .kb-ingredient-actions>div,.kb-edit-sheet .kb-row-order {display:flex;gap:3px;flex-wrap:nowrap;align-items:center}
+.kb-edit-sheet .kb-ingredient-actions>div>button {font-size:14px;color:var(--accent);border:0;padding:4px;min-height:40px}
+.kb-edit-sheet .kb-ingredient-actions [aria-expanded="true"] {background:var(--ok-bg)}
+.kb-edit-sheet .kb-row-order button {font-size:19px;line-height:1;padding:4px;min-width:36px;min-height:40px;border:0;color:var(--muted)}
+.kb-edit-sheet :is(.kb-ingredient-actions,.kb-row-order) button:hover:enabled {background:var(--surface-2);color:var(--accent)}
+.kb-edit-sheet .kb-row-order button:last-child:hover {color:var(--warn)}
+.kb-edit-sheet .kb-ingredient-extras>td {padding:12px 18px 16px;background:var(--surface-2);border-bottom:1px solid var(--line)}
+.kb-edit-sheet .kb-step-line {display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:6px 10px;align-items:center;padding:10px 0}
+.kb-edit-sheet .kb-step-line>strong {text-align:center;color:var(--muted);font-size:14px}
+.kb-edit-sheet .kb-step-line>.kb-row-order {grid-column:3;grid-row:1}
+.kb-edit-sheet .kb-step-line>details {grid-column:2/-1;font-size:14px;color:var(--muted)}
+.kb-edit-sheet .kb-step-line textarea {height:72px;line-height:1.5}
+.kb-edit-sheet .kb-one-language textarea {display:block}
+@supports (field-sizing:content) {
+  .kb-edit-sheet .kb-one-language textarea {field-sizing:content;height:auto}
+}
+@media(max-width:960px) {
+  .kb-edit-sheet .kb-panel {padding:12px}
+  .kb-edit-sheet .kb-edit-basics {grid-template-columns:minmax(0,1fr)}
+  .kb-edit-sheet .kb-edit-basics .kb-grid {grid-template-columns:1.25fr 1fr;gap:10px}
+  .kb-edit-sheet .kb-ingredients-table,.kb-edit-sheet .kb-ingredients-table tbody {display:block}
+  .kb-edit-sheet .kb-ingredients-table thead {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+  .kb-edit-sheet .kb-ingredients-table .kb-row {
+    display:grid;grid-template-columns:20px minmax(0,1fr) clamp(128px,38%,164px);align-items:center;
+    border-top:1px solid var(--line);gap:2px 4px;padding:6px 0
+  }
+  .kb-edit-sheet .kb-ingredients-table .kb-row>* {border:0;padding:0;min-width:0}
+  .kb-edit-sheet .kb-ingredients-table .kb-row th {grid-column:1;grid-row:1}
+  .kb-edit-sheet .kb-ingredient-name {grid-column:2;grid-row:1}
+  .kb-edit-sheet .kb-ingredient-role {grid-column:3;grid-row:1}
+  .kb-edit-sheet .kb-original-qty {grid-column:2;grid-row:2}
+  .kb-edit-sheet .kb-net-qty {grid-column:3;grid-row:2}
+  .kb-edit-sheet .kb-row :is(.kb-original-qty,.kb-net-qty) {font-size:14px;padding-left:6px}
+  .kb-edit-sheet .kb-row :is(.kb-original-qty,.kb-net-qty)::before {content:attr(data-label) ' ';font-size:12px;color:var(--muted)}
+  .kb-edit-sheet .kb-ingredient-prep {grid-column:2/-1}
+  .kb-edit-sheet .kb-row:has([aria-expanded="false"]) .kb-ingredient-prep[data-empty] {display:none}
+  .kb-edit-sheet .kb-row:has([aria-expanded="false"]) :is(.kb-original-qty,.kb-net-qty):has([data-empty]) {display:none}
+  .kb-edit-sheet .kb-row .kb-ingredient-prep .kb-one-language>legend {float:left;position:static;clip-path:none;width:auto;height:auto;font-size:12px;color:var(--muted);margin:10px 6px}
+  .kb-edit-sheet .kb-ingredient-prep .kb-field {overflow:hidden}
+  .kb-edit-sheet .kb-ingredient-actions {grid-column:2/-1}
+  .kb-edit-sheet .kb-ingredient-actions>div {justify-content:space-between}
+  .kb-edit-sheet .kb-ingredient-actions>div>button,.kb-edit-sheet .kb-row-order button {min-width:44px;min-height:44px}
+  .kb-edit-sheet .kb-ingredient-extras,.kb-edit-sheet .kb-ingredient-extras>td {display:block;width:100%;min-width:0}
+  .kb-edit-sheet .kb-step-line {grid-template-columns:20px minmax(0,1fr)}
+  .kb-edit-sheet .kb-step-line>.kb-row-order {grid-column:2;grid-row:2;justify-self:end}
+  .kb-edit-sheet .kb-ingredients-table .kb-row :is(input,textarea,select) {font-size:16px}
+}
+@media(min-width:641px) and (max-width:960px) {
+  .kb-edit-sheet .kb-ingredients-table .kb-row {grid-template-columns:20px minmax(0,1fr) 142px 210px}
+  .kb-edit-sheet .kb-ingredient-actions {grid-column:4;grid-row:1/3}
+  .kb-edit-sheet .kb-ingredient-prep {grid-column:2/4}
+}
+@media(max-width:440px) {
+  .kb-edit-sheet .kb-edit-cover {width:64px;height:60px}
+  .kb-edit-sheet .kb-header>div:not(.kb-edit-cover) {flex-basis:calc(100% - 80px)}
+  .kb-edit-sheet .kb-header .kb-field>span {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .kb-edit-sheet .kb-header .kb-field select {width:auto}
+  .kb-edit-sheet .kb-header :is(button, select) {padding:7px;font-size:13px}
+  .kb-edit-sheet .kb-ingredients-table .kb-row select {font-size:14px;padding-inline:5px}
+  .kb-edit-sheet .kb-edit-basics .kb-grid {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .kb-edit-sheet .kb-savebar {padding:10px;font-size:14px}
+}

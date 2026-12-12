@@ -16,18 +16,38 @@ export function select(value: string, options: [string, string][], change: (valu
   const el = h('select', {}, ...options.map(([id, text]) => h('option', { value: id }, text)));
   el.value = value; el.addEventListener('change', () => change(el.value)); return el;
 }
-export function multilingual(title: string, value: I18n | undefined, change: (value: I18n) => void, multiline = false): HTMLElement {
+export function multilingual(title: string, value: I18n | undefined, change: (value: I18n) => void, multiline = false, language?: Lang): HTMLElement {
   const local = { ...value };
-  return h('fieldset', { class: 'kb-languages' }, h('legend', {}, title), ...(['zh', 'en', 'uk'] as const).map(lang => field(({ zh: '中文', en: 'English', uk: 'Українська' })[lang], input(local[lang] || '', text => {
-    if (text.trim()) local[lang] = text; else delete local[lang]; change({ ...local });
-  }, multiline))));
+  const languages: Lang[] = language ? [language] : ['zh', 'en', 'uk'];
+  return h('fieldset', { class: language ? 'kb-languages kb-one-language' : 'kb-languages' }, h('legend', {}, title), ...languages.map(lang => {
+    const name = { zh: '中文', en: 'English', uk: 'Українська' }[lang];
+    const control = input(local[lang] || '', text => {
+      if (text.trim()) local[lang] = text; else delete local[lang]; change({ ...local });
+    }, multiline);
+    if (language) {
+      control.setAttribute('aria-label', title + ' · ' + name);
+      control.setAttribute('lang', lang);
+      // Never seed a missing translation with the text of another language.
+      const other = (['zh', 'en', 'uk'] as const).find(key => key !== lang && local[key]);
+      if (other) control.setAttribute('placeholder', local[other]!);
+    }
+    return field(name, control);
+  }));
 }
 export function section(title: string, ...children: HTMLElement[]): HTMLElement { return h('section', { class: 'kb-panel' }, h('h3', {}, title), ...children); }
-export function order<T>(items: T[], index: number, change: () => void, remove: () => void, t: Words): HTMLElement {
+export function order<T>(items: T[], index: number, change: () => void, remove: () => void, t: Words, compact = false): HTMLElement {
   const up = button(t('上移', 'Move up', 'Вгору'), () => { [items[index - 1], items[index]] = [items[index]!, items[index - 1]!]; change(); });
   const down = button(t('下移', 'Move down', 'Вниз'), () => { [items[index + 1], items[index]] = [items[index]!, items[index + 1]!]; change(); });
   up.disabled = index === 0; down.disabled = index === items.length - 1;
-  return h('div', { class: 'kb-actions' }, up, down, button(t('移除', 'Remove', 'Вилучити'), remove));
+  const drop = button(t('移除', 'Remove', 'Вилучити'), remove);
+  if (compact) {
+    for (const [item, glyph] of [[up, '↑'], [down, '↓'], [drop, '×']] as const) {
+      item.setAttribute('aria-label', item.textContent!);
+      item.setAttribute('title', item.textContent!);
+      item.textContent = glyph;
+    }
+  }
+  return h('div', { class: compact ? 'kb-actions kb-row-order' : 'kb-actions' }, up, down, drop);
 }
 export function safeExternal(url?: string): string | null {
   if (!url || !/^https?:\/\//i.test(url)) return null;

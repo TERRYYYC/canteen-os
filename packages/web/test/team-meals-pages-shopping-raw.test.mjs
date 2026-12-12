@@ -348,3 +348,34 @@ test('Mac shopping offers all saved plans without probing each plan or including
   assert.equal(f.writes.length,0);
  }finally{f.cleanup();}
 });
+
+test('Mac shopping rows preserve disclosure and decisions, copy only open buys and pin the original revision',async()=>{
+ const f=await setup({existing:true,mode:'real'});
+ try{
+  const el=new Element('main');document.body.append(el);
+  await f.render(el,{route:'purchase',rest:'team-shop',lang:'zh',planId:'team-week',refreshLocalPublication:async()=>{}});
+  const row=()=>walk(el).find(n=>n.attrs['data-ingredient']==='tomato');
+  const toggle=()=>cls(row(),'tm-source-toggle')[0],source=()=>row().children[1];
+  assert.equal(row().tagName,'TBODY');
+  assert.equal(cls(el,'tm-material').length,list().items.length);
+  assert.equal(toggle().attrs['aria-expanded'],'false');
+  assert.equal(toggle().attrs['aria-controls'],source().attrs.id);
+  assert.equal(source().hidden,true);
+  assert.ok(!row().children[0].textContent.includes('Помідор'));
+  assert.ok(source().textContent.includes('Помідор'));
+  toggle().click();assert.equal(source().hidden,false);
+  assert.equal(boxes(row())[0].disabled,true);
+  btn(row(),'待买').focus();btn(row(),'待买').click();await f.flush();
+  assert.equal(document.activeElement,btn(row(),'待买'),'keyboard focus stays with the changed decision');
+  assert.equal(toggle().attrs['aria-expanded'],'true');
+  assert.equal(boxes(row())[0].disabled,false);
+  assert.equal(btn(el,'复制给菜贩').disabled,false);
+  const bought=boxes(row())[0];bought.checked=true;bought.dispatch('change');await f.flush();
+  assert.equal(btn(el,'复制给菜贩').disabled,true);
+  btn(el,'保存清单').click();await f.flush();
+  assert.equal(f.writes.length,1);
+  assert.equal(f.writes[0].content.basis.sourceRevision,A);
+  assert.equal(f.writes[0].content.items.find(i=>i.ingredientRef==='tomato').bought,true);
+  assert.equal(source().hidden,false);toggle().click();assert.equal(source().hidden,true);
+ }finally{f.cleanup();}
+});

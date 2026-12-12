@@ -1,5 +1,6 @@
 import './dishes.css';
 /** 菜品来自与菜单及备料相同的固定版本。访客只读已发布资料。 */
+import { createFoodPreviews, menuReference } from './local-food-preview';
 import { onAuthSessionChange } from '../admin/token';
 import { localTeamSelection, localTeamPicker, loadLocalSavedPlan, type LocalSavedPlan } from './local-saved-plan';
 import type { AnyDish, I18nString, TeamMealsProjection } from '@canteenos/core';
@@ -73,9 +74,10 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
   const t = (key: Key) => copy[key][lang];
   let live = true;
   const urls = new Set<string>();
+  let previews: ReturnType<typeof createFoodPreviews> | undefined;
   let stopSession: (()=>void) | undefined;
   let stopReader: (()=>void) | undefined;
-  const dispose = () => { live = false; stopSession?.(); stopReader?.(); for (const url of urls) URL.revokeObjectURL(url); urls.clear(); };
+  const dispose = () => { live = false; previews?.dispose(); stopSession?.(); stopReader?.(); for (const url of urls) URL.revokeObjectURL(url); urls.clear(); };
   onDetached(el, dispose);
   const status = (state: string, message: string) => replace(el, h('p', { class: 'card', role: 'status', 'data-dishes-state': state }, message));
   const selected = localTeamSelection(ctx);
@@ -118,7 +120,13 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
   /** 同版图片；读不到、没有图或使用权待确认时用菜名首字放在海水纹上。菜名就在旁边，所以图片的替代文字留空。 */
   function cover(id: string, dish: AnyDish): HTMLElement {
     const box = h('div', { class: 'dishes-cover' }, h('span', { class: 'dishes-initial', 'aria-hidden': 'true' }, initialOf(pick(dish.name, lang))));
-    if (!dish.image) return box;
+    if (!dish.image) {
+      if (plan.kind === 'saved') {
+        previews ??= createFoodPreviews(lang);
+        previews.observe(box, menuReference(dish), pick(dish.name, lang));
+      }
+      return box;
+    }
     void Promise.resolve().then(async () => plan.kind === 'saved'
       ? plan.asset({owner:`data/dishes/${id}.json`, pointer:'/image', revision:plan.sourceRevision})
       : ctx.data.loadPublishedAsset(plan, `/dishes/${id}/image`)).then(result => {

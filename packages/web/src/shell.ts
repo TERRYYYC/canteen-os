@@ -87,7 +87,11 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
   const drawer = h("div", { id: "drawer", class: "drawer", role: "dialog", "aria-modal": "true", hidden: true });
 
   const coreNav = h("nav", {class:"core-nav"});
-  if(local)root.setAttribute('data-local-app','');
+  if(local){
+    root.setAttribute('data-local-app','');
+    // Translating individual meal labels can turn the same slot into two different meals.
+    root.setAttribute('translate','no');
+  }
   root.replaceChildren(appbar,planBar, main, coreNav, scrim, drawer);
 
   // ---- 语言下拉 ----
@@ -124,8 +128,8 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
     const id=currentId()??weekPlanId();
     const inbox=activeRest==='knowledge/inbox'||activeRest==='knowledge/drafts';
     const steps=!editing?[]:recipes?[
-      {href:'#/admin/knowledge',label:localized('已存菜谱','Saved recipes','Збережені рецепти'),current:section==='knowledge'&&!inbox},
-      {href:'#/admin/knowledge/drafts',label:localized('菜谱草稿','Recipe drafts','Чернетки рецептів'),current:activeRest==='knowledge/drafts'},
+      {href:'#/admin/knowledge',label:localized('菜谱库','Library','Бібліотека'),current:section==='knowledge'&&!inbox},
+      {href:'#/admin/knowledge/drafts',label:localized('待整理','To organize','До опрацювання'),current:activeRest==='knowledge/drafts'},
       {href:sharedHref('dishes'),label:localized('菜单菜品','On the menu','Страви в меню'),current:section==='dishes'},
     ]:menu?[
       {href:sharedHref('menu'),label:localized('看菜单','View menu','Перегляд'),current:active==='menu'},

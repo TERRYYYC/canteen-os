@@ -1,6 +1,9 @@
 /** Native SQLite library. Drafts survive routes/language changes within one access session. */
 import './knowledge.css';
 import './knowledge/adoption.css';
+import './knowledge/editor.css';
+import { createFoodPreviews } from '../local-food-preview';
+import { createTeamDraftRows, recipeTable, renderTeamDrafts } from './knowledge/team-drafts';
 import { h, replace } from '../../dom';
 import type { PageCtx } from '../../types';
 import { getAuthSessionVersion, onAuthSessionChange } from '../../admin/token';
@@ -22,7 +25,19 @@ const urls = new Set<string>();
 const coverControllers = new Set<AbortController>();
 const referenceControllers = new Set<AbortController>();
 let coverObserver: IntersectionObserver | null = null;
-function releaseImages(preserveReferenceReads=false) { coverObserver?.disconnect(); coverObserver = null; for (const controller of coverControllers) controller.abort(); coverControllers.clear(); if(!preserveReferenceReads){for(const controller of referenceControllers)controller.abort();referenceControllers.clear();} for (const url of urls) URL.revokeObjectURL(url); urls.clear(); }
+let previews: ReturnType<typeof createFoodPreviews> | undefined;
+function releaseImages(preserveReferenceReads=false) {
+  previews?.dispose(); previews=undefined;
+  coverObserver?.disconnect(); coverObserver = null;
+  for (const controller of coverControllers) controller.abort();
+  coverControllers.clear();
+  if(!preserveReferenceReads){
+    for(const controller of referenceControllers)controller.abort();
+    referenceControllers.clear();
+  }
+  for (const url of urls) URL.revokeObjectURL(url);
+  urls.clear();
+}
 // Only local recipe lists share submitted terms. Leave the URL, history and browser storage clean.
 type CatalogSearch = { q: string };
 let catalogSearch: CatalogSearch | undefined;
@@ -63,7 +78,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   if (rest === 'inbox' || draftsPage) {
     ctx.setReloadCoverage?.('read-only');
     const renderList = !draftsPage && canAccessFavorites() ? (await import('./knowledge/inbox.js')).renderInbox
-      : (await import('./knowledge/team-drafts.js')).renderTeamDrafts;
+      : renderTeamDrafts;
     if(!active())return;
     if(draftsPage && canAccessFavorites()){
       root.append(h('a',{class:'kb-link',href:href('inbox')},t('管理个人收藏','Manage personal favorites','Керувати особистим обраним')));
@@ -117,7 +132,18 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
 
 async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, shared?: CatalogSearch) {
   const t = words(ctx.lang), title = t('菜谱知识库', 'Recipe library', 'Бібліотека рецептів');
-  const results = h('div', { class: 'kb-grid' }), info = h('div'), more = button(t('继续加载', 'Load more', 'Завантажити ще'), () => void load(false));
+  const savedRows = shared ? h('tbody') : undefined;
+  const results = savedRows ?? h('div', { class: 'kb-grid' });
+  const info = h('div'), empty = h('div');
+  const more = button(shared ? t('更多已入库','More saved recipes','Ще збережені рецепти') : t('继续加载', 'Load more', 'Завантажити ще'), () => void load(false));
+  const candidates=shared?createTeamDraftRows(ctx,active,{previews:()=>previews,changed:showEmpty}):undefined;
+  const table=candidates&&savedRows?recipeTable(t,false,savedRows,candidates.rows):undefined;
+  function showEmpty(){
+    if(!table||!candidates)return;
+    table.hidden=!results.children.length&&!candidates.rows.children.length;
+    const noResults=table.hidden&&!info.children.length&&!candidates.info.children.length;
+    replace(empty,noResults?status(t('没找到符合条件的菜谱。','No matching recipes.','Відповідних рецептів немає.')):null);
+  }
   let query = shared?.q ?? '', tag = '', cursor: string | null = null, generation = 0, listEpoch = 0, loading = false;
   type CoverTask = { element: HTMLElement; url: string; name: string; listEpoch: number; visible: boolean; fetching: boolean; queued: boolean; failed: boolean; epoch: number; objectUrl?: string; controller?: AbortController };
   const covers = new Map<Element, CoverTask>(), queue: CoverTask[] = [];
@@ -181,25 +207,38 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, s
   }
   const search = input(query, value => { query = value; }); search.setAttribute('type', 'search');
   const tagInput = input('', value => { tag = value; });
-  const searchLabel = shared ? t('按菜名或食材搜索', 'Search by dish or ingredient', 'Пошук за стравою або інгредієнтом') : t('搜索名称或内容', 'Search name or content', 'Пошук за назвою або вмістом');
+  const searchLabel = shared ? t('菜名或食材', 'Dish or ingredient', 'Страва або інгредієнт') : t('搜索名称或内容', 'Search name or content', 'Пошук за назвою або вмістом');
   const searchAction = t('搜索', 'Search', 'Шукати');
   const submit = shared ? h('button', { type: 'submit', class: 'kb-primary' }, searchAction) : button(searchAction, () => void load(true), true);
-  const tagField = field(t('标签', 'Tag', 'Мітка'), tagInput);
+  const tagLabel=shared?t('已入库标签','Saved recipe tag','Мітка збереженого рецепта'):t('标签', 'Tag', 'Мітка');
+  const tagField = field(tagLabel, tagInput);
+  if(shared) {
+    search.setAttribute('maxlength','200');
+    search.setAttribute('placeholder',t('菜名或食材','Find a recipe','Знайти рецепт'));
+    tagInput.setAttribute('placeholder',t('已入库标签','Saved tag','Мітка'));
+  }
   const form = shared
-    ? h('form', { class: 'kb-panel kb-library-search' }, field(searchLabel, search), tagField, submit,
+    ? h('form', { class: 'kb-catalog-search kb-catalog-all' }, field(searchLabel, search), tagField, submit,
         h('a', { class: 'kb-link', href: href('new') }, t('＋ 新建菜谱', '＋ New recipe', '＋ Новий рецепт')))
     : h('form', { class: 'kb-panel' }, h('div', { class: 'kb-grid' }, field(searchLabel, search), tagField), submit);
   form.addEventListener('submit', event => { event.preventDefault(); void load(true); });
   if (!shared) root.append(h('div', { class: 'kb-header' }, h('h2', {}, title), h('a', { class: 'kb-link', href: href('inbox') }, t('收藏收件箱', 'Favorites inbox', 'Вхідні обраного')), h('a', { class: 'kb-link', href: href('new') }, t('＋ 收藏新做法', '＋ New recipe', '＋ Новий рецепт'))),
     h('p', { class: 'kb-muted' }, t('同一道菜可以收藏多款做法，每款独立保存。这里的修改不会自动替换已发布菜单中的版本。', 'Keep several versions of a dish as independent recipes. Edits here do not replace published menu versions.', 'Зберігайте різні способи приготування як окремі рецепти. Зміни тут не замінюють версії в опублікованому меню.')));
-  root.append(form, info, results, more);
+  if(candidates&&table)root.append(form,candidates.receipts,info,candidates.info,empty,table,more,candidates.more);
+  else root.append(form, info, results, more);
   let filter = { q: '', tag: '' }, seen = new Set<string>();
   async function load(reset: boolean) {
     if (loading && !reset) return;
     const current = ++generation;
     if (reset) { listEpoch++; cursor = null; filter = { q: query.trim(), tag: tag.trim() }; seen = new Set(); covers.clear(); queue.length = 0; imageReads = 0; releaseImages(); replace(results); }
-    if (reset && shared) shared.q = filter.q;
+    if (reset && shared) {
+      shared.q = filter.q;
+      previews=createFoodPreviews(ctx.lang);
+    }
     loading = true; more.disabled = true; replace(info, status(t('正在加载…', 'Loading…', 'Завантаження…')));
+    more.hidden=true;
+    const waiting=reset?candidates?.search(filter.tag?null:filter.q):undefined;
+    showEmpty();
     const params = new URLSearchParams({ limit: '20' });
     if (filter.q) params.set('q', filter.q); if (filter.tag) params.set('tag', filter.tag); if (cursor) params.set('cursor', cursor);
     try {
@@ -212,34 +251,42 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, s
         const cover = h('div', { class: 'kb-card-cover', 'data-asset-state': localCover || externalCover ? 'loading' : item.cover ? 'unavailable' : 'not-recorded' },
           h('span', {}, localCover || externalCover ? t('图片读取中', 'Loading image', 'Завантаження зображення') : item.cover ? t('图片未载入', 'Image unavailable', 'Зображення недоступне') : t('未录图片', 'No image recorded', 'Зображення не записано')));
         const name = label(item.title, ctx.lang), description = label(item.description, ctx.lang);
-        if (shared && !item.cover) {
-          cover.setAttribute('aria-hidden','true');
-          replace(cover, [...name][0] ?? '');
-        }
-        results.append(h('a', { class: 'kb-card', href: href(item.id), 'data-recipe-id': item.id }, cover,
+        if(shared) {
+          if(!item.cover)replace(cover,[...name][0]??'');
+          const summary=[...(item.tags||[]),description].filter(Boolean).join(' · ');
+          const date=item.updatedAt?new Date(item.updatedAt).toLocaleDateString(ctx.lang):'';
+          const link=h('a',{class:'kb-card',href:href(item.id),'data-recipe-id':item.id},cover,
+            h('span',{class:'kb-card-body'},h('strong',{},name),summary&&h('small',{title:summary},summary)));
+          results.append(h('tr',{},h('th',{scope:'row'},link),
+            h('td',{},[date,`v${item.version}`].filter(Boolean).join(' · ')),
+            h('td',{},h('span',{class:'kb-catalog-badge'},t('已入库','Saved','Збережено')))));
+          if(!item.cover)previews?.observe(cover,{recipeId:item.id,version:item.version},name);
+        } else results.append(h('a', { class: 'kb-card', href: href(item.id), 'data-recipe-id': item.id }, cover,
           h('div', { class: 'kb-card-body' }, h('h3', {}, name), description && h('p', {}, description),
             h('small', {}, [...(item.tags || []), `v${item.version}`].join(' · ')), h('small', { class: 'kb-identity' }, item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(ctx.lang) : ''))));
         if (localCover) observeImage({ element: cover, url: item.cover!.url, name: label(item.title, ctx.lang), listEpoch, visible: false, fetching: false, queued: false, failed: false, epoch: 0 });
         else if (externalCover) showImage(cover, externalCover, label(item.title, ctx.lang), listEpoch);
       }
       cursor = data.nextCursor;
-      const empty=shared
-        ? t('已存菜谱里没找到。可以接着查草稿。','No saved recipe matches. Try searching drafts.','Збереженого рецепта немає. Пошукайте в чернетках.')
-        : t('这里还没有符合条件的菜谱。收藏里的做法可以直接存为菜谱。','No recipe matches. Recipes from your favorites can be saved directly.','Відповідного рецепта немає. Рецепти з обраного можна зберегти напряму.');
-      const next=!shared ? t('打开收藏','Open favorites','Відкрити обране') : filter.q
-        ? t('在菜谱草稿中搜索','Search recipe drafts','Шукати в чернетках рецептів')
-        : t('打开菜谱草稿','Open recipe drafts','Відкрити чернетки рецептів');
-      replace(info,...(!seen.size?[status(empty),h('a',{href:href(shared?'drafts':'inbox'),class:shared?'kb-link kb-search-more':null},next)]:[]));
+      replace(info);
+      if(!shared&&!seen.size)info.append(
+        status(t('这里还没有符合条件的菜谱。收藏里的做法可以直接存为菜谱。','No recipe matches. Recipes from your favorites can be saved directly.','Відповідного рецепта немає. Рецепти з обраного можна зберегти напряму.')),
+        h('a',{href:href('inbox')},t('打开收藏','Open favorites','Відкрити обране')));
       more.hidden = !cursor;
     } catch (error) {
       if (active() && current === generation) replace(info, status(message(error, t, ctx.lang), true), button(t('重试', 'Retry', 'Спробувати знову'), () => void load(reset)));
-    } finally { if (current === generation) { loading = false; more.disabled = false; } }
+    } finally { if (current === generation) { loading = false; more.disabled = false; showEmpty(); } }
+    await waiting;
   }
   await load(true);
 }
 
 function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   draft.lang = ctx.lang;
+  const compact = import.meta.env?.VITE_LOCAL_MODE === '1';
+  if (compact) root.classList.add('kb-edit-sheet');
+  let language = compact ? ctx.lang : undefined;
+  const expanded = new Set<string>();
   const t: Words = (zh, en, uk) => words(draft.lang || ctx.lang)(zh, en, uk), api = getKnowledgeApi();
   const heldServings = (count: number) => t(`这道菜的食堂用量是按 ${count} 份记的。先把每行用量换成一份的量，再把份数改成 1，然后保存。`, `This recipe’s canteen amounts were recorded for ${count} servings. Change each amount to one serving, set servings to 1, then save.`, `Кількості для їдальні в цьому рецепті записано на ${count} порцій. Перерахуйте кожну кількість на одну порцію, поставте 1 порцію й тоді збережіть.`);
   const current = () => getAuthSessionVersion() === auth && [...drafts.values()].includes(draft);
@@ -255,6 +302,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     updateStatus();
   } }
   function updateStatus() {
+    if (compact) root.classList.toggle('kb-edit-idle', !!draft.detail && !draft.unknown && !draft.busy && !draft.error && !dirty(draft));
     if (statusLabel) statusLabel.textContent = draft.unknown ? t('保存结果待确认', 'Save result unconfirmed', 'Результат збереження не підтверджено') : dirty(draft) ? t('有内容尚未保存', 'Unsaved changes', 'Є незбережені зміни') : t('内容已保存', 'Saved', 'Збережено');
     if (saveButton) saveButton.disabled = draft.busy || workflowBlocked(draft) || !!draft.detail?.archivedAt || (!draft.unknown && !!draft.detail && !(JSON.stringify(draft.recipe)!==draft.baseline||pending(draft)||draft.rightsChanged));
     syncWorkflow(draft);
@@ -308,6 +356,28 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     }).catch(()=>{
       if(!controller.signal.aborted&&current()&&target.isConnected){target.setAttribute('data-asset-state','unavailable');replace(target,t('原片图未载入','Source frame unavailable','Кадр недоступний'));}
     });
+  }
+  function editorCover(header: HTMLElement) {
+    const name = label(draft.recipe.title, ctx.lang);
+    const coverId = draft.recipe.assets?.find(ref => ref.role === 'cover')?.assetId;
+    const photo = draft.media.find(media => media.kind === 'image' && media.assetId === coverId);
+    const src = safeExternal(photo?.url);
+    const box = h('div', { class: 'kb-edit-cover' });
+    if (src) {
+      box.append(h('img', { src, alt: name, referrerpolicy: 'no-referrer' }));
+    } else if (photo?.url?.startsWith('/api/v1/assets/')) {
+      view.image(photo.url, box);
+    } else {
+      // The reference panel already requests this exact saved revision. Reuse its
+      // authenticated read without adding the frame to the editable recipe assets.
+      if (!canAccessFavorites() || !references?.candidateId || references.recipeVersion !== draft.detail?.version) return;
+      const image = references.illustrations.find(frame => frame.role === 'finished');
+      if (!image || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(image.assetId)) return;
+      const target = h('div'), note = t('原片参考图', 'Source frame', 'Кадр оригіналу');
+      box.append(target, h('small', {}, note));
+      referenceImage(image.assetId, target, name + ' · ' + note);
+    }
+    header.prepend(box);
   }
   async function save(archive = false) {
     if (draft.busy || workflowBlocked(draft) || draft.detail?.archivedAt) return;
@@ -403,25 +473,53 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     releaseImages(true);
     const recipe = draft.recipe;
     const header = h('div', { class: 'kb-header' }, h('div', {}, h('a', { href: href() }, t('← 返回菜谱库', '← Back to library', '← До бібліотеки')), h('h2', {}, label(recipe.title, ctx.lang) || t('收藏新做法', 'New recipe', 'Новий рецепт')), h('small', {}, draft.detail ? `v${draft.detail.version}` : t('同名也会独立保存', 'A matching name still creates an independent recipe', 'Однакова назва також створює окремий рецепт'))));
+    if (language) {
+      editorCover(header);
+      const locale = select(language, [['zh', '中文'], ['en', 'English'], ['uk', 'Українська']], next => {
+        if (next !== 'zh' && next !== 'en' && next !== 'uk') return;
+        language = next;
+        paint();
+        root.querySelector<HTMLSelectElement>('[data-testid="recipe-language"]')?.focus();
+      });
+      locale.setAttribute('data-testid', 'recipe-language');
+      header.append(field(t('编辑语言', 'Edit language', 'Мова редагування'), locale));
+    }
     if (draft.detail) header.append(button(t('历史版本', 'Revision history', 'Історія версій'), () => void loadHistory()));
     if (sourcesVisible && draft.detail) header.append(button(t('导入原文', 'Imported evidence', 'Імпортовані дані'), () => void legacy()));
     const notices = h('div', {}, draft.error ? status(draft.error, true) : null, draft.notice ? status(draft.notice) : null, draft.detail?.archivedAt ? status(t('已归档，内容只读。', 'Archived; read only.', 'Архівовано; лише читання.')) : null);
     if(draft.error&&draft.supportError)notices.append(jsonEvidence(draft.supportError,t('技术支持详情','Support details','Деталі для підтримки')));
-    if (draft.detail && !draft.unknown&&!workflowBlocked(draft)) notices.append(button(t('放弃输入并重新读取', 'Discard input and reload', 'Відкинути дані й оновити'), () => void reload()));
+    const maintenance = compact && draft.detail ? h('details', { class: 'kb-maintenance' },
+      h('summary', {}, t('重新读取与记录信息', 'Reload and record details', 'Оновити й переглянути дані запису'))) : null;
+    if (draft.detail && !draft.unknown&&!workflowBlocked(draft)) (maintenance && !draft.conflict ? maintenance : notices).append(button(t('放弃输入并重新读取', 'Discard input and reload', 'Відкинути дані й оновити'), () => void reload()));
     const historical = h('div');
-    if (draft.detail) historical.append(jsonEvidence({ recipeId: draft.detail.id, version: draft.detail.version }, t('资料标识', 'Record identifiers', 'Ідентифікатори запису')));
+    if (draft.detail) (maintenance || historical).append(jsonEvidence({ recipeId: draft.detail.id, version: draft.detail.version }, t('资料标识', 'Record identifiers', 'Ідентифікатори запису')));
     if (historyOpen) historical.append(section(t('历史版本（只读）', 'Revision history (read only)', 'Історія версій (лише читання)'), h('div', { class: 'kb-actions' }, ...history.map(item => button(`v${item.version} · ${item.createdAt}`, () => void revision(item.version)))), historicalError ? status(historicalError, true) : h('span'), selected ? readonlyDetail(selected, view) : h('p', {}, t('选择版本查看当时内容。', 'Select a revision to inspect its saved content.', 'Виберіть версію, щоб переглянути збережений вміст.'))));
     if (evidenceOpen) historical.append(section(t('导入原文（只读，不随编辑改变）', 'Imported evidence (read only)', 'Імпортовані дані (лише читання)'), evidence ? jsonEvidence(evidence, t('展开完整来源、原始资料和关联记录', 'Expand complete source and original records', 'Розгорнути джерело та оригінальні записи')) : status(t('这款菜谱没有旧系统导入记录。', 'This recipe has no legacy import record.', 'Для цього рецепта немає запису імпорту.'))));
-    const workflow=workflowPanel(draft,ctx,current,paint,()=>changed());
+    const workflow=workflowPanel(draft,ctx,current,paint,()=>changed(),language);
     // ADR-0012 §2: canteen use is per serving, so servings are 1 (saveBody writes it); amounts already saved for another count wait for the chef.
     const held = servingsHeld(recipe, draft.detail?.recipe), counted = perServing(recipe) && held === null;
     const servings = input(counted ? '1' : recipe.baseServings === undefined ? '' : String(recipe.baseServings), value => { if (!value.trim()) delete recipe.baseServings; else recipe.baseServings = Number(value); changed(); });
     servings.disabled = counted;
     const basis = counted ? [h('p', { class: 'kb-muted', 'data-testid': 'servings-basis' }, t('份数按每份记：填了食堂用量，份数就是 1。', 'Counted per serving: with canteen amounts, servings are 1.', 'Рахують на одну порцію: з кількостями для їдальні порцій — 1.'))] : held !== null ? [h('p', { class: 'kb-muted', 'data-testid': 'servings-basis' }, heldServings(held))] : [];
-    const base = section(t('基本信息', 'Basics', 'Основне'), multilingual(t('菜名（至少一种语言）', 'Title (at least one language)', 'Назва (хоча б однією мовою)'), recipe.title, value => { recipe.title = value; changed(); }), multilingual(t('说明与备注', 'Description and notes', 'Опис і примітки'), recipe.description, value => { if (Object.keys(value).length) recipe.description = value; else delete recipe.description; changed(); }, true), h('div', { class: 'kb-grid' }, field(t('标签（逗号分隔）', 'Tags (comma separated)', 'Мітки (через кому)'), input((recipe.tags || []).join(', '), value => { recipe.tags = [...new Set(value.split(/[,，]/).map(v => v.trim()).filter(Boolean))]; changed(); })), field(t('基础份数（未知可留空）', 'Base servings (blank if unknown)', 'Базові порції (порожньо, якщо невідомо)'), servings)), ...basis);
+    const base = section(t('基本信息', 'Basics', 'Основне'),
+      multilingual(t('菜名（至少一种语言）', 'Title (at least one language)', 'Назва (хоча б однією мовою)'), recipe.title, value => { recipe.title = value; changed(); }, false, language),
+      multilingual(t('说明与备注', 'Description and notes', 'Опис і примітки'), recipe.description, value => { if (Object.keys(value).length) recipe.description = value; else delete recipe.description; changed(); }, true, language),
+      h('div', { class: 'kb-grid' }, field(t('标签（逗号分隔）', 'Tags (comma separated)', 'Мітки (через кому)'), input((recipe.tags || []).join(', '), value => { recipe.tags = [...new Set(value.split(/[,，]/).map(v => v.trim()).filter(Boolean))]; changed(); })), field(t('基础份数（未知可留空）', 'Base servings (blank if unknown)', 'Базові порції (порожньо, якщо невідомо)'), servings)), ...basis);
+    if (compact) base.classList.add('kb-edit-basics');
     // A legacy recipe becomes format 3 on the save that first gives it canteen use or a lead time (ADR-0012 §1).
     const upgrade = recipe.recipeFormatVersion !== '3' && recipe.ingredients?.length ? [h('p', { class: 'kb-muted', 'data-testid': 'format-upgrade' }, perServing(recipe) ? t('保存后改成按每份记：份数写 1，原来的用量改作原方，只作参考，不算进采购。', 'Saving switches this recipe to per-serving amounts: servings become 1, and the old amounts become the original, for reference only, not counted for purchasing.', 'Після збереження рецепт перейде на кількості на порцію: порцій стане 1, а старі кількості стануть оригіналом, лише для довідки, і не враховуються в закупівлі.') : canteenFormat(recipe) ? t('保存后原来的用量改作原方，只作参考，不算进采购。', 'Saving keeps the old amounts as the original, for reference only, not counted for purchasing.', 'Після збереження старі кількості стануть оригіналом, лише для довідки, і не враховуються в закупівлі.') : t('这道菜还是旧格式。给任何一样材料填了食堂用量或提前多久，保存后原来的用量改作原方，只作参考；填了食堂用量，份数按每份记（1）。', 'This recipe still uses the old format. Once any ingredient gets a canteen amount or a lead time, saving keeps the old amounts as the original, for reference only; with canteen amounts, servings become 1.', 'Цей рецепт ще в старому форматі. Щойно будь-який інгредієнт отримає кількість для їдальні чи час наперед, після збереження старі кількості стануть оригіналом, лише для довідки; з кількостями для їдальні порцій стане 1.'))] : [];
-    const ingredients = section(t('食材与调料', 'Ingredients and seasonings', 'Інгредієнти та приправи'), ...upgrade);
+    const group = t('食材与调料', 'Ingredients and seasonings', 'Інгредієнти та приправи');
+    const explainLegacy = compact && !canteenFormat(recipe) && upgrade.length > 0;
+    const ingredients = section(group, ...(explainLegacy ? [] : upgrade));
+    const roleLabel = t('类型', 'Role', 'Роль');
+    const prepLabel = t('预处理', 'Preparation', 'Підготовка');
+    const originalLabel = t('原方参考', 'Original', 'За рецептом');
+    const perLabel = t('每份净料', 'Per serving', 'На порцію');
+    const headings = ['#', t('食材名称', 'Ingredient', 'Інгредієнт'), roleLabel, originalLabel, perLabel, prepLabel, t('操作', 'Actions', 'Дії')];
+    const table = compact && recipe.ingredients?.length
+      ? h('table', { class: 'kb-ingredients-table', 'aria-label': group },
+        h('thead', {}, h('tr', {}, ...headings.map(title => h('th', { scope: 'col' }, title))))) : null;
+    if (table) ingredients.append(table);
     (recipe.ingredients || []).forEach((row, index) => {
       const amount = row.amount;
       const quantity = !amount ? originalLine(row, t) : h('div', { class: 'kb-grid' }, field(t('用量类型', 'Amount type', 'Тип кількості'), select(amount.kind, [['unknown', t('未知', 'Unknown', 'Невідомо')], ['exact', t('精确用量', 'Exact', 'Точна')], ['to_taste', t('适量', 'To taste', 'За смаком')], ['text', t('原文描述', 'Original description', 'Оригінальний опис')]], kind => {
@@ -429,16 +527,71 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       })));
       if (amount?.kind === 'exact') quantity.append(field(t('数量（保留原精度）', 'Quantity (preserve precision)', 'Кількість (збереження точності)'), input(amount.value, value => { amount.value = value; changed(); })), field(t('单位', 'Unit', 'Одиниця'), input(amount.unit, value => { amount.unit = value; changed(); })));
       if (amount) quantity.append(field(t('用量原文', 'Original amount text', 'Оригінальний текст кількості'), input(amount.raw || '', value => { amount.raw = value; changed(); })));
-      ingredients.append(h('div', { class: 'kb-row' }, h('strong', {}, `${index + 1}`), order(recipe.ingredients!, index, () => changed(true), () => { recipe.ingredients!.splice(index, 1); changed(true); }, t),
-        multilingual(t('食材名称', 'Ingredient name', 'Назва інгредієнта'), row.name, value => { row.name = value; changed(); }), field(t('类型', 'Role', 'Роль'), select(row.role || 'unspecified', [['unspecified', t('未分类', 'Unspecified', 'Не визначено')], ['main', t('食材', 'Ingredient', 'Інгредієнт')], ['seasoning', t('调料', 'Seasoning', 'Приправа')]], value => { row.role = value as typeof row.role; changed(); })), quantity,
-        field(t('配料原文', 'Original ingredient text', 'Оригінальний текст інгредієнта'), input(row.rawText || '', value => { row.rawText = value; changed(); }, true)), multilingual(t('预处理', 'Preparation', 'Підготовка'), row.preparation, value => { if (Object.keys(value).length) row.preparation = value; else delete row.preparation; changed(); }, true),kitchenFields(draft,ctx,changed,index)));
+      const position = order(recipe.ingredients!, index, () => changed(true), () => { recipe.ingredients!.splice(index, 1); changed(true); }, t, compact);
+      const name = multilingual(t('食材名称', 'Ingredient name', 'Назва інгредієнта'), row.name, value => { row.name = value; changed(); }, false, language);
+      const role = field(roleLabel, select(row.role || 'unspecified', [['unspecified', t('未分类', 'Unspecified', 'Не визначено')], ['main', t('食材', 'Ingredient', 'Інгредієнт')], ['seasoning', t('调料', 'Seasoning', 'Приправа')]], value => { row.role = value as typeof row.role; changed(); }));
+      const raw = field(t('配料原文', 'Original ingredient text', 'Оригінальний текст інгредієнта'), input(row.rawText || '', value => { row.rawText = value; changed(); }, true));
+      const prep = multilingual(prepLabel, row.preparation, value => {
+        if (Object.keys(value).length) row.preparation = value; else delete row.preparation;
+        if (compact && row.preparation) prep.parentElement?.removeAttribute('data-empty');
+        changed();
+      }, true, language);
+      const kitchen = kitchenFields(draft, ctx, changed, index, undefined, language);
+      if (!table) {
+        ingredients.append(h('div', { class: 'kb-row' }, h('strong', {}, `${index + 1}`), position, name, role, quantity, raw, prep, kitchen));
+        return;
+      }
+      const original = h('span'), net = h('span');
+      const syncAmounts = () => {
+        const format = (qty?: typeof row.qty) => qty?.unit === 'to-taste' ? t('适量', 'To taste', 'За смаком')
+          : qty ? `${qty.value ?? ''} ${qty.unit}`.trim() : '';
+        original.textContent = (amount?.kind === 'exact' ? `${amount.value} ${amount.unit}`.trim() : amount?.raw)
+          || row.originalAmount || format(row.originalQty) || '—';
+        net.textContent = format(row.qty) || '—';
+        if (original.textContent === '—' && net.textContent === '—') {
+          original.setAttribute('data-empty', '');
+          net.setAttribute('data-empty', '');
+        } else {
+          original.removeAttribute('data-empty');
+          net.removeAttribute('data-empty');
+        }
+      };
+      syncAmounts();
+      const extras = h('tr', { class: 'kb-ingredient-extras', id: `kb-ingredient-${index}` },
+        h('td', { colspan: headings.length }, quantity, raw, kitchen));
+      extras.addEventListener('input', syncAmounts);
+      const more = button(t('详情', 'Details', 'Деталі'), () => {
+        if (expanded.has(row.id)) expanded.delete(row.id); else expanded.add(row.id);
+        reveal();
+      });
+      const reveal = () => {
+        extras.hidden = !expanded.has(row.id);
+        more.setAttribute('aria-expanded', String(!extras.hidden));
+      };
+      more.setAttribute('aria-controls', extras.id);
+      reveal();
+      const summary = h('tr', { class: 'kb-row' }, h('th', { scope: 'row' }, String(index + 1)),
+        h('td', { class: 'kb-ingredient-name' }, name), h('td', { class: 'kb-ingredient-role' }, role),
+        h('td', { class: 'kb-original-qty', 'data-label': originalLabel }, original),
+        h('td', { class: 'kb-net-qty', 'data-label': perLabel }, net),
+        h('td', { class: 'kb-ingredient-prep', 'data-empty': !row.preparation }, prep),
+        h('td', { class: 'kb-ingredient-actions' }, h('div', {}, more, position)));
+      table.append(h('tbody', {}, summary, extras));
     });
     ingredients.append(button(t('＋ 添加食材或调料', '＋ Add ingredient or seasoning', '＋ Додати інгредієнт чи приправу'), () => { (recipe.ingredients ??= []).push({ id: crypto.randomUUID(), name: {}, role: 'unspecified', ...(recipe.recipeFormatVersion === '3' ? {} : { amount: { kind: 'unknown' as const } }) }); changed(true); }));
+    if (explainLegacy) ingredients.append(h('details', { class: 'kb-amount-help' },
+      h('summary', {}, t('原方与每份用量的区别', 'Original and per-serving amounts', 'Рецепт і кількість на порцію')), ...upgrade));
     const steps = section(t('做法步骤', 'Steps', 'Кроки'));
-    (recipe.steps || []).forEach((step, index) => steps.append(h('div', { class: 'kb-row' }, h('strong', {}, `${index + 1}`), order(recipe.steps!, index, () => changed(true), () => {
-      if (recipe.assets?.some(asset => asset.stepId === step.id) && !window.confirm(t('移除步骤后，关联素材将保留为参考资料。继续？', 'Remove this step and keep its assets as references?', 'Вилучити крок і залишити матеріали як довідкові?'))) return;
-      removeStep(recipe, step.id); changed(true);
-    }, t), multilingual(t('步骤说明', 'Step instructions', 'Опис кроку'), step.text, value => { step.text = value; changed(); }, true),kitchenFields(draft,ctx,changed,undefined,index))));
+    (recipe.steps || []).forEach((step, index) => {
+      const position = order(recipe.steps!, index, () => changed(true), () => {
+        if (recipe.assets?.some(asset => asset.stepId === step.id) && !window.confirm(t('移除步骤后，关联素材将保留为参考资料。继续？', 'Remove this step and keep its assets as references?', 'Вилучити крок і залишити матеріали як довідкові?'))) return;
+        removeStep(recipe, step.id); changed(true);
+      }, t, compact);
+      const technique = kitchenFields(draft, ctx, changed, undefined, index, language);
+      steps.append(h('div', { class: compact ? 'kb-row kb-step-line' : 'kb-row' }, h('strong', {}, String(index + 1)), position,
+        multilingual(t('步骤说明', 'Step instructions', 'Опис кроку'), step.text, value => { step.text = value; changed(); }, true, language),
+        compact ? h('details', {}, h('summary', {}, t('技法', 'Technique', 'Техніка')), technique) : technique));
+    });
     steps.append(button(t('＋ 添加步骤', '＋ Add step', '＋ Додати крок'), () => { (recipe.steps ??= []).push({ id: crypto.randomUUID(), text: {} }); changed(true); }));
     const disabled=draft.busy||draft.unknown||workflowBlocked(draft)||!!draft.detail?.archivedAt;
     const recipeForm=h('fieldset',{class:'kb-form',disabled},base,ingredients,steps,sourcesVisible && unknownsPanel(recipe,ctx.lang,t,changed));
@@ -454,7 +607,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     statusLabel = h('span', { role: 'status' });
     saveButton = button(draft.unknown ? t('核对保存结果', 'Check save result', 'Перевірити збереження') : t('保存菜谱', 'Save recipe', 'Зберегти рецепт'), () => void save(), true);
     const footer = h('div', { class: 'kb-savebar' }, statusLabel, saveButton);
-    replace(root, header, notices, historical, workflow, recipeForm, referencePanel, mediaForm, footer);
+    replace(root, header, notices, historical, workflow, recipeForm, referencePanel, mediaForm, maintenance, footer);
     if (sourcesVisible && draft.detail && !draft.detail.archivedAt) {
       const archive = button(t('归档这款菜谱', 'Archive recipe', 'Архівувати рецепт'), () => void save(true)); archive.disabled = draft.busy || draft.unknown || workflowBlocked(draft); root.append(h('p', {}, archive));
     }

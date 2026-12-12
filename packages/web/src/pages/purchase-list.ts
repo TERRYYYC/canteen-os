@@ -50,6 +50,9 @@ const reasons:Record<string,readonly[string,string,string]>={
 };
 export function reasonText(code:string,lang:Lang):string{return reasons[code]?.[lang==='zh'?0:lang==='en'?1:2]??code;}
 export interface CandidatesOptions {
+ /** Mac rows share the list's presentation state, never its persisted decisions. */
+ tabular?:boolean;
+ openRows?:Set<string>;
  compact?:boolean;lang:Lang;collection:IngredientCollection;estimate:ShoppingEstimate;ingredients:Record<string,Pick<Ingredient,'name'|'role'>>;dishes:Record<string,AnyDish>;
  href?:(kind:'ingredient'|'dish',id:string)=>string;
  controls?:(id:string)=>HTMLElement;
@@ -82,8 +85,12 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
  const name=(kind:'ingredient'|'dish',id:string)=>pick(lookup<Pick<Ingredient,'name'|'role'>|AnyDish>(kind==='ingredient'?ingredients:dishes,id)?.name,lang)||t('missing');
  const ref=(kind:'ingredient'|'dish',id:string)=>options.href?h('a',{href:options.href(kind,id)},name(kind,id)):h('span',{},name(kind,id));
  const result=h('div',{class:'tm-candidates'});
+ const table=!!options.tabular&&!!options.sections;
+ const compact=table||options.compact;
+ let rowNumber=0;
  // The estimated total sits at the top, right after the whole-list copy, before the coverage note and issues.
- if(options.sections)result.append(h('section',{class:'tm-card tm-supplier-summary','data-supplier-summary':'all'},h('p',{},h('b',{},word(lang,'预计合计','Estimated total','Орієнтовний підсумок')),' ',totalsText(sumByCurrency(options.sections.flatMap(x=>x.group.lines.map(y=>y.line))),lang),' · ',kindsText(collection.items.length,lang)),h('p',{class:'muted'},t('budget'))));
+ const totals=options.sections?sumByCurrency(options.sections.flatMap(x=>x.group.lines.map(y=>y.line))):[];
+ if(options.sections&&(!table||totals.length))result.append(h('section',{class:'tm-card tm-supplier-summary','data-supplier-summary':'all'},h('p',{},h('b',{},word(lang,'预计合计','Estimated total','Орієнтовний підсумок')),' ',totalsText(totals,lang),' · ',kindsText(collection.items.length,lang)),h('p',{class:'muted'},t('budget'))));
  if(collection.issues.length)result.append(h('details',{class:'tm-status tm-candidate-issues'},h('summary',{},`${t('issues')} · ${collection.issues.length}`),...collection.issues.map(issue=>h('article',{},h('p',{},reasonText(issue.code,lang),' · ',[issue.date,issue.mealType?text(lang,issue.mealType):''].filter(Boolean).join(' / ')),issue.dishRef?ref('dish',issue.dishRef):null,issue.ingredientRef?ref('ingredient',issue.ingredientRef):null,h('p',{},word(lang,'查看来源资料并补齐后，再核对采购范围。','Check and complete the source records, then review the shopping scope.','Перевірте й доповніть вихідні дані, потім перевірте діапазон закупівель.')),supportDetails(lang,JSON.stringify(issue))))));
  if(!collection.items.length)result.append(h('p',{class:'tm-card'},t('empty')));
  const materialCard=(item:IngredientCollection['items'][number],sectionEntry?:SupplierSectionEntry)=>{
@@ -92,35 +99,86 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
   const ingredient=lookup(ingredients,recordRef),sectionLines=sectionEntry?.lines;
   // An absent role is unclassified, not a missing record; only an absent record keeps the missing notice (#131).
   const other=sectionLines?counterpartName(ingredient?.name,lang):'';
-  const heading=h('h3',{},ref('ingredient',recordRef),other?h('span',{class:'tm-counterpart',lang:lang==='zh'?'uk':'zh'},other):null),role=h('p',{class:'muted','data-ingredient-role':!ingredient?'missing':ingredient.role??'unclassified'},!ingredient?t('missing'):ingredient.role?t(ingredient.role):t('unclassified'));
-  const card=h('section',{class:'tm-card tm-material','data-ingredient':item.ingredientRef},...(options.compact?[h('div',{class:'tm-material-heading'},heading,role)]:[heading,role]));
-  const reference=options.compact?h('details',{class:'tm-material-reference'},h('summary',{},word(lang,'来源与数量参考','Sources and quantity reference','Джерела й кількісні орієнтири'),` · ${item.sources.length}`)):null;
-  if(options.controls)card.append(options.controls(item.ingredientRef));
-  if(sectionEntry&&sectionLines){
+  const heading=h(table?'span':'h3',{},ref('ingredient',recordRef),other?h('span',{class:'tm-counterpart',lang:lang==='zh'?'uk':'zh'},other):null),role=h('p',{class:'muted','data-ingredient-role':!ingredient?'missing':ingredient.role??'unclassified'},!ingredient?t('missing'):ingredient.role?t(ingredient.role):t('unclassified'));
+  const controls=options.controls?.(item.ingredientRef);
+  const detailsTitle=word(lang,'来源与数量参考','Sources and quantity reference','Джерела й кількісні орієнтири');
+  const reference=table?h('div',{class:'tm-material-reference'},h('div',{class:'tm-material-heading'},heading,role))
+   :compact?h('details',{class:'tm-material-reference'},h('summary',{},detailsTitle,` · ${item.sources.length}`)):null;
+  const card=table?null:h('section',{class:'tm-card tm-material','data-ingredient':item.ingredientRef},...(compact?[h('div',{class:'tm-material-heading'},heading,role)]:[heading,role]),controls);
+  const details=reference??card!;
+  if(sectionEntry&&sectionLines&&(!table||sectionEntry.covered)){
    // Three cases, never confused: estimated lines; a complete estimate that orders nothing (stock covers it); no complete estimate, with its reasons.
    const reasons=estimateItem?.status==='complete'?[]:[...new Set((estimateItem?.reasons??[]).map(r=>reasonText(r.code,lang)))];
    const body=sectionLines.length?sectionLines.map(line=>h('p',{},estimateLineText(line,lang))):[h('p',{class:'muted'},sectionEntry.covered?t('covered'):reasons.join(' · ')||t('unavailable'))];
-   card.append(h('div',{class:'tm-material-estimate','data-estimate':sectionLines.length?'lines':sectionEntry.covered?'covered':'reason'},...body));
+   (card??details).append(h('div',{class:'tm-material-estimate','data-estimate':sectionLines.length?'lines':sectionEntry.covered?'covered':'reason'},...body));
   }
-  (reference??card).append(h(options.compact?'section':'details',{},h(options.compact?'h4':'summary',{},`${t('sources')} · ${item.sources.length}`),h('ul',{},...item.sources.map(s=>{
+  details.append(h(compact?'section':'details',{},h(compact?'h4':'summary',{},`${t('sources')} · ${item.sources.length}`),h('ul',{},...item.sources.map(s=>{
     const amount=s.scaledQty?quantityText(s.scaledQty,lang):reasonText(s.plannedServings===undefined?'missing-planned-servings':s.baseServings===undefined?'missing-base-servings':'missing-qty',lang);
     return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),` · ${s.plannedServings??t('unknownCount')} · ${amount}`,s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,s.originalAmount?` · ${word(lang,'原方','Original','Оригінал')}: ${s.originalAmount}`:'',supportDetails(lang,s.menuPlanRef));
   }))));
-  if(estimateItem?.status==='complete')(reference??card).append(h(options.compact?'section':'details',{},h(options.compact?'h4':'summary',{},t('estimate')),...estimateItem.lines.map(({supplier,line})=>h('p',{},`${supplier} · ${quantityText(line.qty,lang)} · ${line.packs} × ${displayQuantity({value:line.trace.packSize,unit:line.trace.packUnit},lang)}`,line.amount?` · ${line.amount.amount} ${line.amount.currency}`:''))));
-  else if(estimateItem)(reference??card).append(h(options.compact?'section':'details',{class:'muted'},h(options.compact?'h4':'summary',{},t('unavailable')),h('p',{},[...new Set(estimateItem.reasons.map(r=>reasonText(r.code,lang)))].join(' · '))));
-  if(reference)card.append(reference);
-  return card;
+  if(estimateItem?.status==='complete'){
+   if(!table||estimateItem.lines.length){
+    const estimates=estimateItem.lines.map(({supplier,line})=>{
+     if(table)return h('p',{},`${supplier} · ${estimateLineText(line,lang)}`);
+     const size=displayQuantity({value:line.trace.packSize,unit:line.trace.packUnit},lang);
+     return h('p',{},`${supplier} · ${quantityText(line.qty,lang)} · ${line.packs} × ${size}`,
+      line.amount?` · ${line.amount.amount} ${line.amount.currency}`:'');
+    });
+    details.append(h(compact?'section':'details',{},h(compact?'h4':'summary',{},t('estimate')),...estimates));
+   }
+  }else if(estimateItem){
+   const reasons=[...new Set(estimateItem.reasons.map(r=>reasonText(r.code,lang)))];
+   details.append(h(compact?'section':'details',{class:'muted'},h(compact?'h4':'summary',{},t('unavailable')),
+    h('p',{},reasons.join(' · '))));
+  }
+  if(card){
+   if(reference)card.append(reference);
+   return card;
+  }
+  // A row remains actionable even with no recorded price, quantity or supplier.
+  // The amount is always a core estimate, never a sum of partial recipe quantities.
+  const entry=sectionEntry!;
+  const quantity=h('td',{class:'tm-estimate-value'});
+  if(entry.lines.length){
+   for(const line of entry.lines)quantity.append(h('span',{},displayQuantity(line.qty,lang),
+    line.amount?h('small',{},moneyText(line.amount.amount,line.amount.currency)):null));
+  }else quantity.textContent=entry.covered?word(lang,'库存够','In stock','Є запас'):word(lang,'待定','TBD','Уточнити');
+  const label=name('ingredient',recordRef);
+  const key=JSON.stringify(['ingredient',entry.ingredientRef,rowNumber]);
+  const id=`tm-purchase-source-${rowNumber++}`;
+  const button=h('button',{type:'button',class:'tm-source-toggle','aria-controls':id,'aria-label':`${label} · ${detailsTitle}`},label);
+  const source=h('tr',{class:'tm-material-source',id},h('td',{colspan:controls?3:2},details));
+  const show=(open:boolean)=>{
+   source.hidden=!open;
+   button.setAttribute('aria-expanded',String(open));
+  };
+  show(options.openRows?.has(key)??false);
+  button.addEventListener('click',()=>{
+   if(source.hidden)options.openRows?.add(key);else options.openRows?.delete(key);
+   show(source.hidden);
+  });
+  return h('tbody',{class:'tm-material','data-ingredient':item.ingredientRef},
+   h('tr',{},h('th',{scope:'row'},h('h3',{},button)),quantity,controls?h('td',{class:'tm-judgment'},controls):null),source);
  };
  if(options.sections){
   for(const section of options.sections){
-   const {unpriced,unquantified}=section,copy=options.sectionCopy?.(section);
+   // With one anonymous supplier this is already the whole list; one copy action suffices.
+   const single=table&&options.sections.length===1&&section.supplier===UNSPECIFIED_SUPPLIER;
+   const {unpriced,unquantified}=section,copy=single?null:options.sectionCopy?.(section);
    // Same split as the copied text: priced subtotal, estimated but unpriced, and quantity still to confirm (not in the subtotal).
-   const sum=section.group.lines.length?[' · ',totalsText(section.totals,lang)]:[];
-   const head=h('div',{class:'tm-supplier-head'},h('div',{},h('h3',{},supplierTitle(section.supplier,lang)),h('p',{},kindsText(section.entries.length,lang),...sum),
+   const sum=section.group.lines.length&&(!table||section.totals.length)?[' · ',totalsText(section.totals,lang)]:[];
+   const head=single?null:h('div',{class:'tm-supplier-head'},h('div',{},h('h3',{},supplierTitle(section.supplier,lang)),h('p',{},kindsText(section.entries.length,lang),...sum),
     unpriced?h('p',{class:'muted','data-section-unpriced':String(unpriced)},word(lang,`其中 ${unpriced} 种暂无价格`,`${unpriced} of them without a price yet`,`серед них без ціни: ${unpriced}`)):null,
-    unquantified?h('p',{class:'muted','data-section-unquantified':String(unquantified)},word(lang,`其中 ${unquantified} 种数量待定，未计入小计`,`${unquantified} with quantity to confirm, not in the subtotal`,`кількість уточнити: ${unquantified} — не враховано в сумі`)):null),copy);
+    unquantified&&(!table||section.totals.length)?h('p',{class:'muted','data-section-unquantified':String(unquantified)},word(lang,`其中 ${unquantified} 种数量待定，未计入小计`,`${unquantified} with quantity to confirm, not in the subtotal`,`кількість уточнити: ${unquantified} — не враховано в сумі`)):null),copy);
    const rows=section.entries.flatMap(entry=>{const item=collection.items.find(x=>x.ingredientRef===entry.ingredientRef);return item?[materialCard(item,entry)]:[];});
-   result.append(h('section',{class:'tm-supplier-section','data-supplier-section':section.supplier===UNSPECIFIED_SUPPLIER?'unspecified':'supplier'},head,...rows));
+   const block=h('section',{class:'tm-supplier-section','data-supplier-section':section.supplier===UNSPECIFIED_SUPPLIER?'unspecified':'supplier'},head);
+   if(table){
+    const column=(label:string)=>h('th',{scope:'col'},label);
+    block.append(h('table',{class:'tm-shopping-table','aria-label':single?t('title'):supplierTitle(section.supplier,lang)},
+     h('thead',{},h('tr',{},column(word(lang,'食材','Ingredient','Інгредієнт')),column(word(lang,'参考量','Estimate','Орієнтир')),
+      options.controls?column(word(lang,'采购状态','Status','Стан закупівлі')):null)),...rows));
+   }else block.append(...rows);
+   result.append(block);
   }
   return result;
  }

@@ -91,3 +91,21 @@ test('each Menu row keeps the full name, image and chevron in its recipe link, f
   stop();el.remove();
  }
 });
+
+test('Mac menu has one recipe link per row and no repeated record, translation, date or missing cover instructions',()=>{
+ for(const lang of ['zh','en','uk']){
+  const el=new Element('main');document.body.append(el);
+  const stop=renderFrozenMenu(el,source,{lang,localApp:true,selection:{menuPlanRef:'week'},recipeHref:row=>`#/menu/${row.meal.date}/${row.meal.dishRef}`});
+  const rows=el.querySelectorAll('.menu-recipe-row');
+  assert.equal(rows.length,2);
+  for (const [i,name] of [LONG[lang], SHORT[lang]].entries()) {
+    const row=rows[i], link=row.querySelector('a');
+    assert.equal(row.querySelector('details'),null);
+    assert.equal(link.querySelector('.n1').textContent,name);
+    assert.equal(link.getAttribute('href'),'#/menu/2026-10-20/'+['long','short'][i]);
+    assert.equal(link.querySelector('.menu-thumbnail').textContent,Array.from(name)[0]);
+    assert(!row.textContent.includes('2026'));
+  }
+  stop();el.remove();
+ }
+});

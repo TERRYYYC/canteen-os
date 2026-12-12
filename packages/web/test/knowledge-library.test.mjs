@@ -82,6 +82,83 @@ test('formal recipe editor keeps a long source behind a short, expandable eviden
   assert.equal(evidence.querySelector('p').textContent,original,'full source is available unchanged on expansion');
   assert.deepEqual(recipe.sources,[{sourceId:id2}],'presentation does not alter recipe source references');
 });
+test('Mac editor uses one language per table row, retains translations and keeps unknown quantities unknown', async () => {
+  const recipe = {
+    ...detail().recipe,
+    ingredients: [
+      { id: id2, name: { zh: '盐', en: 'Salt' }, amount: { kind: 'unknown' }, kitchenPrep: { note: { zh: '另放' } } },
+      { id: assetId, name: { zh: '白菜' }, amount: { kind: 'exact', value: '2.50', unit: '斤' } },
+    ],
+    steps: [{ id: assetId, text: { zh: '焯水', uk: 'Бланшувати' } }],
+  };
+  let saved;
+  const h = await setup((url, init) => {
+    if (url.endsWith('/local/capabilities')) return json({ canManageKitchen: true, canAccessFavorites: false });
+    if (init.method === 'PUT') { saved = JSON.parse(init.body); return json(detail({ version: 2, recipe: saved })); }
+    if (url.includes('?limit=')) return json({ items: [], nextCursor: null });
+    if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: saved ? 2 : 1, origin: { originalRecipeVersion: 1 }, current: {} });
+    return json(detail({ recipe }));
+  }, {}, '1');
+  const locale = () => h.all('select[data-testid="recipe-language"]')[0];
+  const rows = () => h.all('tr.kb-row');
+  const choose = lang => { const control = locale(); control.value = lang; control.dispatchEvent({ type: 'change' }); };
+  const names = () => rows().map(row => row.querySelector('.kb-languages').querySelector('input,textarea'));
+  await h.mount();
+  assert.equal(h.all('table.kb-ingredients-table').length, 1);
+  assert.equal(rows().length, 2);
+  assert(h.all('th[scope="col"]').some(th => th.textContent.includes('原方')));
+  assert.match(rows()[1].textContent, /2\.50 斤/);
+  assert.equal(h.all('.kb-step-line').length, 1);
+  assert(h.all('.kb-languages').every(group => group.querySelectorAll('input,textarea').length === 1));
+  assert.equal(locale().value, 'zh');
+  h.set(names()[0], '海盐');
+  choose('en');
+  assert.equal(names()[0].value, 'Salt');
+  assert.equal(names()[1].value, '', 'missing translation never copies the original into the form');
+  assert.match(names()[1].getAttribute('placeholder'), /白菜/);
+  h.set(names()[0], 'Sea salt');
+  h.set(h.field('步骤说明', 'English'), 'Blanch');
+  choose('zh');
+  assert.equal(names()[0].value, '海盐');
+  const more = rows()[0].querySelector('button[aria-expanded]');
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  more.click();
+  assert.equal(more.getAttribute('aria-expanded'), 'true');
+  h.set(h.field('厨房准备补充说明', '中文'), '另放一碗');
+  h.click('保存菜谱');
+  await h.flush();
+  assert.deepEqual(saved.ingredients[0].name, { zh: '海盐', en: 'Sea salt' });
+  assert.deepEqual(saved.ingredients[0].kitchenPrep.note, { zh: '另放一碗' });
+  assert.deepEqual(saved.ingredients[0].amount, { kind: 'unknown' });
+  assert.deepEqual(saved.ingredients[1], recipe.ingredients[1]);
+  assert.deepEqual(saved.steps[0].text, { zh: '焯水', uk: 'Бланшувати', en: 'Blanch' });
+  assert.deepEqual(saved.title, recipe.title);
+});
+test('Mac sheet reuses a finished source frame privately and keeps original and net amounts separate', async () => {
+  const recipe = { ...detail().recipe, recipeFormatVersion: '3', unknowns: [], ingredients: [{
+    id: id2, name: { zh: '白菜' }, originalAmount: '两斤', originalQty: { value: '1000', unit: 'g' },
+    qty: { value: '20.50', unit: 'g' }, qtySource: { kind: 'rule', ruleId: 'example' },
+  }] };
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return json({ canManageKitchen: true, canAccessFavorites: true });
+    if (url.endsWith('/source-illustrations?version=1')) return json({ recipeId: id, recipeVersion: 1, candidateId: id2, stepLinks: [],
+      illustrations: [{ assetId, role: 'finished', rightsState: 'pending' }] });
+    if (url.includes('/assets/')) return new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/png' } });
+    if (url.includes('?limit=')) return json({ items: [], nextCursor: null });
+    if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: 1, origin: { originalRecipeVersion: 1 }, current: {} });
+    return json(detail({ recipe }));
+  }, {}, '1');
+  await h.mount(id, 'uk');
+  assert.equal(h.all('select[data-testid="recipe-language"]')[0].value, 'uk');
+  assert.equal(h.all('.kb-original-qty')[0].textContent, '两斤');
+  assert.equal(h.all('.kb-net-qty')[0].textContent, '20.50 g');
+  assert.match(h.all('.kb-header')[0].querySelector('img')?.getAttribute('alt') || '', /кадр/i);
+  assert.equal(fixture.calls.filter(call => call.url.includes('/assets/')).length, 1);
+  assert.equal(fixture.calls.filter(call => call.url.includes('/source-illustrations')).length, 1);
+  assert.equal(h.all('.kb-source-reference-card').length, 1);
+  assert.equal(h.all('button').find(button => button.textContent === 'Зберегти рецепт').disabled, true);
+  h.leave();
+});
 test('formal editor shows private candidate frames by explicit step link without publishing them',async()=>{
   const otherStep='10000000-0000-4000-8000-000000000003';
   const assets=[1,2,3,4].map(n=>`20000000-0000-4000-8000-${String(n).padStart(12,'0')}`);
@@ -387,6 +464,53 @@ test('transport refuses missing configuration/auth and discards a late prior-ses
   const api=h.m.createKnowledgeApi({base:'/w',session:()=>session,token:()=> 'same',fetch:async()=>{await held.promise;return json(detail());}});
   const request=api.request('/recipes');session=2;held.resolve();await assert.rejects(request,e=>e.code==='session_changed');
 });
+test('Mac library lists saved and unsaved recipes in a single table with one submitted search', async () => {
+  const h=await setup(url=>{
+    if(url.endsWith('/local/capabilities'))return json({canManageKitchen:true,canAccessFavorites:false});
+    const saved={id,title:{zh:'白菜汤',en:'Cabbage soup'},version:2,updatedAt:'2026-09-19T00:00:00.000Z'};
+    const pending={candidateSummary:{candidateId:id2,title:saved.title,status:'needs_review',ingredientCount:3,stepCount:5}};
+    return json({items:url.includes('/recipes?')?[saved]:[{...pending,author:'PRIVATE'},pending],nextCursor:null});
+  },{},'1');
+  await h.mount('');
+  assert.equal(h.all('table').length,1);
+  assert.equal(h.all('th[scope="col"]').length,3);
+  assert.equal(h.all('th[scope="row"]').length,2);
+  assert.equal(h.all('a[data-recipe-id]')[0].getAttribute('href'),'#/admin/knowledge/'+id);
+  assert.equal(h.all('.kb-inbox-item').length,1);
+  assert.match(h.el.textContent,/已入库/);
+  assert.match(h.el.textContent,/待整理/);
+  assert.doesNotMatch(h.el.textContent,/PRIVATE|菜谱草稿|Cabbage soup|未录图片/);
+  h.set(h.all('input[type="search"]')[0],' 白菜 ');
+  h.all('form')[0].dispatchEvent({type:'submit',preventDefault(){}});await h.flush();
+  const listCalls=fixture.calls.filter(c=>/\/(recipes|items)\?/.test(c.url)).slice(-2);
+  assert.equal(listCalls.length,2);
+  for(const call of listCalls)assert.equal(new URL(call.url,'http://local.test').searchParams.get('q'),'白菜');
+  assert(!h.all('a').some(a=>decodeURIComponent(a.getAttribute('href')).includes('白菜')));
+  await h.mount('drafts');
+  assert.equal(h.all('th[scope="row"]').length,1);
+  assert.equal(h.all('a[data-recipe-id]').length,0);
+  assert.deepEqual(h.all('th[scope="col"]').map(cell=>cell.textContent),['菜名','食材','步骤']);
+});
+test('Mac tag-only search excludes untagged incoming recipes and retires a late combined result', async () => {
+  const old=defer();
+  const h=await setup(url=>{
+    if(url.endsWith('/local/capabilities'))return json({canManageKitchen:true,canAccessFavorites:false});
+    const {pathname,searchParams}=new URL(url,'http://local.test');
+    if(pathname.endsWith('/favorites/items')&&searchParams.has('q'))return old.promise;
+    const saved={id,title:{zh:'白菜汤'},version:2};
+    return json({items:searchParams.has('tag')?[saved]:[],nextCursor:null});
+  },{},'1');
+  await h.mount('');
+  const submit=async()=>{h.all('form')[0].dispatchEvent({type:'submit',preventDefault(){}});await h.flush();};
+  h.set(h.all('input')[0],'白菜');await submit();
+  h.set(h.all('input')[1],'清汤');await submit();
+  old.resolve(json({items:[{candidateSummary:{candidateId:id2,title:{zh:'旧结果'},status:'needs_review',ingredientCount:1,stepCount:1}}],nextCursor:null}));
+  await h.flush();
+  assert.equal(h.all('a[data-recipe-id]').length,1);
+  assert.equal(h.all('.kb-inbox-item').length,0);
+  assert.equal(fixture.calls.filter(call=>call.url.includes('/favorites/')).length,2);
+  assert.doesNotMatch(h.el.textContent,/旧结果|没找到符合条件/);
+});
 test('Mac recipe tabs share the submitted search without putting private terms in links or retaining them across sessions', async () => {
   const h = await setup(url => {
     if (url.endsWith('/local/capabilities')) return json({canManageKitchen:true,canAccessFavorites:true});
@@ -403,9 +527,11 @@ test('Mac recipe tabs share the submitted search without putting private terms i
   h.set(search(),' 白菜 ');
   assert(h.all('button[type="submit"]').some(b => b.textContent==='搜索'), 'two inputs need a real submit button for Enter');
   h.all('form')[0].dispatchEvent({type:'submit',preventDefault(){}}); await h.flush();
-  const next = h.all('a').find(a => a.textContent === '在菜谱草稿中搜索');
-  assert.equal(next?.getAttribute('href'), '#/admin/knowledge/drafts');
-  assert.equal(h.all('a').filter(a => a.getAttribute('href') === '#/admin/knowledge/drafts').length, 1);
+  assert.equal(params().get('state'),'needs_review');
+  assert.equal(params().get('scope'),'recipe');
+  assert.equal(params().get('q'),'白菜');
+  assert(!h.all('a').some(a=>decodeURIComponent(a.getAttribute('href')).includes('白菜')));
+  assert.match(h.el.textContent,/没找到符合条件的菜谱/);
   assert(h.all('a').some(a => a.textContent === '＋ 新建菜谱' && a.getAttribute('href') === '#/admin/knowledge/new'));
   h.set(search(),'尚未搜索');
   await visit('drafts');
@@ -416,7 +542,7 @@ test('Mac recipe tabs share the submitted search without putting private terms i
   assert.equal(search().value, '白菜');
   assert.equal(params().get('q'),'白菜'); assert.equal(params().get('scope'),'source');
   assert(!h.all('a').some(a => a.textContent.includes('返回菜谱库')));
-  h.click('菜谱草稿'); await h.flush();
+  h.click('待整理'); await h.flush();
   assert.equal(params().get('state'),'needs_review'); assert.equal(params().get('q'),'白菜');
   h.set(search(),'排骨'); h.click('搜索收藏'); await h.flush(); await visit('');
   assert.equal(search().value, '排骨');
@@ -676,12 +802,15 @@ test('Mac shared recipe search passes the ingredient to team drafts without quer
   await h.mount('');
   h.set(h.all('input[type="search"]')[0],'白菜');
   h.all('form')[0].dispatchEvent({type:'submit',preventDefault(){}}); await h.flush();
-  assert(h.all('a').some(a=>a.textContent==='在菜谱草稿中搜索'&&a.getAttribute('href')==='#/admin/knowledge/drafts'));
+  assert(!h.all('a').some(a=>a.getAttribute('href')==='#/admin/knowledge/inbox'));
+  const initialCalls=fixture.calls.filter(c=>c.url.includes('/favorites/'));
+  assert.equal(initialCalls.length,2);
+  assert.equal(new URL(initialCalls[1].url,'http://local.test').searchParams.get('q'),'白菜');
   await h.mount('drafts');
   assert(!h.all('a').some(a=>a.getAttribute('href')==='#/admin/knowledge/inbox'));
   const calls=fixture.calls.filter(c=>c.url.includes('/favorites/'));
-  assert.equal(calls.length,1);
-  const url=new URL(calls[0].url,'http://local.test');
+  assert.equal(calls.length,3);
+  const url=new URL(calls[2].url,'http://local.test');
   assert.ok(url.pathname.endsWith('/favorites/items'));
   assert.deepEqual(Object.fromEntries(url.searchParams),{state:'needs_review',scope:'recipe',q:'白菜'});
 });

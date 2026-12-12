@@ -349,7 +349,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const groups:ReturnType<typeof addChoices>=[
         [L('可排菜品 · 已固定版本','Ready for menus','Готові для меню'),Object.entries(dishes).map(([dishId,dish])=>[dishId,catalogLabel(dish)])],
         [L('已存菜谱 · 添加时固定版本','Saved recipes · not on a menu yet','Збережені рецепти · ще не в меню'),(live?.recipes??[]).filter(choice=>!fixed.has(choice.value)||choice.value===view.addDish).map(choice=>[choice.value,`${name(choice.title)} · KB v${choice.version} · ${choice.id.slice(0,8)}`])],
-        [L('收藏草稿 · 添加时存为菜谱','Inbox · not saved as a recipe yet','Вхідні · ще не збережено як рецепт'),(live?.candidates??[]).map(choice=>[choice.value,name(choice.title)])],
+        [ctx.refreshLocalPublication ? L('待整理 · 添加时存入菜谱库','To organize · saved when added','До опрацювання · збережемо при додаванні') : L('收藏草稿 · 添加时存为菜谱','Inbox · not saved as a recipe yet','Вхідні · ще не збережено як рецепт'),(live?.candidates??[]).map(choice=>[choice.value,name(choice.title)])],
       ];
       const value=view.addDish;
       if(value&&!groups.some(([,options])=>options.some(([option])=>option===value)))
@@ -406,7 +406,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const date=h('input',{type:'date',required:true,'data-focus':'add-date'});
       const meal=h('select',{'data-focus':'add-meal'});for(const key of meals)meal.append(h('option',{value:key},tr(key)));
       const dish=h('select',{'data-focus':'add-dish',required:true});
-      const hint=L('按菜名筛选可排菜品和草稿','Filter dishes and drafts by name','Фільтр страв і чернеток за назвою');
+      const hint=ctx.refreshLocalPublication ? L('搜菜名','Find a dish','Знайти страву') : L('按菜名筛选可排菜品和草稿','Filter dishes and drafts by name','Фільтр страв і чернеток за назвою');
       const filter=h('input',{type:'search','data-focus':'add-search','aria-label':hint,placeholder:hint,autocomplete:'off'});
       filter.addEventListener('input',()=>{
         if(!current())return;

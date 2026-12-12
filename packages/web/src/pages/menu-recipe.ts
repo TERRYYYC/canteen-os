@@ -17,7 +17,8 @@ export function renderMenuRecipe(el:HTMLElement,source:FrozenMealSource,options:
       provenance.append(h('div',{class:'menu-recipe-image-record'},...Array.from(caption.children).map(node=>move(node)!)));caption.remove();
     }
     for(const node of [planned,names,base,status])if(node)provenance.append(move(node)!);
-    if(description&&!description.textContent?.trim())description.textContent=word('介绍尚未录入','Description not recorded','Опис ще не записано');
+    const skipAbout = options.localApp && !description?.textContent?.trim();
+    if(!skipAbout && description&&!description.textContent?.trim())description.textContent=word('介绍尚未录入','Description not recorded','Опис ще не записано');
     const about=h('div',{'data-menu-recipe-panel':'about'},move(description));
     const ingredients=h('div',{'data-menu-recipe-panel':'ingredients'}),steps=h('div',{'data-menu-recipe-panel':'steps'});
     let stepArea=false;
@@ -47,9 +48,11 @@ export function renderMenuRecipe(el:HTMLElement,source:FrozenMealSource,options:
     const panels={about,ingredients,steps};
     const select=(key:keyof typeof panels)=>{for(const [name,panel] of Object.entries(panels))panel.hidden=name!==key;for(const button of Array.from(tabs.children))button.setAttribute('aria-pressed',String(button.getAttribute('data-menu-recipe-tab')===key));};
     for(const [key,label] of [['about',word('介绍','About','Про страву')],['ingredients',word('食材与调料','Ingredients','Інгредієнти')],['steps',word('做法','Steps','Кроки')]] as const){
+      if (skipAbout && key === 'about') continue;
       const button=h('button',{type:'button','data-menu-recipe-tab':key},label);button.addEventListener('click',()=>{if(el.isConnected)select(key);});tabs.append(button);
     }
-    section.replaceChildren(move(hero)!,move(head)!,tabs,about,ingredients,steps,provenance);select('about');
+    section.replaceChildren(move(hero)!,move(head)!,tabs,...(skipAbout ? [] : [about]),ingredients,steps,provenance);
+    select(skipAbout ? 'ingredients' : 'about');
   }
   for(const node of Array.from(root.children).filter(node=>has(node,'raw-source')||has(node,'raw-issues')))root.append(move(node)!);
   return stop;

@@ -30,7 +30,7 @@ const tags=(n,tag)=>walk(n).filter(x=>x.tagName===tag),marked=(n,key)=>walk(n).f
 const boxes=n=>walk(n).filter(x=>x.tagName==='INPUT'&&x.attrs.type==='checkbox');
 const tick=()=>new Promise(r=>setImmediate(r)),flush=async()=>{for(let i=0;i<20;i++)await tick();};
 let serial=0;
-async function mount({lang='en',rest='',planId='week-41',projection='served',source=fixture,mode='unconfigured',planSelection}={}){
+async function mount({lang='en',rest='',planId='week-41',projection='served',source=fixture,mode='unconfigured',planSelection,local=false}={}){
  const priorGlobals=new Map(['HTMLElement','MutationObserver','window','location','document','localStorage','sessionStorage','navigator'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
  const restoreGlobals=()=>{for(const [key,descriptor] of priorGlobals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];}};
  Object.defineProperty(globalThis,'navigator',{configurable:true,writable:true,value:{onLine:true}});
@@ -51,7 +51,7 @@ async function mount({lang='en',rest='',planId='week-41',projection='served',sou
  const el=new Element('main');document.body.append(el);
  const render=page.createPurchaseRenderer(api);
  let coverage=null;
- await render(el,{lang,rest,planId,planSelection,route:'purchase',data,publication,publicationError,t:key=>key,setReloadCoverage:value=>{coverage=value;}});
+ await render(el,{lang,rest,planId,planSelection,route:'purchase',data,publication,publicationError,refreshLocalPublication:local?async()=>{}:undefined,t:key=>key,setReloadCoverage:value=>{coverage=value;}});
  return{el,calls,reads,coverage,api,cleanup(){try{api.dispose();document.body.replaceChildren();}finally{restoreGlobals();}}};
 }
 const noticeCopy={zh:/只读清单/,en:/read only/,uk:/лише для читання/};
@@ -341,4 +341,20 @@ test('read-only copy: a supplier whose every item is covered by stock offers no 
    }finally{f.cleanup();}
   }
  }finally{covered.cleanup();}
+});
+
+test('Mac guest sees the published ingredients in a table with no saved list or editable decisions',async()=>{
+ for(const lang of ['zh','en','uk']){
+  const f=await mount({lang,mode:'real',rest:'team-shop',local:true});
+  try{
+   assert.match(f.el.textContent,noticeCopy[lang]);
+   assert.equal(f.calls.length,0);
+   assert.equal(cls(f.el,'tm-material').length,5);
+   assert.equal(cls(f.el,'tm-decisions').length,0);
+   assert.equal(boxes(f.el).length,0);
+   assert.ok(cls(f.el,'tm-shopping-table').some(n=>n.tagName==='TABLE'));
+   assert.ok(walk(f.el).some(n=>n.attrs['data-copy']==='suppliers'));
+   assert.ok(!f.el.textContent.includes('team-shop'));
+  }finally{f.cleanup();}
+ }
 });

@@ -1,0 +1,25 @@
+.food-preview {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.food-preview > :not(img, .food-reference-label) { visibility: hidden; }
+.food-preview > img {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.food-preview > .food-reference-label {
+  display: block;
+  position: absolute;
+  inset: auto 0 0;
+  padding: 8px 2px 3px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 75%));
+  color: white;
+  font: 500 10px/1.2 var(--font-sans, sans-serif);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
