@@ -14,7 +14,7 @@ type StandardEditor={kind:'ingredients'|'techniques';id?:string;etag?:string;val
 type Operation={kind:'freeze'|'ingredients'|'techniques';attempt:Attempt;ticket:AuxiliaryOperation;busy:boolean;unknown:boolean};
 interface State {version:number;epoch:number;loading:boolean;adoption?:Adoption;original?:RecipeDetail;error?:unknown;ingredients:IngredientChoice[];techniques:TechniqueChoice[];catalogLoaded:boolean;catalogValid:boolean;catalogLoading:boolean;editor?:StandardEditor;operation?:Operation;result?:Materialization;sync?:()=>void}
 const states=new WeakMap<Draft,State>();
-// A unit picked before a number belongs to the editable row, never to a saved recipe.
+// While a number is blank, keep its unit on the editable row only, including during a refill.
 const pendingUnits=new WeakMap<Ingredient,{qty?:string;lead?:LeadTime['unit']}>();
 const title=(value:Record<string,string|undefined>|undefined,lang:string)=>value?.[lang]||value?.zh||value?.en||value?.uk||'';
 export function workflowBlocked(draft:Draft):boolean{return !!draft.workflow?.busy||!!draft.workflow?.unknown;}
@@ -139,9 +139,9 @@ export function kitchenFields(draft:Draft,ctx:PageCtx,changed:(repaint?:boolean)
   if(suggested)fields.append(h('p',{class:'kb-muted','data-testid':'standard-suggestion'},t(`按名字建议：${title(suggested.name,ctx.lang)}，还没选`,`Suggested by name: ${title(suggested.name,ctx.lang)}, not chosen yet`,`Пропозиція за назвою: ${title(suggested.name,ctx.lang)}, ще не вибрано`),nameUnsure(row)?t(' · 名称待核，先看原话',' · Name unclear; check the original wording first',' · Назва неточна; спершу перевірте оригінал'):''));
   // ADR-0012 §4: net amount per serving, in the bound standard's base unit.
   const base=items.find(item=>item.id===row.ingredientId)?.baseUnit;let unit:string=row.qty?.unit??selected.qty??base??'';
-  const units=[...new Set(['g','ml','pcs',...(row.qty?[row.qty.unit]:[])])];
+  const units=[...new Set(['g','ml','pcs',...(unit?[unit]:[])])];
   fields.append(h('fieldset',{class:'kb-canteen','data-testid':'canteen-qty'},h('legend',{},t('食堂用量：每份净料','Canteen amount: net, per serving','Кількість для їдальні: чиста вага на порцію')),
-   h('div',{class:'kb-grid'},field(t('每份多少（不知道就留空）','Per serving (blank if unknown)','На порцію (порожньо, якщо невідомо)'),input(row.qty?.value??'',text=>{if(text.trim())row.qty={value:text.trim(),unit:unit as QtyUnit};else delete row.qty;update();})),
+   h('div',{class:'kb-grid'},field(t('每份多少（不知道就留空）','Per serving (blank if unknown)','На порцію (порожньо, якщо невідомо)'),input(row.qty?.value??'',text=>{if(text.trim())row.qty={value:text.trim(),unit:unit as QtyUnit};else {selected.qty=unit;delete row.qty;}update();})),
     field(t('单位','Unit','Одиниця'),select(unit,[['',t('选单位','Choose a unit','Виберіть одиницю')],...units.map(item=>[item,item]as[string,string])],next=>{
       unit=next;
       if(row.qty){row.qty.unit=next as QtyUnit;delete selected.qty;update(true);}
@@ -153,7 +153,7 @@ export function kitchenFields(draft:Draft,ctx:PageCtx,changed:(repaint?:boolean)
   const prep=()=>row.kitchenPrep??={};const prune=()=>{if(row.kitchenPrep&&!Object.keys(row.kitchenPrep).length)delete row.kitchenPrep;update();};
   let leadUnit:LeadTime['unit']=row.kitchenPrep?.leadTime?.unit??selected.lead??'min';
   fields.append(technique(row.kitchenPrep?.techniqueId,id=>{if(id)prep().techniqueId=id;else if(row.kitchenPrep)delete row.kitchenPrep.techniqueId;prune();}),field(t('厨房准备时机','Kitchen preparation timing','Час кухонної підготовки'),select(row.kitchenPrep?.timing||'',[['',t('未知','Unknown','Невідомо')],['day-before',t('前一天准备','Day before','Напередодні')],['morning',t('当天上午准备','Morning','Вранці')],['before-service',t('餐前准备','Before service','До подачі')]],timing=>{if(timing)prep().timing=timing as 'day-before'|'morning'|'before-service';else if(row.kitchenPrep)delete row.kitchenPrep.timing;prune();})),
-   h('div',{class:'kb-grid'},field(t('提前多久（腌、泡、醒；不知道就留空）','How far ahead (marinate, soak, rest; blank if unknown)','За скільки наперед (маринувати, замочити; порожньо, якщо невідомо)'),input(row.kitchenPrep?.leadTime?.value??'',text=>{if(text.trim())prep().leadTime={value:text.trim(),unit:leadUnit};else if(row.kitchenPrep)delete row.kitchenPrep.leadTime;prune();})),
+   h('div',{class:'kb-grid'},field(t('提前多久（腌、泡、醒；不知道就留空）','How far ahead (marinate, soak, rest; blank if unknown)','За скільки наперед (маринувати, замочити; порожньо, якщо невідомо)'),input(row.kitchenPrep?.leadTime?.value??'',text=>{if(text.trim())prep().leadTime={value:text.trim(),unit:leadUnit};else if(row.kitchenPrep){selected.lead=leadUnit;delete row.kitchenPrep.leadTime;}prune();})),
     field(t('时间单位','Time unit','Одиниця часу'),select(leadUnit,[['min',t('分钟','minutes','хвилин')],['h',t('小时','hours','годин')],['d',t('天','days','днів')]],next=>{
       leadUnit=next as LeadTime['unit'];
       if(row.kitchenPrep?.leadTime){row.kitchenPrep.leadTime.unit=leadUnit;delete selected.lead;update();}

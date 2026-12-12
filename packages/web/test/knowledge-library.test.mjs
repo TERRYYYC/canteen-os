@@ -896,3 +896,40 @@ test('Mac shared recipe search passes the ingredient to team drafts without quer
   assert.ok(url.pathname.endsWith('/favorites/items'));
   assert.deepEqual(Object.fromEntries(url.searchParams),{state:'needs_review',scope:'recipe',q:'白菜'});
 });
+
+test('Mac language change keeps a cleared ingredient’s saved unit and the newly selected lead time unit on refill', async () => {
+  const recipe = detail().recipe;
+  Object.assign(recipe, { recipeFormatVersion: '3', baseServings: 1, unknowns: [] });
+  const row = recipe.ingredients[0];
+  delete row.amount;
+  row.qty = { value: '20.50', unit: 'kg' };
+  row.qtySource = { kind: 'rule', ruleId: 'chef-test' };
+  row.kitchenPrep = { leadTime: { value: '2', unit: 'h' } };
+  let saved;
+  const h = await setup((url, init) => {
+    if (url.endsWith('/local/capabilities')) return json({ canManageKitchen: true, canAccessFavorites: false });
+    if (url.includes('?limit=')) return json({ items: [], nextCursor: null });
+    if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: 1, origin: { originalRecipeVersion: 1 }, current: {} });
+    if (init.method === 'PUT') saved = JSON.parse(init.body);
+    return json(detail({ recipe: saved ?? recipe }));
+  }, {}, '1');
+  await h.mount();
+  h.click('详情');
+  const qty = () => h.all('.kb-canteen')[0].querySelector('input');
+  const unit = () => h.all('.kb-canteen')[0].querySelector('select');
+  const duration = () => h.all('input[aria-label="提前多久（腌、泡、醒；不知道就留空）"]')[0];
+  const time = () => h.all('select[aria-label="时间单位"]')[0];
+  time().value = 'd';
+  time().dispatchEvent({ type: 'change' });
+  h.set(qty(), '');
+  h.set(duration(), '');
+  h.click('English');
+  assert.deepEqual([qty().value, unit().value, duration().value, time().value], ['', 'kg', '', 'd']);
+  assert([...unit().children].some(option => option.textContent === 'kg'));
+  h.set(qty(), '12.50');
+  h.set(duration(), '3');
+  h.click('保存菜谱');
+  await h.flush();
+  assert.deepEqual(saved.ingredients[0].qty, { value: '12.50', unit: 'kg' });
+  assert.deepEqual(saved.ingredients[0].kitchenPrep.leadTime, { value: '3', unit: 'd' });
+});
