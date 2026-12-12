@@ -14,6 +14,23 @@ from asr import bound_final_segment
 
 
 class FolderImport(unittest.TestCase):
+    def test_live_inbox_counts_use_current_source_items_and_not_historical_receipts(self):
+        rows=[{'state':'needs_review','candidateSummary':{'status':'needs_review'}},
+              {'state':'approved','candidateSummary':{'status':'approved'}},
+              {'state':'evidence_ready'}, {'state':'unavailable'}, {'state':'blocked_auth'},
+              {'state':'non_recipe'}, {'state':'rejected','candidateSummary':{'status':'rejected'}},
+              {'state':'evidence_pending'}]
+        self.assertEqual(folder.inbox_counts(rows),dict(recipes=2,sourceOnly=1,unavailable=2,skipped=2,pending=1))
+
+    def test_spoken_music_does_not_hide_simultaneous_recipe_cards(self):
+        raw = [
+            dict(id='s0',kind='spoken',text='让我们乘着阳光',startMs=0,endMs=2000),
+            dict(id='t0',kind='subtitle',text='酱油三勺',startMs=0,endMs=1000),
+            dict(id='t1',kind='subtitle',text='老抽两勺',startMs=0,endMs=1000),
+            dict(id='t2',kind='subtitle',text='煎炒肉丁',startMs=2500,endMs=2500),
+        ]
+        self.assertEqual([r['id'] for r in folder.reader_observations(raw)],['s0','t0','t1','t2'])
+
     def test_last_whisper_token_uses_real_audio_end_and_retains_original(self):
         result = {'segments':[{'start':30, 'end':32}]}
         bound_final_segment(result, 31531)

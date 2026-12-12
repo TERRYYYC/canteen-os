@@ -25,7 +25,7 @@ from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 ZH = re.compile('[\u3400-\u9fff]')
-VERSION = 'mac-reading-4'
+VERSION = 'mac-reading-5'
 
 
 def dump(path, value):
@@ -140,16 +140,11 @@ def resolve_observations(reading, rows):
     return reading
 
 
-def read_segments(manifest, directory, reader):
-    raw = observations(manifest)
-    frames = load(manifest.parent/'frames.json')
-    duration = load(manifest)['source']['durationMs']
-    readings = []
+def reader_observations(raw):
     speech = [r for r in raw if r['kind']=='spoken']
     captions = [r for r in raw if r['kind']=='subtitle']
-    # Align nearby ASR and caption lines; keep ingredient cards outside speech
-    # in the raw record and selected frames. Duplicated noisy OCR overwhelms
-    # the editor if all near-identical frame observations are treated as words.
+    # Recover brief caption lines that agree with speech. The second pass
+    # retains stable screen text and captions in gaps between spoken phrases.
     selected = {r['id']:r for r in speech}
     for r in speech:
         near = [c for c in captions if c['startMs'] <= r['endMs']+500 and c['endMs'] >= r['startMs']-500]
@@ -160,9 +155,19 @@ def read_segments(manifest, directory, reader):
         if score(caption) >= 0.24:
             selected[caption['id']] = caption
     for c in captions:
-        if not any(r['startMs']<=c['endMs'] and r['endMs']>=c['startMs'] for r in speech):
+        # At 2 Hz, unchanged text in two sampled frames is evidence in its own
+        # right: a dosage card may occupy several rows while unrelated audio plays.
+        if c['endMs']-c['startMs']>=450 or not any(r['startMs']<=c['endMs'] and r['endMs']>=c['startMs'] for r in speech):
             selected[c['id']]=c
-    cleaned = sorted(selected.values(),key=lambda r:r['startMs'])
+    return sorted(selected.values(),key=lambda r:r['startMs'])
+
+
+def read_segments(manifest, directory, reader):
+    raw = observations(manifest)
+    frames = load(manifest.parent/'frames.json')
+    duration = load(manifest)['source']['durationMs']
+    readings = []
+    cleaned = reader_observations(raw)
     windows = []
     start = 0
     while start < duration:
@@ -182,7 +187,8 @@ def read_segments(manifest, directory, reader):
         body = ('读完本段。refs 须逐字复制能证明本字段的短句，保留原字，方便回查。不要引用背景包装。'
                 '不能将背景包装误当食材；勺数、时间、火候按原话。菜名取能核实的最具体名称。'
                 '先写完整材料（含调味），后按实际顺序完整写做法，每步含食材和动作。\n')
-        body += '\n'.join(r['text'] for r in rows)
+        body += '【字幕】和【口播】分别标注。屏幕上并列的配方请逐行阅读。遇到背景歌，按画中做法阅读。引句不含标签。\n'
+        body += '\n'.join(('【字幕】' if r['kind']=='subtitle' else '【口播】')+r['text'] for r in rows)
         reading = command([reader],json.dumps({'text':body,'image':str(sheet) if sheet.exists() else None}),timeout=240)
         reading = resolve_observations(reading, rows)
         dump(part, reading)
@@ -413,6 +419,24 @@ def resumable_results(rows, prior):
     return result
 
 
+def inbox_counts(rows):
+    counts = dict(recipes=0, sourceOnly=0, unavailable=0, skipped=0, pending=0)
+    for row in rows:
+        state = row['state']
+        if state in ('non_recipe', 'rejected'):
+            key = 'skipped'
+        elif (row.get('candidateSummary') or {}).get('status') in ('needs_review', 'approved'):
+            key = 'recipes'
+        elif state == 'evidence_ready':
+            key = 'sourceOnly'
+        elif state in ('unavailable', 'blocked_auth'):
+            key = 'unavailable'
+        else:
+            key = 'pending'
+        counts[key] += 1
+    return counts
+
+
 def batch_status(cache):
     busy = False
     lock_file = cache/'folder.lock'
@@ -456,7 +480,9 @@ def main():
     if args.cache.is_relative_to(HERE.parents[3]) or any((p/'.git').exists() for p in [args.cache,*args.cache.parents]):
         cli.error('Choose a cache directory outside source control')
     if args.status:
-        print(json.dumps(batch_status(args.cache)))
+        status = batch_status(args.cache)
+        status['inbox'] = inbox_counts(folder_items(args.base, args.folder))
+        print(json.dumps(status))
         return 0
     args.cache.mkdir(parents=True,exist_ok=True,mode=0o700)
     with (args.cache/('prepare.lock' if args.prepare_only else 'folder.lock')).open('a') as lock:

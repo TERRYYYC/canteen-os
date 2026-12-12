@@ -130,11 +130,12 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
   if (import.meta.env?.VITE_LOCAL_MODE === '1') {
     const panel = h('section', {class:'kb-panel'});
     const counts = h('p', {role:'status'});
+    const inboxTotals = h('p', {class:'kb-muted'});
     const start = button(t('解析「吃的」收藏夹','Process food favorites','Обробити кулінарну колекцію'), () => void refresh(true));
     start.hidden = true;
-    panel.append(h('h3', {}, t('本机解析','Local processing','Локальна обробка')), counts, start);
+    panel.append(h('h3', {}, t('本机解析','Local processing','Локальна обробка')), counts, inboxTotals, start);
     root.querySelector('.kb-inbox-list')?.closest('section')?.before(panel);
-    type BatchProgress = {configured:boolean; running:boolean; canStart:boolean; processed:number; total:number; existing:number; candidates:number; evidence:number; failed:number};
+    type BatchProgress = {configured:boolean; running:boolean; canStart:boolean; processed:number; total:number; existing:number; candidates:number; evidence:number; failed:number;inbox?:{recipes:number;sourceOnly:number;unavailable:number;skipped:number;pending:number}};
     async function refresh(begin = false) {
       if (!current() || !panel.isConnected) return;
       start.disabled = true;
@@ -147,11 +148,15 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         const state = data.running ? t('正在解析','Processing','Виконується')
           : (data.total && data.processed < data.total ? t('已中断，可接续','Interrupted, ready to resume','Перервано, можна продовжити') : t('空闲','Idle','Очікує'));
         counts.textContent = data.configured
-          ? state + ' · ' + data.processed + '/' + data.total + ' · ' +
-            t(`已有结果 ${data.existing}，本批新增菜谱草稿 ${data.candidates}，仅有原文 ${data.evidence}，失败 ${data.failed}`,
-              `${data.existing} existing, ${data.candidates} new drafts, ${data.evidence} source only, ${data.failed} failed`,
-              `${data.existing} наявних, ${data.candidates} нових чернеток, ${data.evidence} лише джерел, ${data.failed} помилок`)
+          ? t(`本批${state} · 已检查 ${data.processed}/${data.total}，失败 ${data.failed}`,
+              `Batch: ${state} · checked ${data.processed}/${data.total}, ${data.failed} failed`,
+              `Пакет: ${state} · перевірено ${data.processed}/${data.total}, помилок ${data.failed}`)
           : t('请先配置本机收藏解析环境。','Configure local favorites processing first.','Спершу налаштуйте локальну обробку.');
+        const live = data.inbox;
+        inboxTotals.textContent = live ? t(
+          `「吃的」现有 ${live.recipes} 条带菜谱、${live.sourceOnly} 条仅有原文、${live.skipped} 条已排除、${live.unavailable} 条来源不可用、${live.pending} 条待处理。`,
+          `Food favorites: ${live.recipes} with recipes, ${live.sourceOnly} source only, ${live.skipped} excluded, ${live.unavailable} unavailable, ${live.pending} pending.`,
+          `Колекція «吃的»: ${live.recipes} з рецептами, ${live.sourceOnly} лише з джерелом, ${live.skipped} виключено, ${live.unavailable} недоступно, ${live.pending} очікують.`) : '';
         if (data.running) window.setTimeout(() => void refresh(), 15000);
       } catch (error) {
         if (current()) { counts.textContent = errorText(error); start.disabled = false; }
@@ -279,7 +284,8 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
             unresolvedCount:selected.unresolved?.length??0};
         }else item.candidateSummary=null;
         disposePreview();disposePreview=()=>{};replace(summary,...summaryParts());
-        paint(captures.data.items,candidates.data.items);
+        const ordered = selected ? [selected, ...candidates.data.items.filter(c=>c.id!==selected.id)] : [];
+        paint(captures.data.items,ordered);
       }catch(error){if(current()&&detail.isConnected&&readGeneration===detailGeneration)replace(body,h('p',{role:'alert'},errorText(error)),button(t('重试','Retry','Повторити'),()=>void loadDetail()));}}
     function paint(captures:Capture[],candidates:Candidate[]){
       const link=safeExternal(item.url);
@@ -295,7 +301,8 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       const failureButton=button(t('记录采集失败','Record capture failure','Записати помилку'),()=>void saveFailure());
       const nonRecipeReviewer=h('input',{type:'text',placeholder:t('审核人','Reviewer','Рецензент')}) as HTMLInputElement;
       const nonRecipeReason=h('input',{type:'text',placeholder:t('为什么不是配方','Why this is not a recipe','Чому це не рецепт')}) as HTMLInputElement;
-      const readyCapture=captures.find(c=>c.status==='ready');
+      const ready=captures.filter(c=>c.status==='ready');
+      const readyCapture=(localCatalog && item.kind==='video' ? ready.find(c=>c.evidence.media) : undefined) ?? ready[0];
       const nonRecipeButton=button(t('标为非菜谱','Mark non-recipe','Не рецепт'),()=>void classify());nonRecipeButton.disabled=!readyCapture||item.state==='approved';
       const imageInfo=captures.flatMap(c=>c.evidence.images??[]).map(i=>h('li',{},`${i.role} · ${i.licenseStatus} · `,h('a',{href:i.url,target:'_blank',rel:'noopener noreferrer'},i.url)));
       const management=h('details',{class:'kb-inbox-management'},h('summary',{},t('采集补录与管理','Source collection and administration','Збирання джерел і керування')),
@@ -317,11 +324,24 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       const localSource=localCatalog && readyCapture && (readyCapture.evidence.media || readyCapture.evidence.segments?.some(s=>s.kind==='image_text'));
       const unavailable=!readyCapture||item.state==='blocked_auth'||item.state==='unavailable'||item.kind==='note'&&!localSource&&!candidates.length;
       const recovery=button(t('补充来源或记录采集失败','Add source or record capture failure','Додати джерело або записати помилку'),()=>{management.open=true;management.scrollIntoView({block:'start'});postText.focus();});
+      const sourcePlayer=!candidates.length && localCatalog && readyCapture?.evidence.media
+        ? originalPlayer(readyCapture.evidence.media.sha256) : undefined;
+      const shownCandidates=localCatalog ? candidates.slice(0,1) : candidates;
+      let otherDrafts:HTMLDetailsElement|null=null;
+      if(localCatalog && candidates.length>1){
+        const n=candidates.length-1;
+        const other=h('details',{},h('summary',{},t(`其他草稿（${n}）`,`Other proposals (${n})`,`Інші чернетки (${n})`)));
+        other.addEventListener('toggle',()=>{
+          if(other.open && other.childElementCount===1)other.append(...candidates.slice(1).map(c=>candidateView(c,captures)));
+        });
+        otherDrafts=other;
+      }
       replace(body,
         localCatalog && item.kind==='note' && (item.platform==='douyin' || !item.platform) && readyCapture ? galleryViewer():null,
-        !candidates.length && import.meta.env?.VITE_LOCAL_MODE==='1' && readyCapture?.evidence.media ? originalPlayer(readyCapture.evidence.media.sha256):null,
-        !candidates.length && readyCapture?.evidence.segments?.length ? h('details',{},h('summary',{},t('查看已解析的原文','Read source observations','Прочитати записи джерела')),...readyCapture.evidence.segments.map(s=>h('p',{},h('small',{},s.locator+' '),s.text))):null,
-        ...(candidates.length?[h('h4',{},t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...candidates.map(c=>candidateView(c,captures))]:[h('p',{class:'kb-muted'},localSource ? t('原文已入箱，还没有菜谱草稿。','Source captured. No recipe draft yet.','Джерело збережено. Чернетки рецепта ще немає.') : t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
+        sourcePlayer?.element ?? null,
+        !candidates.length && readyCapture?.evidence.segments?.length
+          ? sourceTranscript(readyCapture.evidence.segments,sourcePlayer?.playFrom) : null,
+        ...(candidates.length?[h('h4',{},t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...shownCandidates.map(c=>candidateView(c,captures)),otherDrafts]:[h('p',{class:'kb-muted'},localSource ? t('原文已入箱，还没有菜谱草稿。','Source captured. No recipe draft yet.','Джерело збережено. Чернетки рецепта ще немає.') : t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
         unavailable?h('section',{class:'kb-inbox-recovery'},h('p',{role:'status'},!readyCapture?t('尚无完整来源，不能确认这份草稿。','The complete source is missing; this draft cannot be confirmed.','Повного джерела немає; чернетку не можна підтвердити.'):t('采集需要处理，可补充来源或记录失败原因。','The source needs attention. Add evidence or record the capture failure.','Джерело потребує уваги. Додайте докази або запишіть помилку.')),
           item.lastError?h('p',{role:'alert'},item.lastError):null,recovery):null,
         link?h('a',{href:link,target:'_blank',rel:'noopener noreferrer'},t('打开原作品','Open original post','Відкрити оригінал')):h('span',{},item.url),
@@ -427,27 +447,62 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       }
       return panel;
     }
-    function originalPlayer(hash:string):HTMLElement {
-      const container = h('div');
-      const read = new AbortController();
-      let url:string|undefined;
-      detailImageDisposers.add(()=>{read.abort(); if(url){ URL.revokeObjectURL(url); imageUrls.delete(url); }});
-      const play = button(t('播放本机原片','Play local video','Відтворити локальне відео'),async()=>{
-        play.disabled=true;
-        try {
-          const video=await api.original(hash,read.signal);
-          if(read.signal.aborted || !current() || !container.isConnected) return;
-          url=URL.createObjectURL(video); imageUrls.add(url);
-          const player=h('video',{src:url,controls:true,playsinline:true});
-          player.style.maxWidth='100%';
-          replace(container,player);
-          void player.play().catch(()=>{});
-        } catch {
-          if(!read.signal.aborted) replace(container,t('本机原片未载入，可打开抖音来源。','Local video unavailable. Open the source link.','Локальне відео недоступне. Відкрийте джерело.'));
+    function sourceTranscript(segments:NonNullable<Capture['evidence']['segments']>,playFrom?: (ms:number)=>void):HTMLElement {
+      const panel=h('details',{},h('summary',{},t('查看已解析的原文','Read source observations','Прочитати записи джерела')));
+      panel.addEventListener('toggle',()=>{
+        if(!panel.open || panel.childElementCount>1)return;
+        const rows=h('div');
+        const label=t('在原文中查找','Find in source','Пошук у джерелі');
+        const search=h('input',{type:'search',placeholder:label,'aria-label':label});
+        function render(){
+          const term=search.value.trim().toLocaleLowerCase();
+          const matches=segments.filter(s=>s.text.toLocaleLowerCase().includes(term));
+          replace(rows,...matches.map(s=>{
+            const ms=s.startMs;
+            const time=playFrom && typeof ms==='number' && Number.isFinite(ms) && ms>=0
+              ? button(t(`从 ${duration(ms)} 播放`,`Play from ${duration(ms)}`,`Відтворити з ${duration(ms)}`),()=>playFrom(ms)) : null;
+            return h('p',{},time,h('small',{},s.locator+' '),s.text);
+          }));
+          if(!matches.length)rows.append(h('p',{role:'status'},t('原文中没有匹配项。','No matching observations.','Немає збігів у джерелі.')));
         }
+        search.addEventListener('input',render);
+        panel.append(search,rows);
+        render();
       });
-      container.append(play);
-      return container;
+      return panel;
+    }
+    function originalPlayer(hash:string) {
+      const element=h('div');
+      const read=new AbortController();
+      let url:string|undefined, player:HTMLVideoElement|undefined, loading=false, requestedMs=0;
+      detailImageDisposers.add(()=>{read.abort(); if(url){URL.revokeObjectURL(url); imageUrls.delete(url);}});
+      function seek(){
+        if(!player || player.readyState<1 || read.signal.aborted)return;
+        player.currentTime=Math.min(requestedMs/1000,player.duration);
+        void player.play().catch(()=>{});
+      }
+      async function playFrom(ms:number){
+        requestedMs=ms;
+        if(player){seek(); return;}
+        if(loading)return;
+        loading=true;
+        play.disabled=true;
+        try{
+          const video=await api.original(hash,read.signal);
+          if(read.signal.aborted || !current() || !element.isConnected)return;
+          url=URL.createObjectURL(video); imageUrls.add(url);
+          player=h('video',{controls:true,playsinline:true});
+          player.style.maxWidth='100%';
+          player.addEventListener('loadedmetadata',seek,{once:true});
+          player.src=url;
+          replace(element,player);
+        }catch{
+          if(!read.signal.aborted)replace(element,play,h('p',{role:'alert'},t('本机原片未载入，可重试。','Could not load the local video. Try again.','Не вдалося завантажити відео. Спробуйте ще раз.')));
+        }finally{loading=false;play.disabled=false;}
+      }
+      const play=button(t('播放本机原片','Play local video','Відтворити локальне відео'),()=>void playFrom(0));
+      element.append(play);
+      return {element,playFrom};
     }
     function candidateView(candidate:Candidate,captures:Capture[]):HTMLElement{
       const source=captures.find(c=>c.id===candidate.captureId);
@@ -471,7 +526,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
             h('p',{class:'kb-muted'},candidate.recipe.baseServings
               ?`${t('原方','Original yield','Оригінал')} ${candidate.recipe.baseServings} ${t('份','servings','порцій')}`
               :t('原方没说几份','The source does not say how many servings','Джерело не вказує кількість порцій')),
-            import.meta.env?.VITE_LOCAL_MODE==='1' && source?.evidence.media ? originalPlayer(source.evidence.media.sha256):null,
+            import.meta.env?.VITE_LOCAL_MODE==='1' && source?.evidence.media ? originalPlayer(source.evidence.media.sha256).element:null,
             completeVideo?h('a',{href:completeVideo,target:'_blank',rel:'noopener noreferrer',class:'kb-full-video'},t('▶ 观看完整原视频','▶ Watch the complete source video','▶ Переглянути повне відео')):h('span',{},item.url),
             source?.evidence.media?h('small',{},`${t('视频','Video','Відео')} ${duration(source.evidence.media.durationMs)}`):h('span')),
           h('div',{class:'kb-full-recipe-grid'},
