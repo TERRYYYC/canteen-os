@@ -814,3 +814,76 @@ test('Mac shared recipe search passes the ingredient to team drafts without quer
   assert.ok(url.pathname.endsWith('/favorites/items'));
   assert.deepEqual(Object.fromEntries(url.searchParams),{state:'needs_review',scope:'recipe',q:'白菜'});
 });
+
+test('Mac editor and historical recipe open their own original work, without bringing private evidence to a buyer',async()=>{
+  const current='https://www.douyin.com/note/7000000000000196002', old='https://www.douyin.com/video/7000000000000196001';
+  const h=await setup(url=>{
+    if(url.endsWith('/local/capabilities'))return json({canManageKitchen:true,canAccessFavorites:false});
+    if(url.endsWith('/revisions/1'))return json(detail({sourceRecords:undefined,douyinUrl:old}));
+    if(url.includes('?limit='))return json({items:[],nextCursor:null});
+    return json(detail({version:2,sourceRecords:undefined,douyinUrl:current}));
+  },{},'1');
+  await h.mount();
+  const work=()=>h.el.querySelector('a.douyin-work');
+  assert.equal(work()?.getAttribute('href'),current);
+  assert.match(work().textContent,/抖音原图文/);
+  assert.equal(work().getAttribute('target'),'_blank');
+  assert.equal(work().getAttribute('rel'),'noopener noreferrer');
+  await h.mount(id+'/revisions/1','en');
+  assert.equal(work()?.getAttribute('href'),old);
+  assert.match(work().textContent,/Douyin/);
+  assert.ok(!fixture.calls.some(r=>/favorites|source-illustrations|legacy/.test(r.url)));
+  fixture.auth++; fixture.authHooks.forEach(fn=>fn());
+  assert.equal(work(),null);
+});
+
+test('Mac chef reads only the attached work, never a URL in the transcript or an unrelated source record',async()=>{
+  const contentId='7000000000000196001', url='https://www.douyin.com/video/'+contentId;
+  const record={id:id2,kind:'video',url,metadata:{platform:'douyin',contentId},textContent:'PRIVATE'};
+  const h=await setup(path=>{
+    if(path.endsWith('/local/capabilities'))return json({canManageKitchen:true,canAccessFavorites:true});
+    if(path.includes('?limit='))return json({items:[],nextCursor:null});
+    if(path.endsWith('/revisions/1'))return json(detail({sourceRecords:[record]}));
+    return json(detail({version:2,recipe:{...detail().recipe,sources:[{sourceId:id2}]},sourceRecords:[record]}));
+  },{},'1');
+  await h.mount();
+  assert.equal(h.el.querySelector('a.douyin-work')?.getAttribute('href'),url);
+  await h.mount(id+'/revisions/1');
+  assert.equal(h.el.querySelector('a.douyin-work'),null);
+  await h.mount('new');
+  assert.equal(h.el.querySelector('a.douyin-work'),null);
+});
+
+test('selecting another revision removes the previous work even while loading or after a mismatch',async()=>{
+  const read=defer(),url='https://www.douyin.com/video/7000000000000196001';
+  const h=await setup(path=>{
+    if(path.endsWith('/local/capabilities'))return json({canManageKitchen:true,canAccessFavorites:false});
+    if(path.endsWith('/revisions'))return json({items:[{version:1,createdAt:'old'},{version:2,createdAt:'new'}]});
+    if(path.endsWith('/revisions/1'))return json(detail({sourceRecords:undefined,douyinUrl:url}));
+    if(path.endsWith('/revisions/2'))return read.promise;
+    if(path.includes('?limit='))return json({items:[],nextCursor:null});
+    return json(detail({version:3}));
+  },{},'1');
+  await h.mount();h.click('历史版本');await h.flush();h.click('v1 · old');await h.flush();
+  assert.equal(h.el.querySelector('a.douyin-work')?.getAttribute('href'),url);
+  h.click('v2 · new');await h.flush();
+  assert.equal(h.el.querySelector('a.douyin-work'),null);
+  read.resolve(json(detail({version:1,sourceRecords:undefined,douyinUrl:url})));await h.flush();
+  assert.equal(h.el.querySelector('a.douyin-work'),null);
+  assert.ok(h.el.querySelector('[role="alert"]'));
+});
+
+test('an invalid recorded Douyin URL cannot bypass the shortcut through the private sources section',async()=>{
+  const url='https://www.douyin.com/video/7000000000000196001?token=PRIVATE';
+  const recipe={...detail().recipe,sources:[{sourceId:id2}]};
+  const source={id:id2,kind:'video',url,title:'作品证据',metadata:{platform:'douyin',contentId:'7000000000000196001'}};
+  const h=await setup(path=>{
+    if(path.endsWith('/local/capabilities'))return json({canManageKitchen:true,canAccessFavorites:true});
+    if(path.includes('?limit='))return json({items:[],nextCursor:null});
+    return json(detail({recipe,sourceRecords:[source]}));
+  },{},'1');
+  await h.mount();
+  assert.match(h.el.textContent,/作品证据/);
+  assert.ok(!h.all('a').some(a=>a.getAttribute('href')===url));
+  assert.equal(h.el.querySelector('a.douyin-work'),null);
+});

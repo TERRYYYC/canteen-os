@@ -1,3 +1,4 @@
+import { attachMenuWork } from './douyin-work';
 import { createFoodPreviews, menuReference } from './local-food-preview';
 import {renderRecordNotice} from './record-notices';
 import {publishedPlanPicker} from './published-plan-picker';
@@ -268,6 +269,10 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     const scrim = h('div', { class: 'dsheet-scrim' });
     root.setAttribute('inert', ''); const overflow = document.body.style.overflow; document.body.style.overflow = 'hidden'; el.append(scrim, dialog);
     children.push(withPreviews(recipe, content, options(requestedDish)));
+    if (saved && requestedDish.dish?.provenance) {
+      const head = content.querySelector('.dish-head');
+      if (head) children.push(attachMenuWork(head, requestedDish.dish.provenance, (zh,en,uk) => word(lang,zh,en,uk)));
+    }
     const dismiss = () => { focusDish = requestedDish.meal.dishRef; if (openedByLink === location.hash) { openedByLink = null; history.back(); } else location.replace(href('menu', date)); };
     close.addEventListener('click', dismiss); scrim.addEventListener('click', dismiss);
     dialog.addEventListener('keydown', event => {

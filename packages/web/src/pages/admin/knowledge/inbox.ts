@@ -1,3 +1,5 @@
+import { favoriteDouyinUrl } from '@canteenos/core';
+import { douyinWorkLink } from '../../douyin-work';
 import { h, replace } from '../../../dom';
 import { onRoute } from '../../../router';
 import { onAuthSessionChange } from '../../../admin/token';
@@ -312,8 +314,11 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         disposePreview();disposePreview=()=>{};replace(summary,...summaryParts());
         paint(captures.data.items,candidates.data.items);
       }catch(error){if(current()&&detail.isConnected&&readGeneration===detailGeneration)replace(body,h('p',{role:'alert'},errorText(error)),button(t('重试','Retry','Повторити'),()=>void loadDetail()));}}
+    function originalUrl() {
+      return item.platform === 'douyin' ? favoriteDouyinUrl(item) : safeExternal(item.url);
+    }
     function paint(captures:Capture[],candidates:Candidate[]){
-      const link=safeExternal(item.url);
+      const link=originalUrl();
       const postText=h('textarea',{rows:'6',placeholder:t('粘贴人工核对的原帖正文或字幕','Paste checked post text or transcript','Вставте перевірений текст')}) as HTMLTextAreaElement;
       const locator=h('input',{type:'text',value:'作品正文'}) as HTMLInputElement;
       const method=h('select',{},h('option',{value:'manual_post'},t('原作品正文','Original post text','Текст допису')),h('option',{value:'manual_transcript'},t('人工字幕','Manual transcript','Субтитри'))) as HTMLSelectElement;
@@ -542,7 +547,11 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         catch(error){if(current())reviewError(error);}}
       async function retryReview(){if(reviewBuffer.busy)return;try{await writeInbox(reviewBuffer);if(current())await loadDetail();}catch(error){if(current())reviewError(error);}}
       if(reviewBuffer.error)reviewError(reviewBuffer.error);
-      const completeVideo=safeExternal(item.url);
+      const completeVideo = originalUrl();
+      const originalLink = item.platform === 'douyin' && localCatalog
+        ? douyinWorkLink(completeVideo, t)
+        : completeVideo && h('a',{href:completeVideo,target:'_blank',rel:'noopener noreferrer',class:'kb-full-video'},
+            t('▶ 观看完整原视频','▶ Watch the complete source video','▶ Переглянути повне відео'));
       const ingredients=candidate.recipe.ingredients??[],steps=candidate.recipe.steps??[],unresolved=candidate.unresolved??[];
       const illustrations=candidate.illustrations??[];
       const sourceImages=(role:Illustration['role'],stepId?:string)=>illustrations.filter(image=>image.role===role&&(!stepId||image.stepId===stepId)).map(sourceFigure);
@@ -553,7 +562,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
               ?`${t('原方','Original yield','Оригінал')} ${candidate.recipe.baseServings} ${t('份','servings','порцій')}`
               :t('原方没说几份','The source does not say how many servings','Джерело не вказує кількість порцій')),
             import.meta.env?.VITE_LOCAL_MODE==='1' && source?.evidence.media ? originalPlayer(source.evidence.media.sha256).element:null,
-            completeVideo?h('a',{href:completeVideo,target:'_blank',rel:'noopener noreferrer',class:'kb-full-video'},t('▶ 观看完整原视频','▶ Watch the complete source video','▶ Переглянути повне відео')):h('span',{},item.url),
+            originalLink || h('span',{},item.url),
             source?.evidence.media?h('small',{},`${t('视频','Video','Відео')} ${duration(source.evidence.media.durationMs)}`):h('span')),
           h('div',{class:'kb-full-recipe-grid'},
             h('section',{},h('h4',{},`${t('全部食材与调料','All ingredients and seasonings','Усі інгредієнти')} · ${ingredients.length}`),

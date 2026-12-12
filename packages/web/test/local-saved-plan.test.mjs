@@ -37,10 +37,13 @@ const catalog = {
   ingredients:{leaf:{schemaVersion:'3', name:{zh:'白菜叶'}}},
 };
 
+// The KB client keeps a stable fetch reference for the life of the app.
+let serve;
+globalThis.fetch = (...args) => serve(...args);
 async function open(route, options={}) {
   pages.clearToken();
   const calls = [];
-  globalThis.fetch = async raw => {
+  serve = async raw => {
     const url = new URL(raw);
     if (url.pathname === '/local/capabilities') return Response.json({canManageKitchen:true,canAccessFavorites:false});
     calls.push(url);
@@ -50,6 +53,7 @@ async function open(route, options={}) {
       return Response.json({commit:revision, blobSha:'b'.repeat(40), content:options.plan ?? plan});
     }
     if (url.pathname === '/catalog') return Response.json(options.catalog ?? catalog);
+    if (url.pathname.startsWith('/knowledge/') && options.knowledge) return options.knowledge(url);
     if (url.pathname === '/asset') return new Response('image',{headers:{'X-Source-Revision':revision,'Content-Type':'image/png'}});
     return Response.json({}, {status:404});
   };
@@ -60,7 +64,7 @@ async function open(route, options={}) {
   const el = new Element('section');
   document.body.append(el);
   const ctx = {
-    lang:'zh', t:k=>k, route, rest:route === 'dishes' ? '' : '2026-12-15', planId,
+    lang:'zh', t:k=>k, route, rest:options.rest ?? (route === 'dishes' ? '' : '2026-12-15'), planId,
     refreshLocalPublication:async()=>{}, publication:options.publication ?? null, publicationError:null,
     planSelection:{id:planId,teamRevision:revision,teamPlans:options.choices ?? [{id:planId,pending:options.pending ?? true}],href:(page,rest)=>'#/'+page+'/'+rest},
     data:{loadPublishedTeamPlan(){calls.push('publication'); throw new Error('unexpected publication read');}},
@@ -187,4 +191,48 @@ test('an expired team session is cleared if the plan request fails after discove
   assert.equal(session.has('canteenos.token'),false);
   assert.doesNotMatch(el.textContent,/白菜|团队菜单/);
   el.remove();
+});
+
+const recipeId='10000000-0000-4000-8000-000000000001';
+const work='https://www.douyin.com/video/7000000000000196001';
+const pinned={...catalog,dishes:{cabbage:{...catalog.dishes.cabbage,
+  image:{src:'cabbage/images/cover.png',license:'own',author:'Test'},
+  provenance:{source:'knowledge',recipeId,recipeVersion:3,snapshotHash:'b'.repeat(64)}}}};
+const snapshot={id:recipeId,version:3,douyinUrl:work};
+test('menu details with a formal photo load the pinned work only, and fail closed on a wrong or missing revision',async()=>{
+  for(const result of [snapshot,{...snapshot,version:4},{...snapshot,id:'other'},{...snapshot,douyinUrl:work+'?token=PRIVATE'},null]){
+    const {el,calls,done}=await open('menu',{rest:'2026-12-15/cabbage',catalog:pinned,
+      knowledge:()=>result?Response.json(result):Response.json({},{status:404})});
+    await done;await new Promise(r=>setImmediate(r));
+    const dialog=el.querySelector('.menu-recipe-dialog');
+    assert.match(dialog.textContent,/白菜/);
+    assert.ok(dialog.querySelector('img'),'keeps the formal cover');
+    assert.deepEqual(calls.filter(u=>u.pathname.startsWith('/knowledge/')).map(u=>u.pathname),
+      ['/knowledge/recipes/'+recipeId+'/revisions/3']);
+    assert.equal(dialog.querySelector('a.douyin-work')?.getAttribute('href')??null,result===snapshot?work:null);
+    pages.clearToken();assert.equal(el.querySelector('a.douyin-work'),null);el.remove();
+  }
+});
+
+test('logout during a pinned work lookup cannot reinsert the link',async()=>{
+  let release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const {el,calls,done}=await open('menu',{rest:'2026-12-15/cabbage',catalog:pinned,knowledge:()=>pending});
+  await done;
+  assert.ok(calls.some(u=>u.pathname.endsWith('/revisions/3')));
+  const dialog=el.querySelector('.menu-recipe-dialog');
+  pages.clearToken();release(Response.json(snapshot));await new Promise(r=>setImmediate(r));
+  assert.equal(dialog.querySelector('a.douyin-work'),null);
+  el.remove();
+});
+
+test('a legacy team dish needs its own explicit video provenance and never looks up a namesake',async()=>{
+  for (const source of ['video','manual']) {
+    const dish={...catalog.dishes.cabbage,provenance:{source,videoUrl:work}};
+    const {el,calls,done}=await open('menu',{rest:'2026-12-15/cabbage',catalog:{...catalog,dishes:{cabbage:dish}}});
+    await done;await new Promise(r=>setImmediate(r));
+    assert.equal(el.querySelector('a.douyin-work')?.getAttribute('href')??null,source==='video'?work:null);
+    assert.ok(!calls.some(u=>u.pathname.startsWith('/knowledge/')));
+    el.remove();
+  }
 });

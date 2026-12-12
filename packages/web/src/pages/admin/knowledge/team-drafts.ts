@@ -1,3 +1,5 @@
+import { favoriteDouyinUrl } from '@canteenos/core';
+import { douyinWorkLink } from '../../douyin-work';
 import { contractErrorText } from '../../../admin/kit';
 import { onAuthSessionChange } from '../../../admin/token';
 import { getKnowledgeApi, KnowledgeError, type I18n, type Ingredient, type Recipe } from '../../../api/knowledge';
@@ -13,7 +15,8 @@ import './inbox.css';
 import './catalog-table.css';
 
 type Summary = { candidateId:string; title:I18n; status:string; ingredientCount:number; stepCount:number; thumbnailAssetId?:string|null };
-type List = { items:{candidateSummary:Summary}[]; nextCursor:string|null };
+type DraftRow = { candidateSummary:Summary; douyinUrl?:string; platform?:string; contentId?:string; kind?:string; url?:string };
+type List = { items:DraftRow[]; nextCursor:string|null };
 type Candidate = { id:string; status:string; recipe:Recipe; recipeId?:string };
 const recipeHref = (id:string) => '#/admin/knowledge/'+encodeURIComponent(id);
 
@@ -124,7 +127,7 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     else update?.(saved.recipeId);
   }
 
-  function appendRow(item:Summary) {
+  function appendRow(item:Summary, workUrl?:string) {
     const id=item.candidateId;
     const title=name(item.title);
     const panel=h('div',{class:'kb-full-recipe',id:'candidate-'+id});
@@ -154,7 +157,7 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
             void save(id,recipe.title);
           },true)
           :h('p',{role:'status'},t('这条做法已变更，请重新搜索。','Recipe changed. Search again.','Рецепт змінився. Повторіть пошук.'));
-        replace(panel,recipe.description&&h('p',{},name(recipe.description)),
+        replace(panel,douyinWorkLink(workUrl,t),recipe.description&&h('p',{},name(recipe.description)),
           h('p',{class:'kb-muted'},recipe.baseServings?t(`原方 ${recipe.baseServings} 份`,`Original servings · ${recipe.baseServings}`,`Порцій у рецепті · ${recipe.baseServings}`)
             :t('原方没说几份','Servings not specified','Кількість порцій не вказана')),
           h('div',{class:'kb-full-recipe-grid'},
@@ -186,9 +189,11 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     try {
       const {data}=await api.request<List>('/favorites/items?'+params);
       if(!current()||ticket!==generation)return;
-      for(const {candidateSummary:item} of data.items){
+      for(const row of data.items){
+        const item=row.candidateSummary;
         if(item?.status!=='needs_review'||seen.has(item.candidateId))continue;
-        seen.add(item.candidateId);appendRow(item);
+        seen.add(item.candidateId);
+        appendRow(item,row.platform === undefined ? row.douyinUrl : favoriteDouyinUrl(row));
       }
       cursor=data.nextCursor;
       more.hidden=!cursor;

@@ -1,0 +1,19 @@
+.kb a.douyin-work, .kb .kb-header a.douyin-work, .menu-recipe a.douyin-work {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 8px 12px;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--surface);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+a.douyin-work:is(:hover,:focus-visible) { text-decoration: underline; }
+.menu-recipe .dish-head:has(.douyin-work) { flex-wrap: wrap; justify-content: space-between; }

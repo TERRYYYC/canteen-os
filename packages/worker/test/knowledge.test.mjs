@@ -438,3 +438,44 @@ test('Mac edits keep hidden notes on surviving row IDs and detach media from del
   assert.deepEqual((await update([], [], 'last-note')).unknowns, []);
   assert.deepEqual((await update([...ingredients].reverse(), [...steps].reverse(), 'move')).unknowns, recipe.unknowns);
 });
+
+test('Mac buyers get only the Douyin work attached to the requested recipe revision or draft', async()=>{
+  const contentId='7000000000000196001', url='https://www.douyin.com/video/'+contentId;
+  const note='https://www.douyin.com/note/7000000000000196002';
+  const record={id,kind:'video',url,metadata:{platform:'douyin',contentId,reviewer:'PRIVATE'},textContent:'PRIVATE'};
+  const summary={candidateId:id,title:{zh:'白菜'},status:'needs_review',ingredientCount:2,stepCount:1};
+  const candidate={platform:'douyin',contentId,kind:'video',url,candidateSummary:summary,author:'PRIVATE',folder:'PRIVATE'};
+  const path='/knowledge/recipes/'+id;
+  const f=fixture(req=>{
+    if(req.url.includes('/items?')) return asJson({items:[candidate],nextCursor:null});
+    const old=req.url.endsWith('/revisions/1');
+    const source=old?record:{...record,kind:'web',url:note,metadata:{platform:'douyin',contentId:note.split('/').at(-1)}};
+    return asJson({id,version:old?1:2,recipe:{title:summary.title,sources:[{sourceId:id,evidence:{text:'PRIVATE'}}]},
+      media:[{url:'PRIVATE'}],sourceRecords:[source],legacy:'PRIVATE'});
+  },{LOCAL_REPOSITORY:{}});
+  for (const [uri,expected] of [[path,note],[path+'/revisions/1',url]]) {
+    const result=await send(f,'GET',uri,{role:'buyer'});
+    assert.equal(result.headers.get('cache-control'),'no-store');
+    assert.deepEqual(await result.json(),{id,version:expected===note?2:1,recipe:{title:summary.title},douyinUrl:expected});
+    assert.equal((await send(f,'GET',uri,{role:null})).status,401);
+  }
+  const list=await send(f,'GET','/knowledge/favorites/items?state=needs_review',{role:'buyer'});
+  assert.deepEqual(await list.json(),{items:[{candidateSummary:summary,douyinUrl:url}],nextCursor:null});
+  assert.equal(f.seen.length,3);
+});
+
+test('Mac buyer projection never guesses a work from private, invalid, ambiguous or unlinked sources',async()=>{
+  const contentId='7000000000000196001', url='https://www.douyin.com/video/'+contentId;
+  const source={id,kind:'video',url,metadata:{platform:'douyin',contentId}};
+  const other='7000000000000196002';
+  for(const records of [[],[{...source,id:'unlinked'}],[{...source,metadata:undefined}],[{...source,kind:'web'}],
+    [{...source,metadata:{platform:'other',contentId}}],[{...source,metadata:{platform:'douyin',contentId:other}}],
+    [source,{...source,id:'second',url:url.replace(contentId,other),metadata:{platform:'douyin',contentId:other}}],
+    ...['javascript:alert(1)','file:///tmp/private',url+'?token=PRIVATE',url+'#PRIVATE',url+'/more',url+'\n',
+      url.replace('www.','www.evil.'),url.replace('.com/','.com@other.invalid/'),url.replace('https:','http:')].map(url=>[{...source,url}])]){
+    const f=fixture(()=>asJson({id,version:1,recipe:{title:{zh:'人工'},sources:[{sourceId:id},{sourceId:'second'}]},
+      sourceRecords:records,media:[{url}],douyinUrl:url}),{LOCAL_REPOSITORY:{}});
+    const result=await send(f,'GET','/knowledge/recipes/'+id,{role:'buyer'});
+    assert.deepEqual(await result.json(),{id,version:1,recipe:{title:{zh:'人工'}}});
+  }
+});

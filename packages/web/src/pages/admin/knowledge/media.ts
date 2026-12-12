@@ -1,5 +1,6 @@
+import { recipeWorkLink } from '../../douyin-work';
 import { h, replace } from '../../../dom';
-import { allowedImageLicense, completeKnowledgeImageRights } from '@canteenos/core';
+import { allowedImageLicense, completeKnowledgeImageRights, sourceDouyinUrl } from '@canteenos/core';
 import { getKnowledgeApi, type Media, type Source, type RecipeDetail } from '../../../api/knowledge';
 import { button, field, input, select, section, safeExternal, jsonEvidence, type Words } from './ui';
 import type { Draft } from './model';
@@ -27,7 +28,9 @@ export function showMedia(media: Media[], view: MediaView): HTMLElement {
 export function readonlyDetail(detail: RecipeDetail, view: MediaView): HTMLElement {
   const { t } = view;
   // A historical revision is self-contained; never resolve its source records against current ones.
-  return h('div', {}, jsonEvidence(detail.recipe, t('菜谱完整内容（只读）', 'Complete recipe (read only)', 'Повний рецепт (лише читання)')),
+  const work = import.meta.env?.VITE_LOCAL_MODE === '1' && recipeWorkLink(detail, t);
+  return h('div', {}, work && h('div', {class:'kb-actions'}, h('strong', {}, `v${detail.version}`), work),
+    jsonEvidence(detail.recipe, t('菜谱完整内容（只读）', 'Complete recipe (read only)', 'Повний рецепт (лише читання)')),
     showMedia(detail.media || [], view), jsonEvidence(detail.sourceRecords || detail.sources || [], t('当时的来源', 'Sources at this revision', 'Джерела цієї версії')),
     detail.legacy ? jsonEvidence(detail.legacy, t('当时的导入原文', 'Imported evidence at this revision', 'Імпортовані дані цієї версії')) : null);
 }
@@ -117,7 +120,8 @@ export function mediaEditor(draft: Draft, view: MediaView): HTMLElement[] {
     button(t('添加外链素材', 'Add external asset', 'Додати зовнішній матеріал'), () => void add('external')),
     field(t('上传图片（最多 8 MiB）', 'Upload image (up to 8 MiB)', 'Завантажити зображення (до 8 MiB)'), upload));
   const sourceRows = (recipe.sources || []).map((ref, index) => {
-    const source = draft.sources.find(s => s.id === ref.sourceId), url = safeExternal(source?.url);
+    const source = draft.sources.find(s => s.id === ref.sourceId);
+    const url = source?.metadata?.platform === 'douyin' ? sourceDouyinUrl(source) : safeExternal(source?.url);
     const sourceText=source?.textContent??'';
     const preview=sourceText.replace(/\s+/g,' ').trim();
     return h('div', { class: 'kb-row' }, h('strong', {}, source?.title || source?.url || t('来源资料', 'Source', 'Джерело')), source?.author ? h('p', {}, source.author) : null,
