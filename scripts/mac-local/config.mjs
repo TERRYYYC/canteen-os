@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const DEFAULT_CONFIG = join(homedir(), '.config/canteenos/mac-local.vars');
+export const DEFAULT_LOCAL_STORE = join(homedir(), 'Library/Application Support/CanteenOS/menu-store');
 export const MIN_NODE = '24.18.0';
 
 /** 4390 是连远端服务器的 SSH 隧道；3003/3004 是 Clowder；6398/6399 是 Redis；5177 是知识库自带编辑器。 */
@@ -25,7 +26,7 @@ const REQUIRED = [
   'GITHUB_REPO', 'GITHUB_BRANCH', 'PUBLISH_MODE', 'PUBLISH_WORKFLOW', 'PAGES_BASE_URL',
   'KNOWLEDGE_BASE_URL', 'KB_MODE', 'WORKER_PORT', 'WEB_PORT', 'ALLOWED_ORIGIN',
 ];
-const OPTIONAL = ['DEEPL_API_KEY', 'PUBLISH_CLAIM_TIMEOUT_MS', 'KNOWLEDGE_TIMEOUT_MS', 'KB_DATA_DIR', 'KB_DB_PATH', 'GITHUB_API_BASE'];
+const OPTIONAL = ['DEEPL_API_KEY', 'PUBLISH_CLAIM_TIMEOUT_MS', 'KNOWLEDGE_TIMEOUT_MS', 'KB_DATA_DIR', 'KB_DB_PATH', 'GITHUB_API_BASE', 'LOCAL_STORE_DIR'];
 const KNOWN = new Set([...REQUIRED, ...OPTIONAL]);
 const PLACEHOLDER = /^(?:<.*>|changeme|todo|xxx+|填.*)$/i;
 
@@ -78,13 +79,17 @@ function insideRepo(path, root) {
  * 检查配置，返回 { errors, config }。errors 是给 Terry 看的中文句子，一条一件事。
  * options.root 只给测试用：把「仓库目录」换成临时目录。
  */
-export function validateConfig(values, { root = REPO_ROOT } = {}) {
+export function validateConfig(values, { root = REPO_ROOT, local = false } = {}) {
   const errors = [];
   const v = { ...values };
+  const hostedKeys = ['GITHUB_PAT','GITHUB_REPO','GITHUB_BRANCH','GITHUB_API_BASE','PUBLISH_WORKFLOW','PUBLISH_MODE','PAGES_BASE_URL','DEEPL_API_KEY'];
+  // Existing installations keep their role hashes and KB location during the switch.
+  if (local) for (const key of hostedKeys) delete v[key];
   if (v.KB_MODE === undefined) v.KB_MODE = 'start';
 
   for (const key of Object.keys(v)) if (!KNOWN.has(key)) errors.push(`${key} 不认识（拼错了？）`);
   for (const key of REQUIRED) {
+    if (local && hostedKeys.includes(key)) continue;
     if (v[key] === undefined || v[key] === '') errors.push(`${key} 没填`);
     else if (PLACEHOLDER.test(v[key])) errors.push(`${key} 还是模板里的占位，要换成真值`);
   }
@@ -162,6 +167,8 @@ export function validateConfig(values, { root = REPO_ROOT } = {}) {
     errors.push('KB_MODE=existing 时不要填 KB_DATA_DIR / KB_DB_PATH：知识库由别处起，脚本不管它的数据');
   }
 
+  const localStore = local ? v.LOCAL_STORE_DIR || DEFAULT_LOCAL_STORE : null;
+  if (localStore && (!isAbsolute(localStore) || insideRepo(localStore, root))) errors.push('LOCAL_STORE_DIR 要指向仓库外的绝对路径');
   if (errors.length) return { errors, config: null };
   const workerEnv = {
     TOKEN_HASH_CHEF: v.TOKEN_HASH_CHEF,
@@ -176,6 +183,10 @@ export function validateConfig(values, { root = REPO_ROOT } = {}) {
     PUBLISH_WORKFLOW: v.PUBLISH_WORKFLOW,
     KNOWLEDGE_BASE_URL: v.KNOWLEDGE_BASE_URL,
   };
+  if (local) {
+    for (const key of hostedKeys) delete workerEnv[key];
+    workerEnv.PAGES_BASE_URL = v.ALLOWED_ORIGIN + '/';
+  }
   for (const key of ['PUBLISH_CLAIM_TIMEOUT_MS', 'KNOWLEDGE_TIMEOUT_MS', 'DEEPL_API_KEY', 'GITHUB_API_BASE']) {
     if (v[key]) workerEnv[key] = v[key];
   }
@@ -183,7 +194,7 @@ export function validateConfig(values, { root = REPO_ROOT } = {}) {
     errors,
     config: {
       workerEnv,
-      rehearsal,
+      rehearsal, localStore,
       ports: { kb: kbPort, worker: workerPort, web: webPort },
       kb: { mode: v.KB_MODE, url: `http://127.0.0.1:${kbPort}`, port: kbPort, which: KB_PORTS[kbPort], dataDir, dbPath },
       web: { origin: v.ALLOWED_ORIGIN, workerUrl: `http://127.0.0.1:${workerPort}` },

@@ -8,7 +8,7 @@
  */
 import type { Ctx } from "../context.js";
 import { githubClient } from "../context.js";
-import type { GitHubClient, WorkflowJob, WorkflowRun } from "../github.js";
+import type { Repository, WorkflowJob, WorkflowRun } from "../github.js";
 import { commitMessage } from "../github.js";
 import { fail } from "../http.js";
 
@@ -260,7 +260,7 @@ function claimTimeoutMs(ctx: Ctx): number {
 
 async function claimRun(
   ctx: Ctx,
-  gh: GitHubClient,
+  gh: Repository,
   workflow: string,
   query: string,
   match: (run: WorkflowRun) => boolean,

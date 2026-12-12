@@ -11,6 +11,10 @@ created: 2026-10-05
 
 本入口依据后续已接受的小团队目标、[团队页面合同](design/team-meals-pages/D0-contract.md)、SQLite/来源权限决策和 [真实厨房闭环计划 #128](https://github.com/TERRYYYC/canteen-os/issues/128)。它统一现行范围和文档适用性，不替代 schema/API 合同，也不把历史决定改写为当时已经接受的新方案。
 
+## Mac 日常运行（2026-12-12）
+
+「吃的」收藏目录和菜谱候选仍归本机 SQLite。日常菜单采用本机 Git 版本保存固定依赖，点击发布时在 Mac 生成只读菜单、备料和采购资料。原片及证据缓存在仓外，厨师和管理员可以在收件箱读取已缓存原片。下文的 GitHub/Pages 部署记录保留其历史适用范围。本机启动、位置及入口见[操作说明](field-test/mac-local/README.md)。
+
 ## 从哪里开始
 
 | 使用者/任务 | 当前入口 |

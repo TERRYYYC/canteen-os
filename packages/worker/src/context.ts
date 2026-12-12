@@ -2,7 +2,7 @@
  * 每个请求的上下文。端点拿到它时，鉴权（§2.3）、权限矩阵（§2.5）、限流（§3.5）、
  * 体积上限（§1.0）都已经过了；端点只管自己那点业务。
  */
-import { GitHubClient } from "./github.js";
+import { GitHubClient, type Repository } from "./github.js";
 import { fail } from "./http.js";
 import type { Env, Role, Runtime } from "./types.js";
 
@@ -23,7 +23,8 @@ export interface Ctx {
   warnings: string[];
 }
 
-export function githubClient(ctx: Ctx): GitHubClient {
+export function githubClient(ctx: Ctx): Repository {
+  if (ctx.env.LOCAL_REPOSITORY) return ctx.env.LOCAL_REPOSITORY;
   const token = ctx.env.GITHUB_PAT;
   if (!token) {
     throw fail("not_configured", { message: "worker 还没配 GITHUB_PAT，写不了 GitHub" });

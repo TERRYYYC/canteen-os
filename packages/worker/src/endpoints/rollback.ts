@@ -6,7 +6,7 @@
  */
 import type { Ctx } from "../context.js";
 import { githubClient } from "../context.js";
-import type { GitHubClient, TreeEntry } from "../github.js";
+import type { Repository, TreeEntry } from "../github.js";
 import { commitMessage } from "../github.js";
 import { fail, HttpError } from "../http.js";
 import { localAssetPath } from "../asset-path.js";
@@ -72,7 +72,7 @@ export async function handleRollback(ctx: Ctx): Promise<unknown> {
   throw fail("conflict");
 }
 
-async function listEntries(gh: GitHubClient, treeSha: string): Promise<EntryMap> {
+async function listEntries(gh: Repository, treeSha: string): Promise<EntryMap> {
   const entries = await gh.getTree(treeSha, true);
   // Keep submodules and malformed source directories visible to validation. Only
   // ordinary directory scaffolding is omitted from the per-file candidate map.
@@ -98,7 +98,7 @@ function treeChanges(current: EntryMap, candidate: EntryMap): TreeChange[] {
  * Validate the complete candidate before createTree on every attempt, even when
  * its knowledge blobs match HEAD. Existing v3 protection precedes candidate errors.
  */
-async function validateRollbackCandidate(gh: GitHubClient, current: EntryMap, historical: EntryMap, candidate: EntryMap): Promise<void> {
+async function validateRollbackCandidate(gh: Repository, current: EntryMap, historical: EntryMap, candidate: EntryMap): Promise<void> {
   const versions = new Map<string, "2" | "3">();
   const readVersion = async (path: string, entry: TreeEntry, isCandidate = false): Promise<"2" | "3"> => {
     if (entry.mode !== "100644") throw fail("invalid_source", { path });
@@ -202,7 +202,7 @@ async function validateRollbackCandidate(gh: GitHubClient, current: EntryMap, hi
   await validateCandidateImages(gh, candidate, sources);
 }
 
-async function validateCandidateImages(gh: GitHubClient, candidate: EntryMap, sources: Map<string, unknown>): Promise<void> {
+async function validateCandidateImages(gh: Repository, candidate: EntryMap, sources: Map<string, unknown>): Promise<void> {
   const checked = new Set<string>();
   for (const [owner, value] of sources) {
     const refs: Array<{ pointer: string; src: string }> = [];

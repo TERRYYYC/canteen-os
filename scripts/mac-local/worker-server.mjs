@@ -35,13 +35,20 @@ async function readBody(req) {
 }
 
 /** 返回还没 listen 的 http.Server。worker 是 dist/index.js 的 default export，env 来自 validateConfig。 */
-export function createWorkerServer({ worker, env, port }) {
+export function createWorkerServer({ worker, env, port, originals }) {
   const host = `127.0.0.1:${port}`;
   const origin = env.ALLOWED_ORIGIN;
   return createServer(async (req, res) => {
     try {
       if (req.headers.host !== host) return refuse(res, 403, 'forbidden', '只能用 127.0.0.1 访问本机 Worker');
       if (req.headers.origin !== undefined && req.headers.origin !== origin) return refuse(res, 403, 'forbidden', '这个网页来源不能用本机 Worker');
+      const movie = originals && ['GET','HEAD'].includes(req.method) && /^\/knowledge\/favorites\/originals\/([a-f0-9]{64})$/.exec(req.url);
+      if (movie) {
+        const { resolveRole } = await import('../../packages/worker/dist/auth.js');
+        const { serveOriginal } = await import('./source-video.mjs');
+        const role = await resolveRole(env, req.headers.authorization ?? null);
+        return await serveOriginal(req,res,originals,movie[1],role,origin);
+      }
       const body = ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? Buffer.alloc(0) : await readBody(req);
       if (body === null) return refuse(res, 413, 'too_large', '请求太大了');
       const headers = new Headers();
@@ -62,7 +69,12 @@ export function createWorkerServer({ worker, env, port }) {
 
 export async function startWorkerServer({ config, workerPath = WORKER_DIST }) {
   const worker = (await import(pathToFileURL(workerPath).href)).default;
-  const server = createWorkerServer({ worker, env: { ...config.workerEnv }, port: config.ports.worker });
+  const env = { ...config.workerEnv };
+  if (config.localStore) {
+    const { LocalRepository } = await import('./local-repository.mjs');
+    env.LOCAL_REPOSITORY = new LocalRepository(config.localStore, config.web.origin);
+  }
+  const server = createWorkerServer({ worker, env, port: config.ports.worker, originals:config.localStore && join(config.localStore,'originals') });
   server.requestTimeout = 180_000; // 发布要等 Actions 认领 run，最长 PUBLISH_CLAIM_TIMEOUT_MS。
   server.headersTimeout = 15_000;
   await new Promise((resolve, reject) => {
@@ -75,7 +87,7 @@ export async function startWorkerServer({ config, workerPath = WORKER_DIST }) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const at = process.argv.indexOf('--config');
   const file = at > 0 ? process.argv[at + 1] : DEFAULT_CONFIG;
-  const { errors, config } = loadConfig(file);
+  const { errors, config } = loadConfig(file, {local:process.argv.includes('--local')});
   if (errors.length) {
     for (const line of errors) console.error(`✗ ${line}`);
     process.exit(2);

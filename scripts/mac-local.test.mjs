@@ -329,11 +329,11 @@ test('start.mjs checks, starts all three on 127.0.0.1, never serves secret files
   };
   writeFileSync(file, Object.entries(values).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
 
-  const check = spawnSync(process.execPath, ['scripts/mac-local/start.mjs', '--config', file, '--check'], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const check = spawnSync(process.execPath, ['scripts/mac-local/start.mjs', '--rehearsal', '--config', file, '--check'], { cwd: REPO_ROOT, encoding: 'utf8' });
   assert.equal(check.status, 0, check.stdout + check.stderr);
   assert.match(check.stdout, /检查通过/);
 
-  const child = spawn(process.execPath, ['scripts/mac-local/start.mjs', '--config', file], { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['scripts/mac-local/start.mjs', '--rehearsal', '--config', file], { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   child.stdout.on('data', chunk => { out += chunk; });
   child.stderr.on('data', chunk => { out += chunk; });

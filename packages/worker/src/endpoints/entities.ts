@@ -10,7 +10,7 @@
  */
 import type { Ctx } from "../context.js";
 import { addWarning, githubClient } from "../context.js";
-import type { GitHubClient } from "../github.js";
+import type { Repository } from "../github.js";
 import { fail, validationFailure } from "../http.js";
 import { ID_RE, entityPath, looksLikeTraversal } from "../paths.js";
 import { parseSource } from "../source.js";
@@ -55,12 +55,12 @@ function ifMatch(ctx: Ctx): string | null {
 }
 
 /** 仓库里现有的路径集合，用来做 D-10 的悬空引用检查。一次 tree 调用拿全。 */
-async function repoPaths(gh: GitHubClient, branch: string): Promise<Set<string>> {
+async function repoPaths(gh: Repository, branch: string): Promise<Set<string>> {
   const entries = await gh.getTree(branch, true);
   return new Set(entries.filter((e) => e.type === "blob").map((e) => e.path));
 }
 
-async function techniqueIds(gh: GitHubClient, branch: string): Promise<Set<string>> {
+async function techniqueIds(gh: Repository, branch: string): Promise<Set<string>> {
   const file = await gh.getFile("data/techniques.json", branch);
   if (!file) return new Set();
   try {
@@ -203,7 +203,7 @@ async function dishWrite(ctx: Ctx, forceDraft: boolean): Promise<WriteResponse> 
 
 async function writeEntity(
   ctx: Ctx,
-  gh: GitHubClient,
+  gh: Repository,
   params: { path: string; value: unknown; subject: (exists: boolean) => string; verify?: (head: string) => Promise<void> },
 ): Promise<WriteResponse> {
   const content = stableSerialize(params.value);

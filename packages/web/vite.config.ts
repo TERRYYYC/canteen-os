@@ -27,7 +27,7 @@ import { VitePWA } from "vite-plugin-pwa";
  * - clientsClaim true：首次安装后当前页立刻受控（抽屉底部「离线副本已保存」靠 navigator.serviceWorker.controller 判断）；
  *   skipWaiting false：更新一定等用户点刷新。
  */
-export default defineConfig({
+export default defineConfig(({mode}) => ({
   base: "./",
   define: {
     __APP_VERSION__: JSON.stringify(version),
@@ -38,6 +38,7 @@ export default defineConfig({
   },
   plugins: [
     VitePWA({
+      selfDestroying: mode === "mac-local",
       registerType: "prompt",
       injectRegister: false,
       scope: "./",
@@ -126,4 +127,4 @@ export default defineConfig({
       },
     }),
   ],
-});
+}));

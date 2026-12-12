@@ -14,7 +14,7 @@
 import type { WritePrecondition } from "./preconditions.js";
 import { checkPrecondition } from "./preconditions.js";
 import type { FileContent } from "./github.js";
-import type { GitHubClient } from "./github.js";
+import type { Repository } from "./github.js";
 import { bytesToBase64, commitMessage } from "./github.js";
 import { gitBlobSha } from "./gitsha.js";
 import { fail } from "./http.js";
@@ -50,7 +50,7 @@ export interface CommitFileResult {
 }
 
 export async function commitSingleFile(
-  gh: GitHubClient,
+  gh: Repository,
   params: CommitFileParams,
 ): Promise<CommitFileResult> {
   const nextBlobSha = await gitBlobSha(params.bytes);
@@ -98,7 +98,7 @@ export async function commitSingleFile(
 
 /** A materialized KB revision is one immutable tree change, never N separate saves. */
 export async function commitImmutableFiles(
-  gh: GitHubClient,
+  gh: Repository,
   files: { path: string; bytes: Uint8Array }[],
   { subject, role, endpoint, techniques=[], beforeWrite }: { subject: string; role: Role; endpoint: string; techniques?:Technique[]; beforeWrite?:(head:string)=>Promise<void> },
 ): Promise<{ commit: string; unchanged: boolean }> {

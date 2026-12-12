@@ -25,8 +25,9 @@ const plain = (res, status, text) => {
 };
 
 /** root 必须是已存在的目录；返回还没 listen 的 http.Server。 */
-export async function createWebServer({ root, port }) {
+export async function createWebServer({ root, port, dataDir }) {
   const base = await realpath(root);
+  const published = dataDir ? await realpath(dataDir) : null;
   const host = `127.0.0.1:${port}`;
   return createServer(async (req, res) => {
     try {
@@ -35,11 +36,13 @@ export async function createWebServer({ root, port }) {
       let path;
       try { path = decodeURIComponent(new URL(req.url, `http://${host}`).pathname); } catch { return plain(res, 400, 'bad request'); }
       if (path.includes('\0')) return plain(res, 400, 'bad request');
-      const wanted = resolve(base, path === '/' ? 'index.html' : `.${path}`);
-      if (!wanted.startsWith(base + sep)) return plain(res, 404, 'not found');
+      const servingData = published && path.startsWith('/data/');
+      const allowed = servingData ? published : base;
+      const wanted = resolve(allowed, servingData ? '.' + path.slice(5) : path === '/' ? 'index.html' : '.' + path);
+      if (!wanted.startsWith(allowed + sep)) return plain(res, 404, 'not found');
       let file;
       try { file = await realpath(wanted); } catch { return plain(res, 404, 'not found'); }
-      if (!file.startsWith(base + sep) || !(await stat(file)).isFile()) return plain(res, 404, 'not found');
+      if (!file.startsWith(allowed + sep) || !(await stat(file)).isFile()) return plain(res, 404, 'not found');
       const bytes = await readFile(file);
       res.writeHead(200, {
         'Content-Type': TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
@@ -62,7 +65,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.error('用法：node scripts/mac-local/web-server.mjs --dir <产物目录> --port <端口>');
     process.exit(2);
   }
-  const server = await createWebServer({ root, port });
+  const server = await createWebServer({ root, port, dataDir:arg('--data-dir') });
   server.once('error', error => {
     console.error(error?.code === 'EADDRINUSE' ? `✗ ${port} 端口已被占用` : `✗ 网页起不来：${error?.message}`);
     process.exit(1);

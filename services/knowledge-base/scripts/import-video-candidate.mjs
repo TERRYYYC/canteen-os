@@ -10,7 +10,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (key === '--dry-run') { options.dryRun = true; continue; }
-    if (!['--api-base','--item-id','--source','--evidence','--candidate','--media','--source-method','--output'].includes(key) || !argv[i + 1]) throw new Error(`Unknown or incomplete option: ${key}`);
+    if (!['--api-base','--item-id','--source','--evidence','--candidate','--media','--source-method','--output','--originals-dir'].includes(key) || !argv[i + 1]) throw new Error(`Unknown or incomplete option: ${key}`);
     options[key.slice(2).replace(/-([a-z])/g,(_m,letter) => letter.toUpperCase())] = argv[++i];
   }
   for (const key of ['apiBase','itemId','source','evidence','candidate','media','sourceMethod']) if (!options[key]) throw new Error(`Missing --${key.replace(/[A-Z]/g,letter => `-${letter.toLowerCase()}`)}`);
@@ -45,6 +45,10 @@ export async function runImport(options) {
     evidenceCount:imported.capture.evidence.segments.length,ingredientCount:imported.proposal.recipe.ingredients.length,
     stepCount:imported.proposal.recipe.steps.length,unresolvedCount:imported.proposal.unresolved.length,
     unknownCount:imported.proposal.recipe.unknowns?.length ?? 0};
+  if (options.originalsDir) {
+    const { keepOriginal } = await import('../../../scripts/mac-local/source-video.mjs');
+    await keepOriginal(options.originalsDir,resolve(options.media),source.sha256);
+  }
   const captured = await api(options.apiBase,`favorites/items/${item.id}/captures`,'POST',imported.capture);
   const proposed = await api(options.apiBase,`favorites/items/${item.id}/candidates`,'POST',{captureId:captured.data.id,...imported.proposal});
   return {contentId:item.contentId,mediaSha256:source.sha256,captureId:captured.data.id,captureReplayed:captured.replayed,

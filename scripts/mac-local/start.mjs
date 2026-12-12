@@ -41,11 +41,11 @@ async function kbHealthy(url) {
 }
 
 /** 启动前的检查。返回 [{ok, text}]，全部 ok 才启动。不打印任何配置值。 */
-export async function preflight({ configPath = DEFAULT_CONFIG, nodeVersion = process.versions.node, root = REPO_ROOT } = {}) {
+export async function preflight({ configPath = DEFAULT_CONFIG, nodeVersion = process.versions.node, root = REPO_ROOT, local = true } = {}) {
   const checks = [];
   const add = (ok, text) => { checks.push({ ok, text }); return ok; };
   add(nodeVersionOk(nodeVersion), `Node ${nodeVersion}（要 ${MIN_NODE} 或更新，知识库要求）`);
-  const { errors, config } = loadConfig(configPath, { root });
+  const { errors, config } = loadConfig(configPath, { root, local });
   if (!add(errors.length === 0, errors.length ? '配置有问题：' : '配置齐全')) {
     for (const line of errors) add(false, `  ${line}`);
     return { checks, config: null };
@@ -127,7 +127,8 @@ async function stop(child, timeoutMs = 8000) {
 export async function main(argv = process.argv.slice(2)) {
   const at = argv.indexOf('--config');
   const configPath = at >= 0 ? argv[at + 1] : DEFAULT_CONFIG;
-  const { checks, config } = await preflight({ configPath });
+  const local = !argv.includes('--hosted') && !argv.includes('--rehearsal');
+  const { checks, config } = await preflight({ configPath, local });
   for (const { ok, text } of checks) console.log(`${ok ? '✓' : '✗'} ${text}`);
   if (!config || checks.some(c => !c.ok)) { console.log('\n没启动：先把上面打 ✗ 的改好。'); return 1; }
   if (argv.includes('--check')) { console.log('\n检查通过（--check 只检查，不启动）。'); return 0; }
@@ -139,13 +140,18 @@ export async function main(argv = process.argv.slice(2)) {
   console.log('编译网页（连本机 Worker，放临时目录）…');
   const webDist = mkdtempSync(join(tmpdir(), 'canteenos-mac-web-'));
   spawnSync(process.execPath, ['scripts/gen-icons.mjs'], { cwd: WEB_DIR, env: childEnv({}) });
-  const webBuild = spawnSync(process.execPath, [join(WEB_DIR, 'node_modules/vite/bin/vite.js'), 'build', '--outDir', webDist, '--emptyOutDir', '--logLevel', 'warn'], {
-    cwd: WEB_DIR, encoding: 'utf8', env: childEnv({ VITE_WORKER_URL: config.web.workerUrl }),
+  const webBuild = spawnSync(process.execPath, [join(WEB_DIR, 'node_modules/vite/bin/vite.js'), 'build', ...(local ? ['--mode','mac-local'] : []), '--outDir', webDist, '--emptyOutDir', '--logLevel', 'warn'], {
+    cwd: WEB_DIR, encoding: 'utf8', env: childEnv({ VITE_WORKER_URL: config.web.workerUrl, ...(local ? { VITE_LOCAL_MODE:"1" } : {}) }),
   });
   if (webBuild.status !== 0) {
     console.error(`${webBuild.stdout}\n${webBuild.stderr}`.trim().split('\n').slice(-15).join('\n'));
     rmSync(webDist, { recursive: true, force: true });
     console.log('✗ 网页编译失败'); return 1;
+  }
+
+  if (local) {
+    const { main: generateQr } = await import('../../packages/web/scripts/gen-qr.mjs');
+    await generateQr({ env:{SITE_URL:config.web.origin}, outDir:join(webDist,'qr'), log:()=>{} });
   }
 
   const children = [];
@@ -187,7 +193,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   console.log(`✓ ${label} http://127.0.0.1:${config.kb.port}`);
 
-  const worker = launch('Worker', [join(REPO_ROOT, 'scripts/mac-local/worker-server.mjs'), '--config', configPath], { cwd: REPO_ROOT, env: childEnv({}) });
+  const worker = launch('Worker', [join(REPO_ROOT, 'scripts/mac-local/worker-server.mjs'), '--config', configPath, ...(local ? ['--local'] : [])], { cwd: REPO_ROOT, env: childEnv({}) });
   children.push(worker);
   watch(worker);
   const corsOk = async () => {
@@ -199,7 +205,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (!await waitFor(worker, corsOk, 15_000)) { await shutdown('Worker 没起来'); return 1; }
   console.log(`✓ Worker ${config.web.workerUrl}（只认来源 ${config.web.origin}）`);
 
-  const web = launch('网页', [join(REPO_ROOT, 'scripts/mac-local/web-server.mjs'), '--dir', webDist, '--port', String(config.ports.web)], { cwd: REPO_ROOT, env: childEnv({}) });
+  const web = launch('网页', [join(REPO_ROOT, 'scripts/mac-local/web-server.mjs'), '--dir', webDist, '--port', String(config.ports.web), ...(local ? ['--data-dir',join(config.localStore,'published')] : [])], { cwd: REPO_ROOT, env: childEnv({}) });
   children.push(web);
   watch(web);
   const webOk = async () => {
@@ -211,8 +217,8 @@ export async function main(argv = process.argv.slice(2)) {
   console.log([
     '',
     '都起好了。',
-    `  写到：${t.repo} 的 ${t.branch} 分支${config.rehearsal ? '（演练：假 GitHub）' : ''}`,
-    `  发布：${t.publish === 'off' ? '关着（只写不发）' : `${t.publish} → ${t.workflow}`}；看结果：${t.pages}data/build.json?t=<随便一串数字>`,
+    local ? `  本机菜单与发布目录：${config.localStore}` : `  写到：${t.repo} 的 ${t.branch} 分支${config.rehearsal ? '（演练：假 GitHub）' : ''}`,
+    local ? `  本机菜单：${config.web.origin}/#/menu` : `  发布：${t.publish === 'off' ? '关着（只写不发）' : `${t.publish} → ${t.workflow}`}；看结果：${t.pages}data/build.json?t=<随便一串数字>`,
     `  打开：${config.web.origin}/#/admin/t/<师傅或管理员的钥匙>`,
     '  停：在这个窗口按 Ctrl+C',
     '',

@@ -1,12 +1,12 @@
 import type { AnyDish, AnyMenuPlan, AnyIngredient, ShoppingBasis, TeamMealInputs, Technique } from '@canteenos/core';
-import type { GitHubClient, TreeEntry } from './github.js';
+import type { Repository, TreeEntry } from './github.js';
 import { fail } from './http.js';
 import { parseSource } from './source.js';
 
 export type ShoppingInputReader = (basis: ShoppingBasis, basisPath?: string) => Promise<TeamMealInputs>;
 
 /** One request owns this cache of immutable trees/blobs, including its ref retry. */
-export function createShoppingInputReader(gh: GitHubClient): ShoppingInputReader {
+export function createShoppingInputReader(gh: Repository): ShoppingInputReader {
   const trees = new Map<string, TreeEntry[]>();
   const blobs = new Map<string, string>();
   return async (basis, basisPath = '/basis') => {
@@ -21,7 +21,7 @@ export function createShoppingInputReader(gh: GitHubClient): ShoppingInputReader
 }
 
 /** Hydrate an already resolved basis from one immutable tree; never consult current head. */
-export async function loadShoppingInputs(gh: GitHubClient, basis: ShoppingBasis, basisPath = '/basis'): Promise<TeamMealInputs> {
+export async function loadShoppingInputs(gh: Repository, basis: ShoppingBasis, basisPath = '/basis'): Promise<TeamMealInputs> {
   return createShoppingInputReader(gh)(basis, basisPath);
 }
 

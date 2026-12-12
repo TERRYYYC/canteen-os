@@ -65,6 +65,12 @@ export function createKnowledgeApi(options: { base: string; fetch?: typeof fetch
     getAdoption:(id:string,version:number)=>request<Adoption>(`/recipes/${id}/revisions/${version}/adoption`),
     materializationAttempt:(id:string,version:number)=>createAttempt(`/materializations/recipes/${id}`,'POST',{recipeVersion:version}),
     materializeRecipe:(attempt:Attempt)=>send<Materialization>(attempt),
+    async original(sha:string, signal:AbortSignal):Promise<Blob> {
+      if (!/^[a-f0-9]{64}$/.test(sha)) throw new KnowledgeError('Invalid media hash',400);
+      const response = await raw('/favorites/originals/'+sha,{signal});
+      if (!response.ok || response.headers.get('Content-Type') !== 'video/mp4') throw new KnowledgeError('Local video unavailable',response.status);
+      return response.blob();
+    },
     async image(url: string, signal?: AbortSignal): Promise<Blob> {
     if (!/^\/api\/v1\/assets\/[0-9a-f-]{36}\/content$/.test(url)) throw new KnowledgeError('Invalid asset path', 400);
     const response = await raw(url.slice('/api/v1'.length), { signal });

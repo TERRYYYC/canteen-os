@@ -1,7 +1,7 @@
 import type { Ctx } from '../context.js';
 import { githubClient } from '../context.js';
 import { boundedBytes } from '../bounded-body.js';
-import type { GitHubClient } from '../github.js';
+import type { Repository } from '../github.js';
 import { fail, refusal, validationFailure, type Words } from '../http.js';
 import { contractHash, dependencyIds, recipeMaterializationFiles, type ConflictingUnknowns, type Detail, type KnowledgeTechnique, type PinnedDependencies, type PinnedImage, type RuleReference } from '../knowledge-materialization.js';
 import { inspectImage } from '../image-integrity.js';
@@ -133,7 +133,7 @@ function conflictWords({place,actions}:ConflictingUnknowns):Words{
 
 type ChefRule={id:string;kind:RuleReference['kind'];unit?:string};
 /** The chef rules at the head being written on, read like data/techniques.json (missing file: no rules yet). */
-async function readChefRules(gh:GitHubClient,head:string):Promise<Map<string,ChefRule>>{
+async function readChefRules(gh:Repository,head:string):Promise<Map<string,ChefRule>>{
   const file=await gh.getFile('data/chef-rules.json',head);
   let rules:ChefRule[];
   try{rules=file?JSON.parse(file.text):[];}catch{throw fail('invalid_source',{message:RULES_UNREADABLE});}

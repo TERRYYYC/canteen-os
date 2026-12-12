@@ -57,6 +57,7 @@ export interface LogEntry {
 export type RateStore = Map<string, number[]>;
 
 export interface Env {
+  LOCAL_REPOSITORY?: import("./github.js").Repository;
   // —— secrets（#68 手工设置）——
   TOKEN_HASH_CHEF?: string;
   TOKEN_HASH_BUYER?: string;

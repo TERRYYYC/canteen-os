@@ -7,6 +7,17 @@ created: 2026-10-20
 
 # 在 Mac 上录入、排菜、发布（#196）
 
+## 日常本机运行
+
+在仓库根目录执行 `pnpm mac:start`。菜单保存和发布现在都在 Mac 完成。旧配置里的角色、知识库路径和端口可继续使用。新配置只需三项角色哈希、`KNOWLEDGE_BASE_URL`、`KB_MODE`、`WORKER_PORT`、`WEB_PORT` 和 `ALLOWED_ORIGIN`；由脚本启动知识库时再指定 `KB_DATA_DIR`。配置文件仍放仓外且权限为 600。本机模式忽略旧 GitHub、Pages 和 DeepL 配置。
+
+默认工作菜单位于 `~/Library/Application Support/CanteenOS/menu-store/repository`，只在第一次启动时从本地 checkout 的 HEAD 初始化，无远端。每次保存写入本机版本，点发布后才生成新的菜单、备料和采购投影（磁盘目录为 `menu-store/published`，网页路径为 `/data/`）。重启沿用已有菜单和发布版本；备份时保留整个 `menu-store` 和原 SQLite 知识库。可用仓外绝对路径 `LOCAL_STORE_DIR` 指定独立菜单目录。
+
+打开 [本机菜单](http://127.0.0.1:5180/#/menu)。沿用原管理员入口登录后，在 [收藏收件箱](http://127.0.0.1:5180/#/admin/knowledge/inbox) 查看菜谱候选、来源及已缓存的本机原片。
+
+以下 Actions、PAT、Pages 操作属于历史托管流程；带 `--rehearsal` 才运行旧演练，带 `--hosted` 才选择托管配置。
+
+
 部署方式见 [#157](https://github.com/TERRYYYC/canteen-os/issues/157)：录入、排菜、发布都在 Terry 的 Mac 上做；大家扫二维码看 GitHub Pages；远端服务器只存备份。
 
 ```

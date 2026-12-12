@@ -1,6 +1,6 @@
 import { createShoppingList, normalizeSelection } from '@canteenos/core';
 import type { ShoppingBasis, ShoppingList, TeamMealInputs } from '@canteenos/core';
-import type { GitHubClient } from './github.js';
+import type { Repository } from './github.js';
 import { fail } from './http.js';
 import { stableSerialize } from './serialize.js';
 import { resolveListRevisions } from './shopping-basis.js';
@@ -31,7 +31,7 @@ export function assertCandidates(list: ShoppingList, expected: ShoppingList, cod
 
 /** Stored previous bases are validated even when the next request removes them. */
 export async function validateStoredList(
-  gh: GitHubClient, head: string, list: ShoppingList, id: string,
+  gh: Repository, head: string, list: ShoppingList, id: string,
   readInputs: ShoppingInputReader = createShoppingInputReader(gh), checkedRevisions = new Set<string>(),
 ): Promise<TeamMealInputs> {
   if (list.id !== id) throw fail('invalid_source', { path: '/id' });

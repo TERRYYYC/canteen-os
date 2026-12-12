@@ -346,6 +346,28 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       queueMicrotask(()=>void load());
       return figure;
     }
+    function originalPlayer(hash:string):HTMLElement {
+      const container = h('div');
+      const read = new AbortController();
+      let url:string|undefined;
+      detailImageDisposers.add(()=>{read.abort(); if(url){ URL.revokeObjectURL(url); imageUrls.delete(url); }});
+      const play = button(t('播放本机原片','Play local video','Відтворити локальне відео'),async()=>{
+        play.disabled=true;
+        try {
+          const video=await api.original(hash,read.signal);
+          if(read.signal.aborted || !current() || !container.isConnected) return;
+          url=URL.createObjectURL(video); imageUrls.add(url);
+          const player=h('video',{src:url,controls:true,playsinline:true});
+          player.style.maxWidth='100%';
+          replace(container,player);
+          void player.play().catch(()=>{});
+        } catch {
+          if(!read.signal.aborted) replace(container,t('本机原片未载入，可打开抖音来源。','Local video unavailable. Open the source link.','Локальне відео недоступне. Відкрийте джерело.'));
+        }
+      });
+      container.append(play);
+      return container;
+    }
     function candidateView(candidate:Candidate,captures:Capture[]):HTMLElement{
       const source=captures.find(c=>c.id===candidate.captureId);
       const reviewBuffer=inboxBuffer(`review:${candidate.id}`);
@@ -368,6 +390,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
             h('p',{class:'kb-muted'},candidate.recipe.baseServings
               ?`${t('原方','Original yield','Оригінал')} ${candidate.recipe.baseServings} ${t('份','servings','порцій')}`
               :t('原方没说几份','The source does not say how many servings','Джерело не вказує кількість порцій')),
+            import.meta.env.VITE_LOCAL_MODE==='1' && source?.evidence.media ? originalPlayer(source.evidence.media.sha256):null,
             completeVideo?h('a',{href:completeVideo,target:'_blank',rel:'noopener noreferrer',class:'kb-full-video'},t('▶ 观看完整原视频','▶ Watch the complete source video','▶ Переглянути повне відео')):h('span',{},item.url),
             source?.evidence.media?h('small',{},`${t('视频','Video','Відео')} ${duration(source.evidence.media.durationMs)}`):h('span')),
           h('div',{class:'kb-full-recipe-grid'},

@@ -403,3 +403,6 @@ function toRun(raw: RawRun): WorkflowRun {
 export function commitMessage(subject: string, role: Role, endpoint: string): string {
   return `${subject}\n\nX-CanteenOS-Role: ${role}\nX-CanteenOS-Endpoint: ${endpoint}`;
 }
+
+/** Data and publication operations shared by the hosted and Mac backends. */
+export type Repository = Pick<GitHubClient, keyof GitHubClient>;
