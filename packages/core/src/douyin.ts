@@ -15,9 +15,13 @@ export function favoriteDouyinUrl({platform, contentId, kind, url}: Work): strin
 type RecordedSource = { metadata?: { platform?: unknown; contentId?: unknown }; kind?: unknown; url?: unknown };
 
 export function sourceDouyinUrl({metadata, kind, url}: RecordedSource): string | undefined {
-  // The source form registers a web record without importer metadata, even for videos.
-  if (kind === 'web' && metadata === undefined && isDouyinWorkUrl(url)) return url;
   if (kind !== 'web' && kind !== 'video') return;
+  // Explicit sources have no importer metadata. The web form accepts both
+  // kinds of work, while the API's video record must point to a video.
+  if (metadata === undefined) {
+    if (isDouyinWorkUrl(url) && (kind === 'web' || url.includes('/video/'))) return url;
+    return;
+  }
   return favoriteDouyinUrl({platform:metadata?.platform, contentId:metadata?.contentId,
     kind:kind === 'web' ? 'note' : 'video', url});
 }

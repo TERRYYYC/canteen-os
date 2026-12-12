@@ -468,7 +468,8 @@ test('Mac buyer projection never guesses a work from private, invalid, ambiguous
   const contentId='7000000000000196001', url='https://www.douyin.com/video/'+contentId;
   const source={id,kind:'video',url,metadata:{platform:'douyin',contentId}};
   const other='7000000000000196002';
-  for(const records of [[],[{...source,id:'unlinked'}],[{...source,metadata:undefined}],[{...source,kind:'web'}],
+  for(const records of [[],[{...source,id:'unlinked'}],[{...source,metadata:{}}],[{...source,kind:'web'}],
+    [{id,kind:'video',url:url.replace('/video/','/note/')}],[{id,kind:'text',url}],[{id,kind:'file',url}],
     [{...source,metadata:{platform:'other',contentId}}],[{...source,metadata:{platform:'douyin',contentId:other}}],
     [source,{...source,id:'second',url:url.replace(contentId,other),metadata:{platform:'douyin',contentId:other}}],
     ...['javascript:alert(1)','file:///tmp/private',url+'?token=PRIVATE',url+'#PRIVATE',url+'/more',url+'\n',
@@ -480,12 +481,15 @@ test('Mac buyer projection never guesses a work from private, invalid, ambiguous
   }
 });
 
-test('Mac buyers see an explicitly attached web work, with the same uniqueness rule as favorites', async () => {
+test('Mac buyers see an explicitly attached web or video work, with the same uniqueness rule as favorites', async () => {
   const url='https://www.douyin.com/video/7000000000000196001', note='https://www.douyin.com/note/7000000000000196002';
   const favorite={id,kind:'video',url,metadata:{platform:'douyin',contentId:url.split('/').at(-1)}};
   const manual={id:'manual',kind:'web',url,textContent:'PRIVATE'};
+  const video={...manual,kind:'video'};
   const recipe={title:{zh:'白菜'}};
   for (const [records,expected] of [
+    [[video],url], [[favorite,video],url], [[favorite,{...video,url:url.slice(0,-1)+'2'}],undefined],
+    [[{...video,url:url+'?token=PRIVATE'}],undefined],
     [[manual],url], [[{...manual,url:note}],note], [[favorite,manual],url],
     [[favorite,{...manual,url:note}],undefined], [[{...manual,url:url+'?token=PRIVATE'}],undefined],
     [[favorite,{...manual,id:'unlinked',url:note}],url], [[manual,{id:'other',kind:'web',url:'https://example.org'}],url],
