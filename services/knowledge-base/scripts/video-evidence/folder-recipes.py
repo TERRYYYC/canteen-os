@@ -25,7 +25,7 @@ from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 ZH = re.compile('[\u3400-\u9fff]')
-VERSION = 'mac-reading-5'
+VERSION = 'mac-reading-6'
 
 
 def dump(path, value):
@@ -162,7 +162,7 @@ def reader_observations(raw):
     return sorted(selected.values(),key=lambda r:r['startMs'])
 
 
-def read_segments(manifest, directory, reader):
+def read_segments(manifest, directory, reader, title_hint=None):
     raw = observations(manifest)
     frames = load(manifest.parent/'frames.json')
     duration = load(manifest)['source']['durationMs']
@@ -188,6 +188,13 @@ def read_segments(manifest, directory, reader):
                 '不能将背景包装误当食材；勺数、时间、火候按原话。菜名取能核实的最具体名称。'
                 '先写完整材料（含调味），后按实际顺序完整写做法，每步含食材和动作。\n')
         body += '【字幕】和【口播】分别标注。屏幕上并列的配方请逐行阅读。遇到背景歌，按画中做法阅读。引句不含标签。\n'
+        if title_hint:
+            # A catalog caption helps identify the dish. Only timed observations
+            # are passed into resolve_observations and can support a field.
+            hint = ' '.join(title_hint.split())[:140]
+            body += f'收藏卡片的定位线索（不可作引文）：{hint}。菜名仍须出现在原片中。\n'
+        body += ('口播与字幕同处但字不同时，看清画面再取词；不要把两种听写列为两种食材。'
+                 '从动作句提取食材，成串调味分项列出且都引用该句；无法判断的字词不要猜。\n')
         body += '\n'.join(('【字幕】' if r['kind']=='subtitle' else '【口播】')+r['text'] for r in rows)
         reading = command([reader],json.dumps({'text':body,'image':str(sheet) if sheet.exists() else None}),timeout=240)
         reading = resolve_observations(reading, rows)
@@ -306,7 +313,7 @@ def audit(candidate,raw,author=None):
         words=characters(cited(row))
         if not name or len(name & words)<max(1,0.65*len(name)):
             defects.append('食材未核对：'+row['name'])
-    verbs = re.compile('来点|來點|下锅|下鍋|出锅|出鍋|收汁|煎|煮|蒸|烤|炒|炸|焖|燜|炖|燉|泡|洗|切|拌|搅|攪|加|放|倒|入|翻|捞|撈|撒|刷|淋|腌|醃|压|壓|剥|剝|煸|煨|摊|攤|煲|烫|燙|焯|揉|擀|夹|夾|挤|擠|盛|裝|装|沥|瀝|捏|煸|剁')
+    verbs = re.compile('烧油|燒油|烧开|燒開|控干|控乾|打散|慢烘|揭开锅盖|揭開鍋蓋|晾凉|晾涼|来点|來點|下锅|下鍋|出锅|出鍋|收汁|煎|煮|蒸|烤|炒|炸|焖|燜|炖|燉|泡|洗|切|拌|搅|攪|加|放|倒|入|翻|捞|撈|撒|刷|淋|腌|醃|压|壓|剥|剝|煸|煨|摊|攤|煲|烫|燙|焯|揉|擀|夹|夾|挤|擠|盛|裝|装|沥|瀝|捏|煸|剁')
     for row in candidate['steps']:
         action=characters(row['action'])
         text=cited(row)
@@ -382,7 +389,7 @@ def process(item,args,reader):
         dump(directory/('import.json' if args.apply else 'validation.json'), result)
         return {'state':'imported' if args.apply else 'validated', 'directory':str(verified), **result}
     try:
-        raw,parts = read_segments(manifest,directory,reader)
+        raw,parts = read_segments(manifest,directory,reader,item.get('cardAlt'))
         candidate = combine(raw,parts,source)
         cited = set(candidate['titleEvidenceIds'])
         for row in candidate['ingredients']+candidate['steps']:
@@ -402,7 +409,7 @@ def process(item,args,reader):
     return {'state':'imported' if args.apply else 'validated','directory':str(directory),**result}
 
 
-def resumable_results(rows, prior):
+def resumable_results(rows, prior, reader_profile=None):
     """Only retain completed work still represented in this local inbox."""
     result = {}
     for row in rows:
@@ -413,7 +420,8 @@ def resumable_results(rows, prior):
         if state in ('imported', 'gallery_recipe') and candidate_id and saved.get('candidateId') == candidate_id:
             result[work] = saved
         elif state in ('evidence_only', 'gallery_evidence') and saved.get('captureId') and row['state'] == 'evidence_ready':
-            result[work] = saved
+            if state == 'gallery_evidence' or reader_profile is None or saved.get('readerProfile') == reader_profile:
+                result[work] = saved
         elif state == 'existing' and saved.get('previousState') == row['state'] and (candidate_id or row['state'] in ('approved','rejected','non_recipe')):
             result[work] = saved
     return result
@@ -468,6 +476,8 @@ def main():
         cli.add_argument('--'+key,required=key not in paths,type=Path,default=paths.get(key))
     cli.add_argument('--work-id',action='append')
     cli.add_argument('--notes-only',action='store_true')
+    cli.add_argument('--reread-sources',action='store_true',
+                     help='Retry source-only videos with the selected reader and ASR model, resuming matching results')
     cli.add_argument('--status',action='store_true',help='Print local batch counts and exit')
     cli.add_argument('--if-idle',action='store_true',help='Return immediately if another batch is running')
     cli.add_argument('--from-index',type=int,default=1)
@@ -524,11 +534,12 @@ def main():
         elif args.work_id: report_name = 'work-report.json'
         elif args.from_index!=1 or args.to_index: report_name = f'folder-{args.from_index}-{args.to_index or "last"}.json'
         results = {}
+        reader_profile = VERSION + ':' + str(args.asr_model.resolve())
         if args.apply and report_name == 'folder-report.json' and (args.cache/report_name).is_file():
             prior = load(args.cache/report_name)
             if (prior.get('mode')=='apply' and prior.get('folder')==args.folder
                     and prior.get('base','http://127.0.0.1:4391')==args.base):
-                results = resumable_results(rows, prior['items'])
+                results = resumable_results(rows, prior['items'], reader_profile if args.reread_sources else None)
                 # Give a pending private illustration import its normal replay path.
                 for row in rows:
                     verified = args.cache/'verified'/row['contentId']
@@ -560,6 +571,8 @@ def main():
                     result = read_note(row,args,command,dump) if row['kind']=='note' else process(row,args,reader)
             except (OSError,ValueError,subprocess.SubprocessError) as error:
                 result = {'state':'needs_attention','reason':str(error)[:500]}
+            if result['state'] == 'evidence_only':
+                result['readerProfile'] = reader_profile
             results[work] = result
             report = {'folder':args.folder,'base':args.base,'mode':'prepare' if args.prepare_only else ('apply' if args.apply else 'dry-run'),'total':len(rows),
                       'updatedAt':datetime.now(timezone.utc).isoformat(),'items':results}

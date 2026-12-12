@@ -63,6 +63,18 @@ class FolderImport(unittest.TestCase):
                'e':{'state':'existing','previousState':'approved'},'other-folder':{'state':'existing'}}
         self.assertEqual(set(folder.resumable_results(rows,prior)),{'a','b','e'})
 
+    def test_rereading_only_retries_video_evidence_from_another_reader(self):
+        rows=[dict(contentId=work,state='evidence_ready') for work in ('old','same','gallery')]
+        rows.append(dict(contentId='chef',state='approved',candidateSummary={'candidateId':'saved'}))
+        prior={
+            'old':dict(state='evidence_only', captureId='c1'),
+            'same':dict(state='evidence_only', captureId='c2', readerProfile='p2'),
+            'gallery':dict(state='gallery_evidence',captureId='c3'),
+            'chef':dict(state='imported',candidateId='saved'),
+        }
+        self.assertEqual(set(folder.resumable_results(rows,prior,reader_profile='p2')),{'same','gallery','chef'})
+        self.assertEqual(set(folder.resumable_results(rows,prior)),set(prior))
+
     def test_creator_name_and_verb_are_not_recipe_fields(self):
         raw=[{'id':'a','text':'爱摸鱼的七七'}, {'id':'b','text':'沙出水洗一下'}]
         draft={'title':'摸鱼的七七','titleEvidenceIds':['a'],'ingredients':[{'name':'沙','evidenceIds':['b']}],
@@ -99,6 +111,12 @@ class FolderImport(unittest.TestCase):
         self.assertEqual(resolved['titleRefs'], ['t12_3'])
         self.assertEqual(resolved['ingredients'][0]['refs'], ['s17'])
         self.assertEqual(resolved['steps'][0]['refs'], [])
+
+    def test_spoken_frying_and_draining_actions_are_checkable_verbatim(self):
+        actions=['起锅烧油','控干水分','用筷子打散面条','用小火慢烘','揭开锅盖','晾凉后盖好']
+        raw=[dict(id=str(i),kind='spoken',text=action) for i,action in enumerate(actions)]
+        steps=[dict(action=v,evidenceIds=[str(i)]) for i,v in enumerate(actions)]
+        self.assertEqual(folder.audit(dict(ingredients=[],steps=steps),raw),[])
 
     def test_unsupported_cooking_action_stays_out_of_recipe(self):
         raw=[{'id':'s1','text':'谢谢大家收看'}]
