@@ -390,3 +390,51 @@ test('Mac recipe edits preserve exactly the hidden records from If-Match, includ
   assert.equal((await send(f,'POST','/knowledge/recipes',{...buyer,body:{assets:[{assetId:id}]}})).status,403);
   assert.equal((await send(f,'POST',path+'/archive',{...buyer,body:{}})).status,403);
 });
+
+test('Mac edits keep hidden notes on surviving row IDs and detach media from deleted steps', async () => {
+  const removed = '00000000-0000-4000-8000-000000000001';
+  const kept = '00000000-0000-4000-8000-000000000002';
+  const other = '00000000-0000-4000-8000-000000000003';
+  const ingredients = [removed, kept].map(id => ({id, name:{zh:'白菜'}, role:'main'}));
+  const steps = [removed, kept].map(id => ({id, text:{zh:'切丝'}}));
+  const whole = {kind:'other', text:'PRIVATE dish'};
+  const ingredient = {ingredientRowId:kept, kind:'amount', text:'PRIVATE weight'};
+  const step = {stepId:kept, kind:'heat', text:'PRIVATE heat'};
+  const clip = {assetId:other, role:'step', stepId:removed, clip:{start:1, end:3}};
+  const image = {assetId:id, role:'step', stepId:kept};
+  const recipe = {
+    recipeFormatVersion:'3', title:{zh:'白菜'}, ingredients, steps,
+    sources:[{sourceId:id}], assets:[clip, image], unknowns:[
+      whole, ingredient, step, {ingredientRowId:removed, text:'PRIVATE first row'},
+      {stepId:removed, text:'PRIVATE first step'},
+      {ingredientRowId:removed, stepId:kept, text:'PRIVATE both'},
+      {stepId:removed, ...ingredient},
+    ],
+  };
+  const source = {id, version:2, recipe};
+  const f = fixture(async () => asJson(source), {LOCAL_REPOSITORY:{}});
+  const update = async (rows, actions, key) => {
+    const res = await send(f,'PUT','/knowledge/recipes/'+id,{
+      role:'buyer', headers:{'If-Match':'"v2"', 'Idempotency-Key':key},
+      body:{recipeFormatVersion:'3',title:recipe.title,ingredients:rows,steps:actions,unknowns:[]},
+    });
+    assert.equal(res.status, 200);
+    assert.doesNotMatch(await res.text(), /PRIVATE|assetId|sourceId/);
+    assert.ok(f.seen.at(-2).url.endsWith('/revisions/2'));
+    return f.seen.at(-1).json();
+  };
+  // Identical labels and equal IDs across the two collections must not rebind a note.
+  const first = await update(ingredients.slice(1), steps, 'remove-row');
+  assert.deepEqual(first.unknowns, [whole, ingredient, step, recipe.unknowns[4],
+    {stepId:kept, text:'PRIVATE both'}, recipe.unknowns[6]]);
+  assert.deepEqual(first.assets, recipe.assets);
+  const second = await update(ingredients, steps.slice(1), 'remove-step');
+  assert.deepEqual(second.unknowns, [whole, ingredient, step, recipe.unknowns[3], recipe.unknowns[5]]);
+  assert.deepEqual(second.assets, [{role:'reference',assetId:other,clip:clip.clip}, image]);
+  assert.deepEqual(second.sources, recipe.sources);
+  assert.deepEqual(await update(ingredients, steps.slice(1), 'remove-step'), second);
+  assert.deepEqual((await update([], [], 'remove-both')).unknowns, [whole]);
+  recipe.unknowns = [{ingredientRowId:removed, stepId:removed, text:'PRIVATE last'}];
+  assert.deepEqual((await update([], [], 'last-note')).unknowns, []);
+  assert.deepEqual((await update([...ingredients].reverse(), [...steps].reverse(), 'move')).unknowns, recipe.unknowns);
+});

@@ -69,6 +69,26 @@ export function validateTeamRequest(ctx: Ctx): void {
   }
 }
 
+// The KB treats a note without a position as applying to the whole dish.
+// A note whose last target was deleted belongs only to the earlier revision.
+function remainingNotes(notes: unknown[], ingredients: Set<unknown>, steps: Set<unknown>): Fields[] {
+  const result: Fields[] = [];
+  const seen = new Set<string>();
+  for (const item of notes) {
+    const note = { ...fields(item) };
+    const positioned = note.ingredientRowId !== undefined || note.stepId !== undefined;
+    if (!ingredients.has(note.ingredientRowId)) delete note.ingredientRowId;
+    if (!steps.has(note.stepId)) delete note.stepId;
+    if (positioned && note.ingredientRowId === undefined && note.stepId === undefined) continue;
+
+    // Two notes can become identical after one of their two positions is lost.
+    const key = JSON.stringify(note, Object.keys(note).sort());
+    if (!seen.has(key)) result.push(note);
+    seen.add(key);
+  }
+  return result;
+}
+
 // The editor cannot round-trip fields that it never saw. Reattach those fields
 // from its immutable baseline so that retries recreate the identical write, even
 // if a more recent edit has already advanced the current revision.
@@ -77,5 +97,19 @@ export function restorePrivateFields(ctx: Ctx, value: unknown, version: number):
   if (revision.id !== ctx.params.id || revision.version !== version) throw fail("upstream_error");
   const saved = fields(revision.recipe);
   if (!Array.isArray(saved.sources) || !Array.isArray(saved.assets)) throw fail("upstream_error");
-  return JSON.stringify({ ...fields(ctx.body), ...pick(saved,"sources","assets","unknowns") });
+  const body = fields(ctx.body);
+  // PUT replaces the recipe. The KB defaults omitted collections to empty arrays.
+  const rowIds = (rows: unknown) => new Set<unknown>(Array.isArray(rows) ? rows.map(row => row?.id) : []);
+  const steps = rowIds(body.steps);
+  const assets = saved.assets.map(value => {
+    const { stepId, ...asset } = fields(value);
+    // Match removeStep in the full editor. Preserve the asset and any video clip.
+    return stepId !== undefined && !steps.has(stepId) ? { ...asset, role:"reference" } : value;
+  });
+  const restored = { ...body, sources:saved.sources, assets };
+  if (saved.unknowns === undefined) return JSON.stringify(restored);
+  if (!Array.isArray(saved.unknowns)) throw fail("upstream_error");
+  // An explicit [] is required when the last attached note leaves this version.
+  const unknowns = remainingNotes(saved.unknowns, rowIds(body.ingredients), steps);
+  return JSON.stringify({ ...restored, unknowns });
 }
