@@ -42,16 +42,21 @@ export function createWorkerServer({ worker, env, port, originals, folder }) {
     try {
       if (req.headers.host !== host) return refuse(res, 403, 'forbidden', '只能用 127.0.0.1 访问本机 Worker');
       if (req.headers.origin !== undefined && req.headers.origin !== origin) return refuse(res, 403, 'forbidden', '这个网页来源不能用本机 Worker');
-      // Navigation only. Each business endpoint still authorizes its own request.
-      if (env.LOCAL_REPOSITORY && req.method === 'GET' && req.url === '/local/capabilities') {
+      // Session capabilities and the local plan picker share the Worker authorization policy.
+      if (env.LOCAL_REPOSITORY && req.method === 'GET' && (req.url === '/local/capabilities' || req.url === '/local/plans')) {
         const {resolveRole, isAllowed} = await import('../../packages/worker/dist/auth.js');
         const role = await resolveRole(env, req.headers.authorization ?? null);
         res.setHeader('Access-Control-Allow-Origin', origin);
         if (!role) return refuse(res, 401, 'unauthorized', '请重新打开登录链接');
         const canManageKitchen = ['GET /knowledge/recipes', 'POST /plan/:planId', 'POST /publish']
-          .every(endpoint => isAllowed(endpoint, role));
+          .every(endpoint => isAllowed(endpoint, role, env));
+        const canAccessFavorites = isAllowed('GET /knowledge/favorites/items/:id/captures', role, env);
+        if (req.url === '/local/plans' && !canManageKitchen) return refuse(res,403,'forbidden','无法读取团队菜单');
+        const result = req.url === '/local/plans'
+          ? await (await import('./team-plans.mjs')).teamPlans(env.LOCAL_REPOSITORY)
+          : {canManageKitchen,canAccessFavorites};
         res.writeHead(200, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store'});
-        res.end(JSON.stringify({canManageKitchen}));
+        res.end(JSON.stringify(result));
         return;
       }
       const processing=folder && req.url==='/knowledge/favorites/processing' && ['GET','POST'].includes(req.method);

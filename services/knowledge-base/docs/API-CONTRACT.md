@@ -57,7 +57,7 @@ Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/descr
 
 ## 收藏收件箱查询
 
-`GET /api/v1/favorites/items` 可用 `folder`、`state` 过滤，`limit` 为 1–100。列表按最新候选的状态筛选，无候选时用作品状态，整条作品标记为 `non_recipe` 时优先使用该分类。返回的 `item.state` 保留作品历史状态，例如已存过菜谱的作品再加草稿，`item.state` 仍为 `approved`，可按 `state=needs_review` 找到最新草稿。单独传 `q` 会匹配每条作品最新候选的三语菜名。传 `q` 及 `scope=source` 还会匹配最新候选里的配料、做法和说明文字，以及作品卡片文字、作者和作品编号，用于查找尚无候选的收藏。搜索词按字面匹配，最长 200 字符。翻页时保留原查询和范围，使用返回的 `nextCursor`。
+`GET /api/v1/favorites/items` 可用 `folder`、`state` 过滤，`limit` 为 1–100。列表按最新候选的状态筛选，无候选时用作品状态，整条作品标记为 `non_recipe` 时优先使用该分类。返回的 `item.state` 保留作品历史状态，例如已存过菜谱的作品再加草稿，`item.state` 仍为 `approved`，可按 `state=needs_review` 找到最新草稿。单独传 `q` 会匹配每条作品最新候选的三语菜名。传 `q` 及 `scope=recipe` 时也会匹配最新候选的配料、做法和说明，跳过 `unknowns` 原话和作品卡片字段。此参数只影响匹配范围，团队页面使用的精简字段由本机 Worker 返回。传 `q` 及 `scope=source` 还会匹配最新候选里的配料、做法和说明文字，以及作品卡片文字、作者和作品编号，用于查找尚无候选的收藏。搜索词按字面匹配，最长 200 字符。翻页时保留原查询和范围，使用返回的 `nextCursor`。
 
 ## UUID 表示约定
 

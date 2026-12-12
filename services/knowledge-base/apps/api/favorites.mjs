@@ -361,7 +361,7 @@ export class FavoritesRepository {
     if (typeof state !== 'string' || state.length > 40) fail(400,'INVALID_QUERY','状态不正确。');
     if (query.q !== undefined && (typeof query.q !== 'string' || query.q.length > 200 || /[\u0000-\u001f\u007f]/.test(query.q))) fail(400,'INVALID_QUERY','菜名查询不正确。');
     const q = query.q?.trim() ?? '';
-    if (query.scope !== undefined && (query.scope !== 'source' || !q)) fail(400,'INVALID_QUERY','请指定原收藏的搜索词。');
+    if (query.scope !== undefined && (!['source','recipe'].includes(query.scope) || !q)) fail(400,'INVALID_QUERY','请指定搜索范围和搜索词。');
     const limit = query.limit === undefined ? 50 : Number(query.limit);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || String(limit) !== String(query.limit ?? limit)) fail(400,'INVALID_LIMIT','每页数量必须为 1 到 100。');
     const where = [], args = [];
@@ -377,9 +377,11 @@ export class FavoritesRepository {
       if (query.scope === 'source') fields.push('i.card_alt','i.display_text','i.author','i.content_id');
       const matches = fields.map(field => `instr(lower(${field}),lower(?))>0`);
       // Only the latest candidate's recipe text. Never search reviewer fields, evidence URLs or older versions.
-      if (query.scope === 'source') matches.push(`EXISTS (
+      if (query.scope) matches.push(`EXISTS (
         SELECT 1 FROM json_tree(c.document,'$.recipe') AS term
-        WHERE term.type='text' AND (term.key IN ('zh','en','uk','text','raw','rawText'))
+        WHERE term.type='text'
+          ${query.scope === 'recipe' ? "AND term.fullkey NOT LIKE '$.recipe.unknowns[%'" : ''}
+          AND (term.key IN ('zh','en','uk','text','raw','rawText'))
           AND instr(lower(term.value),lower(?))>0
       )`);
       where.push('(' + matches.join(' OR ') + ')');

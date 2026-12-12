@@ -203,7 +203,7 @@ export default {
 
       role = await resolveRole(env, request.headers.get("Authorization"));
       if (role === null) throw fail("unauthorized");
-      if (!isAllowed(match.route.template, role)) throw fail("forbidden");
+      if (!isAllowed(match.route.template, role, env)) throw fail("forbidden");
 
       const gate = consume(
         env.__rateStore ?? defaultStore(),

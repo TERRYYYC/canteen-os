@@ -8,7 +8,7 @@ import type {PublishedTeamPlan} from '../data';
 import {apiMessage} from '../admin/kit';
 import {append,h,replace} from '../dom';
 import {chefOnly,hasChefToken} from './chef-only';
-import {planChoiceLabel,publishedPlanChoice} from '../plan-selection';
+import {planChoiceLabel,publishedPlanChoice,type PlanChoice} from '../plan-selection';
 import {publishedPlanPicker} from './published-plan-picker';
 import type {PageCtx} from '../types';
 import {hrefOf} from '../router';
@@ -77,9 +77,8 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    ctx.setReloadCoverage?.('read-only');
    await renderPublishedOnly(el,ctx,{range:creating?range:'all',date:creating?rangeDate:'',savedList:!creating,shared:api.mode==='real'});return;
   }
-  // A signed-in Mac buyer can edit saved lists on their own frozen basis.
-  // Discovering or reading a new scope uses only the adopted publication,
-  // even if a chef has since saved another version of the same week.
+  // Existing lists keep their own frozen basis. Only explicit scope reads
+  // use a newly saved menu. Limited sessions still read the public revision.
   const publishedOnly=!!ctx.refreshLocalPublication&&api.mode==='real'&&!hasChefToken();
   const published=ctx.publication?.manifest;
   const allowed=(id:string)=>!publishedOnly||!!published?.commit&&published.plans.includes(id);
@@ -94,7 +93,13 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   const live=()=>ticket===epoch&&el.isConnected&&controller===form&&auth===api.sessionKey();
   let error:unknown=null,errorPanel='',notFound=false,remote:PurchaseConflict|null=null,disposeDetail=()=>{},context=0;
   let index:ShoppingListIndex|null=null,indexError:unknown=null,indexBusy=false;
-  const planChoices=new Map<string,AnyMenuPlan|null>();let plansFailed=false;
+  const planChoices=new Map<string,PlanChoice>();let plansFailed=false;
+  const teamPlans=ctx.refreshLocalPublication&&!publishedOnly?ctx.planSelection?.teamPlans:undefined;
+  if(teamPlans){
+   const selected=teamPlans.find(plan=>plan.id===ctx.planId);
+   if(selected)planChoices.set(selected.id,selected);
+   for(const plan of teamPlans)planChoices.set(plan.id,plan);
+  }
   const w=(zh:string,en:string,uk:string)=>word(lang,zh,en,uk);
   el.classList.add('tm-page');el.classList.add('tm-purchase');const body=h('div',{});
   el.append(body,h('div',{class:'tm-head'},h('a',{href:hrefOf('purchase',detail?routeId:'')},tr('back')),h('h2',{class:'sr-only'},t('title')),chefOnly(()=>h('a',{href:adminHref('plan',ctx.planId??'')},tr('plan')))));
@@ -230,7 +235,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    const start=h('section',{class:'tm-card'},h('h3',{},w('从计划新建清单','Create from a plan','Створити з плану')));
    for(const [id,plan] of planChoices){
     if(!plan)continue;
-    const label=ctx.refreshLocalPublication ? planChoiceLabel(publishedPlanChoice(id,plan),lang)
+    const label=ctx.refreshLocalPublication ? planChoiceLabel(plan,lang)
       : pick(plan.name,lang)||w('已保存的计划','Saved plan','Збережений план');
     start.append(h('a',{class:'tm-button',href:hrefOf('purchase',`new/${id}/all`)},label));
    }
@@ -247,10 +252,17 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    }catch(e){if(live())indexError=e;}finally{indexBusy=false;paint();}
   }
   async function loadPlans(){
+   if(teamPlans)return;
    const ids=[...new Set([ctx.planId,...(published?.plans??[])].filter((id):id is string=>!!id&&validId(id)&&allowed(id)))];
    const results=await read(()=>Promise.allSettled(ids.slice(0,20).map(async id=>[id,(await api.getPlan(id,planRead))?.content??null] as const)));
    if(!live())return;plansFailed=ids.length>20;
-   for(const result of results){if(result.status==='fulfilled'){planChoices.set(...result.value);if(!result.value[1])plansFailed=true;}else plansFailed=true;}paint();
+   for(const result of results){
+    if(result.status==='fulfilled'&&result.value[1]){
+     const [id,plan]=result.value;
+     planChoices.set(id,publishedPlanChoice(id,plan));
+    }else plansFailed=true;
+   }
+   paint();
   }
   function openForm(){
    const busy=view.active>0;

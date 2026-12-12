@@ -1,6 +1,7 @@
 import type { Ctx } from "../context.js";
 import { BodyTooLarge, boundedBytes } from "../bounded-body.js";
-import { fail } from "../http.js";
+import { fail, HttpError } from "../http.js";
+import { restorePrivateFields, teamView, validateTeamRequest } from "./local-team-knowledge.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
@@ -66,6 +67,9 @@ function requestHeaders(ctx: Ctx): Headers {
 export async function handleKnowledge(ctx: Ctx): Promise<Response> {
   const path = targetPath(ctx);
   const headers = requestHeaders(ctx);
+  const teamRecipe = ctx.env.LOCAL_REPOSITORY && ctx.role === "buyer" &&
+    (ctx.url.pathname.startsWith("/knowledge/recipes") || ctx.url.pathname.startsWith("/knowledge/favorites"));
+  if (teamRecipe) validateTeamRequest(ctx);
   // Literal loopback addresses only, with explicit deployment/recovery/test ports.
   // No credentials, path prefix, query, fragment, hostname resolution or redirect.
   const configured = ctx.env.KNOWLEDGE_BASE_URL;
@@ -84,9 +88,26 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
     const operation = async (): Promise<Response> => {
       // __fetch belongs exclusively to the modeled GitHub API, never this service.
       const send = ctx.env.__knowledgeFetch ?? fetch;
-      const upstream = await send(`${configured.replace(/\/$/, "")}${path}`, {
+      const url = configured.replace(/\/$/, "") + path;
+      let body: BodyInit = new Uint8Array(ctx.rawBody ?? []).buffer;
+      if (teamRecipe && ctx.endpoint === "PUT /knowledge/recipes/:id") {
+        const match = headers.get("If-Match");
+        if (!match) throw fail("precondition_required");
+        const version = Number(match.slice(2,-1));
+        if (!/^"v[1-9][0-9]*"$/.test(match) || !Number.isSafeInteger(version)) throw fail("invalid_precondition");
+        const previous = await send(`${url}/revisions/${version}`, {
+          method:"GET", headers:{"X-KB-Client":"web"}, redirect:"manual", signal:controller.signal,
+        });
+        if (previous.status !== 200 || !/^application\/json(?:;|$)/i.test(previous.headers.get("Content-Type") ?? "")) {
+          void previous.body?.cancel().catch(() => {});
+          throw fail(previous.status === 404 ? "not_found" : "upstream_error");
+        }
+        const snapshot = await boundedBytes(previous.body, RESPONSE_MAX_BYTES, controller.signal);
+        body = restorePrivateFields(ctx, JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(snapshot)), version);
+      }
+      const upstream = await send(url, {
         method: ctx.request.method, headers, redirect: "manual", signal: controller.signal,
-        ...(ctx.request.method === "GET" ? {} : { body: new Uint8Array(ctx.rawBody ?? []).buffer }),
+        ...(ctx.request.method === "GET" ? {} : { body }),
       });
       if (upstream.status < 200 || upstream.status >= 600 || (upstream.status >= 300 && upstream.status < 400)) {
         void upstream.body?.cancel().catch(() => {});
@@ -98,8 +119,12 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
       if (isImage ? !/^image\/(?:png|jpeg|webp)(?:;|$)/i.test(contentType) : !/^application\/json(?:;|$)/i.test(contentType)) {
         return error(502, "KNOWLEDGE_BAD_RESPONSE", "菜谱知识库返回了无法识别的响应，请保留输入后重试");
       }
+      let responseBody: BodyInit = new Uint8Array(bytes).buffer;
       if (!isImage) {
-        try { JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+        try {
+          const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+          if (teamRecipe) responseBody = JSON.stringify(teamView(ctx.endpoint, value, upstream.ok));
+        }
         catch { return error(502, "KNOWLEDGE_BAD_RESPONSE", "菜谱知识库返回了不完整资料，请保留输入后重试"); }
       }
       const responseHeaders = new Headers({ "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -107,10 +132,11 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
         const value = upstream.headers.get(key);
         if (value !== null) responseHeaders.set(key, value);
       }
-      return new Response(new Uint8Array(bytes).buffer, { status: upstream.status, headers: responseHeaders });
+      return new Response(responseBody, { status: upstream.status, headers: responseHeaders });
     };
     return await Promise.race([operation(), deadline]);
   } catch (cause) {
+    if (cause instanceof HttpError) throw cause;
     if (expired) return error(504, "KNOWLEDGE_TIMEOUT", "菜谱知识库连接超时，请保留输入后重试");
     if (cause instanceof BodyTooLarge) return error(502, "KNOWLEDGE_BAD_RESPONSE", "菜谱知识库响应过大，请联系管理员");
     return error(502, "KNOWLEDGE_UNAVAILABLE", "暂时无法连接菜谱知识库，请保留输入后重试");

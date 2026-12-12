@@ -95,7 +95,24 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   "POST /image/:kind/:id": ["chef", "admin"],
 };
 
-export function isAllowed(endpoint: string, role: Role): boolean {
+// Existing Mac credentials share daily work. Only the trusted local repository
+// binding enables this extension. Source management and rollback stay separate.
+const LOCAL_TEAM = new Set([
+  "POST /plan/:planId", "POST /publish",
+  "POST /ingredient/:id", "POST /dish/:id/draft", "POST /dish/:id",
+  "POST /image/:kind/:id", "POST /translate",
+  "POST /knowledge-materializations/recipes/:id", "POST /knowledge-materializations/:id",
+  "GET /knowledge/recipes", "GET /knowledge/recipes/:id", "GET /knowledge/recipes/:id/revisions",
+  "GET /knowledge/recipes/:id/revisions/:version", "GET /knowledge/recipes/:id/revisions/:version/adoption",
+  "POST /knowledge/recipes", "PUT /knowledge/recipes/:id",
+  "POST /knowledge/ingredients", "PUT /knowledge/ingredients/:id",
+  "POST /knowledge/techniques", "PUT /knowledge/techniques/:id",
+  "GET /knowledge/favorites/items", "GET /knowledge/favorites/candidates/:id",
+  "POST /knowledge/favorites/candidates/:id/review",
+]);
+
+export function isAllowed(endpoint: string, role: Role, env?: Env): boolean {
+  if (env?.LOCAL_REPOSITORY && role === "buyer" && LOCAL_TEAM.has(endpoint)) return true;
   const allowed = PERMISSIONS[endpoint];
   return allowed !== undefined && allowed.includes(role);
 }

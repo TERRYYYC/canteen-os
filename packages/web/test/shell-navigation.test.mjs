@@ -253,7 +253,7 @@ test('Mac shared and locked pages keep every private action out of the entire na
  assert.equal(privateLinks().length,0);assert.doesNotMatch(e.root.textContent,/后台/);
 });
 
-test('Mac buyer keeps shopping and published dishes only, including after a late chef reply',async t=>{
+test('A limited session keeps shopping and published dishes only, including after a late chef reply',async t=>{
  const e=await setup('zh',chefToken,true,macFile),nav=e.root.querySelector('.core-nav');
  const show=()=>{e.shell.setActive('menu');e.shell.setPlanSelection(sharedPlan('week-41'),assert.fail);};
  const checkReader=()=>{
@@ -312,9 +312,9 @@ test('one Mac navigation groups browsing, planning and publishing, preserving th
  visit('admin','knowledge','菜谱','已存菜谱');
  assert.equal(bar.querySelector('select'),null);
  assert.equal(e.root.querySelector('.t').textContent,'菜谱');
- assert.ok(bar.querySelector('a[href="#/admin/knowledge/inbox"]'));
+ assert.ok(bar.querySelector('a[href="#/admin/knowledge/drafts"]'));
  assert.ok(bar.querySelector('a[href="#/dishes?plan=week-41"]'));
- visit('admin','knowledge/inbox','菜谱','收藏与草稿');
+ visit('admin','knowledge/drafts','菜谱','菜谱草稿');
  visit('admin','knowledge/recipe-id/revisions/1','菜谱','已存菜谱');
  visit('dishes','dish-a','菜谱','菜单菜品');
  assert.equal(bar.querySelector('select').value,'week-41');
@@ -331,4 +331,18 @@ test('one Mac navigation groups browsing, planning and publishing, preserving th
  visit('prep','','备料',undefined);
  visit('purchase','','采购',undefined);
  assert.equal(e.root.textContent.includes(chefToken),false);
+});
+
+test('Mac kitchen members share the same routes and saved menu selector without personal media access',async t=>{
+ const e=await setup('zh',chefToken,true,macFile);
+ t.mock.method(globalThis,'fetch',async()=>Response.json({canManageKitchen:true,canAccessFavorites:false}));
+ await e.m.ensureKitchenAccess();
+ e.shell.setActive('admin','knowledge');
+ e.shell.setPlanSelection(sharedPlan('week-41'),assert.fail);
+ const nav=e.root.querySelector('.core-nav');
+ assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜谱','备料','采购']);
+ assert.equal(nav.children[1].getAttribute('href'),'#/admin/knowledge');
+ assert.equal(e.root.querySelector('a[href="#/admin/knowledge/drafts"]').textContent,'菜谱草稿');
+ e.shell.setActive('menu');
+ assert.ok(e.root.querySelector('a[href="#/admin/plan/week-41?plan=week-41"]'));
 });

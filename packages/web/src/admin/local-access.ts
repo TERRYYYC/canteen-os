@@ -2,9 +2,11 @@ import { clearToken, getAuthSessionVersion, onAuthSessionChange, peekAuthSession
 import type { HttpTransport } from '../api/transport';
 import { ApiError } from '../api/types';
 
-// Mac-only navigation. A buyer is signed in for shopping but has no kitchen editor.
+import type { TeamPlanIndex } from '../plan-selection';
+
+// All Mac members share the daily kitchen. Personal source material stays separate.
 // Keep the decision in memory for one observed session, never in URLs or storage.
-type Access = { session: number; canManageKitchen?: boolean; pending?: Promise<void> };
+type Access = { session: number; canManageKitchen?: boolean; canAccessFavorites?:boolean; pending?: Promise<void> };
 let current: Access | undefined;
 onAuthSessionChange(() => { current = undefined; });
 
@@ -14,21 +16,37 @@ export function kitchenAccess(): boolean | undefined {
   return current && current.session === peekAuthSessionVersion() ? current.canManageKitchen : undefined;
 }
 
-async function readAccess(entry: Access): Promise<void> {
+export function canAccessFavorites():boolean {
+  return import.meta.env?.VITE_LOCAL_MODE !== '1' || (kitchenAccess() === true && current?.canAccessFavorites === true);
+}
+
+async function localRead<T>(path:string,session:number):Promise<T|undefined> {
   let transport: HttpTransport | undefined;
   try {
     const {HttpTransport} = await import('../api/transport');
-    if (entry.session !== peekAuthSessionVersion()) return;
+    if (session !== peekAuthSessionVersion()) return;
     transport = new HttpTransport(import.meta.env.VITE_WORKER_URL);
-    const info = await transport.request<{canManageKitchen: unknown}>({
-      method: 'GET', path: '/local/capabilities', timeoutMs: 3000,
-    });
-    if (typeof info.canManageKitchen === 'boolean') entry.canManageKitchen = info.canManageKitchen;
+    const info = await transport.request<T>({method:'GET',path,timeoutMs:3000});
+    if(session===peekAuthSessionVersion())return info;
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401 && entry.session === peekAuthSessionVersion()) clearToken();
+    if (error instanceof ApiError && error.status === 401 && session === peekAuthSessionVersion()) clearToken();
   } finally {
     transport?.dispose();
   }
+}
+
+async function readAccess(entry:Access):Promise<void>{
+  const info=await localRead<{canManageKitchen:unknown;canAccessFavorites?:unknown}>('/local/capabilities',entry.session);
+  if(typeof info?.canManageKitchen==='boolean'){
+    entry.canManageKitchen=info.canManageKitchen;
+    entry.canAccessFavorites=info.canAccessFavorites===true;
+  }
+}
+
+export async function readTeamPlans():Promise<TeamPlanIndex|undefined>{
+  if(!current||kitchenAccess()!==true)return;
+  const index=await localRead<TeamPlanIndex>('/local/plans',current.session);
+  if(index&&/^[0-9a-f]{40}$/.test(index.revision)&&Array.isArray(index.plans))return index;
 }
 
 export async function ensureKitchenAccess(): Promise<void> {

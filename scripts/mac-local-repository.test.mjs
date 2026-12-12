@@ -65,13 +65,19 @@ test('the normal Worker saves and publishes a plan to the local reader without a
   env.TOKEN_HASH_CHEF=createHash('sha256').update(chef).digest('hex');
   assert.equal((await api(endpoint,{headers:{Authorization:''}})).status,401);
   assert.equal((await api(endpoint,{headers:{Origin:'https://example.invalid'}})).status,403);
-  for(const [token,canManageKitchen] of [[buyer,false],[chef,true],[key,true]]) {
+  for(const [token,canAccessFavorites] of [[buyer,false],[chef,true],[key,true]]) {
     const response=await api(endpoint,{headers:{Origin:env.ALLOWED_ORIGIN,Authorization:'Bearer '+token}});
     assert.equal(response.status,200);
     assert.equal(response.headers.get('cache-control'),'no-store');
     assert.equal(response.headers.get('access-control-allow-origin'),env.ALLOWED_ORIGIN);
-    assert.deepEqual(await response.json(),{canManageKitchen});
+    assert.deepEqual(await response.json(),{canManageKitchen:true,canAccessFavorites});
   }
+  const buyerHeaders={Authorization:'Bearer '+buyer};
+  for (const path of ['/knowledge/favorites/processing','/knowledge/favorites/gallery/12345/1']) {
+    assert.equal((await api(path,{headers:buyerHeaders})).status,403);
+  }
+  assert.equal((await api('/local/plans',{headers:{Authorization:''}})).status,401);
+  assert.equal((await api('/local/plans',{headers:{Origin:'https://example.invalid'}})).status,403);
   const galleryUrl='/knowledge/favorites/gallery/12345/1';
   assert.equal((await fetch('http://127.0.0.1:'+apiPort+galleryUrl)).status,401);
   const gallery=await api(galleryUrl);
@@ -89,12 +95,21 @@ test('the normal Worker saves and publishes a plan to the local reader without a
   const readBuild=async()=>await(await fetch(env.PAGES_BASE_URL+'data/build.json')).json();
   const initial=await readBuild();
   const plan=JSON.parse(repo.getFile('data/menu-plans/week-2026-43.json',initial.commit).text);
-  const saved=await api('/plan/week-local-test',{method:'POST',headers:{'If-None-Match':'*','Content-Type':'application/json'},body:JSON.stringify(plan)});
+  const saved=await api('/plan/week-local-test',{method:'POST',headers:{...buyerHeaders,'If-None-Match':'*','Content-Type':'application/json'},body:JSON.stringify(plan)});
   assert.equal(saved.ok,true,await saved.clone().text());
   assert.equal((await readBuild()).commit,initial.commit);
   const changes=await(await api('/changes')).json();
   assert.equal(changes.unpublished.length,1);
-  const pub=await(await api('/publish',{method:'POST'})).json();
+  for(const token of [chef,buyer,key]) {
+    const index=await api('/local/plans',{headers:{Authorization:'Bearer '+token}});
+    assert.equal(index.status,200);
+    assert.equal(index.headers.get('cache-control'),'no-store');
+    assert.equal(index.headers.get('access-control-allow-origin'),env.ALLOWED_ORIGIN);
+    const {revision,plans}=await index.json();
+    assert.equal(revision,repo.getHeadSha());
+    assert.equal(plans.find(row=>row.id==='week-local-test').pending,true);
+  }
+  const pub=await(await api('/publish',{method:'POST',headers:buyerHeaders})).json();
   assert.ok(pub.runId);
   const status=await(await api('/publish/'+pub.runId)).json();
   assert.equal(status.status,'success');

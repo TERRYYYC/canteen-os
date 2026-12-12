@@ -192,7 +192,8 @@ test('the draft filter, recipe search and card use the same latest candidate wit
  const list=async query=>(await req(f.app,'GET','/favorites/items?'+new URLSearchParams(query))).json().items;
  const search={q:'白菜',scope:'source'};
  assert.equal((await list(search))[0].candidateSummary.candidateId,added.json().id);
- for(const q of [search,{}]){
+ assert.deepEqual(await list({q:f.item.contentId,scope:'recipe'}),[]);
+ for(const q of [search,{q:'白菜',scope:'recipe'},{}]){
   const rows=await list({...q,state:'needs_review'});
   assert.equal(rows.length,1);assert.equal(rows[0].state,'approved');assert.equal(rows[0].candidateSummary.status,'needs_review');
   assert.deepEqual(await list({...q,state:'approved'}),[]);

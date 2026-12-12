@@ -16,7 +16,7 @@ import { applyTheme } from "./theme";
 import type { PageCtx, PageRender } from "./types";
 import { createPageReloadCoverage } from './view-models/reload-safety';
 import { consumeTokenFromRest, getAuthSessionVersion, peekAuthSessionVersion,onAuthSessionChange, peekToken } from './admin/token';
-import { ensureKitchenAccess, kitchenAccess } from './admin/local-access';
+import { ensureKitchenAccess, kitchenAccess, readTeamPlans } from './admin/local-access';
 import {createPlanSelection,routePlanId,planHref} from './plan-selection';
 
 // Native module caching retains each renderer's editor/auxiliary state across visits.
@@ -79,7 +79,7 @@ function boot(): void {
     const entry = current;
     const { route, rest } = entry;
     const auth = getAuthSessionVersion(), lang = getLang(), source = publication, failure = publicationError;
-    const planId=selection.id;
+    let planId=selection.id;
     updateSelection();
     shell.setActive(route, rest);
     shell.setTitle(t(route === "menu" && publication?.kind === "team-meals" ? "page.teamMenu" : TITLE[route]));
@@ -109,8 +109,7 @@ function boot(): void {
             updateSelection();
             shell.setTitle(t(TITLE[route]));
           }
-          // The kitchen's selected week may outlive its token in this tab. Drop
-          // private selections before creating any buyer links or page context.
+          // Keep published-only sessions on published choices during migration.
           if (kitchenAccess() === false && source && selection.forgetUnpublished()) {
             if (route === 'purchase' && rest.startsWith('new/')) entry.rest = '';
             history.replaceState(history.state, '', planHref(route, entry.rest));
@@ -130,6 +129,22 @@ function boot(): void {
             el.append(retry);
             reloadCoverage.beginRender(route, rest)('read-only');
             return;
+          }
+          if (kitchenAccess() === true) {
+            const index = await readTeamPlans();
+            if (!isCurrent()) return;
+            selection.setTeamPlans(index);
+            planId = selection.id;
+            updateSelection();
+            if (!index && (route === 'menu' || route === 'prep' || route === 'dishes')) {
+              loading.textContent = {zh:'暂时读不到团队保存的菜单。',en:'Saved team menus are unavailable.',uk:'Збережені меню команди недоступні.'}[lang];
+              const retry = document.createElement('button');
+              retry.textContent = {zh:'重试',en:'Retry',uk:'Повторити'}[lang];
+              retry.addEventListener('click', renderPage);
+              el.append(retry);
+              reloadCoverage.beginRender(route, rest)('read-only');
+              return;
+            }
           }
         }
         const { render } = await PAGES[route]();
@@ -178,7 +193,22 @@ function boot(): void {
     void loadPage();
   }
 
-  onAuthSessionChange(()=>{selection.clearPrivateNames();selectionAuth=getAuthSessionVersion();updateSelection();});
+  function viewingMenu(){
+    return current?.route==='menu'||current?.route==='prep'||current?.route==='dishes';
+  }
+  onAuthSessionChange(()=>{
+    selection.clearPrivateNames();selectionAuth=getAuthSessionVersion();updateSelection();
+    if(import.meta.env?.VITE_LOCAL_MODE==='1'&&viewingMenu()&&ready)renderPage();
+  });
+  if(import.meta.env?.VITE_LOCAL_MODE==='1'){
+    // Check again on return even if the separate visitor publication did not change.
+    document.addEventListener('visibilitychange',async()=>{
+      if(document.visibilityState!=='visible'||!ready||!viewingMenu()||kitchenAccess()!==true)return;
+      const generation=renderGeneration;
+      const next=await readTeamPlans();
+      if(generation===renderGeneration&&next&&next.revision!==selection.snapshot().teamRevision)renderPage();
+    });
+  }
 
   normalize();
   onRoute((route, rest,linkedPlan,linkedMeal) => {

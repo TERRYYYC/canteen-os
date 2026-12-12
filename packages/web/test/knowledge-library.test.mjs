@@ -13,7 +13,7 @@ const esbuild = await import(pathToFileURL(viteRequire.resolve('esbuild')));
 const dir = await mkdtemp(join(tmpdir(), 'knowledge-web-'));
 after(() => rm(dir, { recursive: true, force: true }));
 const output = join(dir, 'knowledge.mjs');
-const bundle = await esbuild.build({ stdin: { contents: `export {render} from './pages/admin/knowledge'; export * from './api/knowledge'; export * from './pages/admin/knowledge/model'; export {inspectReloadSafety} from './view-models/reload-safety';`, loader: 'ts', resolveDir: join(here, '../src') }, bundle: true, write: false, format: 'esm', platform: 'browser', loader: { '.css': 'empty' }, define: { 'import.meta.env.VITE_LOCAL_MODE': 'globalThis.fixture.localMode', 'import.meta.env.VITE_WORKER_URL': '"/worker"' }, logLevel: 'silent', plugins: [{ name: 'auth-boundary', setup(build) {
+const bundle = await esbuild.build({ stdin: { contents: `export {render} from './pages/admin/knowledge';export {ensureKitchenAccess} from './admin/local-access'; export * from './api/knowledge'; export * from './pages/admin/knowledge/model'; export {inspectReloadSafety} from './view-models/reload-safety';`, loader: 'ts', resolveDir: join(here, '../src') }, bundle: true, write: false, format: 'esm', platform: 'browser', loader: { '.css': 'empty' }, define: { 'import.meta.env.VITE_LOCAL_MODE': 'globalThis.fixture.localMode', 'import.meta.env.VITE_WORKER_URL': '"/worker"' }, logLevel: 'silent', plugins: [{ name: 'auth-boundary', setup(build) {
   build.onResolve({ filter: /(?:\/admin\/token|^\.\/token)$/ }, () => ({ path: 'token', namespace: 'test' }));
   build.onResolve({ filter: /\/router$/ }, () => ({ path: 'router', namespace: 'test' }));
   build.onResolve({ filter: /\/api\/team-meals$/ }, () => ({ path: 'team-meals', namespace: 'test' }));
@@ -37,7 +37,7 @@ async function setup(handler = () => json(detail()), plans = {}, localMode = '0'
   globalThis.fetch = async (url, init = {}) => { fixture.calls.push({ url: String(url), init }); return fixture.handler(String(url), init); };
   const m = await import(pathToFileURL(output).href + `?run=${++serial}`);
   const flush = async () => { for (let i=0;i<15;i++) await new Promise(resolve => setImmediate(resolve)); };
-  const mount = async (rest = id, lang = 'zh', planId = 'week-2026-40') => { await m.render(el, { lang, planId, setReloadCoverage() {} }, rest); await flush(); };
+  const mount = async (rest = id, lang = 'zh', planId = 'week-2026-40') => { if(localMode==='1')await m.ensureKitchenAccess(); await m.render(el, { lang, planId, setReloadCoverage() {} }, rest); await flush(); };
   const all = selector => el.querySelectorAll(selector);
   const click = text => { const control = all('button').find(b => b.textContent === text); assert(control, `button ${text}`); control.click(); };
   const field = (legend, language) => {
@@ -389,24 +389,29 @@ test('transport refuses missing configuration/auth and discards a late prior-ses
 });
 test('Mac recipe tabs share the submitted search without putting private terms in links or retaining them across sessions', async () => {
   const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return json({canManageKitchen:true,canAccessFavorites:true});
     if (url.endsWith('/favorites/processing')) return json({configured:false});
     return json({items:[],nextCursor:null});
   }, {}, '1');
   const search = () => h.all('input[type="search"]')[0];
   const params = () => new URL(fixture.calls.filter(c => c.url.includes('/favorites/items?')).at(-1).url, 'http://local.test').searchParams;
   const visit = async rest => {
-    fixture.routeHooks.forEach(fn => fn('admin', rest ? 'knowledge/inbox' : 'knowledge'));
+    fixture.routeHooks.forEach(fn => fn('admin', rest ? 'knowledge/'+rest : 'knowledge'));
     await h.mount(rest);
   };
   await visit('');
   h.set(search(),' 白菜 ');
   assert(h.all('button[type="submit"]').some(b => b.textContent==='搜索'), 'two inputs need a real submit button for Enter');
   h.all('form')[0].dispatchEvent({type:'submit',preventDefault(){}}); await h.flush();
-  const next = h.all('a').find(a => a.textContent === '在收藏与草稿中搜索');
-  assert.equal(next?.getAttribute('href'), '#/admin/knowledge/inbox');
-  assert.equal(h.all('a').filter(a => a.getAttribute('href') === '#/admin/knowledge/inbox').length, 1);
+  const next = h.all('a').find(a => a.textContent === '在菜谱草稿中搜索');
+  assert.equal(next?.getAttribute('href'), '#/admin/knowledge/drafts');
+  assert.equal(h.all('a').filter(a => a.getAttribute('href') === '#/admin/knowledge/drafts').length, 1);
   assert(h.all('a').some(a => a.textContent === '＋ 新建菜谱' && a.getAttribute('href') === '#/admin/knowledge/new'));
   h.set(search(),'尚未搜索');
+  await visit('drafts');
+  assert.equal(search().value,'白菜');
+  assert.equal(params().get('scope'),'recipe');
+  assert(h.all('a').some(a=>a.getAttribute('href')==='#/admin/knowledge/inbox'));
   await visit('inbox');
   assert.equal(search().value, '白菜');
   assert.equal(params().get('q'),'白菜'); assert.equal(params().get('scope'),'source');
@@ -665,4 +670,18 @@ test('inbox detail refresh aborts old image reads while retaining new reads in t
   h.click('记录卡片为待核验线索');await h.flush();assert.equal(signals.length,6);assert(signals.slice(0,3).every(x=>x.aborted));assert(signals.slice(3).every(x=>!x.aborted));
   ready.resolve();await h.flush();assert.equal(created,3);assert.equal(h.all('img').length,3);h.leave();
  }finally{URL.createObjectURL=oldCreate;}
+});
+test('Mac shared recipe search passes the ingredient to team drafts without querying personal favorites', async () => {
+  const h=await setup(url=>url.endsWith('/local/capabilities')?json({canManageKitchen:true,canAccessFavorites:false}):json({items:[],nextCursor:null}),{},'1');
+  await h.mount('');
+  h.set(h.all('input[type="search"]')[0],'白菜');
+  h.all('form')[0].dispatchEvent({type:'submit',preventDefault(){}}); await h.flush();
+  assert(h.all('a').some(a=>a.textContent==='在菜谱草稿中搜索'&&a.getAttribute('href')==='#/admin/knowledge/drafts'));
+  await h.mount('drafts');
+  assert(!h.all('a').some(a=>a.getAttribute('href')==='#/admin/knowledge/inbox'));
+  const calls=fixture.calls.filter(c=>c.url.includes('/favorites/'));
+  assert.equal(calls.length,1);
+  const url=new URL(calls[0].url,'http://local.test');
+  assert.ok(url.pathname.endsWith('/favorites/items'));
+  assert.deepEqual(Object.fromEntries(url.searchParams),{state:'needs_review',scope:'recipe',q:'白菜'});
 });

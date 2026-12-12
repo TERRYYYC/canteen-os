@@ -334,3 +334,59 @@ test('candidate source-frame attachment is an explicit private write route',asyn
  assert.equal((await send(fixture(),'POST',path,{role:'buyer',body:{}})).status,403);
  assert.equal((await send(fixture(),'POST',path,{role:null,body:{}})).status,401);
 });
+
+test('Mac team can find and save recipe drafts without opening private favorites or original media',async()=>{
+  const summary={candidateId:id,title:{zh:'白菜'},status:'needs_review',ingredientCount:2,stepCount:1};
+  const item={id,cardAlt:'PRIVATE',candidateSummary:{...summary,thumbnailAssetId:'PRIVATE'}};
+  const candidate={id,status:'needs_review',recipe:{title:{zh:'白菜'},sources:[],assets:[]},fieldEvidence:{quote:'PRIVATE'},illustrations:[{url:'PRIVATE'}]};
+  const f=fixture(async req=>asJson(req.url.includes('/items?')?{items:[item],nextCursor:'next'}:
+    req.method==='POST'?{...candidate,status:'approved',recipeId:id,recipeVersion:1}:candidate),{LOCAL_REPOSITORY:{}});
+  const buyer={role:'buyer'};
+  for (const path of ['/favorites/items','/favorites/items?state=needs_review&q=secret&scope=source',
+    '/favorites/items?state=approved','/favorites/items?state=needs_review&folder=x','/favorites/items/'+id+'/captures',
+    '/assets/'+id+'/content','/recipes/'+id+'/legacy','/recipes/'+id+'/source-illustrations?version=1']) {
+    assert.equal((await send(f,'GET','/knowledge'+path,buyer)).status,403,path);
+  }
+  const path='/knowledge/favorites/candidates/'+id;
+  assert.equal((await send(f,'POST',path+'/review',{...buyer,body:{decision:'reject'}})).status,403);
+  assert.equal(f.seen.length,0);
+  const result=await send(f,'GET','/knowledge/favorites/items?state=needs_review&q=白菜&scope=recipe',buyer);
+  assert.equal(result.status,200);
+  assert.deepEqual(await result.json(),{items:[{candidateSummary:summary}],nextCursor:'next'});
+  assert.equal((await send(f,'GET',path,buyer)).status,200);
+  const detail=await (await send(f,'GET',path,buyer)).json();
+  assert.equal(detail.recipe.title.zh,'白菜');
+  assert.doesNotMatch(JSON.stringify(detail),/PRIVATE/);
+  const reply=await send(f,'POST',path+'/review',{...buyer,body:{decision:'approve',reviewer:'web',note:''}});
+  const saved=await reply.json();
+  assert.equal(saved.recipeId,id);assert.equal(saved.recipeVersion,1);
+  assert.doesNotMatch(JSON.stringify(saved),/PRIVATE/);
+});
+
+test('Mac recipe edits preserve exactly the hidden records from If-Match, including on replay',async()=>{
+  const recipe={title:{zh:'白菜'},ingredients:[],steps:[],recipeFormatVersion:'3',assets:[{assetId:'PRIVATE'}],
+    sources:[{sourceId:'PRIVATE',evidence:{text:'PRIVATE'}}],unknowns:[{kind:'other',text:'PRIVATE'}]};
+  const source={id,version:2,recipe,legacy:'PRIVATE',media:[{url:'PRIVATE'}],sourceRecords:[{textContent:'PRIVATE'}]};
+  const f=fixture(async req=>asJson(req.url.endsWith('/recipes')?{items:[{id,title:recipe.title,cover:{url:'PRIVATE'}}],nextCursor:null}:
+    req.url.endsWith('/adoption')?{recipeId:id,recipeVersion:2,current:{version:2,archived:false},origin:{kind:'favorite',originalRecipeVersion:1},kitchenApproval:{reviewer:'PRIVATE',note:'PRIVATE'}}:source,200,{'ETag':'"v2"'}),{LOCAL_REPOSITORY:{}});
+  const buyer={role:'buyer'},path='/knowledge/recipes/'+id;
+  for(const uri of ['/knowledge/recipes',path,path+'/revisions/2',path+'/revisions/2/adoption']) {
+    const result=await send(f,'GET',uri,buyer);
+    assert.equal(result.status,200);assert.doesNotMatch(await result.text(),/PRIVATE/);
+  }
+  const headers={'If-Match':'"v2"','Idempotency-Key':'same-save'};
+  for(let i=0;i<2;i++) {
+    const result=await send(f,'PUT',path,{...buyer,headers,body:{title:{zh:'素白菜'},recipeFormatVersion:'3',assets:[],sources:[],unknowns:[]}});
+    assert.equal(result.status,200);
+    assert.doesNotMatch(await result.text(),/PRIVATE/);
+    assert.equal(result.headers.get('etag'),'"v2"');
+    assert.ok(f.seen.at(-2).url.endsWith('/revisions/2'));
+    assert.equal(f.seen.at(-1).headers.get('Idempotency-Key'),'same-save');
+    const body=await f.seen.at(-1).json();
+    assert.equal(body.title.zh,'素白菜');
+    for (const field of ['sources','assets','unknowns']) assert.deepEqual(body[field],recipe[field]);
+  }
+  assert.equal((await send(f,'PUT',path,{...buyer,headers,body:{sources:[{sourceId:id}]}})).status,403);
+  assert.equal((await send(f,'POST','/knowledge/recipes',{...buyer,body:{assets:[{assetId:id}]}})).status,403);
+  assert.equal((await send(f,'POST',path+'/archive',{...buyer,body:{}})).status,403);
+});

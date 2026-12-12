@@ -333,3 +333,18 @@ test('Mac shopping uses the same plan dates as the menu switcher to distinguish 
   assert.equal(f.writes.length,0);
  }finally{f.cleanup();}
 });
+test('Mac shopping offers all saved plans without probing each plan or including a removed publication',async()=>{
+ const f=await setup();
+ try{
+  const el=new Element('main');document.body.replaceChildren(el);
+  const teamPlans=Array.from({length:25},(_,i)=>({id:'my-week-'+i,name:{zh:'团队菜单'+i},pending:true}));
+  await f.render(el,{route:'purchase',rest:'',lang:'zh',planId:'my-week-20',refreshLocalPublication:async()=>{},
+    planSelection:{teamPlans,teamRevision:B},publication:{kind:'team-meals',manifest:{commit:A,plans:['obsolete']}}});
+  await f.flush();
+  const links=walk(el).filter(n=>n.tagName==='A'&&decodeURIComponent(n.attrs.href).includes('/purchase/new/my-week-'));
+  assert.equal(links.length,25);assert.match(links[0].textContent,/团队菜单20/);
+  assert.ok(links.some(n=>n.textContent.includes('团队菜单24')));
+  assert.equal(f.calls.filter(c=>c.path.startsWith('/source/plan/')).length,0);
+  assert.equal(f.writes.length,0);
+ }finally{f.cleanup();}
+});

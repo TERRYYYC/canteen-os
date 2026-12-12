@@ -270,6 +270,11 @@ test('AC2/K1/K2/K4: the importer keeps each unclear point on its step or ingredi
   assert.deepEqual(stored.recipe.unknowns.filter(entry => !entry.kind).map(entry => entry.text), ['煲多久没说', '盐的种类没说', '用量没说', '盖不盖保鲜膜没说']);
   assert.equal((await ok(f.app, 'GET', '/favorites/items')).json().items[0].candidateSummary.unresolvedCount, 10);
 
+  // An ingredient search must not disclose the author's private note by matching its wording.
+  const hidden = encodeURIComponent('盖不盖保鲜膜没说');
+  assert.equal((await ok(f.app, 'GET', '/favorites/items?scope=source&q=' + hidden)).json().items.length, 1);
+  assert.deepEqual((await ok(f.app, 'GET', '/favorites/items?scope=recipe&q=' + hidden)).json().items, []);
+
   const reviewed = (await ok(f.app, 'POST', `/favorites/candidates/${imported.candidateId}/review`, { decision: 'approve', reviewer: '造的师傅乙', note: '造的' }, {}, 200)).json();
   const first = (await ok(f.app, 'GET', `/recipes/${reviewed.recipeId}/revisions/1`)).json();
   assert.deepEqual(first.recipe.unknowns, stored.recipe.unknowns);

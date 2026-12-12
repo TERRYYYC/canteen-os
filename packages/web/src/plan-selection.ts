@@ -9,6 +9,7 @@ import type {Route} from './router';
 export const validPlanId=(id:unknown):id is string=>typeof id==='string'&&/^[a-z][a-z0-9-]*$/.test(id);
 export interface PlanChoice {
  readonly id:string;
+ readonly pending?:boolean;
  readonly name?:AnyMenuPlan['name'];
  readonly start?:string;
  readonly end?:string;
@@ -18,6 +19,8 @@ export interface PlanChoice {
 export interface PlanSlot {readonly date:string;readonly mealType:MealType}
 export interface PlanSelection {
  readonly id:string|null;
+ readonly teamRevision?:string;
+ readonly teamPlans?:readonly PlanChoice[];
  readonly choices:readonly PlanChoice[];
  /** Readable team plans from this publication only, before applying private editor titles. */
  readonly publishedChoices?:readonly PlanChoice[];
@@ -53,8 +56,17 @@ export function publishedPlanChoice(id:string,plan:Pick<AnyMenuPlan,'name'|'date
  const dates=plan.meals.map(meal=>meal.date).sort(),range=plan.dateRange;
  return {id,name:plan.name,start:range?.start??dates[0],end:range?.end??dates.at(-1)};
 }
+export interface TeamPlanIndex {revision:string;plans:readonly PlanChoice[]}
+function currentWeek(plans:readonly PlanChoice[],today:string){
+ const week=isoWeekOf(today),monday=week&&mondayOfIsoWeek(week.year,week.week);
+ const end=monday&&shift(monday,13);
+ const dated=plans.filter(choice=>choice.start&&choice.end&&monday&&end&&choice.end>=today&&choice.start<=end)
+   .sort((a,b)=>Number(!(a.start!<=today&&a.end!>=today))-Number(!(b.start!<=today&&b.end!>=today))||a.start!.localeCompare(b.start!)||a.id.localeCompare(b.id));
+ return dated[0]?.id??null;
+}
 export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'> & Partial<Pick<Storage,'removeItem'>>|null=null) {
  let selected:string|null=null,explicit=false,choices:PlanChoice[]=[],generation=0;
+ let team:TeamPlanIndex|undefined;
  const privateNames=new Map<string,AnyMenuPlan['name']>();
  const slots=new Map<string,{date:string;mealType:MealType}>();
  const slotHref=(page:Route,rest:string|undefined,id:string|null,slot:ReturnType<typeof slots.get>)=>{
@@ -62,8 +74,11 @@ export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'> & 
   const path=planHref(page,rest||fallback,id);
   return slot&&(page==='menu'||page==='prep')&&validPlanId(id)?`${path}&meal=${slot.mealType}`:path;
  };
- const visibleChoices=()=>[...choices.map(choice=>({...choice,...(privateNames.has(choice.id)?{name:privateNames.get(choice.id)}:{})})),
-  ...[...privateNames].filter(([id])=>!choices.some(choice=>choice.id===id)).map(([id,name])=>({id,name}))];
+ const visibleChoices=()=>{
+  const available=team?.plans??choices;
+  return [...available.map(choice=>({...choice,...(privateNames.has(choice.id)?{name:privateNames.get(choice.id)}:{})})),
+   ...[...privateNames].filter(([id])=>!available.some(choice=>choice.id===id)).map(([id,name])=>({id,name}))];
+ };
  try{const remembered=storage?.getItem(storageKey);if(validPlanId(remembered)){selected=remembered;explicit=true;}}catch{/* Public navigation also works with storage disabled. */}
  const select=(id:string,name?:AnyMenuPlan['name'])=>{
   if(!validPlanId(id))return;
@@ -74,7 +89,19 @@ export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'> & 
  return {
   get id(){return selected;},get choices(){return visibleChoices();},select,
   selectSlot(date:string,mealType:MealType){const at=Date.parse(`${date}T12:00:00Z`);if(selected&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(at)&&new Date(at).toISOString().slice(0,10)===date&&['breakfast','lunch','dinner'].includes(mealType))slots.set(selected,{date,mealType});},
-  clearPrivateNames(){privateNames.clear();},
+  setTeamPlans(index:TeamPlanIndex|undefined,today=localDateIso()){
+   team=index;
+   privateNames.clear();
+   if(!explicit)selected=currentWeek(index?.plans??choices,today);
+  },
+  clearPrivateNames(){
+   privateNames.clear();
+   if(team){
+    team=undefined;
+    slots.clear();
+    if(!explicit)selected=currentWeek(choices,localDateIso());
+   }
+  },
   forgetUnpublished(){
    if(!selected||choices.some(choice=>choice.id===selected))return false;
    slots.delete(selected);privateNames.delete(selected);selected=null;explicit=false;
@@ -87,11 +114,12 @@ export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'> & 
    const slot=id?slots.get(id):undefined;
    const publishedChoices=choices.filter(choice=>choice.dishNames!==undefined);
    return {id,choices:publishedOnly?choices:visibleChoices(),publishedChoices,slot:slot??null,select,
+    ...(!publishedOnly&&team?{teamPlans:team.plans,teamRevision:team.revision}:{}),
     href:(page,rest='',displayedSlot)=>slotHref(page,rest,id,displayedSlot??slot)};
   },
   async resolve(publication:Publication|null,data:DataApi,today=localDateIso()):Promise<boolean>{
    const ticket=++generation;
-   if(!publication){choices=[];if(!explicit)selected=null;return true;}
+   if(!publication){choices=[];if(!explicit&&!team)selected=null;return true;}
    const next=await Promise.all(publication.manifest.plans.map(async id=>{
     try{
      if(publication.kind==='team-meals'){
@@ -111,12 +139,8 @@ export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'> & 
    }));
    if(ticket!==generation)return false;
    choices=next;
-   if(!explicit){
-    const week=isoWeekOf(today),monday=week&&mondayOfIsoWeek(week.year,week.week);
-    const end=monday&&shift(monday,13);
-    const dated=next.filter(choice=>choice.start&&choice.end&&monday&&end&&choice.end>=today&&choice.start<=end)
-      .sort((a,b)=>Number(!(a.start!<=today&&a.end!>=today))-Number(!(b.start!<=today&&b.end!>=today))||a.start!.localeCompare(b.start!)||a.id.localeCompare(b.id));
-    selected=dated[0]?.id??(publication.kind==='legacy'&&next.length===1?next[0]!.id:null);
+   if(!explicit&&!team){
+    selected=currentWeek(next,today)??(publication.kind==='legacy'&&next.length===1?next[0]!.id:null);
    }
    return true;
   },

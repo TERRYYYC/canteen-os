@@ -1,5 +1,7 @@
 import './dishes.css';
-/** 菜品页：只读所选计划同一次发布的资料（ctx.publication + ctx.planId），不读当前菜谱库，不调用 Worker。 */
+/** 菜品来自与菜单及备料相同的固定版本。访客只读已发布资料。 */
+import { onAuthSessionChange } from '../admin/token';
+import { localTeamSelection, localTeamPicker, loadLocalSavedPlan, type LocalSavedPlan } from './local-saved-plan';
 import type { AnyDish, I18nString, TeamMealsProjection } from '@canteenos/core';
 import type { PublishedTeamPlan } from '../data';
 import { PublishedDataError } from '../view-models/published';
@@ -14,7 +16,7 @@ import { ALL_KINDS, dishUnknownLine, unknownLine, unknownsAt } from './recipe-un
 
 const copy = {
   noPlans: { zh: '本版没有发布计划', en: 'No plans in this publication', uk: 'У цій публікації немає планів' },
-  unavailable: { zh: '无法读取这版资料', en: 'This publication could not be read', uk: 'Не вдалося прочитати цю версію' },
+  unavailable: { zh: '无法读取这版资料', en: 'This version could not be read', uk: 'Не вдалося прочитати цю версію' },
   empty: { zh: '这个计划里还没有安排菜', en: 'No dishes are planned yet', uk: 'У цьому плані ще немає страв' },
   noMatch: { zh: '没有找到符合的菜', en: 'No dishes match', uk: 'Нічого не знайдено' },
   search: { zh: '搜菜名或材料', en: 'Search dish or ingredient', uk: 'Пошук страви або інгредієнта' },
@@ -71,20 +73,38 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
   const t = (key: Key) => copy[key][lang];
   let live = true;
   const urls = new Set<string>();
-  const dispose = () => { live = false; for (const url of urls) URL.revokeObjectURL(url); urls.clear(); };
+  let stopSession: (()=>void) | undefined;
+  let stopReader: (()=>void) | undefined;
+  const dispose = () => { live = false; stopSession?.(); stopReader?.(); for (const url of urls) URL.revokeObjectURL(url); urls.clear(); };
   onDetached(el, dispose);
   const status = (state: string, message: string) => replace(el, h('p', { class: 'card', role: 'status', 'data-dishes-state': state }, message));
-  if (ctx.publicationError) { status('unavailable', t('unavailable')); return; }
-  if (!publication) { status('loading', ctx.t('data.loading')); return; }
-  if (publication.kind === 'legacy' || !publication.manifest.plans.length) { status('no-plans', t('noPlans')); return; }
-  if (!ctx.planId || !publication.manifest.plans.includes(ctx.planId)) {
-    replace(el, publishedPlanPicker(ctx)); return;
+  const selected = localTeamSelection(ctx);
+  let plan: PublishedTeamPlan | LocalSavedPlan;
+  if (selected) {
+    stopSession = onAuthSessionChange(() => { dispose(); replace(el); });
+    status('loading', ctx.t('data.loading'));
+    try { plan = await loadLocalSavedPlan(selected); }
+    catch { if (live && el.isConnected) status('unavailable', t('unavailable')); return; }
+    if (!live || !el.isConnected) { plan.dispose(); return; }
+    stopReader = plan.dispose;
+  } else {
+    const picker = localTeamPicker(ctx);
+    if (picker) {
+      stopSession = onAuthSessionChange(() => { dispose(); replace(el); });
+      replace(el, picker);
+      return;
+    }
+    if (ctx.publicationError) { status('unavailable', t('unavailable')); return; }
+    if (!publication) { status('loading', ctx.t('data.loading')); return; }
+    if (publication.kind === 'legacy' || !publication.manifest.plans.length) { status('no-plans', t('noPlans')); return; }
+    if (!ctx.planId || !publication.manifest.plans.includes(ctx.planId)) {
+      replace(el, publishedPlanPicker(ctx)); return;
+    }
+    status('loading', ctx.t('data.loading'));
+    try { plan = await ctx.data.loadPublishedTeamPlan(publication, ctx.planId); }
+    catch (error) { if (live && el.isConnected) status(error instanceof PublishedDataError ? error.code : 'unavailable', t('unavailable')); return; }
+    if (!live || !el.isConnected) return;
   }
-  status('loading', ctx.t('data.loading'));
-  let plan: PublishedTeamPlan;
-  try { plan = await ctx.data.loadPublishedTeamPlan(publication, ctx.planId); }
-  catch (error) { if (live && el.isConnected) status(error instanceof PublishedDataError ? error.code : 'unavailable', t('unavailable')); return; }
-  if (!live || !el.isConnected) return;
   const projection: TeamMealsProjection = plan.projection;
   const meals = projection.menuPlans[plan.planId]?.meals ?? [];
 
@@ -99,8 +119,10 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
   function cover(id: string, dish: AnyDish): HTMLElement {
     const box = h('div', { class: 'dishes-cover' }, h('span', { class: 'dishes-initial', 'aria-hidden': 'true' }, initialOf(pick(dish.name, lang))));
     if (!dish.image) return box;
-    void Promise.resolve().then(() => ctx.data.loadPublishedAsset(plan, `/dishes/${id}/image`)).then(result => {
-      if (!live || !el.isConnected || !('kind' in result) || result.kind !== 'available') return;
+    void Promise.resolve().then(async () => plan.kind === 'saved'
+      ? plan.asset({owner:`data/dishes/${id}.json`, pointer:'/image', revision:plan.sourceRevision})
+      : ctx.data.loadPublishedAsset(plan, `/dishes/${id}/image`)).then(result => {
+      if (!live || !el.isConnected || !('bytes' in result)) return;
       if (result.sourceRevision !== plan.sourceRevision) return;
       const url = URL.createObjectURL(result.bytes); urls.add(url);
       const img = h('img', { src: url, alt: '', loading: 'lazy' });

@@ -58,3 +58,21 @@ test('only current/next-week real dates choose default, including the ISO year b
  await owner.resolve({kind:'team-meals',manifest:{plans:Object.keys(plans)}},{loadPublishedTeamPlan:async(_p,id)=>({projection:{menuPlans:{[id]:plans[id]}}})},'2027-01-03');assert.equal(owner.id,'week-2026-53');
  await owner.resolve({kind:'team-meals',manifest:{plans:['demo','week-2027-1']}},{loadPublishedTeamPlan:async(_p,id)=>({projection:{menuPlans:{[id]:plans[id]}}})},'2027-01-03');assert.equal(owner.id,'week-2027-1');
 });
+test('signed-in members see the current saved week and renamed plans, visitors keep published dates and titles',async()=>{
+ const owner=m.createPlanSelection(),today='2026-12-14';
+ const old={name:{zh:'公开'},meals:[{date:'2026-10-22'}]};
+ await owner.resolve({kind:'team-meals',manifest:{plans:['shared']}},{loadPublishedTeamPlan:async()=>({projection:{menuPlans:{shared:old},dishes:{}}})},today);
+ owner.setTeamPlans({revision:'b'.repeat(40),plans:[{id:'shared',name:{zh:'改了名'},pending:true},{id:'saved',start:today,end:today,pending:true}]},today);
+ assert.equal(owner.id,'saved');
+ assert.equal(owner.snapshot().teamRevision,'b'.repeat(40));
+ assert.equal(owner.snapshot().choices.find(c=>c.id==='shared').name.zh,'改了名');
+ const guest=owner.snapshot({publishedOnly:true});
+ assert.equal(guest.id,null);assert.equal(guest.teamPlans,undefined);assert.equal(guest.teamRevision,undefined);
+ assert.deepEqual(guest.choices.map(c=>c.name.zh),['公开']);
+ owner.select('shared');
+ owner.setTeamPlans({revision:'c'.repeat(40),plans:[{id:'saved',start:today,end:today}]},today);
+ assert.equal(owner.id,'shared','new snapshots must not navigate away from an explicit choice');
+ owner.clearPrivateNames();
+ assert.equal(owner.snapshot().teamPlans,undefined);
+ assert.deepEqual(owner.choices.map(c=>c.id),['shared']);
+});

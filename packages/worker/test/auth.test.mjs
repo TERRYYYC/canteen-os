@@ -10,6 +10,21 @@ import { FakeRepo, TOKENS, WORKER, bearer, call, makeEnv, planFixture } from "./
 
 const worker = (await import(WORKER)).default;
 
+test("Mac members share the same ordinary catalog actions, without opening maintenance or private sources", async () => {
+  const { isAllowed } = await import("../dist/auth.js");
+  const local = { LOCAL_REPOSITORY: {} };
+  for (const action of ["POST /ingredient/:id", "POST /dish/:id/draft", "POST /dish/:id",
+    "POST /image/:kind/:id", "POST /translate", "POST /plan/:planId", "POST /publish"]) {
+    assert.equal(isAllowed(action, "chef", local), true, action);
+    assert.equal(isAllowed(action, "buyer", local), true, action);
+    assert.equal(isAllowed(action, "buyer", {}), false, action);
+  }
+  for (const action of ["POST /rollback/:sha", "GET /knowledge/assets/:id/content",
+    "GET /knowledge/recipes/:id/source-illustrations", "POST /knowledge/recipes/:id/archive"]) {
+    assert.equal(isAllowed(action, "buyer", local), false, action);
+  }
+});
+
 function seeded() {
   const repo = new FakeRepo();
   repo.commit(

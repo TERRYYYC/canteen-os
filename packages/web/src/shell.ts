@@ -122,10 +122,10 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
       {key:'purchase',href:sharedHref('purchase'),label:localized('采购','Shopping','Закупівлі'),current:active==='purchase'},
     ] as const;
     const id=currentId()??weekPlanId();
-    const inbox=activeRest==='knowledge/inbox';
+    const inbox=activeRest==='knowledge/inbox'||activeRest==='knowledge/drafts';
     const steps=!editing?[]:recipes?[
       {href:'#/admin/knowledge',label:localized('已存菜谱','Saved recipes','Збережені рецепти'),current:section==='knowledge'&&!inbox},
-      {href:'#/admin/knowledge/inbox',label:localized('收藏与草稿','Favorites & drafts','Обране й чернетки'),current:inbox},
+      {href:'#/admin/knowledge/drafts',label:localized('菜谱草稿','Recipe drafts','Чернетки рецептів'),current:activeRest==='knowledge/drafts'},
       {href:sharedHref('dishes'),label:localized('菜单菜品','On the menu','Страви в меню'),current:section==='dishes'},
     ]:menu?[
       {href:sharedHref('menu'),label:localized('看菜单','View menu','Перегляд'),current:active==='menu'},
@@ -153,7 +153,10 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
       :localized('选择已发布的计划','Choose a published plan','Виберіть опублікований план')));
     if(editing)control.append(h('option',{value:'@current'},localized('本周计划 · 选择或创建','This week · choose or create','Цей тиждень · вибрати або створити')),
       h('option',{value:'@next'},localized('下周计划 · 选择或创建','Next week · choose or create','Наступний тиждень · вибрати або створити')));
-    for(const choice of choices)control.append(h('option',{value:choice.id},planChoiceLabel(choice,lang)));
+    for(const choice of choices){
+      const state=choice.pending ? localized(' · 计划中',' · Planned',' · Заплановано') : '';
+      control.append(h('option',{value:choice.id},planChoiceLabel(choice,lang)+state));
+    }
     if(id&&!choices.some(choice=>choice.id===id)){
       const state=build?.plans.includes(id)?localized('暂时无法读取','Unavailable','Недоступний'):localized('尚未发布','Not published yet','Ще не опубліковано');
       control.append(h('option',{value:id,disabled:!editing},planChoiceLabel({id,start:weekStartOfPlanId(id,localDateIso())??undefined},lang)+' · '+state));

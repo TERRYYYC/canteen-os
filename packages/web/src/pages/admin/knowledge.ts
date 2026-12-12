@@ -4,6 +4,7 @@ import './knowledge/adoption.css';
 import { h, replace } from '../../dom';
 import type { PageCtx } from '../../types';
 import { getAuthSessionVersion, onAuthSessionChange } from '../../admin/token';
+import { canAccessFavorites } from '../../admin/local-access';
 import { onRoute } from '../../router';
 import { getKnowledgeApi, KnowledgeError, createAttempt, type RecipeDetail, type RecipeList, type Revision, type SourceIllustrationLinks } from '../../api/knowledge';
 import { registerAuxiliaryEdits } from '../../view-models/reload-safety';
@@ -22,12 +23,12 @@ const coverControllers = new Set<AbortController>();
 const referenceControllers = new Set<AbortController>();
 let coverObserver: IntersectionObserver | null = null;
 function releaseImages(preserveReferenceReads=false) { coverObserver?.disconnect(); coverObserver = null; for (const controller of coverControllers) controller.abort(); coverControllers.clear(); if(!preserveReferenceReads){for(const controller of referenceControllers)controller.abort();referenceControllers.clear();} for (const url of urls) URL.revokeObjectURL(url); urls.clear(); }
-// Only the two local list screens share submitted terms. Leave the URL, history and browser storage clean.
+// Only local recipe lists share submitted terms. Leave the URL, history and browser storage clean.
 type CatalogSearch = { q: string };
 let catalogSearch: CatalogSearch | undefined;
 onRoute((route, rest) => {
   releaseImages();
-  if (route !== 'admin' || (rest !== 'knowledge' && rest !== 'knowledge/inbox')) catalogSearch = undefined;
+  if (route !== 'admin' || (rest !== 'knowledge' && rest !== 'knowledge/inbox' && rest !== 'knowledge/drafts')) catalogSearch = undefined;
 }, false);
 onAuthSessionChange(() => {
   catalogSearch = undefined;
@@ -57,8 +58,19 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   replace(el, root); mounted = root;
   const t = words(ctx.lang), auth = getAuthSessionVersion();
   const active = () => root.isConnected && getAuthSessionVersion() === auth;
-  if (import.meta.env?.VITE_LOCAL_MODE === '1' && (!rest || rest === 'inbox')) catalogSearch ??= { q: '' };
-  if (rest === 'inbox') { ctx.setReloadCoverage?.('read-only'); const { renderInbox } = await import('./knowledge/inbox.js'); if(active()) await renderInbox(root,ctx,active,catalogSearch); return; }
+  const draftsPage = import.meta.env?.VITE_LOCAL_MODE === '1' && rest === 'drafts';
+  if (import.meta.env?.VITE_LOCAL_MODE === '1' && (!rest || rest === 'inbox' || draftsPage)) catalogSearch ??= { q: '' };
+  if (rest === 'inbox' || draftsPage) {
+    ctx.setReloadCoverage?.('read-only');
+    const renderList = !draftsPage && canAccessFavorites() ? (await import('./knowledge/inbox.js')).renderInbox
+      : (await import('./knowledge/team-drafts.js')).renderTeamDrafts;
+    if(!active())return;
+    if(draftsPage && canAccessFavorites()){
+      root.append(h('a',{class:'kb-link',href:href('inbox')},t('管理个人收藏','Manage personal favorites','Керувати особистим обраним')));
+    }
+    await renderList(root,ctx,active,catalogSearch);
+    return;
+  }
   const historical=/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/revisions\/([1-9][0-9]*)$/.exec(rest);
   if(historical){
     ctx.setReloadCoverage?.('read-only');
@@ -211,10 +223,13 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, s
         else if (externalCover) showImage(cover, externalCover, label(item.title, ctx.lang), listEpoch);
       }
       cursor = data.nextCursor;
-      replace(info, ...(!seen.size ? [status(t('这里还没有符合条件的菜谱。收藏里的做法可以直接存为菜谱。', 'No recipe matches. Recipes from your favorites can be saved directly.', 'Відповідного рецепта немає. Рецепти з обраного можна зберегти напряму.')),
-        h('a',{href:href('inbox'),class:shared?'kb-link kb-search-more':null},shared && filter.q
-          ? t('在收藏与草稿中搜索','Search favorites and drafts','Шукати в обраному й чернетках')
-          : t('打开收藏','Open favorites','Відкрити обране'))] : []));
+      const empty=shared
+        ? t('已存菜谱里没找到。可以接着查草稿。','No saved recipe matches. Try searching drafts.','Збереженого рецепта немає. Пошукайте в чернетках.')
+        : t('这里还没有符合条件的菜谱。收藏里的做法可以直接存为菜谱。','No recipe matches. Recipes from your favorites can be saved directly.','Відповідного рецепта немає. Рецепти з обраного можна зберегти напряму.');
+      const next=!shared ? t('打开收藏','Open favorites','Відкрити обране') : filter.q
+        ? t('在菜谱草稿中搜索','Search recipe drafts','Шукати в чернетках рецептів')
+        : t('打开菜谱草稿','Open recipe drafts','Відкрити чернетки рецептів');
+      replace(info,...(!seen.size?[status(empty),h('a',{href:href(shared?'drafts':'inbox'),class:shared?'kb-link kb-search-more':null},next)]:[]));
       more.hidden = !cursor;
     } catch (error) {
       if (active() && current === generation) replace(info, status(message(error, t, ctx.lang), true), button(t('重试', 'Retry', 'Спробувати знову'), () => void load(reset)));
@@ -383,11 +398,13 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       historyLoaded = false; history = []; selected = undefined; historicalError = '';
       if (historyOpen) void refreshHistory();
     }
-    if(draft.detail&&referenceVersion!==draft.detail.version)void loadReferences(draft.detail.version);
+    const sourcesVisible = canAccessFavorites();
+    if(sourcesVisible&&draft.detail&&referenceVersion!==draft.detail.version)void loadReferences(draft.detail.version);
     releaseImages(true);
     const recipe = draft.recipe;
     const header = h('div', { class: 'kb-header' }, h('div', {}, h('a', { href: href() }, t('← 返回菜谱库', '← Back to library', '← До бібліотеки')), h('h2', {}, label(recipe.title, ctx.lang) || t('收藏新做法', 'New recipe', 'Новий рецепт')), h('small', {}, draft.detail ? `v${draft.detail.version}` : t('同名也会独立保存', 'A matching name still creates an independent recipe', 'Однакова назва також створює окремий рецепт'))));
-    if (draft.detail) header.append(button(t('历史版本', 'Revision history', 'Історія версій'), () => void loadHistory()), button(t('导入原文', 'Imported evidence', 'Імпортовані дані'), () => void legacy()));
+    if (draft.detail) header.append(button(t('历史版本', 'Revision history', 'Історія версій'), () => void loadHistory()));
+    if (sourcesVisible && draft.detail) header.append(button(t('导入原文', 'Imported evidence', 'Імпортовані дані'), () => void legacy()));
     const notices = h('div', {}, draft.error ? status(draft.error, true) : null, draft.notice ? status(draft.notice) : null, draft.detail?.archivedAt ? status(t('已归档，内容只读。', 'Archived; read only.', 'Архівовано; лише читання.')) : null);
     if(draft.error&&draft.supportError)notices.append(jsonEvidence(draft.supportError,t('技术支持详情','Support details','Деталі для підтримки')));
     if (draft.detail && !draft.unknown&&!workflowBlocked(draft)) notices.append(button(t('放弃输入并重新读取', 'Discard input and reload', 'Відкинути дані й оновити'), () => void reload()));
@@ -424,8 +441,8 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     }, t), multilingual(t('步骤说明', 'Step instructions', 'Опис кроку'), step.text, value => { step.text = value; changed(); }, true),kitchenFields(draft,ctx,changed,undefined,index))));
     steps.append(button(t('＋ 添加步骤', '＋ Add step', '＋ Додати крок'), () => { (recipe.steps ??= []).push({ id: crypto.randomUUID(), text: {} }); changed(true); }));
     const disabled=draft.busy||draft.unknown||workflowBlocked(draft)||!!draft.detail?.archivedAt;
-    const recipeForm=h('fieldset',{class:'kb-form',disabled},base,ingredients,steps,unknownsPanel(recipe,ctx.lang,t,changed));
-    const referencePanel=draft.detail
+    const recipeForm=h('fieldset',{class:'kb-form',disabled},base,ingredients,steps,sourcesVisible && unknownsPanel(recipe,ctx.lang,t,changed));
+    const referencePanel=sourcesVisible && draft.detail
       ?referenceError
         ?h('section',{class:'kb-panel kb-source-reference-panel'},h('h3',{},t('原片参考图（只读）','Source video frames (read only)','Кадри оригіналу (лише читання)')),
           status(referenceError,true),button(t('重试参考图','Retry source frames','Повторити кадри'),()=>{referenceVersion=0;paint();}))
@@ -433,12 +450,12 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
           ?sourceIllustrationPanel(references,recipe,draft.detail.recipe,ctx.lang,t,referenceImage)
           :section(t('原片参考图（只读）','Source video frames (read only)','Кадри оригіналу (лише читання)'),status(t('正在读取原片参考图…','Loading source frames…','Завантаження кадрів…')))
       :null;
-    const mediaForm=h('fieldset',{class:'kb-form',disabled},...mediaEditor(draft,view));
+    const mediaForm=sourcesVisible && h('fieldset',{class:'kb-form',disabled},...mediaEditor(draft,view));
     statusLabel = h('span', { role: 'status' });
     saveButton = button(draft.unknown ? t('核对保存结果', 'Check save result', 'Перевірити збереження') : t('保存菜谱', 'Save recipe', 'Зберегти рецепт'), () => void save(), true);
     const footer = h('div', { class: 'kb-savebar' }, statusLabel, saveButton);
     replace(root, header, notices, historical, workflow, recipeForm, referencePanel, mediaForm, footer);
-    if (draft.detail && !draft.detail.archivedAt) {
+    if (sourcesVisible && draft.detail && !draft.detail.archivedAt) {
       const archive = button(t('归档这款菜谱', 'Archive recipe', 'Архівувати рецепт'), () => void save(true)); archive.disabled = draft.busy || draft.unknown || workflowBlocked(draft); root.append(h('p', {}, archive));
     }
     updateStatus();

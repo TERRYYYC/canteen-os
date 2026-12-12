@@ -163,6 +163,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       if(initialized&&!catalog&&requestedKey!==sourceKey()){requestedKey=sourceKey();void reloadCatalog(false);}
       const active=document.activeElement instanceof HTMLElement?document.activeElement.dataset.focus:undefined;
       const documentStatus=status(s,lang),output:HTMLElement[]=[];
+      if(ctx.refreshLocalPublication&&s.phase==='saved-but-unpublished'){
+        documentStatus.firstChild!.textContent=L('已保存 · 团队已可查看和备料','Saved · Ready for the team to view and prep','Збережено · Команда може переглядати і готувати');
+      }
       const version=documentStatus.querySelector('details');
       if(version){version.remove();version.classList.add('tm-plan-version');}
       if(s.draft){
@@ -227,7 +230,10 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           L('从已保存计划建立采购清单','Create shopping list from saved plan','Створити список покупок зі збереженого плану')):null;
         // A new week has nothing to publish. Keep Add first until the cook has scheduled a dish.
         if(starting&&catalog)output.push(addForm());
-        output.push(h('div',{class:'tm-actions'},save,publish));
+        const viewMenu=ctx.refreshLocalPublication&&readyToPublish
+          ?h('a',{class:'tm-button primary',href:planHref('menu','',id)},L('查看菜单','View menu','Переглянути меню')):null;
+        if(viewMenu)publish.classList.remove('primary');
+        output.push(h('div',{class:'tm-actions'},save,viewMenu,publish));
         if(catalog){
           if(!starting)output.push(addForm());
           output.push(h('div',{class:'tm-plan-secondary'},action(tr('preview'),()=>{if(!isLive())return;view.preview=previewError?true:!view.preview;previewError=null;paint();}),purchase));
@@ -247,6 +253,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         const unknownOutcome=s.phase==='outcome-unknown';
         if(unknownOutcome)reminder.removeAttribute('role');else reminder.setAttribute('role','status');
         reminder.textContent=unknownOutcome?tr('unknown'):
+          ctx.refreshLocalPublication?L('有改动没保存 · 保存后团队即可看到','Unsaved changes · Save to share with the team','Є незбережені зміни · Збережіть для команди'):
           L('有改动没保存 · 保存后还要发布，帮厨和采购才看得到','Changes not saved · after saving, publish too so the prep cooks and the buyer can see them','Є незбережені зміни · після збереження план ще треба опублікувати, щоб його побачили помічники кухаря й закупівельник');
         if(reminder.parentNode!==el)el.append(reminder);
       }else reminder.remove();
