@@ -65,6 +65,14 @@ export function createKnowledgeApi(options: { base: string; fetch?: typeof fetch
     getAdoption:(id:string,version:number)=>request<Adoption>(`/recipes/${id}/revisions/${version}/adoption`),
     materializationAttempt:(id:string,version:number)=>createAttempt(`/materializations/recipes/${id}`,'POST',{recipeVersion:version}),
     materializeRecipe:(attempt:Attempt)=>send<Materialization>(attempt),
+    async galleryPage(work:string,page:number,signal:AbortSignal) {
+      if (!/^\d{1,24}$/.test(work) || !Number.isSafeInteger(page) || page<1) throw new KnowledgeError('Invalid page',400);
+      const response=await raw(`/favorites/gallery/${work}/${page}`,{signal});
+      const total=Number(response.headers.get('X-Gallery-Pages'));
+      if (!response.ok || !response.headers.get('Content-Type')?.startsWith('image/') || !Number.isInteger(total) || total<page)
+        throw new KnowledgeError('Local gallery unavailable',response.status);
+      return {blob:await response.blob(),total};
+    },
     async original(sha:string, signal:AbortSignal):Promise<Blob> {
       if (!/^[a-f0-9]{64}$/.test(sha)) throw new KnowledgeError('Invalid media hash',400);
       const response = await raw('/favorites/originals/'+sha,{signal});

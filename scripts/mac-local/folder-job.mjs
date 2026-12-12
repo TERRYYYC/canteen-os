@@ -1,5 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { readGalleryPage } from './gallery-page.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -14,8 +16,14 @@ const script = join(REPO_ROOT, 'services/knowledge-base/scripts/video-evidence/f
 // command and the configured loopback database are available through the UI.
 export function folderJob(config) {
   const args = [script, '--base', config.kb.url, '--originals-dir', join(config.localStore, 'originals')];
-  const configured = () => existsSync(join(homedir(), '.config/canteenos/favorites.json'));
+  const settings = join(homedir(), '.config/canteenos/favorites.json');
+  const configured = () => existsSync(settings);
   return {
+    async galleryPage(work, number) {
+      if (!configured()) return null;
+      const {cache}=JSON.parse(await readFile(settings,'utf8'));
+      return readGalleryPage(cache,work,number);
+    },
     async status() {
       if (!configured()) return {configured:false, running:false};
       const {stdout} = await exec(python, [...args, '--status'], {timeout:10000});

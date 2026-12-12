@@ -314,12 +314,14 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
             h('pre',{},c.evidence.text??''),h('details',{},h('summary',{},t('展开音画记录','Timed source observations','Записи джерела')),h('pre',{},JSON.stringify(c.evidence.segments??[],null,2))),h('small',{},c.sha256))),
           ...(imageInfo.length?[h('h4',{},t('图片候选（不自动当成菜照）','Image candidates','Кандидати зображень')),h('ul',{},...imageInfo)]:[]),
           h('h4',{},t('手动生成待审核草稿','Create a review draft manually','Створити чернетку вручну')),proposalForm(captures)));
-      const unavailable=!readyCapture||item.state==='blocked_auth'||item.state==='unavailable'||item.kind==='note'&&!candidates.length;
+      const localSource=localCatalog && readyCapture && (readyCapture.evidence.media || readyCapture.evidence.segments?.some(s=>s.kind==='image_text'));
+      const unavailable=!readyCapture||item.state==='blocked_auth'||item.state==='unavailable'||item.kind==='note'&&!localSource&&!candidates.length;
       const recovery=button(t('补充来源或记录采集失败','Add source or record capture failure','Додати джерело або записати помилку'),()=>{management.open=true;management.scrollIntoView({block:'start'});postText.focus();});
       replace(body,
+        localCatalog && item.kind==='note' && (item.platform==='douyin' || !item.platform) && readyCapture ? galleryViewer():null,
         !candidates.length && import.meta.env?.VITE_LOCAL_MODE==='1' && readyCapture?.evidence.media ? originalPlayer(readyCapture.evidence.media.sha256):null,
         !candidates.length && readyCapture?.evidence.segments?.length ? h('details',{},h('summary',{},t('查看已解析的原文','Read source observations','Прочитати записи джерела')),...readyCapture.evidence.segments.map(s=>h('p',{},h('small',{},s.locator+' '),s.text))):null,
-        ...(candidates.length?[h('h4',{},t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...candidates.map(c=>candidateView(c,captures))]:[h('p',{class:'kb-muted'},t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
+        ...(candidates.length?[h('h4',{},t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...candidates.map(c=>candidateView(c,captures))]:[h('p',{class:'kb-muted'},localSource ? t('原文已入箱，还没有菜谱草稿。','Source captured. No recipe draft yet.','Джерело збережено. Чернетки рецепта ще немає.') : t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
         unavailable?h('section',{class:'kb-inbox-recovery'},h('p',{role:'status'},!readyCapture?t('尚无完整来源，不能确认这份草稿。','The complete source is missing; this draft cannot be confirmed.','Повного джерела немає; чернетку не можна підтвердити.'):t('采集需要处理，可补充来源或记录失败原因。','The source needs attention. Add evidence or record the capture failure.','Джерело потребує уваги. Додайте докази або запишіть помилку.')),
           item.lastError?h('p',{role:'alert'},item.lastError):null,recovery):null,
         link?h('a',{href:link,target:'_blank',rel:'noopener noreferrer'},t('打开原作品','Open original post','Відкрити оригінал')):h('span',{},item.url),
@@ -389,6 +391,41 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       }
       queueMicrotask(()=>void load());
       return figure;
+    }
+    function galleryViewer():HTMLElement {
+      const frame=h('div');
+      let number=0,total=0,url:string|undefined,read:AbortController|undefined;
+      const previous=button(t('上一页','Previous page','Попередня сторінка'),()=>void show(number-1));
+      const next=button(t('下一页','Next page','Наступна сторінка'),()=>void show(number+1));
+      const count=h('span',{'aria-live':'polite'});
+      const controls=h('div',{class:'kb-actions'},previous,count,next);
+      const open=button(t('查看本机原图','View local images','Переглянути локальні зображення'),()=>void show(1));
+      const panel=h('div',{},open,frame,controls);
+      controls.hidden=true;
+      function release(){if(url && imageUrls.delete(url))URL.revokeObjectURL(url);url=undefined;}
+      detailImageDisposers.add(()=>{read?.abort();release();});
+      async function show(target:number){
+        const controller=new AbortController();
+        read=controller;imageControllers.add(controller);
+        open.disabled=previous.disabled=next.disabled=true;
+        try{
+          const result=await api.galleryPage(item.contentId,target,controller.signal);
+          if(!current()||!panel.isConnected||controller.signal.aborted)return;
+          number=target;total=result.total;release();
+          url=URL.createObjectURL(result.blob);imageUrls.add(url);
+          const label=t(`第 ${number} / ${total} 页`,`Page ${number} of ${total}`,`Сторінка ${number} із ${total}`);
+          const picture=h('img',{src:url,alt:label});picture.style.maxWidth='100%';
+          replace(frame,picture);count.textContent=label;open.hidden=true;controls.hidden=false;
+        }catch{
+          if(current() && panel.isConnected && !controller.signal.aborted){
+            count.textContent=t('本机原图未载入，可重试。','Local image unavailable. Retry.','Зображення не завантажено. Спробуйте ще раз.');
+            controls.hidden=false;
+          }
+        }finally{
+          imageControllers.delete(controller);open.disabled=false;previous.disabled=number<=1;next.disabled=number>=total;
+        }
+      }
+      return panel;
     }
     function originalPlayer(hash:string):HTMLElement {
       const container = h('div');

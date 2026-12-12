@@ -42,13 +42,23 @@ export function createWorkerServer({ worker, env, port, originals, folder }) {
     try {
       if (req.headers.host !== host) return refuse(res, 403, 'forbidden', '只能用 127.0.0.1 访问本机 Worker');
       if (req.headers.origin !== undefined && req.headers.origin !== origin) return refuse(res, 403, 'forbidden', '这个网页来源不能用本机 Worker');
-      if (folder && req.url === '/knowledge/favorites/processing' && ['GET','POST'].includes(req.method)) {
+      const processing=folder && req.url==='/knowledge/favorites/processing' && ['GET','POST'].includes(req.method);
+      const gallery=folder && req.method==='GET' && /^\/knowledge\/favorites\/gallery\/(\d{1,24})\/([1-9]\d{0,3})$/.exec(req.url);
+      if (processing || gallery) {
         const { resolveRole } = await import('../../packages/worker/dist/auth.js');
         const role = await resolveRole(env, req.headers.authorization ?? null);
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Cache-Control', 'no-store');
         if (!role || (role !== 'admin' && (role !== 'chef' || req.method !== 'GET'))) {
-          return refuse(res, role ? 403 : 401, 'forbidden', '需要管理员权限启动解析；厨师可查看进度');
+          return refuse(res, role ? 403 : 401, 'forbidden', '厨师和管理员可查看原图和进度，管理员可启动解析');
+        }
+        if (gallery) {
+          const page=await folder.galleryPage(gallery[1],Number(gallery[2]));
+          if (!page) return refuse(res,404,'not_found','本机未找到这页原图');
+          res.writeHead(200,{'Content-Type':page.mime,'Content-Length':page.bytes.length,
+            'X-Content-Type-Options':'nosniff','X-Gallery-Pages':page.total,'Access-Control-Expose-Headers':'X-Gallery-Pages'});
+          res.end(page.bytes);
+          return;
         }
         const result = await (req.method === 'POST' ? folder.start() : folder.status());
         res.writeHead(req.method === 'POST' ? 202 : 200, {'Content-Type':'application/json; charset=utf-8'});

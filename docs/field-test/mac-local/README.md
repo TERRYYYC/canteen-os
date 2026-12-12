@@ -32,7 +32,7 @@ pnpm mac:favorites --csv ~/Downloads/吃的.csv --claimed-count 264 --apply
 这里的 264 仅为示例，运行时填实际数。CSV 使用[现有收藏导入器](../../../services/knowledge-base/scripts/import-douyin-favorites.py)的列格式。相同作品按抖音作品 ID 去重。若网页显示总数和导出行数不同，仍可处理已获得的行，差额需要补录。
 
 - 视频使用 F2 取完整原片，核对校验和，用本机 Whisper 转写、Vision 识字并按时间保留原文。Apple Intelligence 阅读材料后给出带引用的候选。证据不足的条目也能在收件箱查看原片和识别结果。正式菜谱仍由师傅保存。
-- 图文收藏逐页识字，连同作品正文进入收件箱。读过原图的整理者可在对应缓存目录提供带原文引用的 `recipe.json`；导入器校验引用后创建候选。
+- 图文收藏逐页识字，连同作品正文进入收件箱。点「查看本机原图」可按页翻看缓存图片。读过原图的整理者可在对应缓存目录提供带原文引用的 `recipe.json`；导入器校验引用后创建候选。
 - 在 `~/.config/canteenos/favorites.json` 配置 `cache`、`f2-python`、`f2-source`、`asr-python`、`asr-model` 五个本机路径，也可通过同名命令行参数提供。缓存放仓库外。视频解析使用项目原有 F2、ffmpeg、Whisper 运行环境，主 Python 需有 Pillow，本机 Swift 需支持 FoundationModels 的图片输入；模型与语音包需预先就绪。
 - `--prepare-only` 下载并处理原片；省略 `--apply` 会校验结果。用 `--work-id 作品编号` 重试单条，或按原目录序号加 `--from-index 54 --to-index 80` 处理一段。
 - 全批每处理一条就更新缓存里的 `folder-report.json`，记录候选、仅有证据、已处理及失败原因。整批中断后重跑会对照本机收件箱保留已完成条目，只处理失败、新增和缺少结果的作品。需要重新审读仅有原文的作品，可用单条命令。可在收件箱按菜名、作品文字、作者或抖音作品编号查找；尚无菜谱的作品也可打开原文。原片、识别材料和数据库都留在本机。

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { keepOriginal } from './mac-local/source-video.mjs';
@@ -50,12 +50,22 @@ test('the normal Worker saves and publishes a plan to the local reader without a
   env.PAGES_BASE_URL=env.ALLOWED_ORIGIN+'/';
   const web=await createWebServer({root:dir,port:webPort,dataDir:repo.output});
   let starts = 0;
-  const folder = {status:async () => ({running:true}), start:async () => { starts++; return {accepted:true}; }};
+  const folder = {
+    status:async () => ({running:true}), start:async () => { starts++; return {accepted:true}; },
+    galleryPage:async(work,page)=>work==='12345' && page===1 ? {bytes:Buffer.from('image'),mime:'image/webp',total:4} : null,
+  };
   const server=createWorkerServer({worker,env,port:apiPort,folder});
   for(const [s,n] of [[web,webPort],[server,apiPort]]) {
     s.listen(n,'127.0.0.1');await once(s,'listening');t.after(()=>s.close());
   }
   const api=(path,options={})=>fetch('http://127.0.0.1:'+apiPort+path,{...options,headers:{Authorization:'Bearer '+key,...options.headers}});
+  const galleryUrl='/knowledge/favorites/gallery/12345/1';
+  assert.equal((await fetch('http://127.0.0.1:'+apiPort+galleryUrl)).status,401);
+  const gallery=await api(galleryUrl);
+  assert.equal(gallery.headers.get('X-Gallery-Pages'),'4');
+  assert.equal(gallery.headers.get('Content-Type'),'image/webp');
+  assert.equal(await gallery.text(),'image');
+  assert.equal((await api('/knowledge/favorites/gallery/12345/2')).status,404);
   const processUrl = '/knowledge/favorites/processing';
   assert.equal((await fetch('http://127.0.0.1:'+apiPort+processUrl)).status, 401);
   assert.equal((await api(processUrl,{method:'POST',headers:{Origin:'http://example.invalid'}})).status, 403);
@@ -90,4 +100,23 @@ test('original replay detects a different file of the same size', async t => {
   await keepOriginal(dir, file, digest);
   writeFileSync(join(dir, digest + '.mp4'), 'xyz');
   await assert.rejects(keepOriginal(dir, file, digest), /Stored original hash mismatch/);
+});
+
+test('a private gallery page belongs to its manifest and has the recorded image digest', async t => {
+  const {readGalleryPage} = await import('./mac-local/gallery-page.mjs');
+  const cache = mkdtempSync(join(tmpdir(),'canteen-gallery-'));
+  t.after(() => rmSync(cache,{recursive:true,force:true}));
+  const work='1234567890123456789', dir=join(cache,'gallery',work);
+  mkdirSync(dir,{recursive:true});
+  const bytes=Buffer.concat([Buffer.from([255,216,255]),Buffer.from('local fixture')]);
+  const entry={path:'image-1',sha256:createHash('sha256').update(bytes).digest('hex')};
+  writeFileSync(join(dir,entry.path),bytes);
+  writeFileSync(join(dir,'post.json'),JSON.stringify({workId:work,images:[entry]}));
+  const page=await readGalleryPage(cache,work,1);
+  assert.equal(page.total,1);
+  assert.equal(page.mime,'image/jpeg');
+  assert.deepEqual(page.bytes,bytes);
+  assert.equal(await readGalleryPage(cache,work,2),null);
+  writeFileSync(join(dir,entry.path),Buffer.from([255,216,255,0]));
+  await assert.rejects(readGalleryPage(cache,work,1),/digest/);
 });
