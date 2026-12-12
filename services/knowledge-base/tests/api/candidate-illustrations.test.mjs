@@ -174,3 +174,41 @@ test('illustration importer validates the complete local manifest before uploadi
  assert.equal(f.db.prepare('SELECT count(*) n FROM assets').get().n,2);assert.equal(f.db.prepare('SELECT count(*) n FROM favorite_candidate_illustrations').get().n,1);
  await writeFile(join(dir,'images','frame.png'),Buffer.from('altered'));await assert.rejects(importIllustrations({artifactDir:dir,candidateId:f.candidate.id,apiBase,apply:true}),/hash/);
 });
+
+test('the draft filter, recipe search and card use the same latest candidate without changing saved source history',async t=>{
+ const f=await setup(t);
+ const review=async(id,decision)=>{
+  const res=await req(f.app,'POST','/favorites/candidates/'+id+'/review',{decision,reviewer:'test-chef',note:'test only'});
+  assert.equal(res.statusCode,200,res.body);return res.json();
+ };
+ const saved=await review(f.candidate.id,'approve');
+ const base='/favorites/items/'+f.item.id;
+ const capture=await req(f.app,'POST',base+'/captures',{method:'manual_post',status:'ready',evidence:{sourceUrl,text:'素汤饭 大白菜两斤 慢炖',segments:[{kind:'post_text',locator:'正文',text:'素汤饭 大白菜两斤 慢炖'}]}});
+ assert.equal(capture.statusCode,201,capture.body);
+ const added=await req(f.app,'POST',base+'/candidates',{captureId:capture.json().id,
+  recipe:{title:{zh:'素汤饭'},ingredients:[{id:'c27c1ff1-c0eb-43ec-8620-24892f573d9e',name:{zh:'大白菜'},amount:{kind:'text',raw:'两斤'}}],steps:[{id:stepId,text:{zh:'慢炖'}}]},
+  fieldEvidence:{title:{locator:'正文',quote:'素汤饭'},ingredients:[{locator:'正文',quote:'大白菜两斤'}],steps:[{locator:'正文',quote:'慢炖'}]},imageCandidates:[]});
+ assert.equal(added.statusCode,201,added.body);
+ const list=async query=>(await req(f.app,'GET','/favorites/items?'+new URLSearchParams(query))).json().items;
+ const search={q:'白菜',scope:'source'};
+ assert.equal((await list(search))[0].candidateSummary.candidateId,added.json().id);
+ for(const q of [search,{}]){
+  const rows=await list({...q,state:'needs_review'});
+  assert.equal(rows.length,1);assert.equal(rows[0].state,'approved');assert.equal(rows[0].candidateSummary.status,'needs_review');
+  assert.deepEqual(await list({...q,state:'approved'}),[]);
+ }
+ await review(added.json().id,'reject');
+ assert.deepEqual(await list({state:'needs_review'}),[]);
+ assert.equal((await list({state:'rejected'}))[0].state,'approved');
+ assert.equal((await req(f.app,'GET','/recipes/'+saved.recipeId+'/revisions/1')).statusCode,200);
+});
+test('a non-recipe classification takes priority over an existing draft in the plan picker',async t=>{
+ const f=await setup(t);
+ const result=await req(f.app,'POST','/favorites/items/'+f.item.id+'/classify',{decision:'non_recipe',captureId:f.candidate.captureId,reviewer:'test-chef',reason:'探店'});
+ assert.equal(result.statusCode,200,result.body);
+ assert.equal((await req(f.app,'GET','/favorites/items?state=non_recipe')).json().items[0].id,f.item.id);
+ assert.deepEqual((await req(f.app,'GET','/favorites/items?state=needs_review')).json().items,[]);
+ const late=await req(f.app,'POST','/favorites/candidates/'+f.candidate.id+'/review',{decision:'reject',reviewer:'test-chef',note:'earlier tab'});
+ assert.equal(late.statusCode,200,late.body);
+ assert.equal((await req(f.app,'GET','/favorites/items/'+f.item.id)).json().state,'non_recipe','setting aside an old draft cannot remove a source classification');
+});

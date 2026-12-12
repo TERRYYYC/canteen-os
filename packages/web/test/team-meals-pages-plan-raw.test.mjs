@@ -238,3 +238,44 @@ test('a dish chosen before a day follows that day until an Add date is set',asyn
   assert.ok(f.writes[0].body.meals.some(m=>m.date==='2026-09-15'&&m.dishRef==='stew'));
  }finally{f.cleanup();}
 });
+
+test('a confirmed selection survives a language redraw during save and consumes its link exactly once',async()=>{
+ let release;const calls=[],rest='week-a/select/'+frozenDishRef;
+ const f=await setup({post:()=>new Promise(resolve=>{release=()=>resolve(Response.json({ok:true,commit:B,blobSha:'after',unchanged:false,warnings:[]}));})});
+ const previousHistory=globalThis.history;
+ globalThis.history={replaceState(_state,_title,hash){location.hash=hash;}};
+ location.hash='#/admin/plan/'+rest+'?plan=week-a';
+ async function mount(lang){
+  const el=new Element('main');document.body.replaceChildren(el);
+  await f.render(el,{lang,planId:'week-a',route:'admin',rest,
+   planSelection:{select(){},consumeDish(ref){calls.push(ref);}},setReloadCoverage(){}},rest);
+  return el;
+ }
+ try{
+  const en=await mount('en');
+  cls(en,'tm-add-form')[0].dispatch('submit');save(en).click();await f.flush();
+  assert.equal(f.writes[0].body.meals.at(-1).dishRef,frozenDishRef);
+  const redraw=mount('uk');await f.flush();assert.deepEqual(calls,[]);
+  release();await redraw;await f.flush();
+  assert.deepEqual(calls,[frozenDishRef]);assert.equal(f.writes.length,1);
+ }finally{release?.();f.cleanup();globalThis.history=previousHistory;}
+});
+
+test('an uncertain selection keeps its link until the saved meal has been verified',async()=>{
+ let saved;const rest='week-a/select/'+frozenDishRef;
+ const f=await setup({
+  post:async body=>{saved=body;throw new Error('lost acknowledgement');},
+  read:u=>saved&&u.pathname.startsWith('/source/plan')?Response.json({content:saved,commit:B,blobSha:'after'}):undefined,
+ });
+ const previousHistory=globalThis.history;
+ globalThis.history={replaceState(_s,_t,hash){location.hash=hash;}};
+ try{
+  const link='#/admin/plan/'+rest;location.hash=link;
+  const el=await f.mount(rest);
+  cls(el,'tm-add-form')[0].dispatch('submit');save(el).click();await f.flush();
+  assert.equal(location.hash,link);
+  const recover=walk(el).find(x=>x.tagName==='BUTTON'&&x.textContent==='Verify save outcome');
+  assert.ok(recover);recover.click();await f.flush();
+  assert.equal(f.writes.length,1);assert.equal(location.hash,'#/admin/plan/week-a');
+ }finally{globalThis.history=previousHistory;f.cleanup();}
+});

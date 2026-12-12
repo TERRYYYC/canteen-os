@@ -269,3 +269,20 @@ test('a purchase save still in flight stays protected across logout without expo
 test('shopping content leads while source versions and per-item references remain expandable',async()=>{
  const f=await setup({existing:true,mode:'real'});try{const el=await f.mount('team-shop'),nodes=walk(el),row=cls(el,'tm-material')[0];assert.ok(row);const versions=cls(el,'tm-purchase-record')[0];assert.ok(versions,'one secondary list/source record');assert(nodes.indexOf(versions)>nodes.indexOf(row),'material decisions lead source metadata');assert.match(versions.textContent,/team-shop/);assert.match(versions.textContent,new RegExp(A));const refs=row.children.filter(n=>n.tagName==='DETAILS');assert.equal(refs.length,1,'one expandable source and quantity reference per material');assert.match(refs[0].textContent,/Used in/);assert.match(refs[0].textContent,/Complete estimate unavailable|Calculated reference/);assert.equal(btn(el,'Save list').disabled,true);assert.equal(f.writes.length,0);}finally{f.cleanup();}
 });
+
+test('a published-only buyer declares read-only coverage while the first plan is still loading',async()=>{
+ const f=await setup({mode:'real',token:()=>null}),published=publishedFixture();
+ const {manifest,projection}=published,coverage=[];
+ let finish;
+ try{
+  const el=new Element('main');document.body.replaceChildren(el);
+  const reading=f.render(el,{route:'purchase',rest:'',lang:'en',planId:'week-41',
+   publication:{kind:'team-meals',manifest},setReloadCoverage:value=>coverage.push(value),
+   data:{loadPublishedTeamPlan:()=>new Promise(resolve=>{finish=()=>resolve({planId:'week-41',projection,estimates:projection.estimates});})}});
+  await f.flush();assert.ok(finish);
+  assert.deepEqual(coverage,['read-only'],'allow a newer publication to replace the outstanding read');
+  document.body.replaceChildren();finish();await reading;
+  assert.deepEqual(coverage,['read-only']);
+  assert.deepEqual(f.calls,[]);
+ }finally{finish?.();published.cleanup();f.cleanup();}
+});

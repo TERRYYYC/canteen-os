@@ -21,6 +21,10 @@ class FolderImport(unittest.TestCase):
               {'state':'non_recipe'}, {'state':'rejected','candidateSummary':{'status':'rejected'}},
               {'state':'evidence_pending'}]
         self.assertEqual(folder.inbox_counts(rows),dict(recipes=2,sourceOnly=1,unavailable=2,skipped=2,pending=1))
+        mixed=[{'state':'rejected','candidateSummary':{'status':'needs_review'}},
+               {'state':'approved','candidateSummary':{'status':'rejected'}},
+               {'state':'non_recipe','candidateSummary':{'status':'needs_review'}}]
+        self.assertEqual(folder.inbox_counts(mixed),dict(recipes=1,sourceOnly=0,unavailable=0,skipped=2,pending=0))
 
     def test_spoken_music_does_not_hide_simultaneous_recipe_cards(self):
         raw = [

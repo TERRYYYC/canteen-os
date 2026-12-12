@@ -24,7 +24,7 @@ export { createPlanForm } from './plan-form';
 // toSavePlan intentionally remains local: the regression probe exercises the real page serializer.
 void toSavePlan;
 const meals:MealType[]=['breakfast','lunch','dinner'];
-interface View { preview?:boolean; editing?:number; addExpanded?:boolean; catalogCommit?:string; pendingSelection?:string; selectedRouteAdded?:boolean; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
+interface View { preview?:boolean; editing?:number; addExpanded?:boolean; catalogCommit?:string; pendingSelection?:string; addedSelection?:{dish:string;generation:number}; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
 export interface PlanAuxiliaryState { readonly ownerId:string; readonly identity:{readonly kind:'plan';readonly id:string}; readonly generation:number; readonly dirty:boolean; readonly phase:'idle'|'busy' }
 const placePending=(view:View)=>view.addDate!==view.addBaseline[0]||view.addMeal!==view.addBaseline[1];
 const addPending=(view:View)=>placePending(view)||view.addDish!==view.addBaseline[2];
@@ -108,6 +108,21 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const sourceKey=()=>view.catalogCommit??owner.session.getState().source?.commit??'current-unsaved';
     // Bind what actually arrived, never whichever source happens to be current after an await.
     const catalogKey=(value:TeamCatalog|null)=>sourceKey()==='current-unsaved'?'current-unsaved':value?.commit;
+    async function persist(context:number,action:'save'|'reconcileUnknown'){
+      const added=view.addedSelection;
+      const result=await owner.session[action](context);
+      if(!added||added!==view.addedSelection||!selectedDish||added.dish!==selectedDish||
+        !result.operationId||owner!==form||auth!==api.sessionKey())return;
+      // A language redraw makes the original callback stale. Only the exact write
+      // recorded on this document can retire the link, including a verified retry.
+      const {identity,lastSave,source}=owner.session.getState();
+      if(identity?.id!==id||lastSave?.operationId!==result.operationId||lastSave.generation<added.generation||
+        !source?.content.meals.some(meal=>meal.dishRef===selectedDish))return;
+      view.addedSelection=undefined;
+      if(location.hash.split('?')[0]!==adminHref('plan',id,'select',selectedDish))return;
+      if(ctx.planSelection?.consumeDish)ctx.planSelection.consumeDish(selectedDish);
+      else if(isLive()&&typeof history!=='undefined')history.replaceState(history.state,'',adminHref('plan',id));
+    }
     function paint() {
       if(!isLive())return;
       const s=owner.session.getState();contextId=s.contextId;
@@ -145,7 +160,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       if(loadError)output.push(h('div',{class:'tm-error',role:'alert'},apiMessage(loadError,lang),action(tr('retry'),()=>void reloadCatalog())));
       if(s.error)output.push(h('p',{class:'tm-error',role:'alert'},apiMessage(new ApiError(s.error.status,s.error.code,s.error.message,s.error.errors,s.error.retryAfter,s.error.reviewRequired),lang)));
       if(s.phase==='outcome-unknown'){
-        const recover=action(tr('recover'),()=>void owner.session.reconcileUnknown(s.contextId));recover.disabled=s.recovering;output.push(recover);
+        const recover=action(tr('recover'),()=>void persist(s.contextId,'reconcileUnknown'));recover.disabled=s.recovering;output.push(recover);
       }
       if(s.phase==='conflict')output.push(conflict());
       if(s.draft){
@@ -167,18 +182,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           output.push(h('section',{class:'tm-plan-group'},h('h3',{class:'tm-plan-sr'},`${date} · ${tr(meal as MealType)}`),...indices.map(index=>row(index))));
         }
         if(!starting&&groups.size===0)output.push(h('p',{class:'tm-card'},tr('empty')));
-        const save=action(tr('save'),()=>{
-          void owner.session.save(s.contextId).then(result=>{
-            // Consume the one-time inbox selection only after its added meal is
-            // actually saved. A failed/unknown save keeps the deep link recoverable.
-            if(result.status==='saved'&&view.selectedRouteAdded&&selectedDish&&isLive()&&
-              location.hash.split('?')[0]===adminHref('plan',id,'select',selectedDish)&&typeof history!=='undefined'){
-              if(ctx.planSelection?.consumeDish)ctx.planSelection.consumeDish(selectedDish);
-              else history.replaceState(history.state,'',adminHref('plan',id));
-              view.selectedRouteAdded=false;
-            }
-          });
-        },true);
+        const save=action(tr('save'),()=>void persist(s.contextId,'save'),true);
         const dateRange=planRange(plan);
         const invalidPlanRange=!!dateRange&&(dateRange.start>dateRange.end||plan.meals.some(meal=>!inPlanRange(meal.date,dateRange)));
         save.disabled=(!s.source&&!plan.meals.length&&!!view.addDish)||!s.dirty||s.operationId!==null||s.phase==='conflict'||view.invalid.size>0||invalidPlanRange;
@@ -383,7 +387,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         if(knowledgeChoice(choice)){void fixAndAdd(choice,date.value,meal.value as MealType,captured);return;}
         if(!addable(choice))return;
         if(owner.add(date.value,meal.value as MealType,choice,captured)){
-          if(selectedDish&&choice===selectedDish)view.selectedRouteAdded=true;
+          if(selectedDish&&choice===selectedDish)view.addedSelection={dish:choice,generation:owner.session.getState().generation};
           view.addBaseline=[view.addDate,view.addMeal,view.addDish];touch(view);paint();
         }
       });

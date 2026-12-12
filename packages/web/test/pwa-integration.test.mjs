@@ -10,7 +10,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 const root=dirname(fileURLToPath(new URL('../package.json',import.meta.url))),require=createRequire(import.meta.url);
 const esbuild=await import(pathToFileURL(createRequire(require.resolve('vite/package.json')).resolve('esbuild')).href);
 const dir=await mkdtemp(join(tmpdir(),'c2b-pwa-integration-'));after(()=>rm(dir,{recursive:true,force:true}));
-const bundle=await esbuild.build({stdin:{contents:"export * from './src/pwa';export * from './src/view-models/edit-session';export * from './src/view-models/reload-safety';export {clearToken} from './src/admin/token';export {dataApi} from './src/data';",resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',define:{'import.meta.env.BASE_URL':JSON.stringify('/canteen/')},logLevel:'silent',plugins:[{name:'controlled-plugin-boundary',setup(build){
+const bundle=await esbuild.build({stdin:{contents:"export * from './src/pwa';export * from './src/view-models/edit-session';export * from './src/view-models/reload-safety';export {clearToken} from './src/admin/token';export {dataApi} from './src/data';",resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',define:{'import.meta.env.VITE_LOCAL_MODE':'globalThis.testLocalMode','import.meta.env.BASE_URL':JSON.stringify('/canteen/')},logLevel:'silent',plugins:[{name:'controlled-plugin-boundary',setup(build){
  build.onResolve({filter:/^virtual:pwa-register$/},()=>({path:'register',namespace:'test-plugin'}));
  build.onLoad({filter:/.*/,namespace:'test-plugin'},()=>({contents:'export function registerSW(options){return globalThis.testRegisterSW(options)}',loader:'js'}));
 }}]});
@@ -30,12 +30,12 @@ class Element extends EventTarget {
 const originalTimers={setTimeout,clearTimeout};
 const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
 let m;
-async function setup({controlled=true}={}){
+async function setup({controlled=true,local=false,hooks}={}){
  const root=new Element('main'),events=new EventTarget(),sw=new EventTarget(),timers=new Map();
  const counts={reloads:0,activations:0,refreshes:0};let timerId=0,callbacks;
  sw.controller=controlled?{}:null;const registration={waiting:{scriptURL:'https://example.invalid/canteen/sw.js'},update:async()=>{}};
  Object.assign(globalThis,{
-  document:Object.assign(new EventTarget(),{baseURI:'https://example.invalid/canteen/',body:root,getElementById:()=>root,createElement:tag=>new Element(tag),createTextNode:text=>new Element('#text',text)}),
+  testLocalMode:local?"1":"0",document:Object.assign(new EventTarget(),{baseURI:'https://example.invalid/canteen/',body:root,getElementById:()=>root,createElement:tag=>new Element(tag),createTextNode:text=>new Element('#text',text)}),
   location:{reload(){counts.reloads++;}},
   localStorage:{getItem:()=> 'en'},sessionStorage:{getItem:()=>null},
   window:Object.assign(events,{matchMedia:()=>({matches:false})}),
@@ -47,8 +47,8 @@ async function setup({controlled=true}={}){
  m??=await import(pathToFileURL(join(dir,'pwa.mjs')).href);
  const walk=node=>[node,...node.children.flatMap(walk)];
  const button=text=>{const found=walk(root).find(n=>n.tag==='button'&&n.textContent===text);assert.ok(found,`Button missing: ${text}`);return found;};
- m.initPwa({refresh(){}},{async refreshPublication(){counts.refreshes++;}});
- return {root,sw,callbacks,counts,registration,button,
+ const pwa=m.initPwa({refresh(){}},hooks??{async refreshPublication(){counts.refreshes++;}});
+ return {root,sw,callbacks,counts,registration,button,pwa,
   async control(worker,{plugin=controlled,pluginFirst=false}={}){sw.controller=worker;if(plugin&&pluginFirst)callbacks.onNeedReload();sw.dispatchEvent(new Event('controllerchange'));if(plugin&&!pluginFirst)callbacks.onNeedReload();await flush();},
   async click(text){button(text).dispatchEvent(new Event('click'));await flush();},
   async advance(ms){for(const [id,t] of [...timers])if(t.ms<=ms){timers.delete(id);t.fn();}await flush();},
@@ -134,4 +134,28 @@ for(const boundary of ['generation','pending','unknown','timeout','cancel'])test
   await env.control(target,{plugin:true});assert.equal(env.counts.reloads,0);assert.deepEqual(m.inspectReloadSafety(),before);
   env.callbacks.onNeedReload();await env.advance(4000);assert.equal(env.counts.reloads,0);
  } finally {off();env.close();}
+});
+
+test('Mac probes compare with the adopted publication, recovering after a transient read failure even offline',async()=>{
+ const old={kind:'team-meals',manifest:{commit:'a'.repeat(40)}};
+ const next={kind:'team-meals',manifest:{commit:'b'.repeat(40)}};
+ let applied=old,reads=0,attempts=0;
+ const env=await setup({local:true,hooks:{
+   appliedPublication:()=>applied,
+   async refreshPublication(){attempts++;try{applied=await m.dataApi.loadPublication({fresh:true});}catch{applied=null;}}
+ }});
+ const {loadPublication,probePublication}=m.dataApi;
+ try{
+  m.dataApi.probePublication=async()=>next;
+  m.dataApi.loadPublication=async options=>{
+   if(!options?.fresh)return reads?next:old;
+   if(++reads===1)throw Error('503');
+   return next;
+  };
+  await env.pwa.checkVersion();assert.equal(applied,null);
+  await env.pwa.checkVersion();assert.equal(applied,next,'a successful retry must be adopted by the page');
+  await env.pwa.checkVersion();assert.equal(attempts,2,'same version keeps the current view');
+  navigator.onLine=false;applied=null;
+  await env.pwa.checkVersion();assert.equal(applied,next,'loopback is available without external connectivity');
+ }finally{Object.assign(m.dataApi,{loadPublication,probePublication});env.close();}
 });

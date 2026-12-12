@@ -268,7 +268,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
     const body=h('div');let disposePreview=()=>{};
     function summaryParts():HTMLElement[]{
       const candidate=item.candidateSummary,title=titleText(candidate?.title);
-      const status=stateText(candidate?.status??item.state);
+      const status=stateText(item.state==='non_recipe'?item.state:candidate?.status??item.state);
       const original = localCatalog ? (item.cardAlt || item.displayText || '').replace(/\s+/g,' ').trim() : '';
       const sourceTitle = original.startsWith(item.author+'：') ? original.slice(item.author.length+1).trim() : original;
       const label=h('span',{class:'kb-inbox-summary-text'},h('strong',{},title||sourceTitle.slice(0,95)||`#${item.index} · ${item.author}`),
@@ -293,7 +293,8 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       try{const [itemReply,captures,candidates]=await Promise.all([api.request<Item>(`/favorites/items/${item.id}`),api.request<{items:Capture[]}>(`/favorites/items/${item.id}/captures`),api.request<{items:Candidate[]}>(`/favorites/items/${item.id}/candidates`)]);
         if(!current()||!detail.isConnected||readGeneration!==detailGeneration)return;Object.assign(item,itemReply.data);
         const previous=item.candidateSummary;
-        const selected=candidates.data.items.find(candidate=>candidate.id===previous?.candidateId)??candidates.data.items[0];
+        // The detail endpoint orders candidates newest first, just like the list.
+        const selected=candidates.data.items[0];
         if(selected){
           const illustrations=selected.illustrations??[];
           item.candidateSummary={candidateId:selected.id,title:selected.recipe.title,status:selected.status,
@@ -302,8 +303,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
             unresolvedCount:selected.unresolved?.length??0};
         }else item.candidateSummary=null;
         disposePreview();disposePreview=()=>{};replace(summary,...summaryParts());
-        const ordered = selected ? [selected, ...candidates.data.items.filter(c=>c.id!==selected.id)] : [];
-        paint(captures.data.items,ordered);
+        paint(captures.data.items,candidates.data.items);
       }catch(error){if(current()&&detail.isConnected&&readGeneration===detailGeneration)replace(body,h('p',{role:'alert'},errorText(error)),button(t('重试','Retry','Повторити'),()=>void loadDetail()));}}
     function paint(captures:Capture[],candidates:Candidate[]){
       const link=safeExternal(item.url);
@@ -321,7 +321,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       const nonRecipeReason=h('input',{type:'text',placeholder:t('为什么不是配方','Why this is not a recipe','Чому це не рецепт')}) as HTMLInputElement;
       const ready=captures.filter(c=>c.status==='ready');
       const readyCapture=(localCatalog && item.kind==='video' ? ready.find(c=>c.evidence.media) : undefined) ?? ready[0];
-      const nonRecipeButton=button(t('标为非菜谱','Mark non-recipe','Не рецепт'),()=>void classify());nonRecipeButton.disabled=!readyCapture||item.state==='approved';
+      const nonRecipeButton=button(t('标为非菜谱','Mark non-recipe','Не рецепт'),()=>void classify());nonRecipeButton.disabled=!readyCapture||item.state==='approved'||item.state==='non_recipe';
       const imageInfo=captures.flatMap(c=>c.evidence.images??[]).map(i=>h('li',{},`${i.role} · ${i.licenseStatus} · `,h('a',{href:i.url,target:'_blank',rel:'noopener noreferrer'},i.url)));
       const management=h('details',{class:'kb-inbox-management'},h('summary',{},t('采集补录与管理','Source collection and administration','Збирання джерел і керування')),
         h('div',{class:'kb-inbox-management-body'},h('p',{class:'kb-muted'},t('维护来源时展开；这里的记录不代替厨房核定。','Expand to maintain sources. These records do not grant kitchen approval.','Розгорніть для роботи з джерелами. Ці записи не замінюють кухонне схвалення.')),
@@ -383,6 +383,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         catch(error){if(current()){showError(captureNotice,error);attemptNotice(captureNotice);}}finally{nonRecipeButton.disabled=buffer.busy||buffer.unknown;}}
     }
     function proposalForm(captures:Capture[]):HTMLElement{
+      if(item.state==='non_recipe')return h('p',{class:'kb-muted'},stateText(item.state));
       const eligible=captures.filter(c=>['ready','card_only'].includes(c.status));if(!eligible.length)return h('p',{class:'kb-muted'},t('先保存来源证据或卡片线索。','Save evidence or a card lead first.','Спочатку збережіть доказ або картку.'));
       const captureSelect=h('select',{},...eligible.map(c=>h('option',{value:c.id},`${c.status} · ${c.capturedAt}`))) as HTMLSelectElement;
       const title=h('input',{type:'text'}) as HTMLInputElement,titleQuote=h('input',{type:'text'}) as HTMLInputElement;
@@ -565,7 +566,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         row.append(h('section',{class:'kb-inbox-next'},h('h4',{},t('已存为菜谱','Saved as a recipe','Збережено як рецепт')),
           h('p',{},t('打开菜谱可以修改用量和切法，再排进菜单。','Open the recipe to adjust amounts and cuts, then put it on a menu.','Відкрийте рецепт, щоб змінити кількості й нарізання, потім додайте його в меню.')),
           h('a',{class:'kb-full-video',href:`#/admin/knowledge/${candidate.recipeId}`},t('打开菜谱','Open recipe','Відкрити рецепт'))));
-      } else if(candidate.status==='needs_review'){
+      } else if(candidate.status==='needs_review'&&item.state!=='non_recipe'){
         // ADR-0011: no source review in the app. The KB's only call that turns a candidate into a linked recipe is its
         // review call, so it is sent with a fixed system label that says nobody reviewed it here, never a person's name.
         const save=button(t('存为菜谱','Save as recipe','Зберегти як рецепт'),()=>void review('approve'),true);

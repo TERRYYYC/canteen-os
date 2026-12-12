@@ -165,3 +165,18 @@ test('draft filter combines with search and resets to all sources',async()=>{
  h.click('全部收藏');await h.flush();assert.equal(last().has('state'),false);
  assert.equal(last().get('q'),'白菜');
 });
+
+test('a newer candidate arriving after the list was read is shown first when reopening details',async()=>{
+ const newer={...candidate,id:'5e12f045-52fa-4329-9b79-a99d8a712419',recipe:{...candidate.recipe,title:{zh:'白菜汤'}}};
+ const h=await setup({item:{state:'approved',candidateSummary:{candidateId,title:candidate.recipe.title,status:'approved'}},
+  handler:url=>url.endsWith('/candidates')?json({items:[newer,{...candidate,status:'approved',recipeId,recipeVersion:1}]}):undefined});
+ await h.mount();await h.open();
+ assert.match(h.root.querySelector('.kb-inbox-item').querySelector('summary').textContent,/白菜汤/);
+ assert.match(h.root.querySelector('.kb-full-recipe').textContent,/白菜汤/);
+});
+test('a classified non-recipe with older drafts is marked as such and cannot be saved as a recipe',async()=>{
+ const h=await setup({item:{state:'non_recipe',candidateSummary:{candidateId,title:candidate.recipe.title,status:'needs_review'}}});
+ await h.mount();await h.open();
+ assert.match(h.root.querySelector('.kb-inbox-item').querySelector('summary').textContent,/非菜谱/);
+ assert.equal(h.root.querySelectorAll('button').some(b=>b.textContent==='存为菜谱'&&!b.disabled),false);
+});

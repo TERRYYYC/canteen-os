@@ -431,9 +431,10 @@ def inbox_counts(rows):
     counts = dict(recipes=0, sourceOnly=0, unavailable=0, skipped=0, pending=0)
     for row in rows:
         state = row['state']
-        if state in ('non_recipe', 'rejected'):
+        candidate = (row.get('candidateSummary') or {}).get('status')
+        if state == 'non_recipe' or (candidate or state) == 'rejected':
             key = 'skipped'
-        elif (row.get('candidateSummary') or {}).get('status') in ('needs_review', 'approved'):
+        elif candidate in ('needs_review', 'approved'):
             key = 'recipes'
         elif state == 'evidence_ready':
             key = 'sourceOnly'

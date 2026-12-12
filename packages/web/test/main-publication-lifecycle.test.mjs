@@ -24,7 +24,7 @@ const bundle=await esbuild.build({stdin:{contents:"import './src/main';export {i
  });
  build.onLoad({filter:/.*/,namespace:'empty'},()=>({contents:''}));
  build.onLoad({filter:/.*/,namespace:'mock'},args=>({contents:mocks[args.path]}));
- build.onLoad({filter:/.*/,namespace:'pages'},()=>({contents:`export function render(el,ctx){globalThis.probe.renders.push({el,ctx});ctx.setReloadCoverage('tracked');}`}));
+ build.onLoad({filter:/.*/,namespace:'pages'},()=>({contents:`export function render(el,ctx){const g=globalThis.probe;g.renders.push({el,ctx});ctx.setReloadCoverage(g.coverage??'tracked');}`}));
 }}]});
 function deferred(){let resolve,reject;const promise=new Promise((r,j)=>{resolve=r;reject=j;});return {promise,resolve,reject};}
 const flush=()=>new Promise(setImmediate);
@@ -64,4 +64,27 @@ test('main passes the winning publication kind and safe route context to team na
  g.route('menu','');assert.equal(g.titles.at(-1),'page.menu');
  const recover=g.pwa.refreshPublication(),legacy={kind:'legacy',manifest:{...publication.manifest,commit:'local'}};
  g.requests[2].resolve(legacy);await recover;assert.equal(g.builds.at(-1)[1],'legacy');assert.equal(g.titles.at(-1),'page.menu');
+});
+
+test('a manifest is not an adopted Mac baseline until its plan choices can be read',async()=>{
+ const g=boot('menu');
+ g.data.loadPublishedTeamPlan=async()=>{throw Error('503');};
+ g.requests[0].resolve(publication);await flush();
+ assert.equal(g.pwa.appliedPublication(),null);
+ g.data.loadPublishedTeamPlan=async()=>({projection:{menuPlans:{first:{meals:[]}}}});
+ const retry=g.pwa.refreshPublication();g.requests[1].resolve(publication);await retry;
+ assert.equal(g.pwa.appliedPublication(),publication,'a loaded empty plan is valid');
+ const fail=g.pwa.refreshPublication();g.requests[2].reject(Error('503'));await fail;
+ assert.equal(g.pwa.appliedPublication(),null);
+});
+test('a newer publication replaces the buyer preview but leaves a shopping editor mounted',async()=>{
+ for(const coverage of ['read-only','tracked']){
+  const g=boot('purchase');g.coverage=coverage;
+  g.requests[0].resolve(publication);await flush();
+  const previous=g.outlet;
+  const next={...publication,manifest:{...publication.manifest,commit:'b'.repeat(40)}};
+  const refresh=g.pwa.refreshPublication();g.requests[1].resolve(next);await refresh;await flush();
+  assert.equal(previous.isConnected,coverage==='tracked');
+  assert.equal(g.renders.at(-1).ctx.publication,coverage==='tracked'?publication:next);
+ }
 });

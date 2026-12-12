@@ -92,3 +92,17 @@ test('carrying a fixed dish to a different week ends after a successful save, in
  assert.equal(after.renders.at(-1).ctx.rest,'plan/team-week');
  after.choose('week-2026-41');assert.equal(after.location.hash,'#/admin/plan/week-2026-41?plan=week-2026-41');
 });
+
+test('a save may retire its exact selection after a language change but never after navigation or sign-out',async()=>{
+ const dish='kb-'+'a'.repeat(32)+'-v1',rest='plan/team-week/select/'+dish;
+ for(const change of ['language','navigation','logout']){
+  const g=boot({route:'admin',rest});await flush();
+  const before=g.renders.at(-1).ctx;
+  if(change==='navigation'){g.route('menu','');g.route('admin',rest);}
+  if(change==='logout')g.runtime.clearToken();
+  g.changeLanguage('uk');await flush();
+  before.planSelection.consumeDish(dish);
+  g.changeLanguage('en');await flush();
+  assert.equal(g.renders.at(-1).ctx.rest,change==='language'?'plan/team-week':rest,change);
+ }
+});

@@ -313,7 +313,7 @@ export class FavoritesRepository {
       const now = new Date().toISOString();
       if (body.decision === 'reject') {
         this.run("UPDATE favorite_candidates SET status='rejected',reviewer=?,review_note=?,reviewed_at=? WHERE id=?",body.reviewer,body.note,now,id);
-        this.run("UPDATE favorite_source_items SET state='rejected',updated_at=? WHERE id=? AND state<>'approved'",now,item.id);
+        this.run("UPDATE favorite_source_items SET state='rejected',updated_at=? WHERE id=? AND state NOT IN ('approved','non_recipe')",now,item.id);
         return this.candidate(id);
       }
       if(item.state==='non_recipe')fail(409,'ALREADY_CLASSIFIED','此作品已被标记为非菜谱。');
@@ -366,7 +366,12 @@ export class FavoritesRepository {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || String(limit) !== String(query.limit ?? limit)) fail(400,'INVALID_LIMIT','每页数量必须为 1 到 100。');
     const where = [], args = [];
     if (folder) { where.push('i.folder=?'); args.push(folder); }
-    if (state) { where.push('i.state=?'); args.push(state); }
+    // The item retains its history (including an earlier approval). Filter on
+    // the candidate displayed and searched, except for a source-wide exclusion.
+    if (state) {
+      where.push("CASE WHEN i.state='non_recipe' THEN i.state ELSE coalesce(c.status,i.state) END = ?");
+      args.push(state);
+    }
     if (q) {
       const fields = ['zh','en','uk'].map(lang => `json_extract(c.document,'$.recipe.title.${lang}')`);
       if (query.scope === 'source') fields.push('i.card_alt','i.display_text','i.author','i.content_id');

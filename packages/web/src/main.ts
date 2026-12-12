@@ -37,11 +37,17 @@ function boot(): void {
   const shell = mountShell(root);
   const selection=createPlanSelection(typeof sessionStorage==='undefined'?null:sessionStorage);
   let selectionAuth=getAuthSessionVersion();
-  initPwa(shell, { refreshPublication: () => refreshPublication(true) });
-
   let publication: Publication | null = null;
   let publicationError: PublishedDataError | null = null;
   let publicationRequest = 0;
+  initPwa(shell, {
+    refreshPublication: () => refreshPublication(true),
+    appliedPublication() {
+      // A failed plan read leaves the picker incomplete even when build.json loaded.
+      if (publication?.kind === 'team-meals' && selection.snapshot().publishedChoices?.length !== publication.manifest.plans.length) return null;
+      return publication;
+    },
+  });
   const reloadCoverage = createPageReloadCoverage();
   let ready = false; // build.json 读完（成功或失败）之前不画页面，只画「加载中…」
   let current: { route: Route; rest: string } | null = null;
@@ -67,7 +73,8 @@ function boot(): void {
     const generation = ++renderGeneration;
     pageStarted = false;
     readOnlyPurchase = false;
-    const { route, rest } = current;
+    const entry = current;
+    const { route, rest } = entry;
     const auth = getAuthSessionVersion(), lang = getLang(), source = publication, failure = publicationError;
     const planId=selection.id;
     updateSelection();
@@ -110,7 +117,8 @@ function boot(): void {
           },
         };
         ctx.planSelection!.consumeDish=dishRef=>{
-          if(generation!==renderGeneration||!el.isConnected||peekAuthSessionVersion()!==auth||!planId||selection.id!==planId)return;
+          // The URL belongs to this navigation, not to a particular language render.
+          if(current!==entry||peekAuthSessionVersion()!==auth||!planId||selection.id!==planId)return;
           if(current?.route!=='admin'||current.rest!==`plan/${planId}/select/${dishRef}`)return;
           current.rest=`plan/${planId}`;
           history.replaceState(history.state,'',selection.href(current.route,current.rest));

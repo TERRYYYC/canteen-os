@@ -6,7 +6,7 @@
  */
 /// <reference types="vite-plugin-pwa/client" />
 import { registerSW } from "virtual:pwa-register";
-import { dataApi, publicationKey } from "./data";
+import { dataApi, publicationKey, type Publication } from "./data";
 import { h } from "./dom";
 import { onLangChange, t } from "./i18n";
 import type { Shell } from "./shell";
@@ -152,7 +152,10 @@ export function mountIosHint(root: HTMLElement, env: { ios: boolean; standalone:
 // 入口
 // ---------------------------------------------------------------------------
 
-export function initPwa(shell: Shell, hooks: { refreshPublication(): Promise<void> } = { refreshPublication: async () => {} }): PwaHandle {
+export function initPwa(shell: Shell, hooks: {
+  refreshPublication(): Promise<void>;
+  appliedPublication?(): Publication | null;
+} = { refreshPublication: async () => {} }): PwaHandle {
   const root = document.getElementById("app") ?? document.body;
 
   mountIosHint(root, { ios: isIOS(), standalone: isStandalone(), dismissed: readDismissed() });
@@ -273,11 +276,21 @@ export function initPwa(shell: Shell, hooks: { refreshPublication(): Promise<voi
   /** Probe the complete validated publication identity; probing never adopts it. */
   async function checkVersion(): Promise<void> {
     lastCheck = Date.now();
-    if (!navigator.onLine) return;
+    const local = import.meta.env?.VITE_LOCAL_MODE === '1';
+    if (!local && !navigator.onLine) return;
     // The installed manifest and projection remain in one precache generation.
     // Check for a waiting worker on every throttled visibility check, even before
     // comparing the network-only probe with that installed manifest.
     void registration?.update().catch(() => undefined);
+    // A reader cache can be newer than the page after a failed adoption.
+    // Loopback is reachable even when navigator reports no external connection.
+    if (local) {
+      let probe: Publication;
+      try { probe = await dataApi.probePublication(); } catch { return; }
+      const applied = hooks.appliedPublication?.();
+      if (!applied || publicationKey(applied) !== publicationKey(probe)) await hooks.refreshPublication();
+      return;
+    }
     let baseline: string;
     try {
       baseline = publicationKey(await dataApi.loadPublication());
@@ -292,10 +305,7 @@ export function initPwa(shell: Shell, hooks: { refreshPublication(): Promise<voi
     }
     // 资料换了但应用壳没换（或 SW 还没接管）时仍然直接出提示。
     if (fresh === baseline) return;
-    // On Mac a different tab may have published to the local data directory.
-    // Adopt a validated snapshot through the app, without reloading any editor.
-    if (import.meta.env?.VITE_LOCAL_MODE === '1') await hooks.refreshPublication();
-    else bar.showUpdate(requestUpdate);
+    bar.showUpdate(requestUpdate);
   }
 
   document.addEventListener("visibilitychange", () => {

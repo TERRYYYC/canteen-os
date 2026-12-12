@@ -51,7 +51,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   const view=Object.assign(value,{reload});return view;
  }
  async function renderPurchase(el:HTMLElement,ctx:PageCtx):Promise<void>{
-  let covered=false;
+  let coverage:'tracked'|'read-only'|null='read-only';
   try{
   cleanup();const ticket=++epoch;
   const session=api.sessionKey();
@@ -72,13 +72,16 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   const detail=!creating&&(detailKind==='ingredient'||detailKind==='dish')&&validId(detailId);
   if((!creating&&!validId(routeId))||extra||(!creating&&(rangeDate||detailKind&&!detail))||(creating&&(!validRange||detailKind&&!validId(detailKind)||range!=='all'&&!rangeDate))){el.append(h('p',{role:'alert'},t('missing')));return;}
   if(api.mode==='unconfigured'||(api.mode==='real'&&!api.hasSessionToken())){
+   // Hand off before the first await: a new publication can supersede an in-flight preview.
+   coverage=null;
+   ctx.setReloadCoverage?.('read-only');
    await renderPublishedOnly(el,ctx,{range:creating?range:'all',date:creating?rangeDate:'',savedList:!creating,shared:api.mode==='real'});return;
   }
   const creationPlan=detailKind||ctx.planId||'';
   const key=creating?`new/${creationPlan}${detailId?`/${detailId}/${rangeDate}`:''}`:routeId;
   const previous=views.get(key);
   if(creating&&previous?.completed&&!rawPending(previous)&&!previous.active){previous.reload.dispose();views.delete(key);}
-  const view=views.get(key)??createView(key,creating?`shop-${new Date().toISOString().slice(0,10)}-${crypto.randomUUID().slice(0,8)}`:routeId,creating?creationPlan:ctx.planId||'');views.set(key,view);covered=true;
+  const view=views.get(key)??createView(key,creating?`shop-${new Date().toISOString().slice(0,10)}-${crypto.randomUUID().slice(0,8)}`:routeId,creating?creationPlan:ctx.planId||'');views.set(key,view);coverage='tracked';
   const live=()=>ticket===epoch&&el.isConnected&&controller===form&&auth===api.sessionKey();
   let error:unknown=null,errorPanel='',notFound=false,remote:PurchaseConflict|null=null,disposeDetail=()=>{},context=0;
   let index:ShoppingListIndex|null=null,indexError:unknown=null,indexBusy=false;
@@ -342,7 +345,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   view.listeners.add(paint);
   const unsub=form.session.subscribe(paint),stop=onDetached(el,()=>{view.listeners.delete(paint);unsub();disposeDetail();if(controller===form&&auth===api.sessionKey()&&form.session.getState().contextId===context)form.detach();});cleanup=()=>{view.listeners.delete(paint);unsub();stop();disposeDetail();};
   if(creating){paint();if(entry)await Promise.allSettled([loadIndex(),loadPlans()]);else await Promise.allSettled([loadIndex(),...(detailId&&!view.scope&&!rawPending(view)?[run(async()=>{await readScope();if(live()&&view.scope)view.baseline.scope=scopeKey(view.scope);},'read',true)]:[])]);}else await load();
-  }finally{ctx.setReloadCoverage?.(covered?'tracked':'read-only');}
+  }finally{if(coverage)ctx.setReloadCoverage?.(coverage);}
  }
  return Object.assign(renderPurchase,{readAuxiliary(key:string):PurchaseAuxiliaryState|null {
   if(api.peekSessionKey?.()!==auth)return null;
