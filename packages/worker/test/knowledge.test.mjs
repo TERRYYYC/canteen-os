@@ -479,3 +479,20 @@ test('Mac buyer projection never guesses a work from private, invalid, ambiguous
     assert.deepEqual(await result.json(),{id,version:1,recipe:{title:{zh:'人工'}}});
   }
 });
+
+test('Mac buyers see an explicitly attached web work, with the same uniqueness rule as favorites', async () => {
+  const url='https://www.douyin.com/video/7000000000000196001', note='https://www.douyin.com/note/7000000000000196002';
+  const favorite={id,kind:'video',url,metadata:{platform:'douyin',contentId:url.split('/').at(-1)}};
+  const manual={id:'manual',kind:'web',url,textContent:'PRIVATE'};
+  const recipe={title:{zh:'白菜'}};
+  for (const [records,expected] of [
+    [[manual],url], [[{...manual,url:note}],note], [[favorite,manual],url],
+    [[favorite,{...manual,url:note}],undefined], [[{...manual,url:url+'?token=PRIVATE'}],undefined],
+    [[favorite,{...manual,id:'unlinked',url:note}],url], [[manual,{id:'other',kind:'web',url:'https://example.org'}],url],
+  ]) {
+    const f=fixture(()=>asJson({id,version:2,recipe:{...recipe,sources:[{sourceId:id},{sourceId:'manual'},{sourceId:'other'}]},
+      sourceRecords:records}),{LOCAL_REPOSITORY:{}});
+    const result=await send(f,'GET','/knowledge/recipes/'+id+'/revisions/2',{role:'buyer'});
+    assert.deepEqual(await result.json(),{id,version:2,recipe,...(expected?{douyinUrl:expected}:{})});
+  }
+});

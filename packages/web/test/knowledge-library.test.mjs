@@ -887,3 +887,18 @@ test('an invalid recorded Douyin URL cannot bypass the shortcut through the priv
   assert.ok(!h.all('a').some(a=>a.getAttribute('href')===url));
   assert.equal(h.el.querySelector('a.douyin-work'),null);
 });
+
+test('explicit web sources accept only clean Douyin works and cannot fall back to an unvalidated source link',async()=>{
+  const work='https://www.douyin.com/video/7000000000000196001';
+  for(const url of [work,work+'?token=PRIVATE',work.replace('www','v'),work.replace('www','www:password@www')]){
+    const recipe={...detail().recipe,sources:[{sourceId:id2}]};
+    const h=await setup(path=>{
+      if(path.endsWith('/local/capabilities'))return json({canManageKitchen:true,canAccessFavorites:true});
+      if(path.includes('?limit='))return json({items:[],nextCursor:null});
+      return json(detail({recipe,sourceRecords:[{id:id2,kind:'web',url}]}));
+    },{},'1');
+    await h.mount();
+    assert.equal(h.el.querySelector('a.douyin-work')?.getAttribute('href'),url===work?work:undefined);
+    if(url!==work)assert.ok(!h.all('a').some(a=>a.getAttribute('href')?.includes('douyin.com')));
+  }
+});

@@ -1,4 +1,4 @@
-import { recipeWorkLink } from '../../douyin-work';
+import { otherSourceUrl, recipeWorkLink } from '../../douyin-work';
 import { h, replace } from '../../../dom';
 import { allowedImageLicense, completeKnowledgeImageRights, sourceDouyinUrl } from '@canteenos/core';
 import { getKnowledgeApi, type Media, type Source, type RecipeDetail } from '../../../api/knowledge';
@@ -121,7 +121,7 @@ export function mediaEditor(draft: Draft, view: MediaView): HTMLElement[] {
     field(t('上传图片（最多 8 MiB）', 'Upload image (up to 8 MiB)', 'Завантажити зображення (до 8 MiB)'), upload));
   const sourceRows = (recipe.sources || []).map((ref, index) => {
     const source = draft.sources.find(s => s.id === ref.sourceId);
-    const url = source?.metadata?.platform === 'douyin' ? sourceDouyinUrl(source) : safeExternal(source?.url);
+    const url = source && (sourceDouyinUrl(source) ?? (source.metadata?.platform === 'douyin' ? undefined : otherSourceUrl(source.url)));
     const sourceText=source?.textContent??'';
     const preview=sourceText.replace(/\s+/g,' ').trim();
     return h('div', { class: 'kb-row' }, h('strong', {}, source?.title || source?.url || t('来源资料', 'Source', 'Джерело')), source?.author ? h('p', {}, source.author) : null,

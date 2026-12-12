@@ -1,4 +1,5 @@
-.kb a.douyin-work, .kb .kb-header a.douyin-work, .menu-recipe a.douyin-work {
+.kb a.douyin-work, .kb .kb-header a.douyin-work, .menu-recipe a.douyin-work,
+.dishes-work a.douyin-work, .tm-detail a.douyin-work, .prep-cooking a.douyin-work {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -17,3 +18,5 @@
 }
 a.douyin-work:is(:hover,:focus-visible) { text-decoration: underline; }
 .menu-recipe .dish-head:has(.douyin-work) { flex-wrap: wrap; justify-content: space-between; }
+
+.dishes-work:empty { display: none; }

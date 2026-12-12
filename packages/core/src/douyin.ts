@@ -15,6 +15,8 @@ export function favoriteDouyinUrl({platform, contentId, kind, url}: Work): strin
 type RecordedSource = { metadata?: { platform?: unknown; contentId?: unknown }; kind?: unknown; url?: unknown };
 
 export function sourceDouyinUrl({metadata, kind, url}: RecordedSource): string | undefined {
+  // The source form registers a web record without importer metadata, even for videos.
+  if (kind === 'web' && metadata === undefined && isDouyinWorkUrl(url)) return url;
   if (kind !== 'web' && kind !== 'video') return;
   return favoriteDouyinUrl({platform:metadata?.platform, contentId:metadata?.contentId,
     kind:kind === 'web' ? 'note' : 'video', url});
@@ -27,9 +29,13 @@ export function recipeDouyinUrl(refs: unknown, records: unknown): string | undef
   const ids = new Set(refs.map(ref => ref?.sourceId).filter(id => typeof id === 'string' && id));
   let result: string | undefined;
   for (const record of records) {
-    if (!ids.has(record?.id) || record.metadata?.platform !== 'douyin') continue;
+    if (!ids.has(record?.id)) continue;
     const url = sourceDouyinUrl(record);
-    if (!url || (result && result !== url)) return;
+    if (!url) {
+      if (record.metadata?.platform === 'douyin' || isDouyinWorkUrl(record.url)) return;
+      continue;
+    }
+    if (result && result !== url) return;
     result = url;
   }
   return result;

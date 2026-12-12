@@ -1,3 +1,4 @@
+import {attachMenuWork,otherSourceUrl} from './douyin-work';
 import {recipeLibraryLine,recordValue,supportDetails,word} from './record-display';
 /** Read-only raw details from one fixed projection. Scaling remains in core estimates. */
 import type { TeamMealsProjection, I18nString, ImageRef, Technique } from '@canteenos/core';
@@ -32,6 +33,7 @@ export function safeLink(value:string|undefined):string|null {
   try{const url=new URL(value);return ['https:','http:'].includes(url.protocol)?url.href:null;}catch{return null;}
 }
 export interface DetailOptions {
+  localTeam?:boolean;
   lang:Lang;projection:TeamMealsProjection;kind:'ingredient'|'dish';id:string;
   asset:(owner:string,pointer:string)=>Promise<RevisionAsset>;
   techniqueAsset?:(techniqueRef:string)=>Promise<RevisionAsset>;
@@ -42,7 +44,8 @@ export interface DetailOptions {
 export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void {
   const {lang,projection,kind,id}=options,t=(key:Key)=>tr(lang,key),urls=new Set<string>();let live=true;
   el.classList.add('tm-detail');
-  const dispose=()=>{live=false;for(const url of urls)URL.revokeObjectURL(url);urls.clear();};
+  let stopWork:(()=>void)|undefined;
+  const dispose=()=>{live=false;stopWork?.();for(const url of urls)URL.revokeObjectURL(url);urls.clear();};
   const stop=onDetached(el,dispose);
   const missing=()=>h('span',{class:'muted'},t('missing'));
   const fact=(label:string,value:string|number|boolean|undefined)=>h('div',{class:'tm-fact'},h('dt',{},label),h('dd',{},value===undefined?missing():typeof value==='boolean'?recordValue(value,lang)!:String(value)));
@@ -91,7 +94,14 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
       const provenance=dish.provenance;
       append(el,chefOnly(()=>h('a',{href:`#/admin/knowledge/${provenance.recipeId}/revisions/${provenance.recipeVersion}`},word(lang,'打开固定菜谱版本','Open frozen recipe version','Відкрити версію рецепта'))));
     }
-    if(dish.provenance && 'videoUrl' in dish.provenance && dish.provenance.videoUrl)el.append(link(dish.provenance.videoUrl,dish.provenance.videoUrl));
+    if(options.localTeam && dish.provenance){
+      const head=h('div',{});
+      el.append(head);
+      stopWork=attachMenuWork(head,dish.provenance,(zh,en,uk)=>word(lang,zh,en,uk));
+    }
+    const sourceLink=(url?:string)=>options.localTeam?otherSourceUrl(url):url;
+    const original=dish.provenance && 'videoUrl' in dish.provenance && sourceLink(dish.provenance.videoUrl);
+    if(original)el.append(link(original,original));
     el.append(h('h3',{},t('components')),h('p',{class:'muted'},t('recipe')));
     if(!dish.components?.length)el.append(h('p',{role:'status'},t('missing')));
     for(const [index,component] of (dish.components??[]).entries()){
@@ -108,7 +118,10 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
     if(!dish.steps?.length)el.append(h('p',{class:'muted'},t('missing')));
     for(const [index,step] of (dish.steps??[]).entries()){
       const card=h('section',{class:'tm-card','data-step-index':index},h('h4',{},String(index+1)),h('p',{},pick(step.text,lang)),names(step.text),technique(step.techniqueRef),image(step.image,owner,`/steps/${index}/image`));
-      if(step.clip)card.append(h('p',{},`${step.clip.start}s–${step.clip.end}s · `,link(step.clip.videoUrl,step.clip.videoUrl)));
+      if(step.clip){
+        const url=sourceLink(step.clip.videoUrl);
+        card.append(h('p',{},`${step.clip.start}s–${step.clip.end}s`,url?h('span',{},' · ',link(url,url)):null));
+      }
       el.append(card);
     }
   }

@@ -188,7 +188,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   let stopBody: (() => void) | undefined;
   children.push(() => stopBody?.());
   function options(row?: FrozenMealRow): FrozenMealRenderOptions {
-    return { lang, localApp:!!ctx.refreshLocalPublication, ...(page==='prep'?{disclosureState:memory.disclosures}:{}), selection: { menuPlanRef: plan.planId, date, mealType: selectedMeal, ...(row ? { mealIndex: row.mealIndex } : {}) },
+    return { lang, localApp:!!ctx.refreshLocalPublication, localTeam:saved, ...(page==='prep'?{disclosureState:memory.disclosures}:{}), selection: { menuPlanRef: plan.planId, date, mealType: selectedMeal, ...(row ? { mealIndex: row.mealIndex } : {}) },
       asset: plan.kind === 'saved' ? plan.asset : query => {
         if (query.revision !== plan.sourceRevision) return Promise.reject(new Error('revision_mismatch'));
         const owner = /^data\/(dishes|ingredients)\/([a-z][a-z0-9-]*)\.json$/.exec(query.owner);

@@ -5,6 +5,16 @@ import './douyin-work.css';
 
 type Translate = (zh: string, en: string, uk: string) => string;
 
+// Keep other supported sources. Team work links use the pinned version instead.
+export function otherSourceUrl(value: string | undefined): string | undefined {
+  if (!value || !/^https?:\/\//i.test(value)) return;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || /(^|\.)douyin\.com\.*$/.test(url.hostname)) return;
+    return url.href;
+  } catch { /* invalid legacy URL */ }
+}
+
 export function douyinWorkLink(url: unknown, t: Translate) {
   if (!isDouyinWorkUrl(url)) return null;
   const text = url.includes('/video/')

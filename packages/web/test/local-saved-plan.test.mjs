@@ -227,12 +227,26 @@ test('logout during a pinned work lookup cannot reinsert the link',async()=>{
 });
 
 test('a legacy team dish needs its own explicit video provenance and never looks up a namesake',async()=>{
-  for (const source of ['video','manual']) {
-    const dish={...catalog.dishes.cabbage,provenance:{source,videoUrl:work}};
+  const other='https://www.bilibili.com/video/BV1abc/';
+  for (const [source,videoUrl,expected] of [
+    ['video',work,[work]],['manual',work,[]],['video',work+'?share_token=PRIVATE',[]],
+    ['video',work.replace('www','v'),[]],['video',other,[other]],
+  ]) {
+    const dish={...catalog.dishes.cabbage,provenance:{source,videoUrl}};
     const {el,calls,done}=await open('menu',{rest:'2026-12-15/cabbage',catalog:{...catalog,dishes:{cabbage:dish}}});
     await done;await new Promise(r=>setImmediate(r));
-    assert.equal(el.querySelector('a.douyin-work')?.getAttribute('href')??null,source==='video'?work:null);
+    const links=el.querySelector('.menu-recipe-dialog').querySelectorAll('a').map(a=>a.getAttribute('href'));
+    assert.deepEqual(links.filter(href=>/^https?:/.test(href)),expected);
     assert.ok(!calls.some(u=>u.pathname.startsWith('/knowledge/')));
     el.remove();
   }
+});
+
+test('the saved dishes tab opens only the work on that dish version and removes it on logout',async()=>{
+  const {el,calls,done}=await open('dishes',{rest:'cabbage',catalog:pinned,knowledge:()=>Response.json(snapshot)});
+  await done;await new Promise(r=>setImmediate(r));
+  assert.equal(el.querySelector('a.douyin-work')?.getAttribute('href'),work);
+  assert.deepEqual(calls.filter(u=>u.pathname.startsWith('/knowledge/')).map(u=>u.pathname),
+    ['/knowledge/recipes/'+recipeId+'/revisions/3']);
+  pages.clearToken();assert.equal(el.querySelector('a.douyin-work'),null);el.remove();
 });

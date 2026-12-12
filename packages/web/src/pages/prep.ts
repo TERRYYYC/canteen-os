@@ -17,6 +17,7 @@ import {PREP_LIST_KINDS,PREP_STEP_KINDS,unknownLine,unknownsAt} from './recipe-u
  * 这里没有任何技法词。图片 src 以 http 开头直接用，否则相对 BASE_URL。
  */
 import "./prep.css";
+import { douyinWorkLink, otherSourceUrl } from "./douyin-work";
 import { renderPublishedMeals } from "./published-meals";
 import { knowledgeCoverState, type KnowledgeCoverState } from "./knowledge-cover-status";
 import type { PublishedAsset } from "../data";
@@ -320,6 +321,7 @@ export interface FrozenMealSelection {
 export type FrozenImageResult = RevisionAsset | PublishedAsset;
 export interface FrozenMealRenderOptions {
   localApp?: boolean;
+  localTeam?: boolean;
   /** Mac team reader only. Never use private frames to repair a public asset. */
   preview?: (box: HTMLElement, dish: NonNullable<FrozenMealRow['dish']>) => void;
   /** Compact task hierarchy for the public Prep entry; other recipe consumers keep their layout. */
@@ -471,6 +473,7 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
     const safe = rawSafeLink(url);
     return safe ? h("a", { href: safe, target: "_blank", rel: "noopener noreferrer" }, label) : h("span", {}, label, `: ${t("missing")}`);
   };
+  const sourceLink = (url?: string) => options.localApp ? otherSourceUrl(url) : url;
   const reference = (kind: "dish" | "ingredient", id: string, name: string): HTMLElement => {
     const href = options.href?.(kind, id);
     if (!href?.startsWith("#/")) return h("span", {}, name);
@@ -621,7 +624,11 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       if (!cooking) body.append(names(step.text));
       (cooking && !step.techniqueRef ? stepRecord : body).append(technique(step.techniqueRef, meal.dishRef,cooking?stepRecord:undefined,`${rowKey}/steps/${stepIndex}`));
       (cooking && !step.image ? stepRecord : body).append(image(step.image, owner, `/steps/${stepIndex}/image`,undefined,cooking?stepRecord:undefined));
-      if (step.clip) body.append(h("p", {}, `${t("clip")}: ${step.clip.start}s–${step.clip.end}s · `, external(step.clip.videoUrl, word(lang,"查看原视频","View original video","Переглянути вихідне відео"))));
+      if (step.clip) {
+        const url = sourceLink(step.clip.videoUrl);
+        body.append(h("p", {}, `${t("clip")}: ${step.clip.start}s–${step.clip.end}s`,
+          url ? h("span", {}, " · ", external(url, word(lang,"查看原视频","View original video","Переглянути вихідне відео"))) : null));
+      }
       if (cooking) body.append(stepRecord);
       section.append(h("section", { class: "step", "data-step-index": stepIndex }, h("span", { class: "k" }, String(stepIndex + 1)), body));
     }
@@ -631,7 +638,12 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       const provenance=dish.provenance;
       append(cooking ? recipeRecord : section,chefOnly(()=>h('a',{href:`#/admin/knowledge/${provenance.recipeId}/revisions/${provenance.recipeVersion}`},word(lang,'打开固定菜谱版本','Open frozen recipe version','Відкрити версію рецепта'))));
     }
-    if (dish.provenance && 'videoUrl' in dish.provenance && dish.provenance.videoUrl) (cooking ? recipeRecord : section).append(external(dish.provenance.videoUrl, word(lang,"查看配方来源","View recipe source","Переглянути джерело рецепта")));
+    const url = dish.provenance && 'videoUrl' in dish.provenance && sourceLink(dish.provenance.videoUrl);
+    if (cooking && options.localTeam && dish.provenance?.source === 'video') {
+      const work = douyinWorkLink(dish.provenance.videoUrl, (zh,en,uk) => word(lang,zh,en,uk));
+      if (work) recipeRecord.append(work);
+    }
+    if (url) (cooking ? recipeRecord : section).append(external(url, word(lang,"查看配方来源","View recipe source","Переглянути джерело рецепта")));
     if (cooking) section.append(recipeRecord);
   }
   if (cooking) { if (issuePanel) { if (!rows.length) issuePanel.setAttribute("open", ""); root.append(issuePanel); } append(root, sourceInfo); }
