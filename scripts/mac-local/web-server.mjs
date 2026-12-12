@@ -27,7 +27,7 @@ const plain = (res, status, text) => {
 /** root 必须是已存在的目录；返回还没 listen 的 http.Server。 */
 export async function createWebServer({ root, port, dataDir }) {
   const base = await realpath(root);
-  const published = dataDir ? await realpath(dataDir) : null;
+  if (dataDir) await realpath(dataDir);
   const host = `127.0.0.1:${port}`;
   return createServer(async (req, res) => {
     try {
@@ -36,8 +36,8 @@ export async function createWebServer({ root, port, dataDir }) {
       let path;
       try { path = decodeURIComponent(new URL(req.url, `http://${host}`).pathname); } catch { return plain(res, 400, 'bad request'); }
       if (path.includes('\0')) return plain(res, 400, 'bad request');
-      const servingData = published && path.startsWith('/data/');
-      const allowed = servingData ? published : base;
+      const servingData = dataDir && path.startsWith('/data/');
+      const allowed = servingData ? await realpath(dataDir) : base;
       const wanted = resolve(allowed, servingData ? '.' + path.slice(5) : path === '/' ? 'index.html' : '.' + path);
       if (!wanted.startsWith(allowed + sep)) return plain(res, 404, 'not found');
       let file;

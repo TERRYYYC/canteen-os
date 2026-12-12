@@ -11,12 +11,35 @@ created: 2026-10-20
 
 在仓库根目录执行 `pnpm mac:start`。菜单保存和发布现在都在 Mac 完成。旧配置里的角色、知识库路径和端口可继续使用。新配置只需三项角色哈希、`KNOWLEDGE_BASE_URL`、`KB_MODE`、`WORKER_PORT`、`WEB_PORT` 和 `ALLOWED_ORIGIN`；由脚本启动知识库时再指定 `KB_DATA_DIR`。配置文件仍放仓外且权限为 600。本机模式忽略旧 GitHub、Pages 和 DeepL 配置。
 
-默认工作菜单位于 `~/Library/Application Support/CanteenOS/menu-store/repository`，只在第一次启动时从本地 checkout 的 HEAD 初始化，无远端。每次保存写入本机版本，点发布后才生成新的菜单、备料和采购投影（磁盘目录为 `menu-store/published`，网页路径为 `/data/`）。重启沿用已有菜单和发布版本；备份时保留整个 `menu-store` 和原 SQLite 知识库。可用仓外绝对路径 `LOCAL_STORE_DIR` 指定独立菜单目录。
+默认工作菜单位于 `~/Library/Application Support/CanteenOS/menu-store/repository`，只在第一次启动时从本地 checkout 的 HEAD 初始化，无远端。每次保存写入本机版本，点发布后才生成新的菜单、备料和采购投影（本机当前发布目录为 `menu-store/current`，网页路径为 `/data/`）。重启沿用已有菜单和发布版本；备份时保留整个 `menu-store` 和原 SQLite 知识库。可用仓外绝对路径 `LOCAL_STORE_DIR` 指定独立菜单目录。
 
 打开 [本机菜单](http://127.0.0.1:5180/#/menu)。沿用原管理员入口登录后，在 [收藏收件箱](http://127.0.0.1:5180/#/admin/knowledge/inbox) 查看菜谱候选、来源及已缓存的本机原片。
 
-以下 Actions、PAT、Pages 操作属于历史托管流程；带 `--rehearsal` 才运行旧演练，带 `--hosted` 才选择托管配置。
+## 把抖音「吃的」导入收件箱
 
+在正在运行的本机应用旁，打开终端，进入此工作副本，执行：
+
+```sh
+pnpm mac:favorites --apply
+```
+
+命令读取 4391 知识库里的「吃的」目录。要添加新收藏，可带该收藏夹导出的 CSV，以及导出当时页面显示的作品数：
+
+```sh
+pnpm mac:favorites --csv ~/Downloads/吃的.csv --claimed-count 264 --apply
+```
+
+这里的 264 仅为示例，运行时填实际数。CSV 使用[现有收藏导入器](../../../services/knowledge-base/scripts/import-douyin-favorites.py)的列格式。相同作品按抖音作品 ID 去重。若网页显示总数和导出行数不同，仍可处理已获得的行，差额需要补录。
+
+- 视频使用 F2 取完整原片，核对校验和，用本机 Whisper 转写、Vision 识字并按时间保留原文。Apple Intelligence 阅读材料后给出带引用的候选。证据不足的条目也能在收件箱查看原片和识别结果。正式菜谱仍由师傅保存。
+- 图文收藏逐页识字，连同作品正文进入收件箱。读过原图的整理者可在对应缓存目录提供带原文引用的 `recipe.json`；导入器校验引用后创建候选。
+- 在 `~/.config/canteenos/favorites.json` 配置 `cache`、`f2-python`、`f2-source`、`asr-python`、`asr-model` 五个本机路径，也可通过同名命令行参数提供。缓存放仓库外。视频解析使用项目原有 F2、ffmpeg、Whisper 运行环境，主 Python 需有 Pillow，本机 Swift 需支持 FoundationModels 的图片输入；模型与语音包需预先就绪。
+- `--prepare-only` 下载并处理原片；省略 `--apply` 会校验结果。用 `--work-id 作品编号` 重试单条，或按原目录序号加 `--from-index 54 --to-index 80` 处理一段。
+- 全批每处理一条就更新缓存里的 `folder-report.json`，记录候选、仅有证据、已处理及失败原因。程序中断后重跑相同命令会沿用缓存和已有候选。原片、识别材料和数据库都留在本机。
+
+## 历史托管模式
+
+仅显式指定 `--hosted` 才选择 GitHub 配置，`--rehearsal` 选择旧演练。以下为采用 GitHub 发布时的操作记录。
 
 部署方式见 [#157](https://github.com/TERRYYYC/canteen-os/issues/157)：录入、排菜、发布都在 Terry 的 Mac 上做；大家扫二维码看 GitHub Pages；远端服务器只存备份。
 

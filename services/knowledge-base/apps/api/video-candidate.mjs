@@ -49,11 +49,11 @@ function unclear(value) {
 }
 const unclearList = value => value === undefined || value === null ? [] : Array.isArray(value) ? value.map(unclear) : [unclear(value)];
 
-export function buildVideoImport({ item, source, evidence, candidate, sourceMethod }) {
+export function buildVideoCapture({ item, source, evidence, sourceMethod }) {
   if (item?.kind !== 'video' || typeof item.url !== 'string' || !/^https:\/\/www\.douyin\.com\/video\/[0-9]{15,22}$/.test(item.url)) fail('Invalid video source item');
   if (source?.sourceUrl !== item.url || source.workId !== item.url.split('/').at(-1)) fail('Media manifest does not match source item');
   if (source.accessMethod !== sourceMethod) fail('Acquisition method does not match media manifest');
-  if (!sha(source?.sha256) || !sha(candidate?.sourceSha256) || source.sha256 !== candidate.sourceSha256) fail('Source and candidate media hash mismatch');
+  if (!sha(source?.sha256)) fail('Invalid media SHA-256');
   if (!whole(source.byteCount) || !source.byteCount || !whole(source.durationMs) || !source.durationMs ||
     !whole(source.audioDurationMs) || source.audioDurationMs > source.durationMs + 1000 ||
     !whole(source.videoDurationMs) || !source.videoDurationMs || source.videoDurationMs < source.durationMs - 2000 || source.videoDurationMs > source.durationMs + 1000 ||
@@ -65,10 +65,7 @@ export function buildVideoImport({ item, source, evidence, candidate, sourceMeth
     coverage.lastFrameMs < source.videoDurationMs - 2000 || coverage.lastFrameMs > source.videoDurationMs + 1000 ||
     (source.audioDurationMs > 0 ? coverage.audioProcessedThroughMs < source.audioDurationMs - 1000 || coverage.audioProcessedThroughMs > source.audioDurationMs + 1000 : coverage.audioProcessedThroughMs !== 0) ||
     coverage.frameCount * coverage.maxFrameGapMs < coverage.lastFrameMs) fail('Incomplete source media analysis coverage');
-  if (candidate.classification !== 'recipe' || candidate.status !== 'needs_human_review' || candidate.approvedForMenu !== false || candidate.approvedForProcurement !== false) fail('Only unapproved recipe candidates can enter the inbox');
-  if (!Array.isArray(evidence) || !evidence.length || evidence.length > 1000 || !Array.isArray(candidate.ingredients) || !Array.isArray(candidate.steps) ||
-    !candidate.ingredients.length || !candidate.steps.length || typeof candidate.title !== 'string' || !candidate.title.trim()) fail('Incomplete video candidate');
-  if (candidate.unresolved !== undefined && !Array.isArray(candidate.unresolved)) fail('Invalid unresolved question');
+  if (!Array.isArray(evidence) || !evidence.length || evidence.length > 1000) fail('Incomplete video evidence');
   const byId = new Map();
   const segments = evidence.map(row => {
     if (!row || typeof row.id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(row.id) || byId.has(row.id) ||
@@ -78,6 +75,19 @@ export function buildVideoImport({ item, source, evidence, candidate, sourceMeth
     byId.set(row.id,row);
     return { id:row.id,kind:row.kind,locator:`${time(row.startMs)}–${time(row.endMs)}`,startMs:row.startMs,endMs:row.endMs,text:row.text };
   });
+  const media = { sha256:source.sha256,durationMs:source.durationMs,byteCount:source.byteCount,sourceMethod,coverage,
+    audioDurationMs:source.audioDurationMs,videoDurationMs:source.videoDurationMs };
+  return {method:'video_analysis',status:'ready',evidence:{sourceUrl:item.url,media,segments}};
+}
+
+export function buildVideoImport({ item, source, evidence, candidate, sourceMethod }) {
+  if (!sha(candidate?.sourceSha256) || source?.sha256 !== candidate.sourceSha256) fail('Source and candidate media hash mismatch');
+  const capture = buildVideoCapture({item,source,evidence,sourceMethod});
+  const byId = new Map(evidence.map(row => [row.id,row]));
+  if (candidate.classification !== 'recipe' || candidate.status !== 'needs_human_review' || candidate.approvedForMenu !== false || candidate.approvedForProcurement !== false) fail('Only unapproved recipe candidates can enter the inbox');
+  if (!Array.isArray(candidate.ingredients) || !Array.isArray(candidate.steps) ||
+    !candidate.ingredients.length || !candidate.steps.length || typeof candidate.title !== 'string' || !candidate.title.trim()) fail('Incomplete video candidate');
+  if (candidate.unresolved !== undefined && !Array.isArray(candidate.unresolved)) fail('Invalid unresolved question');
   const cite = ids => {
     if (!Array.isArray(ids) || !ids.length || ids.length > 30 || ids.some(id => !byId.has(id))) fail('Missing field evidence');
     const first = byId.get(ids[0]);
@@ -118,11 +128,9 @@ export function buildVideoImport({ item, source, evidence, candidate, sourceMeth
   // The flat list stays for the inbox count and older readers; recipe.unknowns is the located form.
   const unresolved = [...new Set(located.map(({ label }) => label))];
   if (unresolved.length > 100 || unknowns.length > 200) fail('Invalid unresolved question');
-  const media = { sha256:source.sha256,durationMs:source.durationMs,byteCount:source.byteCount,sourceMethod,coverage,
-    audioDurationMs:source.audioDurationMs,videoDurationMs:source.videoDurationMs };
   const recipe = { recipeFormatVersion:'3',title:{zh:candidate.title.trim()},ingredients,steps,sources:[],assets:[],...(unknowns.length ? { unknowns } : {}) };
   // AI-reported yield is not a kitchen scaling basis. A cook records baseServings in a reviewed KB revision.
-  return { capture:{method:'video_analysis',status:'ready',evidence:{sourceUrl:item.url,media,segments}},
+  return { capture,
     proposal:{recipe,fieldEvidence:{title:cite(candidate.titleEvidenceIds),
       ingredients:candidate.ingredients.map(row => cite(row.evidenceIds)),steps:candidate.steps.map(row => cite(row.evidenceIds))},imageCandidates:[],unresolved} };
 }

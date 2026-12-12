@@ -1,8 +1,14 @@
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, link, mkdir, mkdtemp, open, rm, stat } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+
+async function fileHash(path) {
+  const hash = createHash('sha256');
+  for await (const bytes of createReadStream(path, { flags: constants.O_RDONLY | constants.O_NOFOLLOW })) hash.update(bytes);
+  return hash.digest('hex');
+}
 
 export async function keepOriginal(directory, file, digest) {
   if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid video hash');
@@ -12,12 +18,11 @@ export async function keepOriginal(directory, file, digest) {
   try {
     const staged = join(temp,'original.mp4');
     await copyFile(file,staged,constants.COPYFILE_FICLONE);
-    const hash = createHash('sha256');
-    for await (const bytes of createReadStream(staged)) hash.update(bytes);
-    if (hash.digest('hex') !== digest) throw new Error('Source video hash mismatch');
+    if (await fileHash(staged) !== digest) throw new Error('Source video hash mismatch');
     try { await link(staged,target); }
     catch (error) {
-      if (error.code !== 'EEXIST' || (await stat(staged)).size !== (await stat(target)).size) throw error;
+      if (error.code !== 'EEXIST') throw error;
+      if (await fileHash(target) !== digest) throw new Error('Stored original hash mismatch');
     }
   } finally { await rm(temp,{recursive:true,force:true}); }
 }

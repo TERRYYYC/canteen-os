@@ -205,7 +205,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (!await waitFor(worker, corsOk, 15_000)) { await shutdown('Worker 没起来'); return 1; }
   console.log(`✓ Worker ${config.web.workerUrl}（只认来源 ${config.web.origin}）`);
 
-  const web = launch('网页', [join(REPO_ROOT, 'scripts/mac-local/web-server.mjs'), '--dir', webDist, '--port', String(config.ports.web), ...(local ? ['--data-dir',join(config.localStore,'published')] : [])], { cwd: REPO_ROOT, env: childEnv({}) });
+  const web = launch('网页', [join(REPO_ROOT, 'scripts/mac-local/web-server.mjs'), '--dir', webDist, '--port', String(config.ports.web), ...(local ? ['--data-dir',join(config.localStore,'current')] : [])], { cwd: REPO_ROOT, env: childEnv({}) });
   children.push(web);
   watch(web);
   const webOk = async () => {

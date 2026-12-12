@@ -15,6 +15,8 @@ created: 2026-10-19
 
 迁入基线是知识库 `0.1.2`、数据库 schema `6`。这次提供可克隆源码和操作入口，未升级正在运行的服务或迁移用户数据。[来源与迁入边界](SOURCE-IMPORT.md) · [主仓当前合同](../../docs/current-contract.md) · [知识库模块](../../docs/modules/knowledge-base.md)
 
+Mac 上处理整个收藏夹的命令、运行环境和回执见[本机收藏导入](../../docs/field-test/mac-local/README.md#把抖音吃的导入收件箱)。
+
 ## 新建隔离实例
 
 从主仓根目录进入本模块；以下命令的 Node 必须为 **24.18.0 或更新版本**。实际链接的 SQLite 必须至少 **3.51.3**，系统 `sqlite3` 的版本不代表 Node 内置 SQLite。

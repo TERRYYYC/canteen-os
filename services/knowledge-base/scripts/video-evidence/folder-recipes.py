@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Read one imported Douyin folder with on-device video, speech, OCR and recipe models.
+
+The SQLite API owns collection membership. Raw media and analysis checkpoints
+stay outside Git. A successful model reading still enters the inbox as a draft.
+"""
+import argparse
+import collections
+import csv
+from difflib import SequenceMatcher
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+from gallery import read_note
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unicodedata
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+HERE = Path(__file__).resolve().parent
+ZH = re.compile('[\u3400-\u9fff]')
+VERSION = 'mac-reading-3'
+
+
+def dump(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False, encoding='utf-8') as out:
+        json.dump(value, out, ensure_ascii=False)
+    os.replace(out.name, path)
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def command(args, payload=None, timeout=1800):
+    run = subprocess.run([str(a) for a in args], input=payload, capture_output=True, text=True, timeout=timeout)
+    if run.returncode:
+        # Only return the acquisition/preparation stage or model diagnostic. Raw
+        # platform responses and transient media URLs do not belong in reports.
+        try:
+            info = json.loads(run.stdout)
+            detail = str(info.get('stage',info.get('status','failed'))) + ' ' + str(info.get('errorType',''))
+        except ValueError:
+            detail = run.stderr[-500:] if Path(args[0]).name == 'node' else 'exit ' + str(run.returncode)
+        raise ValueError(Path(str(args[0])).name + ': ' + detail)
+    return json.loads(run.stdout)
+
+
+def folder_items(base, folder):
+    items, cursor = [], None
+    while True:
+        query = {'folder':folder, 'limit':100}
+        if cursor:
+            query['cursor'] = cursor
+        req = Request(base+'/api/v1/favorites/items?'+urlencode(query), headers={'X-KB-Client':'agent'})
+        with urlopen(req, timeout=20) as response:
+            page = json.load(response)
+        items.extend(page['items'])
+        cursor = page.get('nextCursor')
+        if not cursor:
+            return items
+
+
+def observations(manifest):
+    parent = manifest.parent
+    result = []
+    asr = load(parent/'asr.json')['result']['segments'] if (parent/'asr.json').exists() else []
+    for i, row in enumerate(asr):
+        phrase = row['text'].strip()
+        if phrase:
+            result.append(dict(id='s'+str(i), kind='spoken', startMs=round(1000*row['start']),
+                               endMs=round(1000*row['end']), text=phrase))
+    # Preserve the complete OCR in the manifest. Keep separate lines here so a
+    # bottle label above the stove cannot become part of the narrator's sentence.
+    last = {}
+    for i, frame in enumerate(load(parent/'ocr.json')):
+        for number,line in enumerate(frame['lines']):
+            phrase = line['text'].strip()
+            if not ZH.search(phrase):
+                continue
+            previous = last.get(phrase)
+            if previous and frame['timeMs']-previous['endMs'] <= 600:
+                previous['endMs'] = frame['timeMs']
+                continue
+            entry = dict(id=f't{i}_{number}',kind='subtitle',startMs=frame['timeMs'],endMs=frame['timeMs'],text=phrase)
+            last[phrase] = entry
+            result.append(entry)
+    return sorted(result, key=lambda row:row['startMs'])
+
+
+def contact_sheet(parent, frames, target):
+    from PIL import Image, ImageDraw, ImageOps
+    count = min(8,len(frames))
+    if not count:
+        return
+    sheet = Image.new('RGB',(4*240,((count+3)//4)*210),'white')
+    draw = ImageDraw.Draw(sheet)
+    for index in range(count):
+        frame = frames[round(index*(len(frames)-1)/max(1,count-1))]
+        with Image.open(parent/frame['path']) as im:
+            tile = ImageOps.contain(im,(240,185))
+            x,y = index%4*240,index//4*210
+            sheet.paste(tile,(x,y))
+            draw.text((x,y+185),str(frame['timeMs'])+'ms',fill='black')
+    sheet.save(target)
+
+
+def resolve_line_numbers(reading, rows):
+    """Only accept references to numbered lines actually shown in this window."""
+    by_number = {str(i): row['id'] for i, row in enumerate(rows, 1)}
+
+    def resolve(refs):
+        return list(dict.fromkeys(by_number[str(n)] for n in refs if str(n) in by_number))
+
+    reading['titleRefs'] = resolve(reading['titleRefs'])
+    for field in reading['ingredients'] + reading['steps']:
+        field['refs'] = resolve(field['refs'])
+    return reading
+
+
+def read_segments(manifest, directory, reader):
+    raw = observations(manifest)
+    frames = load(manifest.parent/'frames.json')
+    duration = load(manifest)['source']['durationMs']
+    readings = []
+    speech = [r for r in raw if r['kind']=='spoken']
+    captions = [r for r in raw if r['kind']=='subtitle']
+    # Align nearby ASR and caption lines; keep ingredient cards outside speech
+    # in the raw record and selected frames. Duplicated noisy OCR overwhelms
+    # the editor if all near-identical frame observations are treated as words.
+    selected = {r['id']:r for r in speech}
+    for r in speech:
+        near = [c for c in captions if c['startMs'] <= r['endMs']+500 and c['endMs'] >= r['startMs']-500]
+        if not near:
+            continue
+        score = lambda c:SequenceMatcher(None,r['text'],c['text']).ratio()
+        caption = max(near,key=score)
+        if score(caption) >= 0.24:
+            selected[caption['id']] = caption
+    for c in captions:
+        if not any(r['startMs']<=c['endMs'] and r['endMs']>=c['startMs'] for r in speech):
+            selected[c['id']]=c
+    cleaned = sorted(selected.values(),key=lambda r:r['startMs'])
+    windows = []
+    start = 0
+    while start < duration:
+        end = min(duration,start+180000)
+        while end-start>15000 and sum(len(r['text'])+10 for r in cleaned if start<=r['startMs']<end)>4800:
+            end = start+(end-start)//2
+        windows.append((start,end))
+        start=end
+    for start,end in windows:
+        rows = [r for r in cleaned if start<=r['startMs']<end]
+        part = directory/f'part-{start}.json'
+        if part.exists():
+            readings.append((load(part), {r['id'] for r in rows}))
+            continue
+        sheet = directory/f'frames-{start}.jpg'
+        contact_sheet(manifest.parent,[f for f in frames if start <= f['timeMs'] < end],sheet)
+        body = ('每一行都有整数编号，引用时填写确实含有对应信息的行号。读完本段的口播和字幕再归纳。'
+                '不能将背景包装误当食材；勺数、时间、火候按原话。菜名取能核实的最具体名称。'
+                '先写完整材料（含调味），后按实际顺序完整写做法，每步含食材和动作。\n')
+        body += '\n'.join(f"[{i}] {r['text']}" for i, r in enumerate(rows, 1))
+        reading = command([reader],json.dumps({'text':body,'image':str(sheet) if sheet.exists() else None}),timeout=240)
+        reading = resolve_line_numbers(reading, rows)
+        dump(part, reading)
+        readings.append((reading,{r['id'] for r in rows}))
+    return raw,readings
+
+
+def combine(raw, readings, source):
+    observations_by_id = {r['id']:r for r in raw}
+    ingredients, steps, titles = {},[],[]
+    for part, allowed in readings:
+        def valid(refs):
+            return list(dict.fromkeys(ref for ref in refs if ref in allowed))
+        title = part['title'].strip()
+        refs = valid(part['titleRefs'])
+        if title and refs and title not in ['未提及','未知','无','未说明','未明确']:
+            titles.append((title,refs))
+        for row in part['ingredients']:
+            refs = valid(row['refs'])
+            name = row['name'].strip()
+            if not refs or not name:
+                continue
+            amount = unicodedata.normalize('NFKC',row['amount'].strip())
+            cited = ''.join(unicodedata.normalize('NFKC',observations_by_id[key]['text']) for key in refs)
+            is_measure = re.search(r'[克斤两公斤毫升杯勺匙碗把撮滴颗只个根块片段瓣条张罐包瓶%％倍成]|适量|少许|一点|若干',amount)
+            amount = amount if is_measure and amount in cited else None
+            old = ingredients.get(name)
+            if old is None or (not old['rawQuantity'] and amount):
+                ingredients[name] = dict(name=name,rawQuantity=amount,quantityState='stated' if amount else 'not_stated',evidenceIds=refs)
+        for row in part['steps']:
+            refs = valid(row['refs'])
+            action = row['action'].strip()
+            if refs and action and not any(s['action']==action for s in steps):
+                steps.append(dict(order=len(steps)+1,action=action,evidenceIds=refs))
+    if not titles or not ingredients or not steps:
+        raise ValueError('needs_source_reading: insufficient evidence for recipe title, ingredients or method')
+    title,refs = titles[0]
+    return dict(status='needs_human_review',classification='recipe',sourceSha256=source['sha256'],title=title,titleEvidenceIds=refs,
+                ingredients=list(ingredients.values()),steps=steps,approvedForMenu=False,approvedForProcurement=False,
+                unresolved=['本机模型整理的候选，食材名称、字幕误识和用量请对照原片核实。'])
+
+
+def capture_rows(raw):
+    if len(raw)<=1000:
+        return raw
+    # Compact adjacent observations of the same type, preserving words and
+    # elapsed time over the complete clip. Exact per-frame artifacts stay local.
+    rows = []
+    for kind in ('spoken','subtitle'):
+        group = [r for r in raw if r['kind']==kind]
+        batch = max(1,(len(group)+479)//480)
+        for offset in range(0,len(group),batch):
+            chunk=group[offset:offset+batch]
+            rows.append(dict(id=kind[0]+str(offset),kind=kind,startMs=chunk[0]['startMs'],
+                             endMs=max(r['endMs'] for r in chunk),text=' / '.join(r['text'] for r in chunk)))
+    return sorted(rows,key=lambda r:r['startMs'])
+
+
+def audit(candidate,raw):
+    """Ambiguous model output remains a local suggestion beside its evidence."""
+    lookup={r['id']:r for r in raw}
+    def cited(row):
+        return ''.join(lookup[k]['text'] for k in row['evidenceIds'])
+    def characters(words):
+        return set(re.findall(r'[\u3400-\u9fff0-9]',words))-set('将把再至后并中然后就它的一')
+    defects=[]
+    for row in candidate['ingredients']:
+        name=characters(row['name'])
+        words=characters(cited(row))
+        if not name or len(name & words)<max(1,0.65*len(name)):
+            defects.append('食材未核对：'+row['name'])
+    verbs = re.compile('煎|煮|蒸|烤|炒|炸|焖|燜|炖|燉|泡|洗|切|拌|搅|攪|加|放|倒|入|翻|捞|撈|撒|刷|淋|腌|醃|压|壓|剥|剝|煸|煨|摊|攤|煲|烫|燙|焯|揉|擀|夹|夾|挤|擠|盛|裝|装|沥|瀝|捏|煸|剁')
+    for row in candidate['steps']:
+        action=characters(row['action'])
+        text=cited(row)
+        if not verbs.search(text) or not action or len(action & characters(text))<0.55*len(action):
+            defects.append('步骤未核对：'+row['action'])
+    if len(candidate['steps'])<2:
+        defects.append('缺少连续做法')
+    return defects
+
+
+def process(item,args,reader):
+    work = item['contentId']
+    if not re.fullmatch(r'[0-9]{15,22}',work):
+        raise ValueError('invalid work ID')
+    acq = command([args.f2_python,HERE/'f2-acquire.py','--work-id',work,'--cache',args.cache/'media-cache','--f2-source',args.f2_source])
+    prep = command([sys.executable,HERE/'prepare.py','--media',acq['mediaPath'],'--cache',args.cache/'evidence',
+                    '--asr-python',args.asr_python,'--asr-model',args.asr_model])
+    manifest = Path(prep['manifestPath'])
+    info = load(manifest)
+    if args.prepare_only:
+        return {'state':'evidence_ready','manifest':str(manifest),'media':acq['mediaPath']}
+    media = info['source']
+    directory = args.cache/'readings'/work/(prep['cacheKey']+'-'+VERSION)
+    directory.mkdir(parents=True,exist_ok=True)
+    source = {**media,'sourceUrl':item['url'],'workId':work,'accessMethod':'f2','byteCount':media['bytes'],
+              'localMediaPath':acq['mediaPath'],'analysisCoverage':{k:info['coverage'][k] for k in
+              ['audioProcessedThroughMs','frameCount','lastFrameMs','maxFrameGapMs']},'preprocessingManifestPath':str(manifest)}
+    raw = observations(manifest)
+    dump(directory/'source.json',source)
+    dump(directory/'capture-evidence.json',capture_rows(raw))
+    invocation = ['node',HERE.parent/'import-video-candidate.mjs','--api-base',args.base,'--item-id',item['id'],
+                  '--source',directory/'source.json','--media',acq['mediaPath'],'--source-method','f2']
+    if args.originals_dir:
+        invocation.extend(['--originals-dir',args.originals_dir])
+    mode = [] if args.apply else ['--dry-run']
+    receipt = command(invocation+['--capture-only','--evidence',directory/'capture-evidence.json']+mode)
+    dump(directory/('capture-receipt.json' if args.apply else 'capture-validation.json'),receipt)
+    try:
+        if not (directory/'candidate.json').exists():
+            raw,parts = read_segments(manifest,directory,reader)
+            candidate = combine(raw,parts,source)
+            cited = set(candidate['titleEvidenceIds'])
+            for row in candidate['ingredients']+candidate['steps']:
+                cited.update(row['evidenceIds'])
+            evidence = raw if len(raw)<=1000 else [r for r in raw if r['id'] in cited]
+            dump(directory/'evidence.json',evidence)
+            dump(directory/'candidate.json',candidate)
+        else:
+            candidate=load(directory/'candidate.json')
+        defects=audit(candidate,raw)
+        if defects:
+            dump(directory/'needs-reading.json',defects)
+            raise ValueError('核对未通过：'+defects[0])
+    except (ValueError,subprocess.SubprocessError) as error:
+        return {'state':'evidence_only','reason':str(error)[:300],'directory':str(directory),**receipt}
+    invocation.extend(['--evidence',directory/'evidence.json','--candidate',directory/'candidate.json'])
+    result = command(invocation + mode)
+    dump(directory/('import.json' if args.apply else 'validation.json'),result)
+    return {'state':'imported' if args.apply else 'validated','directory':str(directory),**result}
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--base',choices=['http://127.0.0.1:4391','http://127.0.0.1:4392'],default='http://127.0.0.1:4391')
+    cli.add_argument('--originals-dir',type=Path,default=Path.home()/'Library/Application Support/CanteenOS/menu-store/originals')
+    cli.add_argument('--folder',default='吃的')
+    cli.add_argument('--csv',type=Path,help='Import a current export of this folder before reading the inbox')
+    cli.add_argument('--claimed-count',type=int,help='Original folder count shown at export time')
+    settings_file = Path.home()/'.config/canteenos/favorites.json'
+    paths = load(settings_file) if settings_file.is_file() else {}
+    for key in ['f2-python','f2-source','asr-python','asr-model','cache']:
+        cli.add_argument('--'+key,required=key not in paths,type=Path,default=paths.get(key))
+    cli.add_argument('--work-id',action='append')
+    cli.add_argument('--notes-only',action='store_true')
+    cli.add_argument('--from-index',type=int,default=1)
+    cli.add_argument('--to-index',type=int)
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument('--apply',action='store_true')
+    mode.add_argument('--prepare-only',action='store_true')
+    args = cli.parse_args()
+    args.cache = args.cache.resolve()
+    if args.cache.is_relative_to(HERE.parents[3]) or any((p/'.git').exists() for p in [args.cache,*args.cache.parents]):
+        cli.error('Choose a cache directory outside source control')
+    args.cache.mkdir(parents=True,exist_ok=True,mode=0o700)
+    with (args.cache/('prepare.lock' if args.prepare_only else 'folder.lock')).open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        swift = HERE/'read-recipe.swift'
+        reader = args.cache/('reader-'+hashlib.sha256(swift.read_bytes()).hexdigest()[:12])
+        if not (args.prepare_only or args.notes_only) and not reader.exists():
+            subprocess.run(['swiftc','-parse-as-library',str(swift),'-o',str(reader)],check=True)
+        if args.csv:
+            if args.claimed_count is None or args.claimed_count<0:
+                cli.error('--csv requires the displayed --claimed-count')
+            with args.csv.open(encoding='utf-8-sig',newline='') as f:
+                catalog=list(csv.DictReader(f))
+            if not catalog or any(row.get('folder')!=args.folder for row in catalog):
+                cli.error('The CSV must contain only the selected folder')
+            importer=[sys.executable,HERE.parent/'import-douyin-favorites.py',args.csv,'--base',args.base,'--claimed-count',str(args.claimed_count)]
+            prepared=command(importer)
+            if prepared['prepare'].get('rejectedCount'):
+                cli.error('The KB rejected rows in the CSV export')
+            if args.apply:
+                subprocess.run([*importer,'--apply'],stdout=subprocess.DEVNULL,check=True)
+            elif not args.prepare_only:
+                print('CSV checked; new favorites enter the local inbox with --apply',flush=True)
+        rows = folder_items(args.base,args.folder)
+        rows = [item for item in rows if item['index']>=args.from_index and (not args.to_index or item['index']<=args.to_index)]
+        if args.work_id:
+            rows = [x for x in rows if x['contentId'] in args.work_id]
+            if len(rows)!=len(set(args.work_id)):
+                cli.error('Selected work is absent from this folder')
+        if args.notes_only:
+            rows = [item for item in rows if item['kind']=='note']
+        report_name = 'folder-report.json'
+        if args.prepare_only: report_name = 'preparation-report.json'
+        elif args.notes_only: report_name = 'gallery-report.json'
+        elif args.work_id: report_name = 'work-report.json'
+        elif args.from_index!=1 or args.to_index: report_name = f'folder-{args.from_index}-{args.to_index or "last"}.json'
+        results = {}
+        for row in rows:
+            work = row['contentId']
+            if row.get('candidateSummary') or row['state'] in ('approved','rejected','non_recipe'):
+                result = {'state':'existing','previousState':row['state']}
+            else:
+                try:
+                    result = read_note(row,args,command,dump) if row['kind']=='note' else process(row,args,reader)
+                except (OSError,ValueError,subprocess.SubprocessError) as error:
+                    result = {'state':'needs_attention','reason':str(error)[:500]}
+            results[work] = result
+            report = {'folder':args.folder,'mode':'prepare' if args.prepare_only else ('apply' if args.apply else 'dry-run'),'total':len(rows),
+                      'updatedAt':datetime.now(timezone.utc).isoformat(),'items':results}
+            dump(args.cache/report_name,report)
+            print(work,result['state'],result.get('reason',''),flush=True)
+        print(dict(collections.Counter(r['state'] for r in results.values())))
+        return int(any(r['state']=='needs_attention' for r in results.values()))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

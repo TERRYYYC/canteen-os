@@ -27,6 +27,7 @@
     "web:dev": "pnpm -C packages/web dev",
     "web:build": "pnpm -C packages/web build",
     "mac:start": "node scripts/mac-local/start.mjs",
+    "mac:favorites": "python3 services/knowledge-base/scripts/video-evidence/folder-recipes.py",
     "mac:check": "node scripts/mac-local/start.mjs --check"
   },
   "devDependencies": {

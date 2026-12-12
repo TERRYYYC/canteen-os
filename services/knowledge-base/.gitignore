@@ -15,3 +15,5 @@ playwright-report/
 apps/web/evidence/
 tests/integration/validation-receipt.json
 .DS_Store
+
+__pycache__/

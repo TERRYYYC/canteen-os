@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from './config.mjs';
 
@@ -25,7 +25,11 @@ export class LocalRepository {
         renameSync(stage, this.root);
       } finally { rmSync(stage, {recursive:true, force:true}); }
     }
-    if (!existsSync(join(this.output, 'build.json'))) this.build(this.getHeadSha());
+    this.current = join(directory, 'current');
+    // Migrate an existing local projection without publishing later drafts.
+    if (!existsSync(this.current) && existsSync(join(this.output,'build.json'))) symlinkSync('published',this.current);
+    if (!existsSync(this.current)) this.build(this.getHeadSha());
+    this.output = this.current;
   }
 
   git(args, options = {}) {
@@ -96,10 +100,26 @@ export class LocalRepository {
   }
 
   build(sha) {
-    execFileSync(process.execPath,[join(REPO_ROOT,'scripts/build-data.mjs'),'--target','team-meals','--root',this.root,'--revision',sha,'--out',this.output],{stdio:['ignore','pipe','pipe']});
+    const releases = join(this.directory,'releases');
+    mkdirSync(releases,{recursive:true,mode:0o700});
+    const stage = mkdtempSync(join(releases,'release-'));
+    try {
+      const data = join(stage,'data');
+      execFileSync(process.execPath,[join(REPO_ROOT,'scripts/build-data.mjs'),'--target','team-meals','--root',this.root,'--revision',sha,'--out',data],{stdio:['ignore','pipe','pipe']});
+      const next = join(stage,'current');
+      symlinkSync(data,next);
+      renameSync(next,this.current);
+    } catch (error) {
+      rmSync(stage,{recursive:true,force:true});
+      throw error;
+    }
   }
 
-  listRuns() { return existsSync(this.history) ? JSON.parse(readFileSync(this.history,'utf8')) : []; }
+  listRuns(_workflow, query = '') {
+    const runs = existsSync(this.history) ? JSON.parse(readFileSync(this.history, 'utf8')) : [];
+    const limit = Number(new URLSearchParams(query).get('per_page'));
+    return limit > 0 ? runs.slice(0, limit) : runs;
+  }
   getRun(id) { return this.listRuns().find(run=>run.id === id) ?? null; }
   listRunJobs(id) {
     const run = this.getRun(id);

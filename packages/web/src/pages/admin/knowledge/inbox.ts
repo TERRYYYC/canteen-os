@@ -275,6 +275,8 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       const unavailable=!readyCapture||item.state==='blocked_auth'||item.state==='unavailable'||item.kind==='note'&&!candidates.length;
       const recovery=button(t('补充来源或记录采集失败','Add source or record capture failure','Додати джерело або записати помилку'),()=>{management.open=true;management.scrollIntoView({block:'start'});postText.focus();});
       replace(body,
+        !candidates.length && import.meta.env?.VITE_LOCAL_MODE==='1' && readyCapture?.evidence.media ? originalPlayer(readyCapture.evidence.media.sha256):null,
+        !candidates.length && readyCapture?.evidence.segments?.length ? h('details',{},h('summary',{},t('查看已解析的原文','Read source observations','Прочитати записи джерела')),...readyCapture.evidence.segments.map(s=>h('p',{},h('small',{},s.locator+' '),s.text))):null,
         ...(candidates.length?[h('h4',{},t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...candidates.map(c=>candidateView(c,captures))]:[h('p',{class:'kb-muted'},t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
         unavailable?h('section',{class:'kb-inbox-recovery'},h('p',{role:'status'},!readyCapture?t('尚无完整来源，不能确认这份草稿。','The complete source is missing; this draft cannot be confirmed.','Повного джерела немає; чернетку не можна підтвердити.'):t('采集需要处理，可补充来源或记录失败原因。','The source needs attention. Add evidence or record the capture failure.','Джерело потребує уваги. Додайте докази або запишіть помилку.')),
           item.lastError?h('p',{role:'alert'},item.lastError):null,recovery):null,
@@ -390,7 +392,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
             h('p',{class:'kb-muted'},candidate.recipe.baseServings
               ?`${t('原方','Original yield','Оригінал')} ${candidate.recipe.baseServings} ${t('份','servings','порцій')}`
               :t('原方没说几份','The source does not say how many servings','Джерело не вказує кількість порцій')),
-            import.meta.env.VITE_LOCAL_MODE==='1' && source?.evidence.media ? originalPlayer(source.evidence.media.sha256):null,
+            import.meta.env?.VITE_LOCAL_MODE==='1' && source?.evidence.media ? originalPlayer(source.evidence.media.sha256):null,
             completeVideo?h('a',{href:completeVideo,target:'_blank',rel:'noopener noreferrer',class:'kb-full-video'},t('▶ 观看完整原视频','▶ Watch the complete source video','▶ Переглянути повне відео')):h('span',{},item.url),
             source?.evidence.media?h('small',{},`${t('视频','Video','Відео')} ${duration(source.evidence.media.durationMs)}`):h('span')),
           h('div',{class:'kb-full-recipe-grid'},
