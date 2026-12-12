@@ -40,6 +40,8 @@ export interface PageCtx {
   /** Validated publication handle, distinct from saved API sources and local drafts. */
   publication: Publication | null;
   publicationError: PublishedDataError | null;
+  /** Mac publications replace local data directly, independently of a service worker update. */
+  refreshLocalPublication?(): Promise<void>;
   /** Call after this surface's C1 and auxiliary state owners are registered. */
   setReloadCoverage?(value: 'tracked' | 'read-only'): void;
   /** UI 文案（当前语言） */

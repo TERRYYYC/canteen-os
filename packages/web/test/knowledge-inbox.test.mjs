@@ -155,3 +155,13 @@ test('route departure guards a reused connected page root from late writes and l
  held.resolve(json({...candidate,status:'approved',recipeId,recipeVersion:1}));await h.flush();assert.equal(h.root.textContent,'Other current page');
  h.changeAuth();assert.equal(h.root.textContent,'Other current page','departed inbox must not clear another connected page on auth change');
 });
+
+test('draft filter combines with search and resets to all sources',async()=>{
+ const h=await setup();await h.mount();
+ const last=()=>new URL(fixture.calls.filter(c=>c.url.includes('/favorites/items?')).at(-1).url,'http://localhost').searchParams;
+ h.click('菜谱草稿');await h.flush();assert.equal(last().get('state'),'needs_review');
+ h.set(h.field('按菜名搜索'),'白菜');h.click('搜索菜名');await h.flush();
+ assert.equal(last().get('state'),'needs_review');assert.equal(last().get('q'),'白菜');
+ h.click('全部收藏');await h.flush();assert.equal(last().has('state'),false);
+ assert.equal(last().get('q'),'白菜');
+});

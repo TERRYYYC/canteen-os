@@ -24,6 +24,8 @@ export interface PlanSelection {
  readonly slot?:PlanSlot|null;
  select(id:string,name?:AnyMenuPlan['name']):void;
  selectSlot?(date:string,mealType:MealType):void;
+ /** Retire a one-time recipe handoff only after its meal has been saved. */
+ consumeDish?(dishRef:string):void;
  /** A page may bind a newly painted link to its displayed slot; plan identity stays fixed. */
  href(page:Route,rest?:string,displayedSlot?:PlanSlot):string;
 }

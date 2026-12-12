@@ -86,6 +86,11 @@ test('full original comparison, direct menu freeze with unknown same-key retry a
  assert.equal(fixture.calls.filter(call=>call.url.endsWith('/approve')).length,0,'the editor never calls the approval endpoint');
  h.click('Choose menu dates and servings');assert.equal(location.hash,'#/admin/plan/week-2026-40/select/kb-test-v2');
  assert.equal(recipe.ingredients[0].amount.kind,'unknown');assert.equal(recipe.steps[0].text.zh,'原方煮10分钟，未给调料量');
+ await h.mount(id,'zh',null);
+ h.click('继续选择菜单日期与份数');
+ assert.match(location.hash,/^#\/admin\/plan\/week-\d{4}-\d{1,2}\/select\/kb-test-v2$/);
+ const fixed=h.all('a').find(link=>link.textContent==='查看固定菜品');
+ assert.equal(fixed.getAttribute('href'),`#/admin/knowledge/${id}/revisions/2`);
 });
 
 test('explicit shared identity, kitchen preparation and step technique save without rewriting original unknowns',async()=>{

@@ -35,6 +35,7 @@ import { h, replace } from "../../dom";
 import {pick,type Lang,type TParams} from "../../i18n";
 import type { PageCtx } from "../../types";
 import { adminHref } from "../admin";
+import { planHref } from "../../plan-selection";
 import { text as teamText } from "../team-ui";
 import {currentPlan} from './plan-context';
 import {word,supportDetails} from '../record-display';
@@ -165,6 +166,7 @@ const T = {
 type Key = keyof typeof T;
 
 function tt(lang: Lang, key: Key, params?: TParams): string {
+  if (key === 'pub.done' && poll?.refreshLocalPublication) return word(lang,'已发布到本机','Published on this Mac','Опубліковано на цьому Mac');
   let s: string = T[key][lang];
   if (params) for (const [k, v] of Object.entries(params)) s = s.split(`{${k}}`).join(String(v));
   return s;
@@ -281,6 +283,8 @@ const MAX_BACKOFF = 3;
 type StopReason = "terminal" | "rate-limited" | "no-run" | "expired" | "unknown";
 
 interface Poll {
+  refreshLocalPublication?: PageCtx['refreshLocalPublication'];
+  menuHref: string;
   seq: number;
   runId: number | null;
   mode: PublishResult["mode"];
@@ -317,6 +321,8 @@ let operationGeneration = 0;
 let closeDialog: (() => void) | null = null;
 
 interface View {
+  refreshLocalPublication?: PageCtx['refreshLocalPublication'];
+  menuHref: string;
   el: HTMLElement;
   root: HTMLElement;
   lang: Lang;
@@ -449,7 +455,10 @@ async function tick(): Promise<void> {
     p.rateLimited = 0; p.transientError = null; p.progress = progress;
     if (progress.runCompleted === true) {
       finish("terminal");
-      if (progress.runConclusion === "success") void loadChanges(true);
+      if (progress.runConclusion === "success") {
+        void loadChanges(true);
+        void p.refreshLocalPublication?.();
+      }
     } else if (TERMINAL.has(progress.status)) {
       // Worker can report failedStep/unmapped before run completion, and timeout while running.
       markUnknown(); finish("unknown");
@@ -552,14 +561,15 @@ function definitelyRejected(err: unknown, kind: Operation["kind"]): boolean {
 
 async function onPublish(): Promise<void> {
   const context = owner;
-  if (!live() || !current(context) || writeBlocked() || publishOff || changesLoading || !changes?.unpublished.length) return;
+  const origin = live();
+  if (!origin || !current(context) || writeBlocked() || publishOff || changesLoading || !changes?.unpublished.length) return;
   const original = beginWrite(context, "publish"); publishing = true;
   publishError = null; clearTimer(); stopTicker(); poll = null; rollbackDone = null; repaint();
   try {
     const result = await context.api.publish();
     if (!["dispatch", "push-trigger"].includes(result.mode) || (result.runId !== null && (!Number.isSafeInteger(result.runId) || result.runId <= 0))) throw new ApiError(502, "bad_response", "");
     if (!current(context)) { unknownWrite(context, original); return; }
-    poll = { seq: ++pollSeq, runId: result.runId, mode: result.mode, startedAt: Date.now(), progress: null,
+    poll = { refreshLocalPublication: origin.refreshLocalPublication, menuHref: origin.menuHref, seq: ++pollSeq, runId: result.runId, mode: result.mode, startedAt: Date.now(), progress: null,
       state: result.runId === null ? "done" : "polling", timer: null, inflight: false, rateLimited: 0,
       stop: result.runId === null ? "unknown" : null, transientError: null };
     if (result.runId === null) markUnknown();
@@ -737,7 +747,7 @@ function paintNotices(v: View): void {
   }
   if (poll) {
     const p = poll.progress;
-    const url = p?.htmlUrl;
+    const url = poll.refreshLocalPublication ? undefined : p?.htmlUrl;
     if (poll.mode === "push-trigger" && poll.state !== "done") {
       sig.push("push");
       items.push(notice({ kind: "warn", role: "status", text: tt(lang, "pub.mode.pushTrigger") }));
@@ -866,7 +876,11 @@ function paintProgress(v: View): void {
   const total = p ? totalElapsed(p, now) : null;
   const foot = h("div", { class: "adm-pub-progress-foot" });
   foot.append(h("span", { class: "adm-pub-total muted" }, total === null ? "" : tt(lang, "pub.total", { t: fmtDur(total) })));
-  if (p?.htmlUrl) foot.append(h("a", { class: "adm-pub-link", href: p.htmlUrl, target: "_blank", rel: "noopener" }, tt(lang, "pub.openActions")));
+  if (poll.refreshLocalPublication) {
+    if (p && completedOutcome(p) === 'pub.done') {
+      foot.append(h('a', {class:'adm-pub-link', href:poll.menuHref}, word(lang,'查看已发布菜单','View published menu','Переглянути опубліковане меню')));
+    }
+  } else if (p?.htmlUrl) foot.append(h("a", { class: "adm-pub-link", href: p.htmlUrl, target: "_blank", rel: "noopener" }, tt(lang, "pub.openActions")));
   const card = h("div", { class: "card adm-pub-progress", "data-done": terminal ? "true" : null }, status, ol, foot);
   replace(box, sectionLabel(tt(lang, terminal ? "pub.result" : "pub.progress")), card);
 }
@@ -1064,10 +1078,10 @@ export function render(el: HTMLElement, ctx: PageCtx, rest: string): void {
   const root = h("div", { class: "adm adm-pub" }, topBar({ back: adminHref(), title: tt(lang, "pub.title"), actions: [btn] }), planContext, notices, changesBox, progressBox, logBox);
   const plan=currentPlan(ctx,team);
   if(plan.id)planContext.append(h('p',{class:'muted'},word(lang,'当前计划：','Current plan: ','Поточний план: '),h('a',{href:adminHref('plan',plan.id)},pick(plan.name,lang)||teamText(lang,'plan'))));
-  if(ctx.publication)planContext.append(h('p',{class:'muted'},word(lang,'当前页面载入的资料生成于 ','Loaded page data was built at ','Дані поточної сторінки створено '),fmtWhen(ctx.publication.manifest.builtAt,lang),word(lang,'；与线上状态分别核对。','; verify live status separately.','; стан онлайн перевіряється окремо.')));
+  if(ctx.publication && !ctx.refreshLocalPublication)planContext.append(h('p',{class:'muted'},word(lang,'当前页面载入的资料生成于 ','Loaded page data was built at ','Дані поточної сторінки створено '),fmtWhen(ctx.publication.manifest.builtAt,lang),word(lang,'；与线上状态分别核对。','; verify live status separately.','; стан онлайн перевіряється окремо.')));
   replace(el, root);
 
-  const v: View = { el, root, lang, btn, notices, changes: changesBox, progress: progressBox, log: logBox, noticeSig: "", statusLine: null, logWaiting: null };
+  const v: View = { refreshLocalPublication: ctx.refreshLocalPublication, menuHref: planHref('menu', '', plan.id), el, root, lang, btn, notices, changes: changesBox, progress: progressBox, log: logBox, noticeSig: "", statusLine: null, logWaiting: null };
   view = v;
 
   // 先用模块级状态画一遍（切语言时不闪），再让 api 层决定要不要真的重读（它自己有缓存，写入 / 发布 / 回退后会失效）

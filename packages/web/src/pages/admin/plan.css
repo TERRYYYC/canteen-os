@@ -69,3 +69,9 @@
 .tm-plan-unsaved{position:sticky;bottom:var(--core-nav-height,0px);z-index:1;box-sizing:border-box;margin:16px 0 0;padding:10px 16px;min-height:44px;display:flex;align-items:center;background:var(--warn-bg);color:var(--warn);border:1px solid var(--line);border-radius:10px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
 .tm-plan-version{font-size:11px;color:var(--muted);margin-top:12px;overflow-wrap:anywhere}
 .tm-plan-version>summary{display:list-item;min-height:44px;padding:12px 0;cursor:pointer}
+
+.tm-plan .tm-add-form input[type=search]{grid-column:1/-1;width:100%;min-width:0;min-height:40px;font-size:14px;padding:8px 12px;background:var(--surface);border:1px solid var(--line);color:inherit;border-radius:10px}
+.tm-plan .tm-plan-secondary a{color:var(--accent);font-size:13px;text-align:end;padding:10px 0}
+.tm-plan .tm-actions button.primary:not(:disabled),.tm-plan .tm-add-form>.tm-button:enabled{background:var(--accent);color:var(--surface)}
+.tm-plan .tm-plan-add-extra>summary{font-size:13px;color:var(--accent);padding:8px 0}
+.tm-plan .tm-actions [aria-disabled=true]{opacity:.55;cursor:default}

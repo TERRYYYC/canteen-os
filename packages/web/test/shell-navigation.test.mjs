@@ -45,14 +45,14 @@ class Element {
  fire(type,extra={}){const e={target:this,preventDefault(){this.prevented=true;},...extra};for(const fn of this.events[type]??[])fn(e);return e;}
 }
 let sequence=0;
-async function setup(lang='en',token=null){
+async function setup(lang='en',token=null,local=false){
  const root=new Element('root'),storage=new Map([['canteenos.lang',lang]]),session=new Map(token?[['canteenos.token',token]]:[]);
  globalThis.document={documentElement:new Element('html'),activeElement:null,createElement:tag=>new Element(tag),createTextNode:t=>new Element('#text',t)};
  globalThis.window={addEventListener(){},matchMedia:()=>({matches:false})};
  globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
  globalThis.sessionStorage={getItem:k=>session.get(k)??null};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{onLine:true,languages:[lang]}});
- const m=await import(`${pathToFileURL(file).href}?case=${++sequence}`),shell=m.mountShell(root);
+ const m=await import(`${pathToFileURL(file).href}?case=${++sequence}`),shell=m.mountShell(root,local);
  const publication=async manifest=>m.createPublishedData({baseUrl:'https://example.invalid/data/',fetch:async()=>new Response(JSON.stringify(manifest),{headers:{'Content-Type':'application/json'}})}).loadPublication();
  const drawer=root.querySelector('[role="dialog"]');
  return {m,shell,root,drawer,session,publication,links:()=>drawer.querySelectorAll('a.di'),byHref:href=>drawer.querySelectorAll('a.di').find(a=>a.getAttribute('href')===href)};
@@ -232,4 +232,16 @@ test('plan editing entries follow the session in and out without a reload',async
  e.session.delete('canteenos.token');e.shell.setActive('menu');
  assert.equal(count(),4,'A route change re-reads the session');
  e.shell.setPlanSelection(plan,()=>{});assert.equal(edit(),null);
+});
+
+test('local reader guidance and chef collections remain distinct without a plan',async()=>{
+ const e=await setup('zh',null,true),plan=sharedPlan(null),bar=e.root.querySelector('.plan-selection');
+ e.shell.setActive('dishes');e.shell.setPlanSelection(plan,()=>{});
+ assert.match(bar.textContent,/CanteenOS 后台/);
+ assert.equal(bar.querySelectorAll('a').length,0);
+ e.session.set('canteenos.token',chefToken);e.shell.setPlanSelection(plan,()=>{});
+ const paths=bar.querySelectorAll('a').map(a=>a.getAttribute('href'));
+ for(const href of ['#/admin/knowledge','#/admin/knowledge/inbox','#/admin/publish'])assert.ok(paths.includes(href));
+ e.session.clear();e.shell.setPlanSelection(plan,()=>{});
+ assert.equal(bar.querySelectorAll('a').length,0);
 });

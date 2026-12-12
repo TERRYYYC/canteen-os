@@ -370,8 +370,15 @@ export class FavoritesRepository {
     if (q) {
       const fields = ['zh','en','uk'].map(lang => `json_extract(c.document,'$.recipe.title.${lang}')`);
       if (query.scope === 'source') fields.push('i.card_alt','i.display_text','i.author','i.content_id');
-      where.push('(' + fields.map(field => `instr(lower(${field}),lower(?))>0`).join(' OR ') + ')');
-      args.push(...fields.map(() => q));
+      const matches = fields.map(field => `instr(lower(${field}),lower(?))>0`);
+      // Only the latest candidate's recipe text. Never search reviewer fields, evidence URLs or older versions.
+      if (query.scope === 'source') matches.push(`EXISTS (
+        SELECT 1 FROM json_tree(c.document,'$.recipe') AS term
+        WHERE term.type='text' AND (term.key IN ('zh','en','uk','text','raw','rawText'))
+          AND instr(lower(term.value),lower(?))>0
+      )`);
+      where.push('(' + matches.join(' OR ') + ')');
+      args.push(...matches.map(() => q));
     }
     // Keep old no-search cursors valid; a search term is part of the filter only when present.
     const filter = hash({ folder,state,...(q ? { q } : {}),...(query.scope ? {scope:query.scope} : {}) });

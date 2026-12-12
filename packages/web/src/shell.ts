@@ -60,7 +60,7 @@ export function netState(): NetState {
   return sw && sw.controller ? "cached" : "offline";
 }
 
-export function mountShell(root: HTMLElement): Shell {
+export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCAL_MODE === '1'): Shell {
   let active: Route = "prep";
   let activeRest = "";
   let build: BuildManifest | null = null;
@@ -134,6 +134,21 @@ export function mountShell(root: HTMLElement): Shell {
     });
     replace(planBar,h('label',{for:'plan-selection'},h('span',{},localized('所选计划','Selected plan','Вибраний план')),control),
       editing&&h('a',{class:'plan-selection-create',href:planHref('admin',`plan/${id??current}`,id??current)},localized(id?'排菜 / 编辑':'创建本周计划',id?'Plan / edit':'Create this week’s plan',id?'Планувати / редагувати':'Створити план на цей тиждень')));
+    if(local){
+      if(editing && (active==='dishes'||active==='menu'||(active==='admin'&&!activeRest))){
+        const links=h('nav',{class:'local-collections','aria-label':localized('录入与排菜','Recipes and planning','Рецепти та планування')});
+        links.append(
+          h('a',{href:'#/admin/knowledge'},localized('已存菜谱','Saved recipes','Збережені рецепти')),
+          h('a',{href:'#/admin/knowledge/inbox'},localized('收藏与草稿','Favorites and drafts','Обране й чернетки')),
+          h('a',{href:planHref('admin','publish',id)},localized('发布菜单','Publish menu','Опублікувати меню')));
+        planBar.append(links);
+      }else if(!editing && (active==='dishes'||active==='menu')){
+        planBar.append(h('p',{class:'local-reader-note'},localized(
+          '这里仅显示已发布的菜单。查看已录入的菜谱、收藏或排菜，请打开 Mac 桌面的「CanteenOS 后台」。',
+          'Only published menus appear here. Open “CanteenOS 后台” on the Mac desktop to view saved recipes, favorites or plan meals.',
+          'Тут лише опубліковані меню. Щоб відкрити рецепти, обране або скласти меню, запустіть «CanteenOS 后台» на робочому столі Mac.')));
+      }
+    }
   }
   const iconPaths = {
     prep:'M4 8h16M6 8v10a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8M9 4h6M3 12h3m12 0h3',
@@ -336,6 +351,7 @@ export function mountShell(root: HTMLElement): Shell {
     setActive(route, rest = "") {
       active = route;
       activeRest = rest;
+      if(local)renderPlanSelection();
       renderCoreNav();
       for (const a of drawer.querySelectorAll<HTMLAnchorElement>("a.di")) {
         const isActive = isCurrent(a.getAttribute("href") ?? "");

@@ -126,7 +126,7 @@ test('adding a selected inbox dish consumes the deep link so a fresh load is cle
  const read=u=>u.pathname.startsWith('/source/plan')&&saved?Response.json({content:saved,commit:B,blobSha:'after'}):u.pathname==='/catalog'?Response.json({commit:A,dishes:{[dishRef]:{schemaVersion:'3',name:{en:'Soup'},components:[]}},ingredients:{},techniques:[],suppliers:[],translations:{machine:0,human:0,stale:0}}):undefined;
  const f=await setup({post:body=>{saved=body;return Response.json({ok:true,commit:B,blobSha:'after',unchanged:false,warnings:[]});},read});
  try{
-   location.hash=`#/admin/plan/week-a/select/${dishRef}`;
+   location.hash=`#/admin/plan/week-a/select/${dishRef}?plan=week-a`;
    globalThis.history={replaceState(_state,_title,url){location.hash=url.slice(url.indexOf('#'));}};
    const rest=`week-a/select/${dishRef}`;document.body.replaceChildren();const el=new Element('main');document.body.append(el);
    await f.render(el,{lang:'en',planId:'week-a',route:'admin',rest,setReloadCoverage(){}},rest);
@@ -227,4 +227,14 @@ test('optional preview module failure releases only its read and keeps Save avai
 
 test('plan retains its exact source in secondary content after editable meal rows',async()=>{
  const f=await setup();try{const el=await f.mount(),nodes=walk(el),row=walk(el).find(n=>n.attrs['data-meal-index']!==undefined),version=cls(el,'tm-plan-version')[0];assert.ok(row);assert.ok(version,'source remains available after plan content');assert(nodes.indexOf(version)>nodes.indexOf(row));assert.match(version.textContent,new RegExp(A));assert.equal(cls(el,'tm-status')[0].children.some(n=>n.tagName==='DETAILS'),false);assert.equal(save(el).disabled,true);}finally{f.cleanup();}
+});
+
+test('a dish chosen before a day follows that day until an Add date is set',async()=>{
+ const f=await setup();
+ try{
+  const el=await f.mount();input(el,'add-dish','stew','change');cls(el,'tm-plan-day')[1].click();
+  assert.equal(focus(el,'add-date').value,'2026-09-15');
+  cls(el,'tm-add-form')[0].dispatch('submit');save(el).click();await f.flush();
+  assert.ok(f.writes[0].body.meals.some(m=>m.date==='2026-09-15'&&m.dishRef==='stew'));
+ }finally{f.cleanup();}
 });

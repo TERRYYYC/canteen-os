@@ -14,6 +14,7 @@ import { text, action, field, status, onDetached } from '../team-ui';
 import { createPlanForm, toSavePlan, planHints } from './plan-form';
 import { displayDate } from '../../display-date';
 import {hrefOf} from '../../router';
+import {planHref} from '../../plan-selection';
 import {registerAuxiliaryEdits,type AuxiliaryEditHandle,type AuxiliaryOperation} from '../../view-models/reload-safety';
 import {currentPlan,selectPlan} from './plan-context';
 import {SYSTEM_REVIEWER,SYSTEM_NOTE} from './knowledge/review-label';
@@ -130,6 +131,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           `Страв: ${overview.dishes} · різних: ${overview.different} · повторів: ${overview.repeated}`)));
         output.push(filters());
       }
+      const starting=!s.source&&s.draft?.meals.length===0&&s.phase==='dirty';
+      if(starting)documentStatus.firstChild!.textContent=L('先选日期和菜品，点「加一道菜」后保存计划。','Choose a day and dish. Add the dish before saving the plan.','Виберіть день і страву. Додайте страву перед збереженням плану.');
       output.push(documentStatus);
       if(rawPending(view)){
         // C1 may be unchanged while page-owned inputs are still unapplied.
@@ -163,26 +166,35 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           const [date,meal]=key.split('|');
           output.push(h('section',{class:'tm-plan-group'},h('h3',{class:'tm-plan-sr'},`${date} · ${tr(meal as MealType)}`),...indices.map(index=>row(index))));
         }
-        if(groups.size===0)output.push(h('p',{class:'tm-card'},tr('empty')));
+        if(!starting&&groups.size===0)output.push(h('p',{class:'tm-card'},tr('empty')));
         const save=action(tr('save'),()=>{
           void owner.session.save(s.contextId).then(result=>{
             // Consume the one-time inbox selection only after its added meal is
             // actually saved. A failed/unknown save keeps the deep link recoverable.
             if(result.status==='saved'&&view.selectedRouteAdded&&selectedDish&&isLive()&&
-              location.hash===adminHref('plan',id,'select',selectedDish)&&typeof history!=='undefined'){
-              history.replaceState(history.state,'',adminHref('plan',id));
+              location.hash.split('?')[0]===adminHref('plan',id,'select',selectedDish)&&typeof history!=='undefined'){
+              if(ctx.planSelection?.consumeDish)ctx.planSelection.consumeDish(selectedDish);
+              else history.replaceState(history.state,'',adminHref('plan',id));
               view.selectedRouteAdded=false;
             }
           });
         },true);
         const dateRange=planRange(plan);
         const invalidPlanRange=!!dateRange&&(dateRange.start>dateRange.end||plan.meals.some(meal=>!inPlanRange(meal.date,dateRange)));
-        save.disabled=!s.dirty||s.operationId!==null||s.phase==='conflict'||view.invalid.size>0||invalidPlanRange;
+        save.disabled=(!s.source&&!plan.meals.length&&!!view.addDish)||!s.dirty||s.operationId!==null||s.phase==='conflict'||view.invalid.size>0||invalidPlanRange;
         if(invalidPlanRange)output.push(h('p',{class:'tm-error',role:'alert'},lang==='zh'?'有菜品日期不在计划日期范围内，请先改正。':lang==='en'?'A dish is outside the plan dates. Correct it before saving.':'Страва поза датами плану. Виправте дату перед збереженням.'));
-        output.push(h('div',{class:'tm-actions'},save,h('a',{class:'tm-button primary tm-plan-purchase',href:hrefOf('purchase',`new/${id}/${view.range}${view.range==='all'?'':`/${view.date}`}`)},lang==='zh'?'建立采购清单':lang==='en'?'Create shopping list':'Створити список покупок')),
-          h('p',{class:'tm-plan-note'},lang==='zh'?'采购清单使用已保存的计划':lang==='en'?'Shopping uses the saved plan':'Закупівлі використовують збережений план'));
+        const readyToPublish=s.source&&!s.dirty&&!rawPending(view)&&(s.phase==='clean'||s.phase==='saved-but-unpublished');
+        const publish=readyToPublish
+          ?h('a',{class:'tm-button primary',href:planHref('admin','publish',id)},tr('publish'))
+          :h('a',{class:'tm-button',role:'link','aria-disabled':'true'},tr('publish'));
+        const purchase=s.source?h('a',{class:'tm-plan-purchase',href:hrefOf('purchase',`new/${id}/${view.range}${view.range==='all'?'':`/${view.date}`}`)},
+          L('从已保存计划建立采购清单','Create shopping list from saved plan','Створити список покупок зі збереженого плану')):null;
+        // A new week has nothing to publish. Keep Add first until the cook has scheduled a dish.
+        if(starting&&catalog)output.push(addForm());
+        output.push(h('div',{class:'tm-actions'},save,publish));
         if(catalog){
-          output.push(addForm(),h('div',{class:'tm-plan-secondary'},action(tr('preview'),()=>{if(!isLive())return;view.preview=previewError?true:!view.preview;previewError=null;paint();}),h('a',{href:adminHref('publish')},tr('publish'))));
+          if(!starting)output.push(addForm());
+          output.push(h('div',{class:'tm-plan-secondary'},action(tr('preview'),()=>{if(!isLive())return;view.preview=previewError?true:!view.preview;previewError=null;paint();}),purchase));
           if(view.preview){
             if(previewModule)output.push(previewModule.render(id,plan,catalog,lang,[...groups.values()].flat()));
             else if(previewError)output.push(h('p',{class:'tm-error',role:'alert'},apiMessage(previewError,lang)));
@@ -195,7 +207,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       // A lost response is not a failed save: while the outcome is unknown the reminder repeats the verify-first status instead.
       // That sentence is already the live status line above, so here it is plain text, not a second role=status announcement.
       // An Add choice not yet added is explained under the Add form: this bar sticks to the bottom and would cover its button (#202).
-      if(s.draft&&(s.dirty||view.invalid.size>0)){
+      if(!starting&&s.draft&&(s.dirty||view.invalid.size>0)){
         const unknownOutcome=s.phase==='outcome-unknown';
         if(unknownOutcome)reminder.removeAttribute('role');else reminder.setAttribute('role','status');
         reminder.textContent=unknownOutcome?tr('unknown'):
@@ -213,8 +225,10 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       finally{view.reads--;touch(view);handle.settleOperation(ticket,failed?'failed':'completed');previewLoading=false;if(isLive())paint();}
     }
     function selectDate(date:string):void {
-      // Only clean defaults follow navigation; unapplied Add intent keeps its own destination.
-      if(!addPending(view)){view.addDate=date;view.addBaseline=[date,view.addMeal,view.addDish];}
+      // Choosing a dish first leaves the default day movable. Keep an explicitly entered Add date.
+      if(view.addDate===view.addBaseline[0]){
+        view.addDate=date;view.addBaseline=[date,view.addBaseline[1],view.addBaseline[2]];
+      }
       view.date=date;
     }
     function filters():HTMLElement {
@@ -284,18 +298,22 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     /** Add adds only what the catalog it shows has confirmed; a recipe or candidate is fixed first. */
     const addable=(choice:string)=>!choice||knowledgeChoice(choice)||Object.hasOwn(catalog?.dishes??{},choice);
     /** Add's three groups (#202). The catalog already holds every fixed version, so a saved recipe is listed only until that version is fixed. */
+    let nameFilter='';
     function addChoices():[label:string,options:[value:string,text:string][]][] {
       const dishes=catalog?.dishes??{},live=choices?.auth===api.sessionKey()?choices:undefined;
       const fixed=new Set(Object.values(dishes).flatMap(dish=>dish.provenance?.source==='knowledge'?[recipeChoice(dish.provenance.recipeId,dish.provenance.recipeVersion)]:[]));
       const name=(title:I18n)=>title[lang]||title.zh||title.en||title.uk||L('没有菜名','Untitled','Без назви');
       const groups:ReturnType<typeof addChoices>=[
-        [L('已排进菜单','Ready for menus','Готові для меню'),Object.entries(dishes).map(([dishId,dish])=>[dishId,catalogLabel(dish)])],
-        [L('已存菜谱 · 还没排进菜单','Saved recipes · not on a menu yet','Збережені рецепти · ще не в меню'),(live?.recipes??[]).filter(choice=>!fixed.has(choice.value)||choice.value===view.addDish).map(choice=>[choice.value,`${name(choice.title)} · KB v${choice.version} · ${choice.id.slice(0,8)}`])],
-        [L('收件箱 · 还没存成菜谱','Inbox · not saved as a recipe yet','Вхідні · ще не збережено як рецепт'),(live?.candidates??[]).map(choice=>[choice.value,name(choice.title)])],
+        [L('可排菜品 · 已固定版本','Ready for menus','Готові для меню'),Object.entries(dishes).map(([dishId,dish])=>[dishId,catalogLabel(dish)])],
+        [L('已存菜谱 · 添加时固定版本','Saved recipes · not on a menu yet','Збережені рецепти · ще не в меню'),(live?.recipes??[]).filter(choice=>!fixed.has(choice.value)||choice.value===view.addDish).map(choice=>[choice.value,`${name(choice.title)} · KB v${choice.version} · ${choice.id.slice(0,8)}`])],
+        [L('收藏草稿 · 添加时存为菜谱','Inbox · not saved as a recipe yet','Вхідні · ще не збережено як рецепт'),(live?.candidates??[]).map(choice=>[choice.value,name(choice.title)])],
       ];
       const value=view.addDish;
       if(value&&!groups.some(([,options])=>options.some(([option])=>option===value)))
         groups.unshift(['',[[value,knowledgeChoice(value)&&(choicesLoading||fixing.get(view)?.busy)?tr('loading'):`${value} — ${tr('missingDish')}`]]]);
+      for(const group of groups){
+        group[1]=group[1].filter(([key,label])=>key===value||label.toLowerCase().includes(nameFilter));
+      }
       return groups.filter(([,options])=>options.length>0);
     }
     function row(index:number):HTMLElement {
@@ -338,10 +356,19 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const date=h('input',{type:'date',required:true,'data-focus':'add-date'});
       const meal=h('select',{'data-focus':'add-meal'});for(const key of meals)meal.append(h('option',{value:key},tr(key)));
       const dish=h('select',{'data-focus':'add-dish',required:true});
+      const hint=L('按菜名筛选可排菜品和草稿','Filter dishes and drafts by name','Фільтр страв і чернеток за назвою');
+      const filter=h('input',{type:'search','data-focus':'add-search','aria-label':hint,placeholder:hint,autocomplete:'off'});
+      filter.addEventListener('input',()=>{
+        if(!current())return;
+        nameFilter=filter.value.trim().toLowerCase();
+        addForm();
+      });
+      // Enter in a search field must never save a candidate or submit an Add.
+      filter.addEventListener('keydown',event=>{if(event.key==='Enter')event.preventDefault();});
       const add=h('button',{type:'submit',class:'tm-button'},tr('add'));
       const summary=h('summary',{}),extra=h('details',{class:'tm-plan-add-extra'},summary,h('div',{},field(tr('date'),date),field(tr('meal'),meal)));
       const notes=h('div',{class:'tm-plan-add-notes'});
-      const parts={form:h('form',{class:'tm-card tm-add-form'},field(tr('dish'),dish),add,extra,notes),date,meal,dish,add,extra,summary,notes,options:'',contextId:owner.session.getState().contextId};
+      const parts={form:h('form',{class:'tm-card tm-add-form'},filter,field(tr('dish'),dish),add,extra,notes),date,meal,dish,add,extra,summary,notes,options:'',contextId:owner.session.getState().contextId};
       const current=()=>isLive()&&owner.session.getState().contextId===parts.contextId;
       const update=()=>{
         if(!current())return;
@@ -350,7 +377,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       date.addEventListener('input',update);meal.addEventListener('change',update);dish.addEventListener('change',update);
       extra.addEventListener('toggle',()=>{if(isLive()&&extra.isConnected)view.addExpanded=extra.open;});
       parts.form.addEventListener('submit',event=>{
-        event.preventDefault();if(!current()||fixing.get(view)?.busy)return;
+        event.preventDefault();if(!current()||add.disabled||fixing.get(view)?.busy)return;
         const dateRange=planRange(owner.session.getState().draft),choice=dish.value,captured=parts.contextId;
         if(!date.value||!choice||(dateRange&&!inPlanRange(date.value,dateRange)))return;
         if(knowledgeChoice(choice)){void fixAndAdd(choice,date.value,meal.value as MealType,captured);return;}
@@ -376,17 +403,18 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       // Rebuilding the list closes an open picker, so it is rebuilt only when the choices themselves change.
       if(options!==parts.options){
         parts.options=options;
-        replace(dish,h('option',{value:''},tr('choose')),...groups.flatMap(([label,list])=>{
+        replace(dish,h('option',{value:''},nameFilter&&!groups.length?L('没有匹配的菜名','No matching dishes','Немає відповідних страв'):tr('choose')),...groups.flatMap(([label,list])=>{
           const items=list.map(([value,text])=>h('option',{value},text));
           return label?[h('optgroup',{label},...items)]:items;
         }));
       }
       dish.value=view.addDish;
       const busy=!!fixing.get(view)?.busy;
-      dish.disabled=busy;add.disabled=busy||!view.addDate||invalidDate||!addable(view.addDish);
+      const outside=!!nameFilter&&!!view.addDish&&!groups.some(([,list])=>list.some(([key,label])=>key===view.addDish&&label.toLowerCase().includes(nameFilter)));
+      dish.disabled=busy;add.disabled=busy||outside||!view.addDish||!view.addDate||invalidDate||!addable(view.addDish);
       attr(extra,'open',view.addExpanded||placePending(view)?'':undefined);
-      summary.textContent=`${view.addDate.slice(5)} · ${tr(view.addMeal)}`;
-      replace(notes,...addNotes(busy),
+      summary.textContent=`${view.addDate.slice(5)} · ${tr(view.addMeal)} · ${L('修改日期和餐次','Change day and meal','Змінити день і прийом їжі')}`;
+      replace(notes,outside?h('p',{class:'tm-plan-note',role:'status'},L('之前选的菜不符合筛选条件。请重新选菜或清空搜索。','Choose a matching dish or clear the search to keep your previous choice.','Виберіть страву зі списку або очистьте пошук, щоб залишити попередній вибір.')):null,...addNotes(busy),
         dateRange&&dateRange.end<today?h('p',{class:'tm-plan-note',role:'status'},lang==='zh'?'此计划已过期；若要补排，请手动选择计划范围内的旧日期。':lang==='en'?'This plan has expired. To backfill it, explicitly choose a past date within its range.':'Цей план завершився. Для доповнення вручну виберіть минулу дату в його межах.'):null,
         invalidDate?h('p',{class:'tm-error',role:'alert'},lang==='zh'?'日期超出计划范围，请选择范围内的日期。':lang==='en'?'Choose a date within the plan dates.':'Виберіть дату в межах плану.'):null);
       return parts.form;

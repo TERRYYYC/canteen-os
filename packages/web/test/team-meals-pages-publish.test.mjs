@@ -31,7 +31,7 @@ const changes=()=>({onlineCommit:A,lastPublishedAt:'2026-09-10T00:00:00Z',unpubl
 const progress=(status='in_progress',runId=11)=>({runId,status,htmlUrl:'https://example.org/actions/11',steps:[],failedStep:null,failureReason:null,unmappedSteps:[]});
 const completedProgress=(conclusion='success',status='success',runId=11)=>({...progress(status,runId),runCompleted:true,runConclusion:conclusion});
 let serial=0;
-async function setup({mode='real',respond}={}){
+async function setup({mode='real',respond,refreshLocalPublication}={}){
  const events={},timers=new Map();let timer=0;
  globalThis.window={addEventListener:(t,f)=>(events[t]??=[]).push(f),removeEventListener:(t,f)=>{events[t]=(events[t]??[]).filter(x=>x!==f);},setTimeout:f=>{timers.set(++timer,f);return timer;},clearTimeout:id=>timers.delete(id),setInterval:()=>++timer,clearInterval:()=>{}};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),addEventListener:(t,f)=>(events[t]??=[]).push(f),hidden:false,activeElement:null};
@@ -42,7 +42,7 @@ async function setup({mode='real',respond}={}){
  const opts={fetch,token:()=>'explicit-local-fixture',identity:()=>identity},team=page.createTeamMealsApi(mode==='unconfigured'?'':'https://publish-fixture.invalid',{...opts,...(mode==='mock'?{mode:'mock'}:{})}),legacy=new page.HttpAdminApi('https://publish-fixture.invalid',opts);
  globalThis.__publishFixture={team,getLegacy:()=>{legacyCalls++;return legacy;}};
  const coverage=page.createPageReloadCoverage();
- const mount=(lang='en')=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);page.render(el,{lang,planId:'week-38',rest:'publish',setReloadCoverage:coverage.beginRender('admin','publish')},'');return el;};
+ const mount=(lang='en')=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);page.render(el,{lang,planId:'week-38',rest:'publish',refreshLocalPublication,setReloadCoverage:coverage.beginRender('admin','publish')},'');return el;};
  const flush=async()=>{for(let i=0;i<6;i++)await tick();};
  return{page,calls,events,team,legacy,mount,flush,legacyCalls:()=>legacyCalls,leave(){location.hash='#/admin';document.body.replaceChildren();for(const f of events.hashchange??[])f();},auth(){identity++;page.changeAuth();},async timer(){const fs=[...timers.values()];timers.clear();for(const f of fs)f();await flush();},cleanup(){team.dispose();legacy.dispose();document.body.replaceChildren();}};
 }
@@ -176,4 +176,23 @@ for(const response of [()=>rejection(422,'future_rejection'),()=>rejection(502,'
 test('late rollback rejection in a changed auth session cannot clear the anonymous unknown operation',async()=>{
  const held=deferred(),f=await setup({respond:p=>p.startsWith('/rollback/')?held.promise:undefined});
  try{let el=f.mount();await f.flush();rollback(el).click();confirm(el).click();await f.flush();f.auth();el=f.mount('uk');await f.flush();held.resolve(rejection(409,'format_downgrade'));await f.flush();assert.equal(f.page.readPublishAuxiliary().phase,'idle');assert.equal(f.page.inspectReloadSafety().reason,'unknown');assert.doesNotMatch(el.textContent,/Rolled back to|Повернуто до/);}finally{f.cleanup();}
+});
+
+test('only a confirmed local publication refreshes the open tab and links to the selected menu',async()=>{
+ for(const result of [completedProgress(),completedProgress('failure','failure'),progress('success'),completedProgress('success','success',12)]){
+  let reads=0;
+  const f=await setup({refreshLocalPublication:async()=>{reads++},respond:p=>p==='/publish/11'?Response.json({ok:true,...result}):undefined});
+  try{
+   const el=f.mount('zh');await f.flush();publish(el).click();await f.flush();
+   const confirmed=result.runId===11&&result.runCompleted&&result.runConclusion==='success';
+   assert.equal(reads,confirmed?1:0);
+   const links=byClass(el,'adm-pub-link').filter(a=>a.getAttribute('href')==='#/menu?plan=week-38');
+   assert.equal(links.length,confirmed?1:0);
+   if(confirmed){
+    assert.equal(links[0].getAttribute('target'),null);
+    assert.doesNotMatch(el.textContent,/两分钟|Actions/);
+    f.mount('uk');await f.flush();assert.equal(reads,1);
+   }
+  }finally{f.cleanup();}
+ }
 });

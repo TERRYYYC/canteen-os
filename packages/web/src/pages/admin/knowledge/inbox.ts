@@ -106,8 +106,24 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
   const localCatalog = import.meta.env?.VITE_LOCAL_MODE === '1';
   const searchInput=h('input',{type:'search',placeholder:t('例如：陈皮排骨','For example: tangerine peel ribs','Наприклад: реберця')}) as HTMLInputElement;
   const searchButton=button(localCatalog ? t('搜索收藏','Search favorites','Шукати в обраному') : t('搜索菜名','Search recipe names','Пошук за назвою'),()=>{searchTerm=searchInput.value.trim();void loadItems(true);});
-  const searchForm=h('form',{class:'kb-inbox-search'},field(localCatalog ? t('按菜名、作品文字或作者搜索','Search by recipe, source text or creator','Шукати за стравою, текстом чи автором') : t('按菜名搜索','Search by recipe name','Пошук за назвою'),searchInput),searchButton);
+  const searchForm=h('form',{class:'kb-inbox-search'},field(localCatalog ? t('按菜名、食材、做法、作品文字或作者搜索','Search by dish, ingredient, method, source text or creator','Шукати за назвою, інгредієнтом, способом приготування, текстом чи автором') : t('按菜名搜索','Search by recipe name','Пошук за назвою'),searchInput),searchButton);
   searchForm.addEventListener('submit',event=>{event.preventDefault();searchTerm=searchInput.value.trim();void loadItems(true);});
+  let stateFilter='';
+  const states=h('div',{class:'kb-inbox-platforms',role:'group','aria-label':t('菜谱状态','Recipe status','Стан рецепта')});
+  for(const [value,label] of [
+    ['',t('全部收藏','All favorites','Усе обране')],
+    ['needs_review',t('菜谱草稿','Recipe drafts','Чернетки рецептів')],
+    ['approved',t('已存为菜谱','Saved as a recipe','Збережено як рецепт')],
+    ['evidence_ready',t('仅有原始资料','Source only','Лише джерело')],
+  ] as const){
+    const chip=button(label,()=>{
+      if(stateFilter===value)return;
+      stateFilter=value;
+      for(const other of states.querySelectorAll('button'))other.setAttribute('aria-pressed',String(other===chip));
+      void loadItems(true);
+    });
+    chip.setAttribute('aria-pressed',String(value===stateFilter));states.append(chip);
+  }
   const platformChips=h('div',{class:'kb-inbox-platforms',role:'group','aria-label':t('平台','Platform','Платформа')});
   for(const [code,label] of [['all',t('全部','All','Усі')],...PLATFORMS.map(row=>[row[0],t(row[1],row[2],row[3])])] as [string,string][]){
     const chip=button(label,()=>{if(platformFilter===code)return;platformFilter=code;for(const other of platformChips.querySelectorAll('button'))other.setAttribute('aria-pressed',String(other===chip));void loadItems(true);});
@@ -121,19 +137,19 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
   const more = button(t('继续加载','Load more','Завантажити ще'),()=>void loadItems(false)); more.hidden = true;
   root.append(h('div',{class:'kb-header'},h('h2',{},t('收藏','Favorites','Обране')),h('a',{class:'kb-link',href:'#/admin/knowledge'},t('返回菜谱库','Back to recipe library','До бібліотеки рецептів'))),
     h('p',{class:'kb-muted'},t('找到想要的菜，存为菜谱，再在菜谱里排进菜单。保存菜谱不会自动发布菜单。','Find a dish, save it as a recipe, then put it on a menu from the recipe. Saving never publishes a menu.','Знайдіть страву, збережіть як рецепт, потім додайте в меню з рецепта. Збереження не публікує меню.')),
-    h('section',{class:'kb-panel'},h('h3',{},t('找一款做法','Find a recipe','Знайти рецепт')),searchForm,platformChips,
+    h('section',{class:'kb-panel'},h('h3',{},t('找一款做法','Find a recipe','Знайти рецепт')),searchForm,states,platformChips,
       h('p',{class:'kb-muted'},t('列表显示原片参考图与做法摘要。','The list shows source-frame previews and recipe summaries.','Список показує кадри оригіналу й короткий опис.'))),
-    h('section',{class:'kb-panel'},h('h3',{},t('待处理作品','Source items','Джерела')),cards,more),
+    h('section',{class:'kb-panel'},h('h3',{},t('收藏作品','Favorites','Обрані матеріали')),cards,more),
     h('details',{class:'kb-panel kb-inbox-import'},h('summary',{},t('导入抖音收藏 CSV（管理）','Import Douyin favorites CSV (administration)','Імпорт CSV обраного Douyin (керування)')),
       h('div',{class:'kb-inbox-import-body'},h('div',{class:'kb-actions'},field(t('CSV 文件','CSV file','Файл CSV'),file),field(t('收藏夹页面计数','Collection count','Кількість у колекції'),claimed),inspect,apply),
         h('p',{class:'kb-muted'},t('检查不会写库。卡片文字只作为线索，不能直接批准成菜谱。','Inspection does not write. Card text is a lead, not verified recipe evidence.','Перевірка не записує дані. Текст картки — лише підказка.')),info,batchInfo)));
   if (import.meta.env?.VITE_LOCAL_MODE === '1') {
-    const panel = h('section', {class:'kb-panel'});
+    const panel = h('details', {class:'kb-panel'});
     const counts = h('p', {role:'status'});
     const inboxTotals = h('p', {class:'kb-muted'});
     const start = button(t('解析「吃的」收藏夹','Process food favorites','Обробити кулінарну колекцію'), () => void refresh(true));
     start.hidden = true;
-    panel.append(h('h3', {}, t('本机解析','Local processing','Локальна обробка')), counts, inboxTotals, start);
+    panel.append(h('summary', {}, t('本机解析','Local processing','Локальна обробка')), counts, inboxTotals, start);
     root.querySelector('.kb-inbox-list')?.closest('section')?.before(panel);
     type BatchProgress = {configured:boolean; running:boolean; canStart:boolean; processed:number; total:number; existing:number; candidates:number; evidence:number; failed:number;inbox?:{recipes:number;sourceOnly:number;unavailable:number;skipped:number;pending:number}};
     async function refresh(begin = false) {
@@ -145,6 +161,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         if (!current() || !panel.isConnected) return;
         start.hidden = !data.canStart || !data.configured;
         start.disabled = data.running;
+        if(data.running)panel.open=true;
         const state = data.running ? t('正在解析','Processing','Виконується')
           : (data.total && data.processed < data.total ? t('已中断，可接续','Interrupted, ready to resume','Перервано, можна продовжити') : t('空闲','Idle','Очікує'));
         counts.textContent = data.configured
@@ -204,6 +221,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
     // No folder filter: favorites from every platform and collection are listed; the platform is a tag (#164).
     const page=async(limit:number,after:string|null)=>{
       const params=new URLSearchParams({limit:String(limit)});
+      if(stateFilter)params.set('state',stateFilter);
       if(searchTerm){
         params.set('q',searchTerm);
         if(localCatalog)params.set('scope','source');

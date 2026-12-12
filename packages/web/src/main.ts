@@ -47,6 +47,7 @@ function boot(): void {
   let current: { route: Route; rest: string } | null = null;
   let renderGeneration = 0;
   let pageStarted = false;
+  let readOnlyPurchase = false;
   function updateSelection():void {
     const auth=getAuthSessionVersion();
     if(auth!==selectionAuth){selectionAuth=auth;selection.clearPrivateNames();}
@@ -55,7 +56,8 @@ function boot(): void {
       updateSelection();
       if(!current)return;
       const {route,rest}=current;
-      const target=route==='admin'&&rest.startsWith('plan')?`plan/${id}`:route==='menu'||route==='prep'||route==='dishes'?'':route==='purchase'&&(!rest||rest.startsWith('new'))?`new/${id}`:rest;
+      const carried=/^plan\/[a-z][a-z0-9-]*\/(select\/kb-[0-9a-f]{32}-v[1-9][0-9]*)$/.exec(rest)?.[1];
+      const target=route==='admin'&&rest.startsWith('plan')?`plan/${id}${carried?'/'+carried:''}`:route==='menu'||route==='prep'||route==='dishes'?'':route==='purchase'&&(!rest||rest.startsWith('new'))?`new/${id}`:rest;
       location.hash=planHref(route,target,id);
     });
   }
@@ -64,6 +66,7 @@ function boot(): void {
     if (!current) return;
     const generation = ++renderGeneration;
     pageStarted = false;
+    readOnlyPurchase = false;
     const { route, rest } = current;
     const auth = getAuthSessionVersion(), lang = getLang(), source = publication, failure = publicationError;
     const planId=selection.id;
@@ -92,6 +95,7 @@ function boot(): void {
         if (!isCurrent()) return;
         loading.remove();
         pageStarted = true;
+        const coverage = reloadCoverage.beginRender(route, rest);
         const ctx: PageCtx = { lang, planId,planSelection:{...selection.snapshot(),select(id,name){
             // A background publication refresh cannot invalidate an active editor.
             if(generation!==renderGeneration||!el.isConnected||peekAuthSessionVersion()!==auth||getLang()!==lang||selection.id!==planId)return;
@@ -99,7 +103,17 @@ function boot(): void {
             // Keep legacy page rest and never preserve a credential route in a copyable link.
             if(current)history.replaceState(history.state,'',selection.href(current.route,current.rest));
           }}, route, rest, data: dataApi, t, publication: source, publicationError: failure,
-          setReloadCoverage: reloadCoverage.beginRender(route, rest),
+          refreshLocalPublication: import.meta.env?.VITE_LOCAL_MODE === '1' ? () => refreshPublication(true) : undefined,
+          setReloadCoverage(value) {
+            coverage(value);
+            if(generation===renderGeneration&&route==='purchase')readOnlyPurchase=value==='read-only';
+          },
+        };
+        ctx.planSelection!.consumeDish=dishRef=>{
+          if(generation!==renderGeneration||!el.isConnected||peekAuthSessionVersion()!==auth||!planId||selection.id!==planId)return;
+          if(current?.route!=='admin'||current.rest!==`plan/${planId}/select/${dishRef}`)return;
+          current.rest=`plan/${planId}`;
+          history.replaceState(history.state,'',selection.href(current.route,current.rest));
         };
         ctx.planSelection!.selectSlot=(date,mealType)=>{
           if(generation!==renderGeneration||!el.isConnected||peekAuthSessionVersion()!==auth||getLang()!==lang||selection.id!==planId)return;
@@ -154,7 +168,7 @@ function boot(): void {
     shell.setBuild(next?.manifest ?? null, next?.kind);
     updateSelection();
     // Reader updates must not replace an active editor DOM or its pending operations.
-    if (initial || !pageStarted || (current?.route !== 'admin' && current?.route !== 'purchase')) renderPage();
+    if (initial || !pageStarted || readOnlyPurchase || (current?.route !== 'admin' && current?.route !== 'purchase')) renderPage();
   }
   void refreshPublication();
 }

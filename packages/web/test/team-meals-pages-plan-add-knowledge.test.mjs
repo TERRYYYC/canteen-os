@@ -95,7 +95,7 @@ test('Add lists dishes ready for menus, saved recipes and inbox candidates in la
   ]);
   assert.match(focus(el,'add-dish').textContent,/Tomato and egg · KB v2 · 22222222/);
   const zh=await f.mount('week-a','zh');
-  assert.deepEqual(groups(zh).map(([label])=>label),['已排进菜单','已存菜谱 · 还没排进菜单','收件箱 · 还没存成菜谱']);
+  assert.deepEqual(groups(zh).map(([label])=>label),['可排菜品 · 已固定版本','已存菜谱 · 添加时固定版本','收藏草稿 · 添加时存为菜谱']);
   assert.match(focus(zh,'add-dish').textContent,/番茄炒蛋 · KB v2/);
   assert.equal(f.kbWrites.length,0,'listing writes nothing');
  }finally{f.cleanup();}
@@ -116,6 +116,10 @@ test('an inbox candidate is saved, fixed and added in order, and the plan can be
   assert.deepEqual(groups(el).map(([label,values])=>[label,values.includes(dishRefOf(NEW,1))]),[['Ready for menus',true],['Saved recipes · not on a menu yet',false]],'the inbox is re-read: the candidate left it');
   assert.equal(save(el).disabled,false);save(el).click();await f.flush();
   assert.deepEqual(f.writes.at(-1).body.meals.at(-1),{date:'2026-09-14',mealType:'lunch',dishRef:dishRefOf(NEW,1)});
+  const publish=()=>walk(cls(el,'tm-actions')[0]).find(node=>node.attrs.href==='#/admin/publish?plan=week-a');
+  assert.ok(publish(),'the saved plan has a direct publish action for this week');
+  input(el,'servings-0','6');
+  assert.equal(publish(),undefined,'do not offer to publish unsaved changes');
  }finally{f.cleanup();}
 });
 
@@ -307,5 +311,19 @@ test('R3: after a confirmed fix, a failed dish-list read is what Add retries; it
   assert.equal(reads>before,true,'Add read the dish list again');
   assert.equal(rows(el).length,4);
   assert.equal(rows(el).at(-1).textContent.includes('Recipe 2222'),true,'the row shows the dish name, not a raw id');
+ }finally{f.cleanup();}
+});
+
+test('filtering by title never adds, saves or replaces an unfinished choice',async()=>{
+ const f=await setup();try{
+  const el=await f.mount();
+  input(el,'add-search','tomato');
+  assert.deepEqual(groups(el).flatMap(([,vs])=>vs),[`recipe:${SAVED}:2`,`candidate:${CANDIDATE}`]);
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  input(el,'add-search','Stew');
+  assert.equal(focus(el,'add-dish').value,`candidate:${CANDIDATE}`);
+  assert.ok(groups(el).flatMap(([,vs])=>vs).includes('stew'));
+  assert.equal(addButton(el).disabled,true,'a previous choice outside the filter cannot be added by mistake');
+  assert.equal(f.writes.length+f.kbWrites.length,0);
  }finally{f.cleanup();}
 });

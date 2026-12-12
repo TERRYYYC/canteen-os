@@ -144,8 +144,12 @@ export function renderLockScreen(el: HTMLElement, lang: Lang): void {
   const card = h(
     "div",
     { class: "adm adm-lock card", role: "status", tabindex: "-1" },
-    h("h2", {}, tt(lang, "adm.lock.title")),
-    h("p", { class: "muted" }, tt(lang, "adm.lock.body")),
+    h("h2", {}, import.meta.env?.VITE_LOCAL_MODE === '1'
+      ? {zh:'请打开桌面的「CanteenOS 后台」',en:'Open “CanteenOS 后台” on the Mac desktop',uk:'Відкрийте «CanteenOS 后台» на робочому столі Mac'}[lang]
+      : tt(lang, "adm.lock.title")),
+    h("p", { class: "muted" }, import.meta.env?.VITE_LOCAL_MODE === '1'
+      ? {zh:'登录只在打开后台的标签页内有效。请在那一页查看已存菜谱、收藏草稿或排菜。',en:'Use the same tab to browse recipes, view drafts and plan meals. Sign-in only applies to that tab.',uk:'Вхід діє лише в тій вкладці. Переглядайте рецепти й чернетки та складайте меню там.'}[lang]
+      : tt(lang, "adm.lock.body")),
   );
   el.append(card);
   card.focus({ preventScroll: true });

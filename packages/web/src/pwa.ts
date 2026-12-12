@@ -291,12 +291,16 @@ export function initPwa(shell: Shell, hooks: { refreshPublication(): Promise<voi
       return; // 离线 / 网络抖动：下次再查
     }
     // 资料换了但应用壳没换（或 SW 还没接管）时仍然直接出提示。
-    if (fresh !== baseline) bar.showUpdate(requestUpdate);
+    if (fresh === baseline) return;
+    // On Mac a different tab may have published to the local data directory.
+    // Adopt a validated snapshot through the app, without reloading any editor.
+    if (import.meta.env?.VITE_LOCAL_MODE === '1') await hooks.refreshPublication();
+    else bar.showUpdate(requestUpdate);
   }
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
-    if (Date.now() - lastCheck < CHECK_INTERVAL_MS) return;
+    if (import.meta.env?.VITE_LOCAL_MODE !== '1' && Date.now() - lastCheck < CHECK_INTERVAL_MS) return;
     void checkVersion();
   });
 

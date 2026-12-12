@@ -119,6 +119,11 @@ test('inbox list finds Chinese recipe titles and summarizes the latest candidate
  assert.equal(sourceOnly.statusCode,200,sourceOnly.body);
  assert.deepEqual(sourceOnly.json().items.map(x=>x.id),[otherItem.id]);
  assert.equal(sourceOnly.json().items[0].candidateSummary,undefined);
+ const method='/favorites/items?q='+encodeURIComponent('煸炒');
+ assert.equal((await req(f.app,'GET',method)).json().items.length,0);
+ assert.deepEqual((await req(f.app,'GET',method+'&scope=source')).json().items.map(x=>x.id),[first.items[0].id]);
+ const raw='/favorites/items?q='+encodeURIComponent('两斤')+'&scope=source';
+ assert.deepEqual((await req(f.app,'GET',raw)).json().items.map(x=>x.id),[first.items[0].id]);
  const otherCapture=await req(f.app,'POST',`/favorites/items/${otherItem.id}/captures`,{method:'manual_post',status:'ready',evidence:{sourceUrl:otherItem.url,text:'红烧排骨 排骨两斤 慢炖',segments:[{kind:'post_text',locator:'正文',text:'红烧排骨 排骨两斤 慢炖'}]}});
  assert.equal(otherCapture.statusCode,201,otherCapture.body);
  const otherCandidate=await req(f.app,'POST',`/favorites/items/${otherItem.id}/candidates`,{captureId:otherCapture.json().id,

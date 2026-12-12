@@ -1,6 +1,7 @@
 /** Chef workflow owns no Recipe store: edits stay in the existing session draft. */
 import {h,replace} from '../../../dom';
 import type {PageCtx} from '../../../types';
+import {weekPlanId} from '../../../plan-selection';
 import {createAttempt,getKnowledgeApi,KnowledgeError,type Adoption,type RecipeDetail,type StandardIngredient,type IngredientRevision,type StandardTechnique,type TechniqueRevision,type Attempt,type Materialization,type QtyUnit,type LeadTime} from '../../../api/knowledge';
 import type {AuxiliaryOperation} from '../../../view-models/reload-safety';
 import {contractErrorText} from '../../../admin/kit';
@@ -87,8 +88,11 @@ export function workflowPanel(draft:Draft,ctx:PageCtx,current:()=>boolean,paint:
  const sync=s.sync=()=>{const unsaved=dirty(draft);freeze.disabled=blocked()||unsaved||!s.adoption||s.adoption.current.archived;
   if(unsaved!==!!saveFirst.textContent)replace(saveFirst,unsaved?h('p',{class:'kb-status'},t('先保存改动，再排进菜单。','Save your changes first, then put it on a menu.','Спочатку збережіть зміни, а потім додайте рецепт у меню.')):null);};
  panel.append(freeze,saveFirst,h('p',{},t('排进去的是这一版，之后再改菜谱不影响已发布的菜单。','The menu uses exactly this version; later edits do not change a published menu.','Меню використовує саме цю версію; пізніші зміни не впливають на опубліковане меню.')));
- if(s.result){const result=s.result;panel.append(h('p',{role:'status'},`${t('已固定菜谱版本','Recipe version fixed','Версію рецепта зафіксовано')} v${result.recipeVersion}`),h('a',{href:`#/dish/${result.dishRef}`},t('查看固定菜品','View fixed dish','Переглянути зафіксовану страву')));
-  const next=button(t('继续选择菜单日期与份数','Choose menu dates and servings','Вибрати дати меню й порції'),()=>{if(!current())return;const planId=ctx.planId;if(planId){ctx.planSelection?.select(planId);location.hash=`#/admin/plan/${encodeURIComponent(planId)}/select/${encodeURIComponent(result.dishRef)}`;}else location.hash='#/admin/plan';},true);panel.append(h('p',{},ctx.planId?`${t('当前计划','Selected plan','Вибраний план')}: ${ctx.planId}`:t('先选择菜单计划，再添加菜品。','Select a menu plan before adding the dish.','Виберіть план меню перед додаванням страви.')),next);
+ if(s.result){const result=s.result;panel.append(h('p',{role:'status'},`${t('已固定菜谱版本','Recipe version fixed','Версію рецепта зафіксовано')} v${result.recipeVersion}`),h('a',{href:`#/admin/knowledge/${encodeURIComponent(saved.id)}/revisions/${result.recipeVersion}`},t('查看固定菜品','View fixed dish','Переглянути зафіксовану страву')));
+  const next=button(t('继续选择菜单日期与份数','Choose menu dates and servings','Вибрати дати меню й порції'),()=>{if(!current())return;
+   const planId=ctx.planId??weekPlanId();
+   location.hash=`#/admin/plan/${encodeURIComponent(planId)}/select/${encodeURIComponent(result.dishRef)}`;
+  },true);panel.append(h('p',{},ctx.planId?`${t('当前计划','Selected plan','Вибраний план')}: ${ctx.planId}`:t('将带这道菜进入本周计划。选好日期和餐次后，点「加一道菜」，再保存并发布。','Continue with this dish in this week’s plan. Pick a date and meal, add the dish, then save and publish.','Страва відкриється у плані на цей тиждень. Виберіть дату та прийом їжі, додайте страву, збережіть і опублікуйте план.')),next);
  }
  // Entry points are here; row bindings below reuse this same explicit identity inventory.
  const standards=section(t('标准材料与技法','Standard ingredients and techniques','Стандартні інгредієнти й техніки'),h('p',{},t('名字一样也不会自动对上，每行材料要自己选。空着的单位、净料率和采购规格就是还不知道。改标准资料会存成新版本，已经排进菜单的不变。','A matching name never links by itself; choose for each ingredient row. Blank units, yield and purchase details mean not known yet. Editing a standard saves a new version; versions already on a menu stay as they are.','Однакова назва не прив’язується сама; вибирайте для кожного рядка. Порожні одиниці, вихід і закупівельні дані означають, що їх ще не знають. Зміна стандарту зберігає нову версію; версії, вже додані в меню, не змінюються.')));

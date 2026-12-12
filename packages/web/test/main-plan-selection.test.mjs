@@ -29,7 +29,7 @@ function boot({route='menu',rest='',plan,records={'team-week':old,'week-2026-41'
  g.data={loadPublication:async()=>publication,loadPublishedTeamPlan:load??(async(p,id)=>({planId:id,projection:{menuPlans:{[id]:records[id]}}}))};
  g.shell={setActive(){},setTitle(){},refresh(){},setBuild(){},setPlanSelection(value,choose){g.selections.push(value);g.choose=choose;},newOutlet(){if(g.outlet)g.outlet.isConnected=false;return g.outlet={isConnected:true,append(){}};}};
  const FixedDate=class extends Date {constructor(...args){super(...(args.length?args:['2026-10-06T12:00:00Z']));}static now(){return Date.parse('2026-10-06T12:00:00Z');}};
- runInNewContext(bundle.outputFiles[0].text+';probe.runtime=runtime;',{probe:g,Date:FixedDate,URLSearchParams,structuredClone,console,location:{hash:'#/'+route},history:{state:null,replaceState(_s,_t,hash){g.hash=hash;}},document:{getElementById:()=>({}),createElement:()=>({remove(){}})},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
+ runInNewContext(bundle.outputFiles[0].text+';probe.runtime=runtime;',{probe:g,Date:FixedDate,URLSearchParams,structuredClone,console,location:g.location={hash:'#/'+route},history:{state:null,replaceState(_s,_t,hash){g.hash=hash;}},document:{getElementById:()=>({}),createElement:()=>({remove(){}})},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
  return g;
 }
 test('ordinary entry resolves real current dates while the lexically first old demo remains published',async()=>{
@@ -80,4 +80,15 @@ test('the chef link and a cleared session each redraw the shared bars at once',a
  assert.equal(seen[0],token,'The first redraw after opening the chef link already sees its token');
  seen.length=0;g.runtime.clearToken();
  assert.deepEqual(seen,[null],'Expiry redraws the bars without waiting for navigation');
+});
+
+test('carrying a fixed dish to a different week ends after a successful save, including language redraw',async()=>{
+ const dish='kb-'+'a'.repeat(32)+'-v1';
+ const launch=()=>boot({route:'admin',rest:'plan/team-week/select/'+dish});
+ const before=launch();await flush();before.choose('week-2026-41');
+ assert.equal(before.location.hash,'#/admin/plan/week-2026-41/select/'+dish+'?plan=week-2026-41');
+ const after=launch();await flush();after.renders.at(-1).ctx.planSelection.consumeDish(dish);
+ after.changeLanguage('zh');await flush();
+ assert.equal(after.renders.at(-1).ctx.rest,'plan/team-week');
+ after.choose('week-2026-41');assert.equal(after.location.hash,'#/admin/plan/week-2026-41?plan=week-2026-41');
 });
