@@ -18,7 +18,7 @@ export {inspectReloadSafety,createPageReloadCoverage} from ${JSON.stringify(join
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
 
 class Element{
- constructor(tag='',text=''){this.tagName=tag.toUpperCase();this.text=text;this.children=[];this.attrs={};this.listeners={};this.style={};this.value='';this.disabled=false;this.validity={badInput:false};this.parentNode=null;this.classList={add:x=>this.setAttribute('class',`${this.attrs.class??''} ${x}`)};}
+ constructor(tag='',text=''){this.tagName=tag.toUpperCase();this.text=text;this.children=[];this.attrs={};this.listeners={};this.style={};this.value='';this.disabled=false;this.validity={badInput:false};this.parentNode=null;this.classList={add:x=>this.setAttribute('class',`${this.attrs.class??''} ${x}`),remove:x=>this.setAttribute('class',(this.attrs.class??'').split(' ').filter(c=>c!==x).join(' '))};}
  setAttribute(k,v){this.attrs[k]=String(v);if(k==='value')this.value=String(v);if(k==='disabled')this.disabled=true;}getAttribute(k){return this.attrs[k]??null;}removeAttribute(k){delete this.attrs[k];}
  get dataset(){return Object.fromEntries(Object.entries(this.attrs).filter(([k])=>k.startsWith('data-')).map(([k,v])=>[k.slice(5),v]));}
  appendChild(c){c.parentNode?.children&&c.parentNode!==this&&(c.parentNode.children=c.parentNode.children.filter(x=>x!==c));c.parentNode=this;this.children.push(c);if(this.tagName==='SELECT'&&c.tagName==='OPTION'&&(this.children.length===1||c.attrs.selected!==undefined))this.value=c.attrs.value??'';return c;}
@@ -80,7 +80,7 @@ async function setup({knowledge=true,kbRead,review,materialize,teamRead}={}){
   return Response.json({error:{code:'not_found',message:'no'}},{status:404});}});
  const render=page.createPlanRenderer(api,knowledge?()=>kb:undefined),coverage=page.createPageReloadCoverage();
  const flush=async()=>{for(let i=0;i<20;i++)await tick();};
- const mount=async(id='week-a',lang='en')=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang,planId:id,route:'admin',rest:id,setReloadCoverage:coverage.beginRender('admin',`plan/${id}`)},id);await flush();return el;};
+ const mount=async(id='week-a',lang='en',local=false)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang,planId:id,route:'admin',rest:id,refreshLocalPublication:local?async()=>{}:undefined,setReloadCoverage:coverage.beginRender('admin',`plan/${id}`)},id);await flush();return el;};
  return{page,render,writes,kbWrites,head,mount,flush,fix,cleanup(){api.dispose();document.body.replaceChildren();}};
 }
 const groups=el=>focus(el,'add-dish').children.filter(n=>n.tagName==='OPTGROUP').map(g=>[g.attrs.label,g.children.map(o=>o.attrs.value)]);
@@ -311,6 +311,33 @@ test('R3: after a confirmed fix, a failed dish-list read is what Add retries; it
   assert.equal(reads>before,true,'Add read the dish list again');
   assert.equal(rows(el).length,4);
   assert.equal(rows(el).at(-1).textContent.includes('Recipe 2222'),true,'the row shows the dish name, not a raw id');
+ }finally{f.cleanup();}
+});
+
+test('Mac Add finds recorded names across languages, including fixed versions, saved recipes and candidates',async()=>{
+ const f=await setup();try{
+  f.head.dishes.soup.name.uk='Суп';
+  const el=await f.mount('week-a','zh',true);
+  const options=()=>groups(el).flatMap(([,vs])=>vs);
+  input(el,'add-search','суп');
+  assert.deepEqual(options(),['soup']);
+  assert.match(focus(el,'add-dish').textContent,/Суп/);
+  input(el,'add-search','OMELETTE');
+  assert.deepEqual(options(),[dishRefOf(FIXED,1)]);
+  input(el,'add-search','Tomato');
+  assert.deepEqual(options(),[`recipe:${SAVED}:2`,`candidate:${CANDIDATE}`]);
+  assert.match(focus(el,'add-dish').textContent,/Tomato and egg/);
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');
+  assert.equal(addButton(el).disabled,false,'a matching translation can be selected');
+  input(el,'add-search','soup');
+  assert.equal(addButton(el).disabled,true,'selection outside the new filter remains protected');
+  assert.equal(focus(el,'add-dish').value,`recipe:${SAVED}:2`);
+  input(el,'add-search','');
+  assert.doesNotMatch(focus(el,'add-dish').textContent,/Tomato/);
+  const en=await f.mount('week-b','en',true);
+  input(en,'add-search','番茄炒蛋');
+  assert.deepEqual(groups(en).flatMap(([,vs])=>vs),[`recipe:${SAVED}:2`]);
+  assert.equal(f.writes.length+f.kbWrites.length,0);
  }finally{f.cleanup();}
 });
 

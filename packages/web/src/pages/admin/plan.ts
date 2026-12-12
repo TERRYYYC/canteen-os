@@ -346,10 +346,16 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const dishes=catalog?.dishes??{},live=choices?.auth===api.sessionKey()?choices:undefined;
       const fixed=new Set(Object.values(dishes).flatMap(dish=>dish.provenance?.source==='knowledge'?[recipeChoice(dish.provenance.recipeId,dish.provenance.recipeVersion)]:[]));
       const name=(title:I18n)=>title[lang]||title.zh||title.en||title.uk||L('没有菜名','Untitled','Без назви');
+      // Show the name that matched. Filtering and the guard against adding an unrelated previous choice use this same label.
+      const searchLabel=(title:I18n,label:string)=>{
+        if(!ctx.refreshLocalPublication||!nameFilter||label.toLowerCase().includes(nameFilter))return label;
+        const match=[title.zh,title.en,title.uk].find(text=>text?.toLowerCase().includes(nameFilter));
+        return match?`${match} · ${label}`:label;
+      };
       const groups:ReturnType<typeof addChoices>=[
-        [L('可排菜品 · 已固定版本','Ready for menus','Готові для меню'),Object.entries(dishes).map(([dishId,dish])=>[dishId,catalogLabel(dish)])],
-        [L('已存菜谱 · 添加时固定版本','Saved recipes · not on a menu yet','Збережені рецепти · ще не в меню'),(live?.recipes??[]).filter(choice=>!fixed.has(choice.value)||choice.value===view.addDish).map(choice=>[choice.value,`${name(choice.title)} · KB v${choice.version} · ${choice.id.slice(0,8)}`])],
-        [ctx.refreshLocalPublication ? L('待整理 · 添加时存入菜谱库','To organize · saved when added','До опрацювання · збережемо при додаванні') : L('收藏草稿 · 添加时存为菜谱','Inbox · not saved as a recipe yet','Вхідні · ще не збережено як рецепт'),(live?.candidates??[]).map(choice=>[choice.value,name(choice.title)])],
+        [L('可排菜品 · 已固定版本','Ready for menus','Готові для меню'),Object.entries(dishes).map(([dishId,dish])=>[dishId,searchLabel(dish.name,catalogLabel(dish))])],
+        [L('已存菜谱 · 添加时固定版本','Saved recipes · not on a menu yet','Збережені рецепти · ще не в меню'),(live?.recipes??[]).filter(choice=>!fixed.has(choice.value)||choice.value===view.addDish).map(choice=>[choice.value,searchLabel(choice.title,`${name(choice.title)} · KB v${choice.version} · ${choice.id.slice(0,8)}`)])],
+        [ctx.refreshLocalPublication ? L('待整理 · 添加时存入菜谱库','To organize · saved when added','До опрацювання · збережемо при додаванні') : L('收藏草稿 · 添加时存为菜谱','Inbox · not saved as a recipe yet','Вхідні · ще не збережено як рецепт'),(live?.candidates??[]).map(choice=>[choice.value,searchLabel(choice.title,name(choice.title))])],
       ];
       const value=view.addDish;
       if(value&&!groups.some(([,options])=>options.some(([option])=>option===value)))

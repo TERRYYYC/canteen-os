@@ -11,7 +11,7 @@ import { canAccessFavorites } from '../../admin/local-access';
 import { onRoute } from '../../router';
 import { getKnowledgeApi, KnowledgeError, createAttempt, type RecipeDetail, type RecipeList, type Revision, type SourceIllustrationLinks } from '../../api/knowledge';
 import { registerAuxiliaryEdits } from '../../view-models/reload-safety';
-import { words, button, field, input, select, multilingual, section, order, jsonEvidence, safeExternal, type Words } from './knowledge/ui';
+import { words, button, field, input, select, multilingual, recipeLanguage, section, order, jsonEvidence, safeExternal, type Words } from './knowledge/ui';
 import { fresh, editable, dirty, pending, validate, removeStep, saveBody, canteenFormat, perServing, servingsHeld, type Draft } from './knowledge/model';
 import { originalLine, unknownsPanel } from './knowledge/canteen';
 import { mediaEditor, readonlyDetail, type MediaView } from './knowledge/media';
@@ -285,7 +285,8 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   draft.lang = ctx.lang;
   const compact = import.meta.env?.VITE_LOCAL_MODE === '1';
   if (compact) root.classList.add('kb-edit-sheet');
-  let language = compact ? ctx.lang : undefined;
+  // The first save changes the route and the shell can change locale. Neither changes the language being typed.
+  if (compact) draft.entryLanguage ??= ctx.lang;
   const expanded = new Set<string>();
   const t: Words = (zh, en, uk) => words(draft.lang || ctx.lang)(zh, en, uk), api = getKnowledgeApi();
   const heldServings = (count: number) => t(`这道菜的食堂用量是按 ${count} 份记的。先把每行用量换成一份的量，再把份数改成 1，然后保存。`, `This recipe’s canteen amounts were recorded for ${count} servings. Change each amount to one serving, set servings to 1, then save.`, `Кількості для їдальні в цьому рецепті записано на ${count} порцій. Перерахуйте кожну кількість на одну порцію, поставте 1 порцію й тоді збережіть.`);
@@ -303,7 +304,9 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   } }
   function updateStatus() {
     if (compact) root.classList.toggle('kb-edit-idle', !!draft.detail && !draft.unknown && !draft.busy && !draft.error && !dirty(draft));
-    if (statusLabel) statusLabel.textContent = draft.unknown ? t('保存结果待确认', 'Save result unconfirmed', 'Результат збереження не підтверджено') : dirty(draft) ? t('有内容尚未保存', 'Unsaved changes', 'Є незбережені зміни') : t('内容已保存', 'Saved', 'Збережено');
+    if (statusLabel) statusLabel.textContent = draft.unknown ? t('保存结果待确认', 'Save result unconfirmed', 'Результат збереження не підтверджено')
+      : dirty(draft) ? t('有内容尚未保存', 'Unsaved changes', 'Є незбережені зміни')
+      : compact && !draft.detail ? t('尚未保存', 'Unsaved', 'Не збережено') : t('内容已保存', 'Saved', 'Збережено');
     if (saveButton) saveButton.disabled = draft.busy || workflowBlocked(draft) || !!draft.detail?.archivedAt || (!draft.unknown && !!draft.detail && !(JSON.stringify(draft.recipe)!==draft.baseline||pending(draft)||draft.rightsChanged));
     syncWorkflow(draft);
   }
@@ -472,18 +475,14 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     if(sourcesVisible&&draft.detail&&referenceVersion!==draft.detail.version)void loadReferences(draft.detail.version);
     releaseImages(true);
     const recipe = draft.recipe;
-    const header = h('div', { class: 'kb-header' }, h('div', {}, h('a', { href: href() }, t('← 返回菜谱库', '← Back to library', '← До бібліотеки')), h('h2', {}, label(recipe.title, ctx.lang) || t('收藏新做法', 'New recipe', 'Новий рецепт')), h('small', {}, draft.detail ? `v${draft.detail.version}` : t('同名也会独立保存', 'A matching name still creates an independent recipe', 'Однакова назва також створює окремий рецепт'))));
-    if (language) {
-      editorCover(header);
-      const locale = select(language, [['zh', '中文'], ['en', 'English'], ['uk', 'Українська']], next => {
-        if (next !== 'zh' && next !== 'en' && next !== 'uk') return;
-        language = next;
-        paint();
-        root.querySelector<HTMLSelectElement>('[data-testid="recipe-language"]')?.focus();
-      });
-      locale.setAttribute('data-testid', 'recipe-language');
-      header.append(field(t('编辑语言', 'Edit language', 'Мова редагування'), locale));
-    }
+    const header = h('div', { class: 'kb-header' }, h('div', {}, h('a', { href: href() }, t('← 返回菜谱库', '← Back to library', '← До бібліотеки')), h('h2', {}, label(recipe.title, ctx.lang) || t(compact ? '新建菜谱' : '收藏新做法', 'New recipe', 'Новий рецепт')), h('small', {}, draft.detail ? `v${draft.detail.version}` : t('同名也会独立保存', 'A matching name still creates an independent recipe', 'Однакова назва також створює окремий рецепт'))));
+    if (compact) editorCover(header);
+    const language = draft.entryLanguage;
+    const languageBar = language && recipeLanguage(language, t, next => {
+      draft.entryLanguage = next;
+      paint();
+      root.querySelector('.kb-entry-language')?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus({ preventScroll: true });
+    });
     if (draft.detail) header.append(button(t('历史版本', 'Revision history', 'Історія версій'), () => void loadHistory()));
     if (sourcesVisible && draft.detail) header.append(button(t('导入原文', 'Imported evidence', 'Імпортовані дані'), () => void legacy()));
     const notices = h('div', {}, draft.error ? status(draft.error, true) : null, draft.notice ? status(draft.notice) : null, draft.detail?.archivedAt ? status(t('已归档，内容只读。', 'Archived; read only.', 'Архівовано; лише читання.')) : null);
@@ -607,7 +606,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     statusLabel = h('span', { role: 'status' });
     saveButton = button(draft.unknown ? t('核对保存结果', 'Check save result', 'Перевірити збереження') : t('保存菜谱', 'Save recipe', 'Зберегти рецепт'), () => void save(), true);
     const footer = h('div', { class: 'kb-savebar' }, statusLabel, saveButton);
-    replace(root, header, notices, historical, workflow, recipeForm, referencePanel, mediaForm, maintenance, footer);
+    replace(root, header, languageBar, notices, historical, workflow, recipeForm, referencePanel, mediaForm, maintenance, footer);
     if (sourcesVisible && draft.detail && !draft.detail.archivedAt) {
       const archive = button(t('归档这款菜谱', 'Archive recipe', 'Архівувати рецепт'), () => void save(true)); archive.disabled = draft.busy || draft.unknown || workflowBlocked(draft); root.append(h('p', {}, archive));
     }

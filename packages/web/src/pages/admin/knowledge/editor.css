@@ -5,8 +5,20 @@
 .kb-edit-sheet .kb-header>div:not(.kb-edit-cover) {flex:1 1 160px;min-width:0}
 .kb-edit-sheet .kb-header h2 {display:inline;margin:0 8px 0 0}
 .kb-edit-sheet .kb-header a {display:block;font-size:14px;margin-bottom:4px}
-.kb-edit-sheet .kb-header .kb-field {margin:0;gap:3px}
-.kb-edit-sheet .kb-header :is(button,select) {padding:7px 10px;font-size:14px;min-height:42px;background:var(--surface)}
+.kb-edit-sheet .kb-header button {padding:7px 10px;font-size:14px;min-height:44px;background:var(--surface)}
+.kb-edit-sheet .kb-entry-language {
+  position:sticky;top:53px;z-index:3;display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;
+  background:var(--bg);padding:4px 0;font-size:14px
+}
+.kb-edit-sheet .kb-entry-language>div {
+  display:flex;gap:2px;padding:3px;background:var(--surface-2);border-radius:12px
+}
+.kb-edit-sheet .kb-entry-language button {flex:auto;min-height:44px;padding:6px 14px;border:0;background:transparent}
+.kb-edit-sheet .kb-entry-language button[aria-pressed="true"] {color:var(--accent-ink);background:var(--accent);font-weight:600}
+.kb-edit-sheet .kb-entry-language small {display:none;font-size:13px}
+.kb-edit-sheet:has(.kb-one-language :placeholder-shown) .kb-entry-language small {display:block}
+.kb-edit-sheet .kb-one-language :is(input,textarea)::placeholder {color:var(--muted);font-weight:400;font-style:italic}
+.kb-edit-sheet :is(input,select,textarea,button,summary) {scroll-margin-top:150px}
 .kb-edit-sheet .kb-edit-cover {position:relative;flex:none;width:88px;height:72px;border-radius:10px;overflow:hidden}
 .kb-edit-sheet .kb-edit-cover :is(div,img) {width:100%;height:100%;object-fit:cover}
 .kb-edit-sheet .kb-edit-cover small {position:absolute;bottom:3px;left:4px;right:4px;font-size:11px;color:white;background:#13291fc4;padding:1px 4px;border-radius:4px;text-align:center}
@@ -49,7 +61,7 @@
 .kb-edit-sheet .kb-ingredients-table .kb-row :is(input,select,textarea) {
   padding:7px;background:transparent;border-color:transparent;min-height:40px;font-size:15px
 }
-.kb-edit-sheet .kb-row .kb-ingredient-name input {font-weight:600}
+.kb-edit-sheet .kb-row .kb-ingredient-name input {font-weight:600;background:var(--bg);border-color:var(--line)}
 .kb-edit-sheet .kb-row .kb-ingredient-prep textarea {height:40px;resize:none}
 .kb-edit-sheet .kb-ingredients-table .kb-row :is(input,select,textarea):is(:focus,:hover) {background:var(--bg);border-color:var(--line)}
 .kb-edit-sheet .kb-row :is(.kb-original-qty,.kb-net-qty) {font-variant-numeric:tabular-nums}
@@ -109,9 +121,9 @@
 @media(max-width:440px) {
   .kb-edit-sheet .kb-edit-cover {width:64px;height:60px}
   .kb-edit-sheet .kb-header>div:not(.kb-edit-cover) {flex-basis:calc(100% - 80px)}
-  .kb-edit-sheet .kb-header .kb-field>span {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-  .kb-edit-sheet .kb-header .kb-field select {width:auto}
-  .kb-edit-sheet .kb-header :is(button, select) {padding:7px;font-size:13px}
+  .kb-edit-sheet .kb-header button {padding:7px;font-size:13px}
+  .kb-edit-sheet .kb-entry-language>div {flex:1 0 auto}
+  .kb-edit-sheet .kb-entry-language button {padding:6px 9px}
   .kb-edit-sheet .kb-ingredients-table .kb-row select {font-size:14px;padding-inline:5px}
   .kb-edit-sheet .kb-edit-basics .kb-grid {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .kb-edit-sheet .kb-savebar {padding:10px;font-size:14px}

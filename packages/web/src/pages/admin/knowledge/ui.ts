@@ -1,5 +1,5 @@
 import { h } from '../../../dom';
-import type { Lang } from '../../../i18n';
+import { LANG_NAME, type Lang } from '../../../i18n';
 import type { I18n } from '../../../api/knowledge';
 export const words = (lang: Lang) => (zh: string, en: string, uk: string) => ({ zh, en, uk })[lang];
 export type Words = ReturnType<typeof words>;
@@ -16,11 +16,24 @@ export function select(value: string, options: [string, string][], change: (valu
   const el = h('select', {}, ...options.map(([id, text]) => h('option', { value: id }, text)));
   el.value = value; el.addEventListener('change', () => change(el.value)); return el;
 }
+const entryLanguages: Lang[] = ['zh', 'en', 'uk'];
+export function recipeLanguage(language: Lang, t: Words, choose: (next: Lang) => void): HTMLElement {
+  const label = t('录入语言', 'Recipe language', 'Мова рецепта');
+  const choices = entryLanguages.map(lang => {
+    const control = button(LANG_NAME[lang], () => { if (lang !== language) choose(lang); });
+    control.setAttribute('lang', lang);
+    control.setAttribute('aria-pressed', String(lang === language));
+    return control;
+  });
+  return h('div', { class: 'kb-entry-language', role: 'group', 'aria-label': label, 'data-testid': 'recipe-language' },
+    h('strong', {}, label), h('div', {}, ...choices),
+    h('small', {}, t('灰字仅供参考，不会存为译文。', 'Grey hints are not saved as translations.', 'Сірі підказки не зберігаються як переклад.')));
+}
 export function multilingual(title: string, value: I18n | undefined, change: (value: I18n) => void, multiline = false, language?: Lang): HTMLElement {
   const local = { ...value };
-  const languages: Lang[] = language ? [language] : ['zh', 'en', 'uk'];
+  const languages = language ? [language] : entryLanguages;
   return h('fieldset', { class: language ? 'kb-languages kb-one-language' : 'kb-languages' }, h('legend', {}, title), ...languages.map(lang => {
-    const name = { zh: '中文', en: 'English', uk: 'Українська' }[lang];
+    const name = LANG_NAME[lang];
     const control = input(local[lang] || '', text => {
       if (text.trim()) local[lang] = text; else delete local[lang]; change({ ...local });
     }, multiline);
@@ -28,7 +41,7 @@ export function multilingual(title: string, value: I18n | undefined, change: (va
       control.setAttribute('aria-label', title + ' · ' + name);
       control.setAttribute('lang', lang);
       // Never seed a missing translation with the text of another language.
-      const other = (['zh', 'en', 'uk'] as const).find(key => key !== lang && local[key]);
+      const other = entryLanguages.find(key => key !== lang && local[key]);
       if (other) control.setAttribute('placeholder', local[other]!);
     }
     return field(name, control);

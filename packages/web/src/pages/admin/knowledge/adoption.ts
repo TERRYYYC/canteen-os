@@ -2,7 +2,7 @@
 import {h,replace} from '../../../dom';
 import type {PageCtx} from '../../../types';
 import {weekPlanId} from '../../../plan-selection';
-import {createAttempt,getKnowledgeApi,KnowledgeError,type Adoption,type RecipeDetail,type StandardIngredient,type IngredientRevision,type StandardTechnique,type TechniqueRevision,type Attempt,type Materialization,type QtyUnit,type LeadTime} from '../../../api/knowledge';
+import {createAttempt,getKnowledgeApi,KnowledgeError,type Adoption,type RecipeDetail,type StandardIngredient,type IngredientRevision,type StandardTechnique,type TechniqueRevision,type Attempt,type Materialization,type Ingredient,type QtyUnit,type LeadTime} from '../../../api/knowledge';
 import type {AuxiliaryOperation} from '../../../view-models/reload-safety';
 import {contractErrorText} from '../../../admin/kit';
 import {button,field,input,select,multilingual,section,jsonEvidence,words} from './ui';
@@ -14,6 +14,8 @@ type StandardEditor={kind:'ingredients'|'techniques';id?:string;etag?:string;val
 type Operation={kind:'freeze'|'ingredients'|'techniques';attempt:Attempt;ticket:AuxiliaryOperation;busy:boolean;unknown:boolean};
 interface State {version:number;epoch:number;loading:boolean;adoption?:Adoption;original?:RecipeDetail;error?:unknown;ingredients:IngredientChoice[];techniques:TechniqueChoice[];catalogLoaded:boolean;catalogValid:boolean;catalogLoading:boolean;editor?:StandardEditor;operation?:Operation;result?:Materialization;sync?:()=>void}
 const states=new WeakMap<Draft,State>();
+// A unit picked before a number belongs to the editable row, never to a saved recipe.
+const pendingUnits=new WeakMap<Ingredient,{qty?:string;lead?:LeadTime['unit']}>();
 const title=(value:Record<string,string|undefined>|undefined,lang:string)=>value?.[lang]||value?.zh||value?.en||value?.uk||'';
 export function workflowBlocked(draft:Draft):boolean{return !!draft.workflow?.busy||!!draft.workflow?.unknown;}
 /** Typing repaints nothing here (#186): the editor calls this on every change so 排进菜单 follows unsaved edits. */
@@ -130,22 +132,34 @@ export function kitchenFields(draft:Draft,ctx:PageCtx,changed:(repaint?:boolean)
  const fields=h('div',{class:'kb-kitchen-fields'});
  const technique=(value:string|undefined,change:(id:string)=>void)=>field(t('标准技法（明确选择）','Standard technique (explicit choice)','Стандартна техніка (явний вибір)'),select(value||'',[['',t('未指定 / 未知','Unspecified / unknown','Не визначено / невідомо')],...(s?.techniques||[]).map(item=>[item.id,title(item.name,ctx.lang)]as[string,string]),...(value&&!s?.techniques.some(item=>item.id===value)?[[value,t('已选，正在读取','Chosen; loading','Вибрано; завантаження')]as[string,string]]:[])],change));
  if(row){
+  const selected=pendingUnits.get(row)??{};
+  if(language)pendingUnits.set(row,selected);
   const items=s?.ingredients||[],suggested=row.ingredientId?undefined:suggestion(row,items);
-  fields.append(field(t('对应的标准食材','Standard ingredient','Стандартний інгредієнт'),select(row.ingredientId||'',standardOptions(row,items,ctx.lang,t),id=>{if(id)row.ingredientId=id;else delete row.ingredientId;update(true);})));
+  fields.append(field(t('对应的标准食材','Standard ingredient','Стандартний інгредієнт'),select(row.ingredientId||'',standardOptions(row,items,ctx.lang,t),id=>{delete selected.qty;if(id)row.ingredientId=id;else delete row.ingredientId;update(true);})));
   if(suggested)fields.append(h('p',{class:'kb-muted','data-testid':'standard-suggestion'},t(`按名字建议：${title(suggested.name,ctx.lang)}，还没选`,`Suggested by name: ${title(suggested.name,ctx.lang)}, not chosen yet`,`Пропозиція за назвою: ${title(suggested.name,ctx.lang)}, ще не вибрано`),nameUnsure(row)?t(' · 名称待核，先看原话',' · Name unclear; check the original wording first',' · Назва неточна; спершу перевірте оригінал'):''));
   // ADR-0012 §4: net amount per serving, in the bound standard's base unit.
-  const base=items.find(item=>item.id===row.ingredientId)?.baseUnit;let unit:string=row.qty?.unit??base??'';
+  const base=items.find(item=>item.id===row.ingredientId)?.baseUnit;let unit:string=row.qty?.unit??selected.qty??base??'';
   const units=[...new Set(['g','ml','pcs',...(row.qty?[row.qty.unit]:[])])];
   fields.append(h('fieldset',{class:'kb-canteen','data-testid':'canteen-qty'},h('legend',{},t('食堂用量：每份净料','Canteen amount: net, per serving','Кількість для їдальні: чиста вага на порцію')),
    h('div',{class:'kb-grid'},field(t('每份多少（不知道就留空）','Per serving (blank if unknown)','На порцію (порожньо, якщо невідомо)'),input(row.qty?.value??'',text=>{if(text.trim())row.qty={value:text.trim(),unit:unit as QtyUnit};else delete row.qty;update();})),
-    field(t('单位','Unit','Одиниця'),select(unit,[['',t('选单位','Choose a unit','Виберіть одиницю')],...units.map(item=>[item,item]as[string,string])],next=>{unit=next;if(row.qty)row.qty.unit=next as QtyUnit;update(true);}))),
+    field(t('单位','Unit','Одиниця'),select(unit,[['',t('选单位','Choose a unit','Виберіть одиницю')],...units.map(item=>[item,item]as[string,string])],next=>{
+      unit=next;
+      if(row.qty){row.qty.unit=next as QtyUnit;delete selected.qty;update(true);}
+      else if(language){selected.qty=next;changed(true);}
+      else update(true);
+    }))),
    h('p',{class:'kb-muted'},!base?t('先选对应的标准食材，单位跟它走。','Choose the standard ingredient first; the unit follows it.','Спершу виберіть стандартний інгредієнт; одиниця — як у нього.'):unit&&unit!==base?t(`单位要跟标准食材一样：${base}。不一样，采购算不出来。`,`Use the standard ingredient’s unit: ${base}. Otherwise purchasing can’t work it out.`,`Потрібна одиниця стандартного інгредієнта: ${base}. Інакше закупівлю не розрахувати.`):t(`单位跟标准食材走：${base}`,`Unit follows the standard ingredient: ${base}`,`Одиниця як у стандартного інгредієнта: ${base}`)),
    sourceFields(t('用量的出处','Where the amount comes from','Звідки кількість'),()=>row.qtySource,source=>{if(source)row.qtySource=source;else delete row.qtySource;},t,update)));
   const prep=()=>row.kitchenPrep??={};const prune=()=>{if(row.kitchenPrep&&!Object.keys(row.kitchenPrep).length)delete row.kitchenPrep;update();};
-  let leadUnit:LeadTime['unit']=row.kitchenPrep?.leadTime?.unit??'min';
+  let leadUnit:LeadTime['unit']=row.kitchenPrep?.leadTime?.unit??selected.lead??'min';
   fields.append(technique(row.kitchenPrep?.techniqueId,id=>{if(id)prep().techniqueId=id;else if(row.kitchenPrep)delete row.kitchenPrep.techniqueId;prune();}),field(t('厨房准备时机','Kitchen preparation timing','Час кухонної підготовки'),select(row.kitchenPrep?.timing||'',[['',t('未知','Unknown','Невідомо')],['day-before',t('前一天准备','Day before','Напередодні')],['morning',t('当天上午准备','Morning','Вранці')],['before-service',t('餐前准备','Before service','До подачі')]],timing=>{if(timing)prep().timing=timing as 'day-before'|'morning'|'before-service';else if(row.kitchenPrep)delete row.kitchenPrep.timing;prune();})),
    h('div',{class:'kb-grid'},field(t('提前多久（腌、泡、醒；不知道就留空）','How far ahead (marinate, soak, rest; blank if unknown)','За скільки наперед (маринувати, замочити; порожньо, якщо невідомо)'),input(row.kitchenPrep?.leadTime?.value??'',text=>{if(text.trim())prep().leadTime={value:text.trim(),unit:leadUnit};else if(row.kitchenPrep)delete row.kitchenPrep.leadTime;prune();})),
-    field(t('时间单位','Time unit','Одиниця часу'),select(leadUnit,[['min',t('分钟','minutes','хвилин')],['h',t('小时','hours','годин')],['d',t('天','days','днів')]],next=>{leadUnit=next as LeadTime['unit'];if(row.kitchenPrep?.leadTime)row.kitchenPrep.leadTime.unit=leadUnit;update();}))),
+    field(t('时间单位','Time unit','Одиниця часу'),select(leadUnit,[['min',t('分钟','minutes','хвилин')],['h',t('小时','hours','годин')],['d',t('天','days','днів')]],next=>{
+      leadUnit=next as LeadTime['unit'];
+      if(row.kitchenPrep?.leadTime){row.kitchenPrep.leadTime.unit=leadUnit;delete selected.lead;update();}
+      else if(language)selected.lead=leadUnit;
+      else update();
+    }))),
    field(t('厨房切配尺寸（未知留空）','Kitchen cut size (blank unknown)','Розмір нарізання (невідоме порожнє)'),input(row.kitchenPrep?.size||'',size=>{if(size.trim())prep().size=size;else if(row.kitchenPrep)delete row.kitchenPrep.size;prune();})),multilingual(t('厨房准备补充说明','Kitchen preparation notes','Примітки кухонної підготовки'),row.kitchenPrep?.note,note=>{if(Object.keys(note).length)prep().note=note;else if(row.kitchenPrep)delete row.kitchenPrep.note;prune();},true,language));}
  if(step)fields.append(technique(step.techniqueId,id=>{if(id)step.techniqueId=id;else delete step.techniqueId;update();}));return fields;
 }

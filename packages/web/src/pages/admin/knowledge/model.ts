@@ -1,11 +1,12 @@
 import { newRecipe, type Recipe, type RecipeDetail, type Media, type Source, type Attempt, type Amount, type Ingredient, type QtyUnit, type ValueSource } from '../../../api/knowledge';
 import type { AuxiliaryEditHandle, AuxiliaryOperation } from '../../../view-models/reload-safety';
+import type { Lang } from '../../../i18n';
 export interface Draft {
   key: string; recipe: Recipe; baseline: string; detail?: RecipeDetail; etag?: string;
   media: Media[]; sources: Source[]; pending: Record<string, string>; attempt?: Attempt;
   rightsChanged?: boolean; supportError?: unknown; workflow?: {dirty:boolean;busy:boolean;unknown:boolean};
   busy: boolean; unknown: boolean; conflict: boolean; error: string; notice: string;
-  historyEpoch: number; lang?: 'zh' | 'en' | 'uk'; mount?: HTMLElement; repaint?: () => void; generation: number; registration: AuxiliaryEditHandle; ticket?: AuxiliaryOperation;
+  historyEpoch: number; lang?: Lang; entryLanguage?: Lang; mount?: HTMLElement; repaint?: () => void; generation: number; registration: AuxiliaryEditHandle; ticket?: AuxiliaryOperation;
 }
 /** The whole revision document: fields this editor does not show (unknowns, later additions) go back unchanged. */
 export function editable(recipe: Recipe): Recipe { return structuredClone(recipe); }

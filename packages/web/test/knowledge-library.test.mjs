@@ -82,6 +82,90 @@ test('formal recipe editor keeps a long source behind a short, expandable eviden
   assert.equal(evidence.querySelector('p').textContent,original,'full source is available unchanged on expansion');
   assert.deepEqual(recipe.sources,[{sourceId:id2}],'presentation does not alter recipe source references');
 });
+const recipeLanguages = h => h.all('[data-testid="recipe-language"]')[0]?.querySelectorAll('button') ?? [];
+const activeLanguage = h => recipeLanguages(h).find(b => b.getAttribute('aria-pressed') === 'true')?.getAttribute('lang');
+
+test('Mac new recipe offers all three entry languages together and keeps the selected language across save and navigation', async () => {
+  let saved;
+  const h = await setup((url, init) => {
+    if (url.endsWith('/local/capabilities')) return json({ canManageKitchen: true, canAccessFavorites: false });
+    if (url.includes('?limit=')) return json({ items: [], nextCursor: null });
+    if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: 1, origin: { originalRecipeVersion: 1 }, current: {} });
+    if (init.method === 'POST') saved = JSON.parse(init.body);
+    return json(detail({ recipe: saved }), init.method === 'POST' ? 201 : 200);
+  }, {}, '1');
+  await h.mount('new');
+  assert.deepEqual(recipeLanguages(h).map(b => b.textContent), ['中文', 'English', 'Українська']);
+  assert.equal(activeLanguage(h), 'zh');
+  assert.doesNotMatch(h.el.textContent, /内容已保存/);
+  const title = () => h.all('.kb-edit-basics')[0].querySelector('input[lang]');
+  const ingredient = () => h.all('.kb-ingredient-name')[0].querySelector('input');
+  const step = () => h.all('.kb-step-line')[0].querySelector('textarea');
+  h.set(title(), '白菜汤');
+  h.click('＋ 添加食材或调料');
+  h.set(ingredient(), '白菜');
+  h.click('＋ 添加步骤');
+  h.set(step(), '煮开');
+  h.click('English');
+  assert.equal(activeLanguage(h), 'en');
+  assert.equal(document.activeElement.textContent, 'English');
+  assert.deepEqual([title(), ingredient(), step()].map(el => el.value), ['', '', '']);
+  assert.deepEqual([title(), ingredient(), step()].map(el => el.getAttribute('placeholder')), ['白菜汤', '白菜', '煮开']);
+  h.set(title(), 'Cabbage soup');
+  h.set(ingredient(), 'Cabbage');
+  h.set(step(), 'Bring to a boil');
+  h.click('Українська');
+  h.set(title(), 'Капусняк');
+  h.click('English');
+  await h.mount('new', 'uk');
+  assert.equal(activeLanguage(h), 'en', 'switching the interface does not redirect input to another language');
+  assert.deepEqual([title(), ingredient(), step()].map(el => el.value), ['Cabbage soup', 'Cabbage', 'Bring to a boil']);
+  h.click('Зберегти рецепт');
+  await h.flush();
+  assert.deepEqual(saved.title, { zh: '白菜汤', en: 'Cabbage soup', uk: 'Капусняк' });
+  assert.deepEqual(saved.ingredients[0].name, { zh: '白菜', en: 'Cabbage' });
+  assert.deepEqual(saved.ingredients[0].amount, { kind: 'unknown' });
+  assert.deepEqual(saved.steps[0].text, { zh: '煮开', en: 'Bring to a boil' });
+  assert.equal(saved.baseServings, undefined);
+  assert.equal(location.hash, '#/admin/knowledge/' + id);
+  h.leave();
+  await h.mount(id);
+  assert.equal(activeLanguage(h), 'en');
+  assert.equal(title().value, 'Cabbage soup');
+  h.click('中文');
+  assert.equal(step().value, '煮开');
+  assert.equal(h.all('button').find(b => b.textContent === '保存菜谱').disabled, true, 'changing entry language alone does not dirty a recipe');
+  await h.mount('new', 'uk');
+  assert.equal(activeLanguage(h), 'uk', 'a different draft starts in its own UI language');
+  assert.equal(title().value, '');
+});
+test('Mac ingredient unit choices survive language changes without inventing a quantity or lead time', async () => {
+  let saved;
+  const h = await setup((url, init) => {
+    if (url.endsWith('/local/capabilities')) return json({ canManageKitchen: true, canAccessFavorites: false });
+    if (url.includes('?limit=')) return json({ items: [], nextCursor: null });
+    if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: 1, origin: { originalRecipeVersion: 1 }, current: {} });
+    if (init.method === 'PUT') saved = JSON.parse(init.body);
+    return json(detail(saved ? { recipe: saved } : {}));
+  }, {}, '1');
+  await h.mount();
+  h.click('详情');
+  const unit = () => h.all('.kb-canteen')[0].querySelector('select');
+  const time = () => h.all('select[aria-label="时间单位"]')[0];
+  const choose = (control, value) => { control.value = value; control.dispatchEvent({ type: 'change' }); };
+  choose(unit(), 'ml');
+  choose(time(), 'h');
+  h.click('English');
+  assert.equal(unit().value, 'ml');
+  assert.equal(time().value, 'h');
+  assert.equal(h.all('button').find(b => b.textContent === '保存菜谱').disabled, true);
+  h.set(h.field('食材名称', 'English'), 'Sea salt');
+  h.click('保存菜谱');
+  await h.flush();
+  const expected = detail().recipe;
+  expected.ingredients[0].name.en = 'Sea salt';
+  assert.deepEqual(saved, expected);
+});
 test('Mac editor uses one language per table row, retains translations and keeps unknown quantities unknown', async () => {
   const recipe = {
     ...detail().recipe,
@@ -99,9 +183,7 @@ test('Mac editor uses one language per table row, retains translations and keeps
     if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: saved ? 2 : 1, origin: { originalRecipeVersion: 1 }, current: {} });
     return json(detail({ recipe }));
   }, {}, '1');
-  const locale = () => h.all('select[data-testid="recipe-language"]')[0];
   const rows = () => h.all('tr.kb-row');
-  const choose = lang => { const control = locale(); control.value = lang; control.dispatchEvent({ type: 'change' }); };
   const names = () => rows().map(row => row.querySelector('.kb-languages').querySelector('input,textarea'));
   await h.mount();
   assert.equal(h.all('table.kb-ingredients-table').length, 1);
@@ -110,15 +192,15 @@ test('Mac editor uses one language per table row, retains translations and keeps
   assert.match(rows()[1].textContent, /2\.50 斤/);
   assert.equal(h.all('.kb-step-line').length, 1);
   assert(h.all('.kb-languages').every(group => group.querySelectorAll('input,textarea').length === 1));
-  assert.equal(locale().value, 'zh');
+  assert.equal(activeLanguage(h), 'zh');
   h.set(names()[0], '海盐');
-  choose('en');
+  h.click('English');
   assert.equal(names()[0].value, 'Salt');
   assert.equal(names()[1].value, '', 'missing translation never copies the original into the form');
   assert.match(names()[1].getAttribute('placeholder'), /白菜/);
   h.set(names()[0], 'Sea salt');
   h.set(h.field('步骤说明', 'English'), 'Blanch');
-  choose('zh');
+  h.click('中文');
   assert.equal(names()[0].value, '海盐');
   const more = rows()[0].querySelector('button[aria-expanded]');
   assert.equal(more.getAttribute('aria-expanded'), 'false');
@@ -149,7 +231,7 @@ test('Mac sheet reuses a finished source frame privately and keeps original and 
     return json(detail({ recipe }));
   }, {}, '1');
   await h.mount(id, 'uk');
-  assert.equal(h.all('select[data-testid="recipe-language"]')[0].value, 'uk');
+  assert.equal(activeLanguage(h), 'uk');
   assert.equal(h.all('.kb-original-qty')[0].textContent, '两斤');
   assert.equal(h.all('.kb-net-qty')[0].textContent, '20.50 g');
   assert.match(h.all('.kb-header')[0].querySelector('img')?.getAttribute('alt') || '', /кадр/i);
