@@ -32,7 +32,7 @@ export const shoppingWords={
  readonlyWrites:['这是只读清单：只能查看，保存、判断和打勾都用不了。','This is a read-only list: you can look, but not save, decide or tick.','Це список лише для читання: переглядати можна, а зберігати, вирішувати й позначати — ні.'],
  readonlySource:['这一版已发布资料现在读不到。稍后再看。','This published version cannot be read right now. Check again later.','Зараз не вдається прочитати цю опубліковану версію. Перегляньте пізніше.'],
  sharedReadonly:['已发布菜单 · 只读清单','Published menu · read only','Опубліковане меню · лише для читання'],
- sharedSaved:['用师傅链接打开已保存的清单。这里仅显示已发布菜单的材料，不含购买判断。','Use the chef link to open the saved list. This preview shows published ingredients without purchase decisions.','Відкрийте збережений список за посиланням шефа. Тут лише складники опублікованого меню без рішень про закупівлю.'],
+ sharedSaved:['这里仅显示已发布菜单的材料。已保存清单里的待买、已有和已买标记不会显示在这里。','This preview shows ingredients from the published menu. It omits the saved list’s shopping decisions.','Тут показано лише складники опублікованого меню. Позначки про закупівлю зі збереженого списку тут не відображаються.'],
  readonlySaved:['已保存清单需要连接后台才能打开；下面仅显示当前已发布资料，不包含这份清单的购买判断。','A saved list needs a connected service. Below is only the current publication, without that list’s purchase decisions.','Для збереженого списку потрібне з’єднання. Нижче лише поточна публікація без рішень про купівлю зі збереженого списку.'],
 } as const;
 export type ShoppingWord=keyof typeof shoppingWords;

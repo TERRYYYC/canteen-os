@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {test,after} from 'node:test';
+import {publishedFixture} from './published-fixture.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),require=createRequire(import.meta.url),vr=createRequire(require.resolve('vite/package.json')),esbuild=await import(pathToFileURL(vr.resolve('esbuild')));
 const dir=await mkdtemp(join(tmpdir(),'purchase-raw-owner-'));after(()=>rm(dir,{recursive:true,force:true}));
 const bundle=await esbuild.build({stdin:{contents:`export * from './src/pages/purchase';export * from './src/api/team-meals';export * from './src/view-models/reload-safety';export {clearToken as changeAuth} from './src/admin/token';`,resolveDir:join(here,'..')},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent',plugins:process.env.PURCHASE_PAGE_BASELINE?[{name:'explicit-original-page',setup(build){build.onLoad({filter:/\/pages\/purchase\.ts$/},()=>({contents:readFileSync(process.env.PURCHASE_PAGE_BASELINE,'utf8'),loader:'ts'}));}}]:[]});
@@ -32,7 +33,7 @@ const recordArea=el=>walk(walk(el).find(n=>n.attrs['data-copy']==='record')).fin
 const selection=[{menuPlanRef:'team-week',date:'2026-09-14',mealType:'lunch'}];
 const list=()=>({shoppingListVersion:'1',id:'team-shop',basis:{sourceRevision:A,selection},items:[{ingredientRef:'tomato',decision:'check'},{ingredientRef:'salt',decision:'check'},{ingredientRef:'cooking-oil',decision:'check'},{ingredientRef:'tomato-other',decision:'check'}]});
 let serial=0;
-async function setup({existing=false,mode='mock'}={}){
+async function setup({existing=false,mode='mock',token}={}){
  const priorGlobals=new Map(['HTMLElement','MutationObserver','window','location','document','localStorage','sessionStorage','navigator'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
  const restoreGlobals=()=>{for(const [key,descriptor] of priorGlobals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];}};
  // Node 20 has no navigator; use a private browser surface instead of changing Node 24's native object.
@@ -42,7 +43,7 @@ async function setup({existing=false,mode='mock'}={}){
  const page=await import(`${pathToFileURL(file)}?case=${++serial}`),calls=[],writes=[],snap=seed(),sources=new Map(),history=new Map(),gates=[];let identity=1,revision=A,seq=0,post='success',indexFails=false;
  if(existing)sources.set('team-shop',{content:list(),commit:'c'.repeat(40),blobSha:'initial'});
  const json=x=>Response.json(clone(x)),failure=(status,code)=>Response.json({ok:false,errors:[{path:'',code,message:code}]},{status});
- const api=page.createTeamMealsApi('https://purchase-raw-fixture.invalid',{mode,identity:()=>identity,token:()=>`explicit-fixture-${identity}`,fetch:async(url,init)=>{
+ const api=page.createTeamMealsApi('https://purchase-raw-fixture.invalid',{mode,identity:()=>identity,token:token??(()=>`explicit-fixture-${identity}`),fetch:async(url,init)=>{
   const u=new URL(url),call={path:u.pathname,revision:u.searchParams.get('revision'),method:init.method,identity};calls.push(call);
   const gate=gates.find(g=>!g.claimed&&g.match(call));if(gate){gate.claimed=true;await gate.promise;}
   if(init.method==='POST'){const id=u.pathname.split('/').at(-1),content=JSON.parse(init.body),headers=new Headers(init.headers);writes.push({id,content,match:headers.get('If-Match'),none:headers.get('If-None-Match')});
@@ -214,6 +215,56 @@ test('unfinished, unknown and subsequently edited lists keep their original new-
  }finally{f.cleanup();}}
 });
 
+
+test('logout clears a cached shopping edit before preview, even if the same token returns',async()=>{
+ let signedIn=true;
+ const f=await setup({existing:true,mode:'real',token:()=>signedIn?'fixture-buyer':null});
+ const published=publishedFixture();
+ try{
+  const privateView=await f.mount('team-shop');
+  input(privateView,'plan-ids','private-draft');
+  assert.equal(f.render.readAuxiliary('team-shop').dirty,true);
+  const before=f.calls.length;
+  signedIn=false;
+  const shared=new Element('main');document.body.replaceChildren(shared);
+  const {manifest,projection}=published;
+  await f.render(shared,{route:'purchase',rest:'team-shop',lang:'en',planId:'week-41',
+   publication:{kind:'team-meals',manifest},
+   data:{loadPublishedTeamPlan:async()=>({planId:'week-41',projection,estimates:projection.estimates})}});
+  assert.equal(f.calls.length,before,'shared view must not read private lists');
+  assert.equal(f.render.readAuxiliary('team-shop'),null);
+  assert.equal(f.snapshot().reason,'clear','the previous session must not block reload of a shared preview');
+  assert.ok(cls(shared,'tm-material').length>0);
+  assert.ok(boxes(shared).length>0&&boxes(shared).every(box=>box.disabled));
+  assert.doesNotMatch(shared.textContent,/team-shop|private-draft/);
+  signedIn=true;
+  const reopened=await f.mount('team-shop');
+  assert.equal(focus(reopened,'plan-ids').value,'team-week');
+  assert.equal(f.render.readAuxiliary('team-shop').dirty,false);
+  assert.equal(f.snapshot().reason,'clear');
+  assert.ok(f.calls.slice(before).some(c=>c.path==='/source/shopping-list/team-shop'));
+  assert.equal(f.writes.length,0);
+ }finally{published.cleanup();f.cleanup();}
+});
+
+test('a purchase save still in flight stays protected across logout without exposing the private list',async()=>{
+ let signedIn=true;
+ const f=await setup({existing:true,mode:'real',token:()=>signedIn?'fixture-buyer':null});
+ try{
+  const el=await f.mount('team-shop'),held=f.hold(c=>c.method==='POST');
+  btn(walk(el).find(n=>n.attrs['data-ingredient']==='tomato'),'Buy').click();
+  btn(el,'Save list').click();await f.flush();
+  assert.equal(held.claimed,true);assert.equal(f.snapshot().reason,'saving');
+  signedIn=false;
+  const shared=await f.mount('team-shop');
+  const guard=f.snapshot();
+  assert.equal(guard.reason,'unknown');
+  assert.ok(guard.records.some(r=>r.id==='previous-session-save'&&r.pending));
+  assert.doesNotMatch(JSON.stringify(guard.records),/team-shop|fixture-buyer/);
+  held.release();await f.flush();
+  assert.equal(f.writes.length,1);assert.doesNotMatch(shared.textContent,/team-shop|Save list/);
+ }finally{f.cleanup();}
+});
 
 test('shopping content leads while source versions and per-item references remain expandable',async()=>{
  const f=await setup({existing:true,mode:'real'});try{const el=await f.mount('team-shop'),nodes=walk(el),row=cls(el,'tm-material')[0];assert.ok(row);const versions=cls(el,'tm-purchase-record')[0];assert.ok(versions,'one secondary list/source record');assert(nodes.indexOf(versions)>nodes.indexOf(row),'material decisions lead source metadata');assert.match(versions.textContent,/team-shop/);assert.match(versions.textContent,new RegExp(A));const refs=row.children.filter(n=>n.tagName==='DETAILS');assert.equal(refs.length,1,'one expandable source and quantity reference per material');assert.match(refs[0].textContent,/Used in/);assert.match(refs[0].textContent,/Complete estimate unavailable|Calculated reference/);assert.equal(btn(el,'Save list').disabled,true);assert.equal(f.writes.length,0);}finally{f.cleanup();}

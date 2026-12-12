@@ -99,13 +99,15 @@ test('a published plan without a name uses its date label in the shopping previe
 
 test('the read-only line says what the buyer can do and never sends them for the chef link',async()=>{
  const copy={zh:/这是只读清单：只能查看/,en:/This is a read-only list: you can look/,uk:/Це список лише для читання: переглядати можна/};
- const chefLink=/师傅链接|chef link|посиланням шефа/;
- for(const lang of ['zh','en','uk']){
-  const f=await mount({lang});
+ const chefLink=/师傅链接|chef link|посиланням шефа/i;
+ for(const lang of ['zh','en','uk'])for(const mode of ['unconfigured','real']){
+  const f=await mount({lang,mode,rest:mode==='real'?'saved-list':''});
   try{
    const line=walk(f.el).find(n=>n.attrs&&n.attrs['data-purchase-writes']!==undefined);
    assert.ok(line,`${lang}: the explanation line is shown`);
    assert.match(line.textContent,copy[lang],`${lang}: says the list can only be looked at`);
+   if(mode==='real')assert.ok(marked(f.el,'data-purchase-saved-unavailable'));
+   assert.equal(f.calls.length,0);
    assert.doesNotMatch(f.el.textContent,chefLink,`${lang}: no chef link is suggested`);
   }finally{f.cleanup();}
  }

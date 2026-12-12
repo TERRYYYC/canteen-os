@@ -54,7 +54,16 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   let covered=false;
   try{
   cleanup();const ticket=++epoch;
-  if(auth!==api.sessionKey()){auth=api.sessionKey();controller=createPurchaseForm(api,{at:new Date().toISOString()});for(const previous of views.values())previous.reload.dispose();views.clear();recent.length=0;}
+  const session=api.sessionKey();
+  if(auth!==session){
+   // A transport session can change without a browser logout event. Retire its editor
+   // before returning a shared preview. The session still tracks any outstanding write.
+   controller.dispose();
+   for(const previous of views.values())previous.reload.dispose();
+   views.clear();recent.length=0;
+   auth=session;
+   controller=createPurchaseForm(api,{at:new Date().toISOString()});
+  }
   const form=controller,lang=ctx.lang,t=(key:ShoppingWord)=>shoppingText(lang,key),tr=(key:Parameters<typeof text>[1])=>text(lang,key);
   const [routeId='',detailKind='',detailId='',rangeDate='',extra]=ctx.rest.split('/');
   const creating=!routeId||routeId==='new';
