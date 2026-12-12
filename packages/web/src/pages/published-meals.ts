@@ -1,6 +1,7 @@
 import {renderRecordNotice} from './record-notices';
 import {publishedPlanPicker} from './published-plan-picker';
-import { getAuthSessionVersion, onAuthSessionChange, peekAuthSessionVersion, peekToken } from '../admin/token';
+import { getAuthSessionVersion, onAuthSessionChange, peekAuthSessionVersion } from '../admin/token';
+import { hasChefToken } from './chef-only';
 import {displayDate} from '../display-date';
 import {supportDetails,word} from './record-display';
 /** Page-owned navigation and presentation for C's verified public reader. */
@@ -58,7 +59,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   // A separate, session-bound shortcut to saved work. It must neither supply
   // data to the published reader nor delay or replace its content on failure.
   function showPendingMenus() {
-    if(page!=='menu'||!ctx.refreshLocalPublication||!peekToken()||ctx.rest.includes('/')||!publication)return;
+    if(page!=='menu'||!ctx.refreshLocalPublication||!hasChefToken()||ctx.rest.includes('/')||!publication)return;
     const session=getAuthSessionVersion();
     const panel=h('aside',{class:'local-pending-menus',hidden:true});
     el.prepend(panel);

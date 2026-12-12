@@ -42,6 +42,18 @@ export function createWorkerServer({ worker, env, port, originals, folder }) {
     try {
       if (req.headers.host !== host) return refuse(res, 403, 'forbidden', '只能用 127.0.0.1 访问本机 Worker');
       if (req.headers.origin !== undefined && req.headers.origin !== origin) return refuse(res, 403, 'forbidden', '这个网页来源不能用本机 Worker');
+      // Navigation only. Each business endpoint still authorizes its own request.
+      if (env.LOCAL_REPOSITORY && req.method === 'GET' && req.url === '/local/capabilities') {
+        const {resolveRole, isAllowed} = await import('../../packages/worker/dist/auth.js');
+        const role = await resolveRole(env, req.headers.authorization ?? null);
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        if (!role) return refuse(res, 401, 'unauthorized', '请重新打开登录链接');
+        const canManageKitchen = ['GET /knowledge/recipes', 'POST /plan/:planId', 'POST /publish']
+          .every(endpoint => isAllowed(endpoint, role));
+        res.writeHead(200, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store'});
+        res.end(JSON.stringify({canManageKitchen}));
+        return;
+      }
       const processing=folder && req.url==='/knowledge/favorites/processing' && ['GET','POST'].includes(req.method);
       const gallery=folder && req.method==='GET' && /^\/knowledge\/favorites\/gallery\/(\d{1,24})\/([1-9]\d{0,3})$/.exec(req.url);
       if (processing || gallery) {

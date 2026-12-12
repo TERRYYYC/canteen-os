@@ -16,6 +16,10 @@ const dir=await mkdtemp(join(tmpdir(),'c2b-shell-navigation-')),normal=published
 after(async()=>{normal.cleanup();empty.cleanup();await rm(dir,{recursive:true,force:true});});
 const bundle=await esbuild.build({stdin:{contents:"export * from './src/shell';export * from './src/i18n';export {createPublishedData} from './src/view-models/published';export {createEditSession} from './src/view-models/edit-session';export {inspectReloadSafety} from './src/view-models/reload-safety';",resolveDir:web},bundle:true,write:false,format:'esm',platform:'browser',define:config.define,logLevel:'silent'});
 const file=join(dir,'shell.mjs');await writeFile(file,bundle.outputFiles[0].text);
+const macFile=join(dir,'mac.mjs');
+const mac=await esbuild.build({stdin:{contents:"export * from './src/shell';export * from './src/pages/chef-only';export {ensureKitchenAccess} from './src/admin/local-access';export {clearToken} from './src/admin/token';",resolveDir:web},
+ bundle:true,write:false,format:'esm',platform:'browser',define:{...config.define,'import.meta.env.VITE_LOCAL_MODE':'"1"','import.meta.env.VITE_WORKER_URL':'"http://127.0.0.1:8787"'},logLevel:'silent'});
+await writeFile(macFile,mac.outputFiles[0].text);
 class Element {
  constructor(tag,value=''){this.tag=tag;this.value=value;this.children=[];this.attrs={};this.events={};this.hidden=false;this.classList={add:x=>this.attrs.class=((this.attrs.class??'')+' '+x).trim(),remove:x=>this.attrs.class=(this.attrs.class??'').split(' ').filter(c=>c!==x).join(' ')};}
  setAttribute(k,v){this.attrs[k]=String(v);}
@@ -45,14 +49,14 @@ class Element {
  fire(type,extra={}){const e={target:this,preventDefault(){this.prevented=true;},...extra};for(const fn of this.events[type]??[])fn(e);return e;}
 }
 let sequence=0;
-async function setup(lang='en',token=null,local=false){
+async function setup(lang='en',token=null,local=false,source=file){
  const root=new Element('root'),storage=new Map([['canteenos.lang',lang]]),session=new Map(token?[['canteenos.token',token]]:[]);
  globalThis.document={documentElement:new Element('html'),activeElement:null,createElement:tag=>new Element(tag),createTextNode:t=>new Element('#text',t)};
  globalThis.window={addEventListener(){},matchMedia:()=>({matches:false})};
  globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
- globalThis.sessionStorage={getItem:k=>session.get(k)??null};
+ globalThis.sessionStorage={getItem:k=>session.get(k)??null,removeItem:k=>session.delete(k)};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{onLine:true,languages:[lang]}});
- const m=await import(`${pathToFileURL(file).href}?case=${++sequence}`),shell=m.mountShell(root,local);
+ const m=await import(`${pathToFileURL(source).href}?case=${++sequence}`),shell=m.mountShell(root,local);
  const publication=async manifest=>m.createPublishedData({baseUrl:'https://example.invalid/data/',fetch:async()=>new Response(JSON.stringify(manifest),{headers:{'Content-Type':'application/json'}})}).loadPublication();
  const drawer=root.querySelector('[role="dialog"]');
  return {m,shell,root,drawer,session,publication,links:()=>drawer.querySelectorAll('a.di'),byHref:href=>drawer.querySelectorAll('a.di').find(a=>a.getAttribute('href')===href)};
@@ -247,6 +251,51 @@ test('Mac shared and locked pages keep every private action out of the entire na
  assert.ok(privateLinks().some(a=>/^#\/admin\/plan\/(week-\d{4}-\d+)\?plan=\1$/.test(a.getAttribute('href'))));
  e.session.clear();e.shell.setPlanSelection(plan,()=>{});e.shell.setActive('admin','knowledge/inbox');e.shell.setTitle('师傅后台');
  assert.equal(privateLinks().length,0);assert.doesNotMatch(e.root.textContent,/后台/);
+});
+
+test('Mac buyer keeps shopping and published dishes only, including after a late chef reply',async t=>{
+ const e=await setup('zh',chefToken,true,macFile),nav=e.root.querySelector('.core-nav');
+ const show=()=>{e.shell.setActive('menu');e.shell.setPlanSelection(sharedPlan('week-41'),assert.fail);};
+ const checkReader=()=>{
+   show();
+   assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜品','备料','采购']);
+   assert.equal(nav.children[1].getAttribute('href'),'#/dishes?plan=week-41');
+   assert.ok(e.byHref('#/dishes?plan=week-41'));
+   assert.ok(e.byHref('#/purchase?plan=week-41'));
+   assert.equal(e.root.querySelectorAll('a').some(a=>a.getAttribute('href')?.startsWith('#/admin')),false);
+   assert.doesNotMatch(e.root.textContent,/选择或创建|编辑请/);
+   assert.equal(e.m.chefOnly(()=>new Element('a')),null);
+ };
+ checkReader();
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),calls=[];
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+   calls.push([url,init.cache]);started.resolve();
+   return calls.length===1?pending.promise:Response.json({canManageKitchen:calls.length>2});
+ });
+ const chef=e.m.ensureKitchenAccess();await started.promise;
+ e.m.clearToken();e.session.set('canteenos.token','B'.repeat(43));
+ await Promise.all([e.m.ensureKitchenAccess(),e.m.ensureKitchenAccess()]);
+ checkReader();
+ pending.resolve(Response.json({canManageKitchen:true}));await chef;
+ await e.m.ensureKitchenAccess();checkReader();
+ assert.equal(calls.length,2);assert.ok(calls.every(([u,c])=>u.endsWith('/local/capabilities')&&c==='no-store'));
+ e.m.clearToken();await e.m.ensureKitchenAccess();assert.equal(calls.length,2);
+ e.session.set('canteenos.token',chefToken);await e.m.ensureKitchenAccess();show();
+ assert.equal(nav.children[1].getAttribute('href'),'#/admin/knowledge');
+ assert.ok(e.m.chefOnly(()=>new Element('a')));
+ e.session.set('canteenos.token','C'.repeat(43));checkReader();
+});
+
+test('Mac kitchen access fails closed and retries transient and invalid replies, clearing only a current 401',async t=>{
+ const e=await setup('zh',chefToken,true,macFile);
+ const replies=[new Response('',{status:503}),Response.json({canManageKitchen:'yes'}),Response.json({canManageKitchen:true}),new Response('{}',{status:401})];
+ t.mock.method(globalThis,'fetch',async()=>replies.shift());
+ for(const expected of [false,false,true]){
+   await e.m.ensureKitchenAccess();assert.equal(e.m.hasChefToken(),expected);
+   assert.equal(e.session.get('canteenos.token'),chefToken);
+ }
+ e.session.set('canteenos.token','B'.repeat(43));await e.m.ensureKitchenAccess();
+ assert.equal(e.m.hasChefToken(),false);assert.equal(e.session.size,0);
 });
 
 test('one Mac navigation groups browsing, planning and publishing, preserving the selected week',async()=>{

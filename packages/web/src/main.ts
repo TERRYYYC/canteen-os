@@ -15,7 +15,8 @@ import { mountShell } from "./shell";
 import { applyTheme } from "./theme";
 import type { PageCtx, PageRender } from "./types";
 import { createPageReloadCoverage } from './view-models/reload-safety';
-import { consumeTokenFromRest, getAuthSessionVersion, peekAuthSessionVersion,onAuthSessionChange } from './admin/token';
+import { consumeTokenFromRest, getAuthSessionVersion, peekAuthSessionVersion,onAuthSessionChange, peekToken } from './admin/token';
+import { ensureKitchenAccess, kitchenAccess } from './admin/local-access';
 import {createPlanSelection,routePlanId,planHref} from './plan-selection';
 
 // Native module caching retains each renderer's editor/auxiliary state across visits.
@@ -98,6 +99,29 @@ function boot(): void {
     }
     async function loadPage(): Promise<void> {
       try {
+        if (import.meta.env?.VITE_LOCAL_MODE === '1' && peekToken()) {
+          if (kitchenAccess() === undefined) {
+            await ensureKitchenAccess();
+            if (!isCurrent()) return;
+            // Update the chrome before mounting an editor, never redraw a live shopping form.
+            updateSelection();
+            shell.setTitle(t(TITLE[route]));
+          }
+          if (route === 'admin' && kitchenAccess() !== true) {
+            if (kitchenAccess() === false) {
+              const target = rest.startsWith('knowledge') ? 'dishes' : rest ? 'menu' : 'purchase';
+              location.replace(planHref(target, '', planId));
+              return;
+            }
+            loading.textContent = {zh:'暂时无法确认操作权限。',en:'Could not check access.',uk:'Не вдалося перевірити доступ.'}[lang];
+            const retry = document.createElement('button');
+            retry.textContent = {zh:'重试',en:'Retry',uk:'Повторити'}[lang];
+            retry.addEventListener('click', renderPage);
+            el.append(retry);
+            reloadCoverage.beginRender(route, rest)('read-only');
+            return;
+          }
+        }
         const { render } = await PAGES[route]();
         if (!isCurrent()) return;
         loading.remove();

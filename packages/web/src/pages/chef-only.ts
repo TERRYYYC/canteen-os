@@ -3,11 +3,12 @@
  * Shared QR links carry no token, so these entries are only made while a token is present.
  * When the session ends on a page that stays mounted (logout, or a 401 clearing the token), they are
  * taken out in place: the page is not redrawn, so unsaved purchase edits and scroll position stay.
- * Presence only, as in the shell: no role is read from the token.
+ * On the Mac the service also confirms kitchen access, independently of shopping access.
  */
-import { onAuthSessionChange, peekToken } from '../admin/token';
+import { onAuthSessionChange } from '../admin/token';
+import { kitchenAccess } from '../admin/local-access';
 
-export const hasChefToken = (): boolean => peekToken() !== null;
+export const hasChefToken = (): boolean => kitchenAccess() === true;
 
 type Held = { deref(): Element | undefined };
 /** Weak where the browser has WeakRef, so a page that was left is not kept alive until the session ends. */

@@ -14,7 +14,7 @@ import {runBuild} from '../../../scripts/build-data.mjs';
 // #133: an optional plan name may be empty; the Menu must not fall back to the raw planId in its main flow.
 const require=createRequire(import.meta.url),esbuild=await import(pathToFileURL(createRequire(require.resolve('vite/package.json')).resolve('esbuild')).href);
 const temp=await mkdtemp(join(tmpdir(),'menu-plan-label-'));after(()=>rm(temp,{recursive:true,force:true}));
-const bundle=await esbuild.build({stdin:{contents:"export {clearToken,getAuthSessionVersion} from './src/admin/token';export {render as menu} from './src/pages/menu';export {createPublishedData} from './src/view-models/published';export {createPlanSelection,planChoiceLabel} from './src/plan-selection';",resolveDir:new URL('..',import.meta.url).pathname},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'"https://menu-local.invalid"','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
+const bundle=await esbuild.build({stdin:{contents:"export {clearToken,getAuthSessionVersion} from './src/admin/token';export {ensureKitchenAccess} from './src/admin/local-access';export {render as menu} from './src/pages/menu';export {createPublishedData} from './src/view-models/published';export {createPlanSelection,planChoiceLabel} from './src/plan-selection';",resolveDir:new URL('..',import.meta.url).pathname},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_LOCAL_MODE':'"1"','import.meta.env.VITE_WORKER_URL':'"https://menu-local.invalid"','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 await writeFile(join(temp,'pages.mjs'),bundle.outputFiles[0].text);
 const mod=await import(pathToFileURL(join(temp,'pages.mjs')).href);
 
@@ -93,9 +93,10 @@ test('a Mac editor can reopen a saved week from Menu without mixing it with publ
  let release;
  const saved={dateRange:{start:'2026-12-14',end:'2026-12-20'},meals:[{date:'2026-12-14',mealType:'lunch',dishRef:'soup'}]};
  const change={sha:revision,files:[file]};
- let hold=false;
+ let hold=false,canManageKitchen=false;
  globalThis.fetch=async address=>{
   const u=new URL(address);calls.push(u.pathname);
+  if(u.pathname==='/local/capabilities')return json({canManageKitchen});
   if(u.pathname==='/changes'){
    if(hold)await new Promise(resolve=>{release=resolve;});
    return json({ok:true,onlineCommit:output.build.commit,unpublished:[change,change]});
@@ -110,6 +111,10 @@ test('a Mac editor can reopen a saved week from Menu without mixing it with publ
  try{
   await mod.menu(el,local);await flush();assert.deepEqual(calls,[]);
   login();await mod.menu(el,{...local,refreshLocalPublication:undefined});await flush();assert.deepEqual(calls,[]);
+  await mod.ensureKitchenAccess();await mod.menu(el,local);await flush();
+  assert.deepEqual(calls,['/local/capabilities'],'a buyer must not request the pending menu, even with a valid token');
+  assert.doesNotMatch(el.textContent,/白菜豆腐汤|待发布/);
+  mod.clearToken();canManageKitchen=true;login();await mod.ensureKitchenAccess();
   await mod.menu(el,local);await flush();
   const rows=el.querySelectorAll('a').filter(a=>a.getAttribute('href')==='#/admin/plan/'+week+'?plan='+week);
   assert.equal(rows.length,1,'link to the exact pending plan, even after multiple saves');
@@ -117,7 +122,7 @@ test('a Mac editor can reopen a saved week from Menu without mixing it with publ
   assert.equal(el.querySelector('[data-published-plan]'),null);
   assert.equal(calls.filter(s=>s.startsWith('/source/plan/')).length,1);
   mod.clearToken();assert.doesNotMatch(el.textContent,/白菜豆腐汤|待发布/);
-  login();hold=true;await mod.menu(el,local);await flush();assert.ok(release);mod.clearToken();release();await flush();
+  login();await mod.ensureKitchenAccess();hold=true;await mod.menu(el,local);await flush();assert.ok(release);mod.clearToken();release();await flush();
   assert.doesNotMatch(el.textContent,/白菜豆腐汤|待发布/);
   assert.equal(calls.filter(s=>s.startsWith('/source/plan/')).length,1);
  }finally{release?.();globalThis.fetch=originalFetch;mod.clearToken();delete globalThis.sessionStorage;}

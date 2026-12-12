@@ -11,7 +11,7 @@ import {weekStartOfPlanId} from '@canteenos/core';
 import {localDateIso} from './local-date';
 import {peekToken} from './admin/token';
 
-import { chefOnly } from "./pages/chef-only";
+import { chefOnly, hasChefToken } from "./pages/chef-only";
 export interface Shell {
   /** 换一个全新的空 outlet 挂到主区域（旧的摘掉），返回给页面 render 用 */
   newOutlet(): HTMLElement;
@@ -106,12 +106,10 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
   const localized=(zh:string,en:string,uk:string)=>({zh,en,uk})[getLang()];
   const currentId=()=>selected?selected.id:build?.plans.at(0)??null;
   const sharedHref=(page:Route,rest='')=>selected?.href(page,rest)??planHref(page,rest,null);
-  /** Presence controls navigation only. Authorization is still checked by the service. */
-  const hasToken=()=>peekToken()!==null;
   // The Mac launcher opens the library. Route identities stay intact so that
   // publication refreshes can never replace a live editor with a reader.
   function localNavigation() {
-    const editing=hasToken();
+    const editing=hasChefToken();
     const section=active==='admin' ? activeRest.split('/')[0] : active;
     const recipes=active==='dishes'||(editing&&section==='knowledge');
     const menu=active==='menu'||(editing&&(section==='plan'||section==='publish'));
@@ -148,7 +146,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
     if(nav&&!nav.showPicker){replace(planBar,steps);planBar.hidden=!steps;return;}
     planBar.hidden=false;
     const id=selected.id,lang=getLang(),control=h('select',{id:'plan-selection','aria-label':localized('所选计划','Selected plan','Вибраний план')});
-    const current=weekPlanId(),next=weekPlanId(1),editing=hasToken();
+    const current=weekPlanId(),next=weekPlanId(1),editing=hasChefToken();
     const choices=!editing&&publicationKind==='team-meals' ? selected.publishedChoices??selected.choices : selected.choices;
     control.append(h('option',{value:'',disabled:true},editing
       ?localized('选择或创建计划','Choose or create a plan','Виберіть або створіть план')
@@ -170,7 +168,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
     });
     replace(planBar,steps,h('label',{for:'plan-selection'},h('span',{class:local?'sr-only':null},localized('所选计划','Selected plan','Вибраний план')),control),
       !local&&editing&&h('a',{class:'plan-selection-create',href:planHref('admin',`plan/${id??current}`,id??current)},localized(id?'排菜 / 编辑':'创建本周计划',id?'Plan / edit':'Create this week’s plan',id?'Планувати / редагувати':'Створити план на цей тиждень')),
-      local&&!editing&&(active==='dishes'||active==='menu')&&h('p',{class:'local-reader-note'},localized(
+      local&&!peekToken()&&(active==='dishes'||active==='menu')&&h('p',{class:'local-reader-note'},localized(
         '只读 · 仅显示已发布的菜单。编辑请从 Mac 桌面打开「CanteenOS」。',
         'Read only · Published menus. To edit, open CanteenOS on the Mac desktop.',
         'Лише перегляд опублікованих меню. Для змін відкрийте CanteenOS на робочому столі Mac.')));
@@ -183,7 +181,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
     plan:'M5 5h14v15H5zM8 3v4m8-4v4M8 11h2m4 0h2m-8 4h2m4 0h2',
   };
   function renderCoreNav():void {
-    const token = hasToken();
+    const token = hasChefToken();
     const [section,id,action]=activeRest.split('/');
     const onPlan = token && active === 'admin' && (local
       ? section==='plan' && id!=='import' && (!action||action==='select')

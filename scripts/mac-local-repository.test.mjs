@@ -59,6 +59,19 @@ test('the normal Worker saves and publishes a plan to the local reader without a
     s.listen(n,'127.0.0.1');await once(s,'listening');t.after(()=>s.close());
   }
   const api=(path,options={})=>fetch('http://127.0.0.1:'+apiPort+path,{...options,headers:{Authorization:'Bearer '+key,...options.headers}});
+  const endpoint='/local/capabilities';
+  const buyer=randomBytes(32).toString('base64url'), chef=randomBytes(32).toString('base64url');
+  env.TOKEN_HASH_BUYER=createHash('sha256').update(buyer).digest('hex');
+  env.TOKEN_HASH_CHEF=createHash('sha256').update(chef).digest('hex');
+  assert.equal((await api(endpoint,{headers:{Authorization:''}})).status,401);
+  assert.equal((await api(endpoint,{headers:{Origin:'https://example.invalid'}})).status,403);
+  for(const [token,canManageKitchen] of [[buyer,false],[chef,true],[key,true]]) {
+    const response=await api(endpoint,{headers:{Origin:env.ALLOWED_ORIGIN,Authorization:'Bearer '+token}});
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.equal(response.headers.get('access-control-allow-origin'),env.ALLOWED_ORIGIN);
+    assert.deepEqual(await response.json(),{canManageKitchen});
+  }
   const galleryUrl='/knowledge/favorites/gallery/12345/1';
   assert.equal((await fetch('http://127.0.0.1:'+apiPort+galleryUrl)).status,401);
   const gallery=await api(galleryUrl);
