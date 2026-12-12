@@ -3,6 +3,11 @@ import type {Quantity} from '@canteenos/core';
 import {LANG_TAG,type Lang} from '../i18n';
 import {word} from './record-display';
 type Unit=Quantity['unit'];
+/** Legacy KB snapshots use this placeholder for an unrecorded amount. */
+export function recordedAmountText(value: string | undefined): string | undefined {
+ const text=value?.trim();
+ return text && text!=='未录用量' ? text : undefined;
+}
 /** 单位按语言显示：库内存符号，页面按语言换名。规则写在 docs/i18n.md §4。 */
 const UNIT:Record<Unit,Record<Lang,string>>={
  g:{uk:'г',zh:'克',en:'g'},

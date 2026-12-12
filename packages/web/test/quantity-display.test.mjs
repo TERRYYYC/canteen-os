@@ -132,8 +132,11 @@ test('purchase reference: near-zero source amounts, bought amounts and pack size
   assert.ok(lines.includes(`Spice stall · ${g} · 1 × ${g} · 2 UAH`),`${lang}: ${lines.join(' | ')}`);
   assert.ok(lines.includes(`Spice stall · ${ml} · 1 × ${ml} · 3 UAH`),`${lang}: ${lines.join(' | ')}`);
   const sources=tagged(el,'li').map(n=>n.textContent);
-  assert.ok(sources.some(s=>s.includes(` · 4 · ${g}`)),`${lang}: ${sources.join(' | ')}`);
-  assert.ok(sources.some(s=>s.includes(` · 4 · ${ml}`)),`${lang}: ${sources.join(' | ')}`);
+  const planned={zh:'计划 4 份',en:'Planned servings: 4',uk:'Порцій у плані: 4'}[lang];
+  const prep={zh:'备料',en:'Prep',uk:'Підготовка'}[lang];
+  for(const amount of [g,ml]){
+   assert.ok(sources.some(s=>s.includes(planned)&&s.includes(`${prep}: ${amount}`)),`${lang}: ${sources.join(' | ')}`);
+  }
   assert.doesNotMatch(el.textContent,/(?<![\d.,])0 (?:千克|升|kg|L|кг|л)(?![\p{L}])/u);
  }
 });

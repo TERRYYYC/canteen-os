@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectIngredientReferences, createShoppingList, applyShoppingDecision, reconcileShoppingList, estimateShoppingList, projectTeamMeals } from '../dist/index.js';
+import { collectIngredientReferences, createShoppingList, applyShoppingDecision, reconcileShoppingList, estimateShoppingList, projectTeamMeals, plannedNetQuantity } from '../dist/index.js';
 const id='52d1955b-e1a9-44e8-a674-a3b3055a1130',key=`kbci-${id.replaceAll('-','')}`;
 const selection=[{menuPlanRef:'week',date:'2026-10-05',mealType:'lunch'}];
 const basis={sourceRevision:'a'.repeat(40),selection};
@@ -25,6 +25,29 @@ test('explicit shared identity groups sources, projection retains every snapshot
   assert.equal(estimate.items[0].lines[0].line.trace.grossNeed.value,55);
   inputs.ingredients.second.canonicalIngredientId='bddbe836-9d94-4364-8a88-b690b63bf0f4';
   assert.equal(collectIngredientReferences(inputs,selection).items.length,2,'same names never establish identity');
+});
+test('net prep reference preserves repeated occurrences without counting original amounts or masking unknowns',()=>{
+  const inputs=fixture();
+  const net=()=>{
+    const [item]=collectIngredientReferences(inputs,selection).items;
+    const [estimate]=estimateShoppingList(inputs,selection,'2026-10-05').items;
+    return plannedNetQuantity(item,estimate);
+  };
+  const first=inputs.dishes.a.components[0],second=inputs.dishes.b.components[0];
+  first.originalAmount='原方 1%';
+  inputs.dishes.a.components.push(structuredClone(first));
+  inputs.menuPlans.week.meals[1].plannedServings=4;
+  for(const ingredient of Object.values(inputs.ingredients))delete ingredient.yield;
+  // (20 + 20) × 2/2 + 30 × 4/2. Unknown yield prevents a pack estimate only.
+  assert.deepEqual(net(),{value:100,unit:'g'});
+  second.qty={value:0.03,unit:'kg'};
+  assert.equal(net(),undefined,'even convertible units stay separate in the prep reference');
+  delete second.qty;
+  second.originalAmount='30 克';second.originalQty={value:30,unit:'g'};
+  assert.equal(net(),undefined,'original recipe weights cannot supply a missing kitchen quantity');
+  second.qty={value:30,unit:'g'};
+  delete inputs.dishes.a.baseServings;
+  assert.equal(net(),undefined,'no implicit serving count');
 });
 test('one unknown source or conflicting specification blocks group arithmetic without dropping seasonings',()=>{
   const inputs=fixture();delete inputs.dishes.b.components[0].qty;

@@ -66,3 +66,15 @@ for(const lang of ['zh','en','uk'])for(const mode of ['raw-only','raw-and-kitche
   assert.ok(out.includes(l.budget));assert.doesNotMatch(out,/(?<![\d.])0 (?:g|kg|CNY)\b/);assert.equal(JSON.stringify(view),before);
  });
 }
+
+test('full copy does not relabel a frozen legacy conversion as kitchen data or a sourced kitchen amount as original',()=>{
+ const input=structuredClone(originalAmountView('raw-only').input),dish=input.dishes.recipe;
+ const basis={sourceRevision:A,selection:[{menuPlanRef:'week',date:'2026-10-05',mealType:'lunch'}]};
+ dish.provenance={source:'knowledge',recipeId:'00000000-0000-4000-8000-000000000003',recipeVersion:1};
+ dish.components=[{ingredientRef:'snapshot-one',originalAmount:'5斤',qty:{value:2500,unit:'g'}},
+  {ingredientRef:'snapshot-two',qty:{value:20,unit:'g'},qtySource:{kind:'measured',by:'chef',date:'2026-10-01'}}];
+ const projection=module.projectTeamMeals(input,basis),list=module.createShoppingList('fixed',basis,input,'2');
+ const out=module.shoppingCopy(list,projection,'zh',module.estimateShoppingList(input,basis.selection,'2026-10-05'));
+ assert.match(out,/原配方用量: 5斤/);assert.doesNotMatch(out,/厨房配方用量: 2.5 千克/);
+ assert.match(out,/厨房配方用量: 20 克/);assert.doesNotMatch(out,/原配方用量: 20 克/);
+});

@@ -224,6 +224,24 @@ export interface EstimateReason { code: EstimateReasonCode; source?: IngredientS
 export type IngredientEstimate = {ingredientRef: Id; status:'complete'; reasons:EstimateReason[]; lines:ProcurementLine[]}
   | {ingredientRef: Id; status:'unavailable'; reasons:EstimateReason[]};
 export interface ShoppingEstimate { items:IngredientEstimate[]; budgetStatus:'complete'|'incomplete'|'not-applicable' }
+/** Net meal demand only. Missing procurement data need not hide a complete
+ * preparation quantity. Never use recipe wording or infer unit conversions. */
+export function plannedNetQuantity(item: IngredientReferences, estimate?: IngredientEstimate): Quantity | undefined {
+  if (!estimate || estimate.ingredientRef !== item.ingredientRef) return;
+  if (estimate.status === 'unavailable' && (!estimate.reasons.length || estimate.reasons.some(
+    r => r.code !== 'missing-purchase' && r.code !== 'missing-base-unit' && r.code !== 'missing-yield',
+  ))) return;
+  const unit = item.sources[0]?.scaledQty?.unit;
+  if (!unit || !['g', 'kg', 'ml', 'l', 'pcs'].includes(unit)) return;
+  let total = 0;
+  for (const {scaledQty} of item.sources) {
+    if (scaledQty?.unit !== unit || scaledQty.value === undefined || scaledQty.value <= 0) return;
+    total += scaledQty.value;
+  }
+  const value = Number(total.toPrecision(12));
+  if (Number.isFinite(value)) return {value, unit};
+}
+
 export function estimateShoppingList(inputs: TeamMealInputs, selection: ShoppingSelection[], at: string, identity:'canonical'|'snapshot'='canonical'): ShoppingEstimate {
   // at is deliberately caller-owned; expansion has no clock and no price recomputation.
   void at;

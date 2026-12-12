@@ -47,7 +47,8 @@ import { LANG_TAG, pick, type Lang } from "../i18n";
 import { displayDate } from "../display-date";
 import { hrefOf } from "../router";
 import type { PageCtx } from "../types";
-import { displayQuantity, formatNumber, quantityParts } from "./quantity-text";
+import { displayQuantity, formatNumber, quantityParts, recordedAmountText } from "./quantity-text";
+export { recordedAmountText };
 
 // ---------------------------------------------------------------------------
 // 页面私有文案
@@ -421,13 +422,6 @@ export function rawQuantityText(qty: Quantity | undefined, lang: Lang): string {
   if (!qty) return rawText(lang, "quantityMissing");
   if (qty.unit === "to-taste") return rawText(lang, "taste");
   return qty.value === undefined ? rawText(lang, "quantityMissing") : displayQuantity(qty, lang);
-}
-/** KB materialization writes this placeholder when a row has neither raw text nor a value (worker knowledge-materialization.ts). */
-const UNRECORDED_AMOUNT_PLACEHOLDER = "未录用量";
-/** Recorded original-amount text, shown verbatim; never parsed, converted or scaled here. */
-export function recordedAmountText(value: string | undefined): string | undefined {
-  const text = value?.trim();
-  return text && text !== UNRECORDED_AMOUNT_PLACEHOLDER ? text : undefined;
 }
 function rawSafeLink(value: string | undefined): string | null {
   if (!value || !/^https?:\/\//i.test(value)) return null;

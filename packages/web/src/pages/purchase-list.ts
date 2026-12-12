@@ -1,10 +1,11 @@
 /** Presentation only: collection and numerical estimates are supplied by core/C2. */
-import {UNSPECIFIED_SUPPLIER,type IngredientCollection,type ShoppingEstimate,type AnyDish,type Ingredient} from '@canteenos/core';
+import {plannedNetQuantity,UNSPECIFIED_SUPPLIER,type IngredientCollection,type ShoppingEstimate,type AnyDish,type Ingredient} from '@canteenos/core';
 import {h} from '../dom';
 import {pick,type Lang} from '../i18n';
 import {displayDate} from '../display-date';
 import {text} from './team-ui';
 import {displayQuantity,quantityText} from './quantity-text';
+import {purchaseAmounts} from './purchase-amounts';
 import {word,supportDetails} from './record-display';
 import {moneyText,sumByCurrency,type EstimatedLine,type SupplierSection,type SupplierSectionEntry} from './supplier-copy';
 export const shoppingWords={
@@ -43,7 +44,7 @@ const reasons:Record<string,readonly[string,string,string]>={
  'missing-base-unit':['标准材料的基准单位未录','The standard ingredient’s base unit is not recorded','Базову одиницю стандартного інгредієнта не записано'],
  'ingredient-spec-conflict':['同一材料的采购规格版本不同，请核对后分别估算','This ingredient has different purchase specification versions. Review them before estimating separately','Інгредієнт має різні версії закупівельних параметрів. Перевірте їх перед окремими розрахунками'],
  'missing-planned-servings':['计划份数未录','Planned servings missing','Порції в плані не вказано'],'missing-base-servings':['配方基准份数未录','Recipe servings missing','Порції рецепта не вказано'],
- 'missing-qty':['原用量未录','Recipe quantity missing','Кількість рецепта не вказано'],'to-taste':['适量','To taste','За смаком'],'dish-not-active':['菜谱待完善','Recipe is not active','Рецепт ще не активний'],
+ 'missing-qty':['食堂用量未录','Kitchen quantity missing','Кількість для кухні не вказано'],'to-taste':['适量','To taste','За смаком'],'dish-not-active':['菜谱待完善','Recipe is not active','Рецепт ще не активний'],
  'missing-dish':['菜谱未找到','Recipe missing','Рецепт не знайдено'],'missing-ingredient':['材料资料未找到','Ingredient missing','Інгредієнт не знайдено'],'components-unrecorded':['尚未录入配料','Ingredients not recorded','Інгредієнти не записано'],
  'missing-purchase':['采购规格未录','Purchase specification missing','Закупівельні параметри не записано'],'unit-conversion-missing':['单位不能换算','Units cannot be converted','Одиниці не можна перетворити'],
  'multiple-plans':['多个计划不能完整合算','Multiple plans cannot be estimated together','Кілька планів неможливо повністю розрахувати разом'],'engine-issue':['计算资料有问题','Calculation data issue','Проблема даних розрахунку'],
@@ -87,12 +88,25 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
  const result=h('div',{class:'tm-candidates'});
  const table=!!options.tabular&&!!options.sections;
  const compact=table||options.compact;
+ const originalLabel=word(lang,'原方','Original','Оригінал');
+ const prepLabel=word(lang,'备料','Prep','Підготовка');
+ const kitchenLabel=word(lang,'食堂配方','Kitchen recipe','Рецепт кухні');
+ const missing=displayQuantity(undefined,lang);
+ const sourceLabel=({original,kitchen,scaled}:ReturnType<typeof purchaseAmounts>)=>
+  scaled?`${prepLabel} ${scaled}`:kitchen?`${kitchenLabel} ${kitchen}`:original?`${originalLabel} ${original}`:missing;
  let rowNumber=0;
  // The estimated total sits at the top, right after the whole-list copy, before the coverage note and issues.
  const totals=options.sections?sumByCurrency(options.sections.flatMap(x=>x.group.lines.map(y=>y.line))):[];
  if(options.sections&&(!table||totals.length))result.append(h('section',{class:'tm-card tm-supplier-summary','data-supplier-summary':'all'},h('p',{},h('b',{},word(lang,'预计合计','Estimated total','Орієнтовний підсумок')),' ',totalsText(totals,lang),' · ',kindsText(collection.items.length,lang)),h('p',{class:'muted'},t('budget'))));
  if(collection.issues.length)result.append(h('details',{class:'tm-status tm-candidate-issues'},h('summary',{},`${t('issues')} · ${collection.issues.length}`),...collection.issues.map(issue=>h('article',{},h('p',{},reasonText(issue.code,lang),' · ',[issue.date,issue.mealType?text(lang,issue.mealType):''].filter(Boolean).join(' / ')),issue.dishRef?ref('dish',issue.dishRef):null,issue.ingredientRef?ref('ingredient',issue.ingredientRef):null,h('p',{},word(lang,'查看来源资料并补齐后，再核对采购范围。','Check and complete the source records, then review the shopping scope.','Перевірте й доповніть вихідні дані, потім перевірте діапазон закупівель.')),supportDetails(lang,JSON.stringify(issue))))));
  if(!collection.items.length)result.append(h('p',{class:'tm-card'},t('empty')));
+ if(table&&estimate.items.some(item=>item.status==='unavailable')){
+  const missingBoth=estimate.items.every(item=>item.reasons.some(r=>r.code==='missing-base-servings')
+   &&item.reasons.some(r=>r.code==='missing-purchase'));
+  result.append(h('p',{class:'muted tm-quantity-note'},
+   missingBoth?word(lang,'缺少配方份数和采购规格，采购量待定。','Purchase estimates need recipe servings and pack details. ','Для розрахунку закупівлі бракує кількості порцій і даних про фасування. '):'',
+   word(lang,'原方和备料量仅供参考。点食材查看来源和缺项。','Original and prep amounts are for reference only. Select an ingredient to see sources and gaps.','Кількості за рецептом і для підготовки наведено для довідки. Виберіть інгредієнт, щоб побачити джерела й відсутні дані.')));
+ }
  const materialCard=(item:IngredientCollection['items'][number],sectionEntry?:SupplierSectionEntry)=>{
   // Name and role describe the same record of this list's fixed basis; a canonical group reads its first snapshot.
   const recordRef=item.snapshotRefs?.[0]??item.ingredientRef,estimateItem=estimate.items.find(x=>x.ingredientRef===item.ingredientRef);
@@ -112,9 +126,13 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
    const body=sectionLines.length?sectionLines.map(line=>h('p',{},estimateLineText(line,lang))):[h('p',{class:'muted'},sectionEntry.covered?t('covered'):reasons.join(' · ')||t('unavailable'))];
    (card??details).append(h('div',{class:'tm-material-estimate','data-estimate':sectionLines.length?'lines':sectionEntry.covered?'covered':'reason'},...body));
   }
-  details.append(h(compact?'section':'details',{},h(compact?'h4':'summary',{},`${t('sources')} · ${item.sources.length}`),h('ul',{},...item.sources.map(s=>{
-    const amount=s.scaledQty?quantityText(s.scaledQty,lang):reasonText(s.plannedServings===undefined?'missing-planned-servings':s.baseServings===undefined?'missing-base-servings':'missing-qty',lang);
-    return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),` · ${s.plannedServings??t('unknownCount')} · ${amount}`,s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,s.originalAmount?` · ${word(lang,'原方','Original','Оригінал')}: ${s.originalAmount}`:'',supportDetails(lang,s.menuPlanRef));
+  const amounts=item.sources.map(s=>purchaseAmounts(dishes,item.ingredientRef,s,lang));
+  details.append(h(compact?'section':'details',{},h(compact?'h4':'summary',{},`${t('sources')} · ${item.sources.length}`),h('ul',{},...item.sources.map((s,index)=>{
+    const {original,kitchen,scaled}=amounts[index]!;
+    const planned=s.plannedServings===undefined?t('unknownCount'):word(lang,`计划 ${s.plannedServings} 份`,`Planned servings: ${s.plannedServings}`,`Порцій у плані: ${s.plannedServings}`);
+    const base=s.baseServings===undefined?'':word(lang,`配方 ${s.baseServings} 份`,`Recipe servings: ${s.baseServings}`,`Порцій за рецептом: ${s.baseServings}`);
+    const parts=[planned,base,original&&`${originalLabel}: ${original}`,kitchen&&`${kitchenLabel}: ${kitchen}`,scaled&&`${prepLabel}: ${scaled}`,!original&&!kitchen&&!scaled&&missing];
+    return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),` · ${parts.filter(Boolean).join(' · ')}`,s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,supportDetails(lang,s.menuPlanRef));
   }))));
   if(estimateItem?.status==='complete'){
    if(!table||estimateItem.lines.length){
@@ -136,8 +154,16 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
    return card;
   }
   // A row remains actionable even with no recorded price, quantity or supplier.
-  // The amount is always a core estimate, never a sum of partial recipe quantities.
+  // Keep the two quantities in separate cells. Only a full estimate goes to suppliers.
   const entry=sectionEntry!;
+  const net=plannedNetQuantity(item,estimateItem);
+  const usage=h('td',{class:'tm-usage-value'});
+  if(net)usage.textContent=`${prepLabel} ${displayQuantity(net,lang)}`;
+  else{
+   if(amounts.length>1||collection.coverage.enumeration==='incomplete')
+    usage.append(h('small',{},word(lang,'分项','By source','За джерелами')));
+   for(const amount of amounts)usage.append(h('span',{},sourceLabel(amount)));
+  }
   const quantity=h('td',{class:'tm-estimate-value'});
   if(entry.lines.length){
    for(const line of entry.lines)quantity.append(h('span',{},displayQuantity(line.qty,lang),
@@ -147,7 +173,7 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
   const key=JSON.stringify(['ingredient',entry.ingredientRef,rowNumber]);
   const id=`tm-purchase-source-${rowNumber++}`;
   const button=h('button',{type:'button',class:'tm-source-toggle','aria-controls':id,'aria-label':`${label} · ${detailsTitle}`},label);
-  const source=h('tr',{class:'tm-material-source',id},h('td',{colspan:controls?3:2},details));
+  const source=h('tr',{class:'tm-material-source',id},h('td',{colspan:controls?4:3},details));
   const show=(open:boolean)=>{
    source.hidden=!open;
    button.setAttribute('aria-expanded',String(open));
@@ -158,7 +184,7 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
    show(source.hidden);
   });
   return h('tbody',{class:'tm-material','data-ingredient':item.ingredientRef},
-   h('tr',{},h('th',{scope:'row'},h('h3',{},button)),quantity,controls?h('td',{class:'tm-judgment'},controls):null),source);
+   h('tr',{},h('th',{scope:'row'},h('h3',{},button)),usage,quantity,controls?h('td',{class:'tm-judgment'},controls):null),source);
  };
  if(options.sections){
   for(const section of options.sections){
@@ -175,7 +201,8 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
    if(table){
     const column=(label:string)=>h('th',{scope:'col'},label);
     block.append(h('table',{class:'tm-shopping-table','aria-label':single?t('title'):supplierTitle(section.supplier,lang)},
-     h('thead',{},h('tr',{},column(word(lang,'食材','Ingredient','Інгредієнт')),column(word(lang,'参考量','Estimate','Орієнтир')),
+     h('thead',{},h('tr',{},column(word(lang,'食材','Ingredient','Інгредієнт')),column(word(lang,'参考量','Reference','Орієнтир')),
+      column(word(lang,'预计采购','Purchase estimate','Обсяг закупівлі')),
       options.controls?column(word(lang,'采购状态','Status','Стан закупівлі')):null)),...rows));
    }else block.append(...rows);
    result.append(block);

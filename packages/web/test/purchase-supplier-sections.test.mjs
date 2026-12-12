@@ -129,7 +129,7 @@ test('an item without a complete estimate shows the reason instead of numbers',(
  const inputs=structuredClone(seed);delete inputs.dishes['tomato-egg-stir-fry'].components.find(c=>c.ingredientRef==='scallion').qty;
  const v=view(buyAll,inputs),notes=lang=>text(cls(card(render(v,lang),'scallion'),'tm-material-estimate')[0]);
  assert.equal(v.estimate.items.find(i=>i.ingredientRef==='scallion').status,'unavailable');
- assert.equal(notes('zh'),'原用量未录');assert.equal(notes('en'),'Recipe quantity missing');assert.equal(notes('uk'),'Кількість рецепта не вказано');
+ assert.equal(notes('zh'),'食堂用量未录');assert.equal(notes('en'),'Kitchen quantity missing');assert.equal(notes('uk'),'Кількість для кухні не вказано');
  assert.ok(!/包|packs|уп\./.test(notes('zh')+notes('en')+notes('uk')));
 });
 
@@ -278,7 +278,7 @@ for(const lang of ['zh','en','uk'])test(`${lang}: saved list keeps the judgment 
 });
 
 test('Mac table keeps a concise estimate beside each item, expanding the exact ingredient, packs and sources',()=>{
- for(const [lang,column,qty,detail] of [['zh','参考量','95 千克','19 包'],['en','Estimate','95 kg','19 packs'],['uk','Орієнтир','95 кг','19 уп.']]){
+ for(const [lang,column,qty,detail] of [['zh','预计采购','95 千克','19 包'],['en','Purchase estimate','95 kg','19 packs'],['uk','Обсяг закупівлі','95 кг','19 уп.']]){
   const v=view(buyAll),el=render(v,lang,{tabular:true,href:(kind,id)=>kind+'/'+id});
   const tables=walk(el).filter(n=>n.tagName==='TABLE');
   assert.equal(tables.length,2);
@@ -312,4 +312,100 @@ test('Mac table omits empty totals and a lone unassigned header, distinguishes u
  stocked.ingredients.salt.onHand=1000;
  const covered=card(render(view([],stocked),'zh',{tabular:true}),'salt');
  assert.equal(cls(covered,'tm-estimate-value')[0].textContent,'库存够');
+});
+
+// The same saved basis drives both the shopper's working table and the read-only preview.
+function twoRecipes(){
+ const canonicalIngredientId='00000000-0000-4000-8000-000000000111';
+ const ingredient={schemaVersion:'3',name:{zh:'测试食材'},trackStock:false,baseUnit:'g',yield:0.8,
+  canonicalIngredientId,canonicalIngredientVersion:1,purchase:{supplier:'farm',packSize:100,packUnit:'g'}};
+ const dish=(id,value)=>({schemaVersion:'3',status:'active',name:{zh:id},baseServings:1,components:[{
+  ingredientRef:id,qty:{value,unit:'g'},qtySource:{kind:'measured',by:'chef',date:'2026-10-01'},
+  originalAmount:'两斤',originalQty:{value:1000,unit:'g'},
+ }]});
+ return {menuPlans:{week:{schemaVersion:'3',margin:1,meals:['a','b'].map((dishRef,i)=>({
+  date:'2026-10-05',mealType:'lunch',dishRef,plannedServings:i+2}))}},
+  dishes:{a:dish('a',20),b:dish('b',30)},ingredients:{a:ingredient,b:{...ingredient,canonicalIngredientVersion:2}},techniques:[]};
+}
+function fixed(inputs,version='2'){
+ const scope=[{menuPlanRef:'week',date:'2026-10-05',mealType:'lunch'}],basis={sourceRevision:A,selection:scope};
+ const identity=version==='2'?'canonical':'snapshot';
+ const projection=m.projectTeamMeals(inputs,basis,{identity}),estimate=m.estimateShoppingList(inputs,scope,'2026-10-05',identity);
+ let list=m.createShoppingList('fixed',basis,inputs,version);
+ for(const item of list.items)list=m.applyShoppingDecision(list,item.ingredientRef,'buy');
+ return {projection,estimate,list};
+}
+const tableRows=(v,lang='zh')=>cls(render(v,lang,{tabular:true}),'tm-material');
+test('frozen raw amounts and ratios are visible before expanding and never enter orders',()=>{
+ const inputs=twoRecipes();
+ delete inputs.dishes.a.baseServings;
+ inputs.dishes.a.provenance={source:'knowledge',recipeId:'00000000-0000-4000-8000-000000000001',recipeVersion:1,snapshotHash:'a'.repeat(64)};
+ inputs.dishes.a.components=[{ingredientRef:'a',originalAmount:'5斤',qty:{value:2500,unit:'g'}}];
+ inputs.dishes.b.components=[{ingredientRef:'b',originalAmount:'腌料 1%，另加 3 克'}];
+ const v=fixed(inputs);
+ for(const [lang,label,pending] of [['zh','原方','待定'],['en','Original','TBD'],['uk','Оригінал','Уточнити']]){
+  const [main,detail]=tableRows(v,lang)[0].children;
+  assert.equal(detail.hidden,true);
+  assert.ok(main.textContent.includes(label+' 5斤'));assert.match(main.textContent,/腌料 1%，另加 3 克/);
+  assert.equal(cls(main,'tm-estimate-value')[0].textContent,pending);
+  assert.doesNotMatch(detail.textContent,/原用量未录/);
+  assert.doesNotMatch(m.supplierCopy(v.list,v.projection,lang,v.estimate).text,/5斤|1%|3 克|2500/);
+ }
+ const old=tableRows(fixed(inputs,'1'));
+ assert.equal(old.length,2);assert.match(old[0].children[0].textContent,/5斤/);assert.doesNotMatch(old[0].textContent,/1%/);
+});
+test('complete meal quantities and pack-rounded orders stay separate even when packs are missing',()=>{
+ const inputs=twoRecipes();
+ // 20 × 2 + 30 × 3 = 130 g net. 130 ÷ .8 = 162.5 g, rounded up to two 100 g packs.
+ const [row]=tableRows(fixed(inputs)),[main,detail]=row.children;
+ assert.match(main.textContent,/备料.*130 克/);assert.equal(cls(main,'tm-estimate-value')[0].textContent,'200 克');
+ assert.match(detail.textContent,/40 克/);assert.match(detail.textContent,/90 克/);assert.match(detail.textContent,/两斤/);
+ assert.match(detail.textContent,/1 千克/);
+ for(const record of Object.values(inputs.ingredients))delete record.purchase;
+ const v=fixed(inputs),[unpackaged]=tableRows(v);
+ assert.match(unpackaged.children[0].textContent,/备料.*130 克/);
+ assert.equal(cls(unpackaged,'tm-estimate-value')[0].textContent,'待定');
+ assert.doesNotMatch(m.supplierCopy(v.list,v.projection,'zh',v.estimate).text,/130 克|两斤/);
+});
+test('missing, mixed, unknown and incomplete sources stay itemized, with no partial total',()=>{
+ for(const change of ['missing','unit','taste','servings','dish']){
+  const inputs=twoRecipes(),part=inputs.dishes.b.components[0];
+  if(change==='missing')inputs.dishes.b.components=[{ingredientRef:'b',originalAmount:'未录用量'}];
+  if(change==='unit')part.qty.unit='ml';
+  if(change==='taste')part.qty={unit:'to-taste'};
+  if(change==='servings')delete inputs.menuPlans.week.meals[1].plannedServings;
+  if(change==='dish')inputs.menuPlans.week.meals.push({date:'2026-10-05',mealType:'lunch',dishRef:'missing'});
+  const [row]=tableRows(fixed(inputs)),[main,detail]=row.children;
+  assert.match(main.textContent,/分项/,change);assert.match(detail.textContent,/40 克/);
+  assert.doesNotMatch(main.textContent,/130 克|未录用量/);
+  assert.equal(cls(main,'tm-estimate-value')[0].textContent,'待定');
+  if(change==='missing')assert.match(main.textContent,/用量未录/);
+  if(change==='servings')assert.match(detail.textContent,/30 克/);
+ }
+});
+
+test('save and reopen keeps the original wording at A after the team moves to B',async()=>{
+ const f=await setup({lang:'zh',mac:true,patch:(data,revision)=>{
+  data.dishes['ribs-dish'].components[1].originalAmount=revision===A?'半个':'五个';
+ }});
+ try{
+  const id=f.sources.get('team-shop').content.items.find(i=>i.snapshotRefs.includes('chili-snapshot')).ingredientRef;
+  const el=await f.mount('team-shop');
+  assert.match(card(el,id).children[0].textContent,/半个/);
+  btn(card(el,id),'待买').click();await flush();btn(el,'保存清单').click();await flush();
+  assert.equal(f.writes[0].content.basis.sourceRevision,A);
+  assert.doesNotMatch(JSON.stringify(f.writes[0].content),/半个|originalAmount|scaledQty/);
+  f.current('b'.repeat(40));f.fresh();
+  const row=card(await f.mount('team-shop'),id);
+  assert.match(row.children[0].textContent,/半个/);assert.doesNotMatch(row.textContent,/五个/);
+  assert.equal(btn(row,'待买').getAttribute('aria-pressed'),'true');
+ }finally{f.cleanup();}
+});
+
+test('a single known occurrence alongside an unreadable dish is only a per-source amount',()=>{
+ const inputs=twoRecipes();
+ delete inputs.dishes.b;
+ const [main]=tableRows(fixed(inputs))[0].children;
+ assert.match(main.textContent,/分项.*40 克/);
+ assert.equal(cls(main,'tm-estimate-value')[0].textContent,'待定');
 });

@@ -59,7 +59,7 @@ export function inputs(revision){
 }
 let serial=0;
 /** `patch(data,revision)` may edit the served catalog and plans of a revision in place before any use (list creation and every read). */
-export async function setup({lang='en',patch}={}){
+export async function setup({lang='en',patch,mac=false}={}){
  const data=revision=>{const d=inputs(revision);patch?.(d,revision);return d;};
  const priorGlobals=new Map(['HTMLElement','MutationObserver','window','location','document','localStorage','sessionStorage','navigator'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
  const restoreGlobals=()=>{for(const [key,descriptor] of priorGlobals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];}};
@@ -89,7 +89,7 @@ export async function setup({lang='en',patch}={}){
   if(u.pathname==='/asset')return failure(404,'not_found');throw new Error(`Unexpected fixture request ${u.pathname}`);
  }});
  const apis=[makeApi()];let render=page.createPurchaseRenderer(apis[0]);
- const start=(rest='team-shop',language=lang)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);return{el,promise:render(el,{rest,lang:language,planId:'team-week',route:'purchase'})};};
+ const start=(rest='team-shop',language=lang)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);return{el,promise:render(el,{rest,lang:language,planId:'team-week',route:'purchase',refreshLocalPublication:mac?async()=>{}:undefined})};};
  return{page,calls,writes,sources,
   async mount(rest,language){const x=start(rest,language);await x.promise;await flush();return x.el;},
   /** A page reload: new API boundary and renderer, same remote storage. */
