@@ -292,6 +292,57 @@ for(const [scenario,date,edit,expectedDates,consumed] of [
  });
 }
 
+for(const outcome of ['late','lost','not saved']){
+ for(const edit of ['add Friday','add then remove Friday','reopen before adding','reopen before confirmation']){
+  test('Thursday selection with '+outcome+' response and '+edit,async()=>{
+   const rest='week-a/select/'+frozenDishRef,link='#/admin/plan/'+rest+'?plan=week-a';
+   const ack=()=>Response.json({ok:true,commit:B,blobSha:'after',unchanged:false,warnings:[]});
+   let stored,release,first=true;
+   const f=await setup({
+    post:body=>{
+     if(!first)return ack();
+     first=false;
+     if(outcome!=='not saved')stored=structuredClone(body);
+     if(outcome==='late')return new Promise(resolve=>{release=()=>resolve(ack());});
+     throw new Error('lost acknowledgement');
+    },
+    read:u=>stored&&u.pathname.startsWith('/source/plan')?Response.json({content:stored,commit:B,blobSha:'after'}):undefined,
+   });
+   const calls=[];
+   async function visit(navigationId){
+    const el=new Element('main');document.body.replaceChildren(el);
+    await f.render(el,{lang:'en',route:'admin',rest,planId:'week-a',navigationId,
+     planSelection:{select(){},consumeDish(ref){calls.push([navigationId,ref]);}},setReloadCoverage(){}},rest);
+    return el;
+   }
+   const add=(el,date)=>{input(el,'add-date',date);cls(el,'tm-add-form')[0].dispatch('submit');};
+   const dates=write=>write.body.meals.filter(m=>m.dishRef===frozenDishRef).map(m=>m.date);
+   try{
+    location.hash=link;
+    const original=Symbol(),reopened=Symbol(),thursday='2026-09-17',friday='2026-09-18';
+    let el=await visit(original);add(el,thursday);save(el).click();await f.flush();
+    assert.deepEqual(dates(f.writes[0]),[thursday]);
+    const newVisit=edit.startsWith('reopen');
+    if(newVisit)el=await visit(reopened);
+    if(edit!=='reopen before confirmation')add(el,friday);
+    if(edit==='add then remove Friday')remove(el,4).click();
+    assert.deepEqual(calls,[]);
+    if(outcome==='late')release();
+    else walk(el).find(n=>n.tagName==='BUTTON'&&n.textContent==='Verify save outcome').click();
+    await f.flush();
+    assert.equal(f.writes.length,1);
+    const consumed=!newVisit&&outcome!=='not saved';
+    assert.deepEqual(calls,consumed?[[original,frozenDishRef]]:[]);
+    if(edit==='reopen before confirmation')add(el,friday);
+    assert.equal(save(el).disabled,false,'later edits are still unsaved');
+    save(el).click();await f.flush();
+    assert.deepEqual(dates(f.writes[1]),edit==='add then remove Friday'?[thursday]:[thursday,friday]);
+    assert.deepEqual(calls,[[newVisit?reopened:original,frozenDishRef]],'consume once, on the right visit');
+   }finally{release?.();f.cleanup();}
+  });
+ }
+}
+
 test('an uncertain selection keeps its link until the saved meal has been verified',async()=>{
  let saved;const rest='week-a/select/'+frozenDishRef;
  const f=await setup({

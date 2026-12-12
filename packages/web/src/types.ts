@@ -23,6 +23,8 @@ import type { Route } from "./router";
 import type {PlanSelection} from './plan-selection';
 
 export interface PageCtx {
+  /** Same for language redraws, fresh on every navigation, even to the same URL. */
+  readonly navigationId?: symbol;
   /** 当前语言（内容 + UI） */
   lang: Lang;
   /**

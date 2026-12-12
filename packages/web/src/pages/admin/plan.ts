@@ -29,8 +29,9 @@ const meals:MealType[]=['breakfast','lunch','dinner'];
 type Slot = {date:string;mealType:MealType};
 type SelectedRow = Slot & {position:number};
 interface AddedSelection {
-  dish:string;
-  rows:SelectedRow[];
+  readonly navigationId?:symbol;
+  readonly dish:string;
+  rows:readonly SelectedRow[];
   submitted?:{generation:number;rows:readonly SelectedRow[]};
 }
 const sameSlot=(a:Slot,b:Slot)=>a.date===b.date&&a.mealType===b.mealType;
@@ -117,6 +118,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const weekStart=weekStartOfPlanId(id,today);
     const defaultDate=weekStart&&/^week-\d{4}-\d{1,2}$/.test(id)&&today>=weekStart&&today<=shift(weekStart,6)?today:weekStart??today;
     const view:View=views.get(id)??{range:'all',date:defaultDate,invalid:new Map(),addDate:defaultDate,addMeal:'lunch',addDish:'',addBaseline:[defaultDate,'lunch',''],initialized:false,generation:++rawGeneration,reads:0};views.set(id,view);
+    // The draft survives navigation. A new visit owns a different one-time link.
+    if(view.addedSelection&&(view.addedSelection.navigationId!==ctx.navigationId||view.addedSelection.dish!==selectedDish))view.addedSelection=undefined;
     if(!auxiliary.has(view))auxiliary.set(view,registerAuxiliaryEdits({ownerId:`plan-buffer/${id}`,identity:{kind:'plan',id},boundary:api,operationTracking:'tickets',
       read:()=>({generation:view.generation,dirty:rawPending(view),phase:view.reads?'busy':'idle'})}));
     const isLive=()=>renderTicket===renderSequence&&el.isConnected&&owner===form&&auth===api.sessionKey();
@@ -418,9 +421,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         if(owner.add(date.value,meal.value as MealType,choice,captured)){
           if(selectedDish&&choice===selectedDish){
             const list=owner.session.getState().draft!.meals;
-            const previous=view.addedSelection;
-            const rows=previous?.dish===choice?previous.rows:[];
-            view.addedSelection={dish:choice,rows:[...rows,selectedRow(list,list.length-1)]};
+            // Replace only the draft rows. A pending save still owns the array it submitted.
+            const added=view.addedSelection??={dish:choice,navigationId:ctx.navigationId,rows:[]};
+            added.rows=[...added.rows,selectedRow(list,list.length-1)];
           }
           view.addBaseline=[view.addDate,view.addMeal,view.addDish];touch(view);paint();
         }

@@ -50,7 +50,7 @@ function boot(): void {
   });
   const reloadCoverage = createPageReloadCoverage();
   let ready = false; // build.json 读完（成功或失败）之前不画页面，只画「加载中…」
-  let current: { route: Route; rest: string } | null = null;
+  let current: { route: Route; rest: string; navigationId: symbol } | null = null;
   let renderGeneration = 0;
   let pageStarted = false;
   let readOnlyPurchase = false;
@@ -103,7 +103,7 @@ function boot(): void {
         loading.remove();
         pageStarted = true;
         const coverage = reloadCoverage.beginRender(route, rest);
-        const ctx: PageCtx = { lang, planId,planSelection:{...selection.snapshot(),select(id,name){
+        const ctx: PageCtx = { lang, planId, navigationId:entry.navigationId, planSelection:{...selection.snapshot(),select(id,name){
             // A background publication refresh cannot invalidate an active editor.
             if(generation!==renderGeneration||!el.isConnected||peekAuthSessionVersion()!==auth||getLang()!==lang||selection.id!==planId)return;
             selection.select(id,name);updateSelection();
@@ -149,7 +149,7 @@ function boot(): void {
   normalize();
   onRoute((route, rest,linkedPlan,linkedMeal) => {
     // Never retain a credential-bearing route in page identity, PageCtx, or language redraw state.
-    current = { route, rest: route === 'admin' ? consumeTokenFromRest(rest) : rest };
+    current = { route, rest: route === 'admin' ? consumeTokenFromRest(rest) : rest, navigationId:Symbol() };
     const chosen=routePlanId(route,current.rest)??linkedPlan;
     if(chosen)selection.select(chosen);
     if(linkedMeal&&(route==='menu'||route==='prep'))selection.selectSlot(current.rest.split('/')[0]??'',linkedMeal);

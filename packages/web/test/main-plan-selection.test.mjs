@@ -98,9 +98,11 @@ test('a save may retire its exact selection after a language change but never af
  for(const change of ['language','navigation','logout']){
   const g=boot({route:'admin',rest});await flush();
   const before=g.renders.at(-1).ctx;
+  assert.ok(before.navigationId);
   if(change==='navigation'){g.route('menu','');g.route('admin',rest);}
   if(change==='logout')g.runtime.clearToken();
   g.changeLanguage('uk');await flush();
+  assert.equal(before.navigationId===g.renders.at(-1).ctx.navigationId,change!=='navigation');
   before.planSelection.consumeDish(dish);
   g.changeLanguage('en');await flush();
   assert.equal(g.renders.at(-1).ctx.rest,change==='language'?'plan/team-week':rest,change);
