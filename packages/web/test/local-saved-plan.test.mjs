@@ -13,6 +13,8 @@ const temp = await mkdtemp(join(tmpdir(), 'team-saved-'));
 after(() => rm(temp, { recursive: true, force: true }));
 const bundle = await esbuild.build({
   stdin: { contents: `export {render as menu} from './src/pages/menu';
+    export {projectTeamMeals} from '@canteenos/core';
+    export {renderTeamDetails} from './src/pages/team-details';
     export {render as prep} from './src/pages/prep';
     export {render as dishes} from './src/pages/dishes';
     export {ensureKitchenAccess} from './src/admin/local-access';
@@ -43,7 +45,7 @@ globalThis.fetch = (...args) => serve(...args);
 async function open(route, options={}) {
   pages.clearToken();
   const calls = [];
-  serve = async raw => {
+  serve = async (raw, init) => {
     const url = new URL(raw);
     if (url.pathname === '/local/capabilities') return Response.json({canManageKitchen:true,canAccessFavorites:false});
     calls.push(url);
@@ -53,7 +55,7 @@ async function open(route, options={}) {
       return Response.json({commit:revision, blobSha:'b'.repeat(40), content:options.plan ?? plan});
     }
     if (url.pathname === '/catalog') return Response.json(options.catalog ?? catalog);
-    if (url.pathname.startsWith('/knowledge/') && options.knowledge) return options.knowledge(url);
+    if (url.pathname.startsWith('/knowledge/') && options.knowledge) return options.knowledge(url, init);
     if (url.pathname === '/asset') return new Response('image',{headers:{'X-Source-Revision':revision,'Content-Type':'image/png'}});
     return Response.json({}, {status:404});
   };
@@ -67,7 +69,11 @@ async function open(route, options={}) {
     lang:'zh', t:k=>k, route, rest:options.rest ?? (route === 'dishes' ? '' : '2026-12-15'), planId,
     refreshLocalPublication:async()=>{}, publication:options.publication ?? null, publicationError:null,
     planSelection:{id:planId,teamRevision:revision,teamPlans:options.choices ?? [{id:planId,pending:options.pending ?? true}],href:(page,rest)=>'#/'+page+'/'+rest},
-    data:{loadPublishedTeamPlan(){calls.push('publication'); throw new Error('unexpected publication read');}},
+    data:{loadPrep:options.loadPrep,loadPublishedTeamPlan(){
+      calls.push('publication');
+      if (options.publishedPlan) return options.publishedPlan;
+      throw new Error('unexpected publication read');
+    }},
   };
   return {el,calls,done:pages[route](el,ctx)};
 }
@@ -199,6 +205,103 @@ const pinned={...catalog,dishes:{cabbage:{...catalog.dishes.cabbage,
   image:{src:'cabbage/images/cover.png',license:'own',author:'Test'},
   provenance:{source:'knowledge',recipeId,recipeVersion:3,snapshotHash:'b'.repeat(64)}}}};
 const snapshot={id:recipeId,version:3,douyinUrl:work};
+test('a limited Mac purchase view cannot get a Douyin link through generic source or clip links',async()=>{
+  pages.clearToken();
+  const videoUrl=work+'?token=PRIVATE';
+  const dish={name:{zh:'白菜'},provenance:{source:'video',videoUrl},
+    steps:[{text:{zh:'切丝'},clip:{start:1,end:5,videoUrl}}]};
+  const el=new Element('main');document.body.append(el);
+  const stop=pages.renderTeamDetails(el,{lang:'zh',kind:'dish',id:'cabbage',localTeam:false,
+    projection:{...catalog,dishes:{cabbage:dish}},href:()=> '#/purchase'});
+  await new Promise(r=>setImmediate(r));
+  assert.match(el.textContent,/1s–5s/);
+  assert.ok(!el.querySelectorAll('a').some(a=>a.getAttribute('href')?.includes('douyin.com')));
+  stop();el.remove();
+});
+
+test('saved prep only opens the selected revision, including when reached through an ingredient',async()=>{
+  for (const [rest,result] of [['2026-12-15',snapshot],['2026-12-15/lunch/leaf',snapshot],['2026-12-15',{...snapshot,version:4}]]){
+    const {el,calls,done}=await open('prep',{rest,catalog:pinned,knowledge:()=>Response.json(result)});
+    await done;await new Promise(r=>setImmediate(r));
+    const record=el.querySelector('.prep-recipe-record');
+    assert.match(record.textContent,/第 3 版/);
+    assert.deepEqual(calls.filter(u=>u.pathname.startsWith('/knowledge/')).map(u=>u.pathname),
+      ['/knowledge/recipes/'+recipeId+'/revisions/3']);
+    assert.deepEqual(record.querySelectorAll('a.douyin-work').map(a=>a.getAttribute('href')),result===snapshot?[work]:[]);
+    pages.clearToken();el.remove();
+  }
+});
+
+test('switching dishes and logging out cancel pending prep work without replacing the next dish',async()=>{
+  const legacy='https://www.douyin.com/video/7000000000000196002';
+  const other={...catalog.dishes.cabbage,name:{zh:'另一道菜'},provenance:{source:'video',videoUrl:legacy},
+    steps:[{text:{zh:'切丝'},clip:{start:1,end:5,videoUrl:legacy}}]};
+  const pending=[];
+  const {el,done}=await open('prep',{
+    plan:{...plan,meals:[meals[1],{...meals[1],dishRef:'other'}]},
+    catalog:{...pinned,dishes:{...pinned.dishes,other}},
+    knowledge:(_,init)=>new Promise(resolve=>pending.push({signal:init.signal,resolve})),
+  });
+  await done;
+  const links=()=>el.querySelectorAll('a').map(a=>a.getAttribute('href')).filter(url=>url?.includes('douyin.com'));
+  try {
+    assert.equal(pending.length,1);
+    el.querySelector('[data-dish-index="1"]').click();
+    assert.equal(pending[0].signal.aborted,true);
+    pending[0].resolve(Response.json(snapshot));
+    await new Promise(r=>setImmediate(r));
+    assert.deepEqual(links(),[legacy]);
+    el.querySelector('[data-dish-index="0"]').click();
+    assert.equal(pending.length,2);
+    pages.clearToken();
+    assert.equal(pending[1].signal.aborted,true);
+    pending[1].resolve(Response.json(snapshot));
+    await new Promise(r=>setImmediate(r));
+    assert.deepEqual(links(),[]);
+  } finally {
+    for(const request of pending)request.resolve(Response.json(snapshot));
+    el.remove();
+  }
+});
+
+test('guest prep shows the frozen recipe without requesting the KB or exposing Douyin links',async()=>{
+  function freeze(value) {
+    if (value && typeof value === 'object') {
+      Object.values(value).forEach(freeze);
+      Object.freeze(value);
+    }
+    return value;
+  }
+  for(const provenance of [pinned.dishes.cabbage.provenance,{source:'video',videoUrl:work}]){
+    const dish={...catalog.dishes.cabbage,provenance,steps:[{text:{zh:'切丝'},clip:{start:1,end:5,videoUrl:work}}]};
+    const projection=pages.projectTeamMeals({menuPlans:{[planId]:plan},dishes:{cabbage:dish},ingredients:catalog.ingredients,techniques:[]},
+      {sourceRevision:revision,selection:meals.map(({date,mealType})=>({date,mealType,menuPlanRef:planId}))});
+    const {el,calls,done}=await open('prep',{guest:true,publication:{kind:'team-meals',manifest:{plans:[planId]}},
+      publishedPlan:{kind:'team-meals',planId,sourceRevision:revision,issues:[],projection:freeze(structuredClone(projection))}});
+    await done;await new Promise(r=>setImmediate(r));
+    assert.match(el.textContent,/切丝/);
+    assert.ok(!calls.some(u=>u.pathname?.startsWith('/knowledge/')));
+    assert.ok(!el.querySelectorAll('a').some(a=>a.getAttribute('href')?.includes('douyin.com')));
+    el.remove();
+  }
+});
+
+test('legacy guest prep keeps clip times on steps and photos without opening Douyin clip URLs',async()=>{
+  for (const rest of ['2026-12-15/lunch','2026-12-15/lunch/leaf']){
+    const meal={...meals[1],servings:2,dish:catalog.dishes.cabbage,
+      components:[{ingredientRef:'leaf',name:{zh:'白菜叶'},image:{src:'leaf.png'},qty:{value:2,unit:'g'},group:'morning'}],
+      steps:[{n:1,text:{zh:'切白菜叶'},clip:{videoUrl:work+'?token=PRIVATE',start:2,end:5}},
+        {n:2,text:{zh:'炒白菜叶'},clip:{videoUrl:'https://youtu.be/other',start:6,end:9}}]};
+    const {el,done}=await open('prep',{rest,guest:true,publication:{kind:'legacy'},
+      loadPrep:async()=>({days:[{date:meal.date,meals:[meal]}],issues:[]})});
+    await done;
+    assert.match(el.textContent,/00:02–00:05/);
+    if(rest.endsWith('leaf'))assert.match(el.querySelector('.src').textContent,/00:02/);
+    const urls=el.querySelectorAll('a').map(a=>a.getAttribute('href')).filter(url=>url?.startsWith('http'));
+    assert.deepEqual(urls,['https://youtu.be/other?t=6s']);
+    el.remove();
+  }
+});
 test('menu details with a formal photo load the pinned work only, and fail closed on a wrong or missing revision',async()=>{
   for(const result of [snapshot,{...snapshot,version:4},{...snapshot,id:'other'},{...snapshot,douyinUrl:work+'?token=PRIVATE'},null]){
     const {el,calls,done}=await open('menu',{rest:'2026-12-15/cabbage',catalog:pinned,

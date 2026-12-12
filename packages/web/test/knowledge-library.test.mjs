@@ -888,6 +888,26 @@ test('an invalid recorded Douyin URL cannot bypass the shortcut through the priv
   assert.equal(h.el.querySelector('a.douyin-work'),null);
 });
 
+test('video attachments cannot turn tracking URLs or clips into work links on current and historical recipes',async()=>{
+  const work='https://www.douyin.com/video/7000000000000196001', other='https://example.invalid/video';
+  for (const [url,clip,expected] of [[work+'?token=PRIVATE',undefined,[]],[work,{start:1,end:3},[]],
+    [work,undefined,[work]],[other,{start:1,end:3},[other]]]){
+    const recipe={...detail().recipe,assets:[{assetId,role:'reference',clip}]};
+    const h=await setup(path=>{
+      if(path.endsWith('/local/capabilities'))return json({canManageKitchen:true,canAccessFavorites:true});
+      if(path.includes('?limit='))return json({items:[],nextCursor:null});
+      return json(detail({recipe,media:[{assetId,kind:'video',url,clip,status:'ready'}]}));
+    },{},'1');
+    for(const rest of [id,id+'/revisions/1']){
+      await h.mount(rest);
+      assert.equal(h.el.querySelector('a.douyin-work'),null,'an attachment is not the recipe origin');
+      if(clip)assert.match(h.el.textContent,/1–3 s/);
+      assert.deepEqual(h.all('a').map(a=>a.getAttribute('href')).filter(href=>href?.startsWith('http')),expected);
+      h.leave();
+    }
+  }
+});
+
 test('explicit web sources accept only clean Douyin works and cannot fall back to an unvalidated source link',async()=>{
   const work='https://www.douyin.com/video/7000000000000196001';
   for(const url of [work,work+'?token=PRIVATE',work.replace('www','v'),work.replace('www','www:password@www')]){

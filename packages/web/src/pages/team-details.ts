@@ -95,11 +95,16 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
       append(el,chefOnly(()=>h('a',{href:`#/admin/knowledge/${provenance.recipeId}/revisions/${provenance.recipeVersion}`},word(lang,'打开固定菜谱版本','Open frozen recipe version','Відкрити версію рецепта'))));
     }
     if(options.localTeam && dish.provenance){
-      const head=h('div',{});
-      el.append(head);
-      stopWork=attachMenuWork(head,dish.provenance,(zh,en,uk)=>word(lang,zh,en,uk));
+      const head=chefOnly(()=>h('div',{}));
+      if(head){
+        el.append(head);
+        stopWork=attachMenuWork(head,dish.provenance,(zh,en,uk)=>word(lang,zh,en,uk));
+      }
     }
-    const sourceLink=(url?:string)=>options.localTeam?otherSourceUrl(url):url;
+    // A limited Mac session can read a shopping list without kitchen access.
+    // It must not fall back to the original unverified video URL.
+    const filterSources=options.localTeam || import.meta.env?.VITE_LOCAL_MODE==='1';
+    const sourceLink=(url?:string)=>filterSources?otherSourceUrl(url):url;
     const original=dish.provenance && 'videoUrl' in dish.provenance && sourceLink(dish.provenance.videoUrl);
     if(original)el.append(link(original,original));
     el.append(h('h3',{},t('components')),h('p',{class:'muted'},t('recipe')));

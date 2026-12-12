@@ -13,12 +13,16 @@ export function showMedia(media: Media[], view: MediaView): HTMLElement {
   const { t } = view;
   return h('div', {}, ...media.map(item => {
     const card = h('div', { class: 'kb-row' });
-    const external = safeExternal(item.url);
+    // A linked attachment is not provenance. Only a complete video can
+    // retain a Douyin playback link, never an arbitrary clip URL.
+    const external = import.meta.env?.VITE_LOCAL_MODE === '1' && item.kind === 'video'
+      ? (!item.clip && sourceDouyinUrl({kind:'video',url:item.url})) || otherSourceUrl(item.url)
+      : safeExternal(item.url);
     if (item.kind === 'image') {
       if (external) card.append(h('img', { src: external, alt: t('菜谱图片', 'Recipe image', 'Зображення рецепта'), loading: 'lazy', referrerpolicy: 'no-referrer' }));
       else if (item.url?.startsWith('/api/v1/assets/')) view.image(item.url, card);
     }
-    if (external) card.append(h('a', { href: external, target: '_blank', rel: 'noopener noreferrer' }, item.kind === 'video' ? t('打开视频', 'Open video', 'Відкрити відео') : t('打开原图', 'Open image', 'Відкрити зображення')));
+    if (external) card.append(h('a', { href: external, target: '_blank', rel: 'noopener noreferrer', referrerpolicy:'no-referrer' }, item.kind === 'video' ? t('打开视频', 'Open video', 'Відкрити відео') : t('打开原图', 'Open image', 'Відкрити зображення')));
     card.append(jsonEvidence({ assetId: item.assetId }, t('资料标识', 'Record identifiers', 'Ідентифікатори запису')));
     if (item.clip) card.append(h('p', {}, `${item.clip.start}–${item.clip.end} s`));
     if (item.rights) card.append(h('small', {}, `${item.rights.license}${item.rights.author ? ` · ${item.rights.author}` : ''}`));
@@ -125,7 +129,7 @@ export function mediaEditor(draft: Draft, view: MediaView): HTMLElement[] {
     const sourceText=source?.textContent??'';
     const preview=sourceText.replace(/\s+/g,' ').trim();
     return h('div', { class: 'kb-row' }, h('strong', {}, source?.title || source?.url || t('来源资料', 'Source', 'Джерело')), source?.author ? h('p', {}, source.author) : null,
-      url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url) : null,
+      url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', referrerpolicy:'no-referrer' }, url) : null,
       sourceText ? h('p',{class:'kb-source-excerpt kb-muted'},`${t('原文摘要','Source preview','Короткий опис')}: ${preview.slice(0,96)}${preview.length>96?'…':''}`) : null,
       sourceText ? h('details',{class:'kb-source-evidence'},h('summary',{},t('展开查看原始证据','Expand original evidence','Розгорнути оригінальні дані')),
         h('p',{style:'white-space:pre-wrap'},sourceText)) : null,

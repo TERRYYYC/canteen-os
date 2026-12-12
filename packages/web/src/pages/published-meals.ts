@@ -188,7 +188,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   let stopBody: (() => void) | undefined;
   children.push(() => stopBody?.());
   function options(row?: FrozenMealRow): FrozenMealRenderOptions {
-    return { lang, localApp:!!ctx.refreshLocalPublication, localTeam:saved, ...(page==='prep'?{disclosureState:memory.disclosures}:{}), selection: { menuPlanRef: plan.planId, date, mealType: selectedMeal, ...(row ? { mealIndex: row.mealIndex } : {}) },
+    return { lang, localApp:!!ctx.refreshLocalPublication, ...(page==='prep'?{disclosureState:memory.disclosures}:{}), selection: { menuPlanRef: plan.planId, date, mealType: selectedMeal, ...(row ? { mealIndex: row.mealIndex } : {}) },
       asset: plan.kind === 'saved' ? plan.asset : query => {
         if (query.revision !== plan.sourceRevision) return Promise.reject(new Error('revision_mismatch'));
         const owner = /^data\/(dishes|ingredients)\/([a-z][a-z0-9-]*)\.json$/.exec(query.owner);
@@ -210,6 +210,21 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
       ...opts, preview: (box, dish) => previews.observe(box, menuReference(dish), pick(dish.name, lang)),
     });
     return () => { previews.dispose(); stop(); };
+  }
+  // Only the selected dish gets a lookup. Its lifetime is the same as the
+  // recipe body, including in-place prep changes that don't change the route.
+  function showRecipe(target: HTMLElement, row?: FrozenMealRow) {
+    const opts = options(row);
+    const stop = page === 'menu' ? withPreviews(recipe, target, opts) : recipe(target, source, {
+      ...opts, layout:'cooking', ingredientRef:ingredientRef || undefined,
+      timing:ingredientRef ? undefined : memory.timing, onShowAllTimings:()=>{memory.timing='all';paint();},
+    });
+    const provenance = row?.dish?.provenance;
+    if (!saved || !provenance) return stop;
+    const slot = target.querySelector(page === 'menu' ? '.dish-head' : '.prep-recipe-record');
+    if (!slot) return stop;
+    const stopWork = attachMenuWork(slot, provenance, (zh,en,uk) => word(lang,zh,en,uk));
+    return () => { stopWork(); stop(); };
   }
   function paint(): void {
     if (!current()) return;
@@ -248,7 +263,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
         onOpen: mealIndex => memory.dishes.set(key, mealIndex) }));
     }
     body.append(content);
-    stopBody = recipe(content, source, { ...options(row), layout:'cooking', ingredientRef: ingredientRef || undefined, timing: ingredientRef ? undefined : memory.timing, onShowAllTimings:()=>{memory.timing='all';paint();} });
+    stopBody = showRecipe(content, row);
   }
   for (const type of mealTypes) {
     const windows = [...new Set(all.filter(row => row.meal.date === date && row.meal.mealType === type).map(row => row.meal.serviceWindow).filter(Boolean))];
@@ -268,11 +283,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     const dialog = h('div', { class: 'dsheet menu-recipe-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': recipeLabel, tabindex: '-1' }, close, content);
     const scrim = h('div', { class: 'dsheet-scrim' });
     root.setAttribute('inert', ''); const overflow = document.body.style.overflow; document.body.style.overflow = 'hidden'; el.append(scrim, dialog);
-    children.push(withPreviews(recipe, content, options(requestedDish)));
-    if (saved && requestedDish.dish?.provenance) {
-      const head = content.querySelector('.dish-head');
-      if (head) children.push(attachMenuWork(head, requestedDish.dish.provenance, (zh,en,uk) => word(lang,zh,en,uk)));
-    }
+    children.push(showRecipe(content, requestedDish));
     const dismiss = () => { focusDish = requestedDish.meal.dishRef; if (openedByLink === location.hash) { openedByLink = null; history.back(); } else location.replace(href('menu', date)); };
     close.addEventListener('click', dismiss); scrim.addEventListener('click', dismiss);
     dialog.addEventListener('keydown', event => {

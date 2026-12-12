@@ -15,6 +15,9 @@ import { append, h } from "../../dom";
 import { pick, type Lang } from "../../i18n";
 import type { PageCtx } from "../../types";
 import { adminHref } from "../admin";
+import { douyinWorkLink, otherSourceUrl } from "../douyin-work";
+import { word } from "../record-display";
+import { safeExternal } from "./knowledge/ui";
 import { createIngredientDraft, slugify, type IngredientDraft } from "./ingredient-draft";
 import type { CompressedImage } from "./editor-image";
 
@@ -939,6 +942,10 @@ function paintScreen(el: HTMLElement, ctx: PageCtx, rest: string, flash: HTMLEle
   const alive = (): boolean => el.isConnected && paint === paintGeneration && auth === teamApi.sessionKey();
   disposePaint?.();
   const L = (key: Key, params?: Params): string => tt(lang, key, params);
+  function sourceLabel(url: string | undefined, label: string) {
+    const href = ctx.refreshLocalPublication ? otherSourceUrl(url) : safeExternal(url);
+    return href ? h("a", { href, target: "_blank", rel: "noopener noreferrer", referrerpolicy: "no-referrer" }, label) : label;
+  }
   /** 存过一次（blobSha 已有）就按「改菜」画：id 锁定、不查重、带 If-Match */
   const editing = d.blobSha !== null;
   const title = L(editing || rest !== "new" ? "dish.title.edit" : "dish.title.new");
@@ -1963,7 +1970,8 @@ function paintScreen(el: HTMLElement, ctx: PageCtx, rest: string, flash: HTMLEle
     );
     const extras: HTMLElement[] = [];
     if (s.image) extras.push(h("div", { class: "adm-dish-preview adm-dish-preview-sm" }, h("img", { src: imgSrc(s.image.src), alt: "" }), h("p", { class: "muted" }, s.image.license)));
-    if (s.clip) extras.push(h("p", { class: "muted adm-dish-hint" }, h("a", { href: s.clip.videoUrl, target: "_blank", rel: "noopener" }, L("dish.steps.clip", { start: s.clip.start, end: s.clip.end }))));
+    if (s.clip) extras.push(h("p", { class: "muted adm-dish-hint" },
+      sourceLabel(s.clip.videoUrl, L("dish.steps.clip", { start: s.clip.start, end: s.clip.end }))));
     const remove = button({
       label: L("dish.remove"),
       kind: "ghost",
@@ -2001,7 +2009,9 @@ function paintScreen(el: HTMLElement, ctx: PageCtx, rest: string, flash: HTMLEle
     const src = d.provenance?.source;
     if (!src) return null;
     const label = L(src === "video" ? "dish.provenance.video" : src === "example" ? "dish.provenance.example" : "dish.provenance.manual");
-    return h("p", { class: "muted adm-dish-hint adm-dish-provenance" }, d.provenance?.videoUrl ? h("a", { href: d.provenance.videoUrl, target: "_blank", rel: "noopener" }, label) : label);
+    const url = d.provenance?.videoUrl;
+    const work = ctx.refreshLocalPublication && src === "video" ? douyinWorkLink(url, (zh,en,uk) => word(lang,zh,en,uk)) : null;
+    return h("p", { class: "muted adm-dish-hint adm-dish-provenance" }, sourceLabel(url, label), work);
   };
 
   const basic = h("div", { class: "card adm-dish-section" }, nameTri.el, idRow, descTri.el, servingsRow, photoRow, provenanceLine());
