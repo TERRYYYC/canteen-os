@@ -7,7 +7,7 @@ import {ApiError,type Source} from '../api/types';
 import type {PublishedTeamPlan} from '../data';
 import {apiMessage} from '../admin/kit';
 import {append,h,replace} from '../dom';
-import {chefOnly} from './chef-only';
+import {chefOnly,hasChefToken} from './chef-only';
 import {planChoiceLabel,publishedPlanChoice} from '../plan-selection';
 import {publishedPlanPicker} from './published-plan-picker';
 import type {PageCtx} from '../types';
@@ -67,7 +67,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   const form=controller,lang=ctx.lang,t=(key:ShoppingWord)=>shoppingText(lang,key),tr=(key:Parameters<typeof text>[1])=>text(lang,key);
   const [routeId='',detailKind='',detailId='',rangeDate='',extra]=ctx.rest.split('/');
   const creating=!routeId||routeId==='new';
-  const entry=!routeId,range=creating&&detailId?detailId:'all';
+  const range=creating&&detailId?detailId:'all';
   const validRange=['all','day','week'].includes(range)&&(!rangeDate||/^\d{4}-\d{2}-\d{2}$/.test(rangeDate)&&Number.isFinite(Date.parse(`${rangeDate}T12:00:00Z`))&&new Date(`${rangeDate}T12:00:00Z`).toISOString().slice(0,10)===rangeDate);
   const detail=!creating&&(detailKind==='ingredient'||detailKind==='dish')&&validId(detailId);
   if((!creating&&!validId(routeId))||extra||(!creating&&(rangeDate||detailKind&&!detail))||(creating&&(!validRange||detailKind&&!validId(detailKind)||range!=='all'&&!rangeDate))){el.append(h('p',{role:'alert'},t('missing')));return;}
@@ -77,11 +77,20 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    ctx.setReloadCoverage?.('read-only');
    await renderPublishedOnly(el,ctx,{range:creating?range:'all',date:creating?rangeDate:'',savedList:!creating,shared:api.mode==='real'});return;
   }
-  const creationPlan=detailKind||ctx.planId||'';
-  const key=creating?`new/${creationPlan}${detailId?`/${detailId}/${rangeDate}`:''}`:routeId;
+  // A signed-in Mac buyer can edit saved lists on their own frozen basis.
+  // Discovering or reading a new scope uses only the adopted publication,
+  // even if a chef has since saved another version of the same week.
+  const publishedOnly=!!ctx.refreshLocalPublication&&api.mode==='real'&&!hasChefToken();
+  const published=ctx.publication?.manifest;
+  const allowed=(id:string)=>!publishedOnly||!!published?.commit&&published.plans.includes(id);
+  const planRead=publishedOnly?{revision:published?.commit}:{};
+  const requested=(creating&&detailKind)||ctx.planId||'';
+  const initialPlan=allowed(requested)?requested:'';
+  const entry=!routeId||(creating&&!!requested&&!initialPlan);
+  const key=creating?`new/${initialPlan}${detailId?`/${detailId}/${rangeDate}`:''}`:routeId;
   const previous=views.get(key);
   if(creating&&previous?.completed&&!rawPending(previous)&&!previous.active){previous.reload.dispose();views.delete(key);}
-  const view=views.get(key)??createView(key,creating?`shop-${new Date().toISOString().slice(0,10)}-${crypto.randomUUID().slice(0,8)}`:routeId,creating?creationPlan:ctx.planId||'');views.set(key,view);coverage='tracked';
+  const view=views.get(key)??createView(key,creating?`shop-${new Date().toISOString().slice(0,10)}-${crypto.randomUUID().slice(0,8)}`:routeId,initialPlan);views.set(key,view);coverage='tracked';
   const live=()=>ticket===epoch&&el.isConnected&&controller===form&&auth===api.sessionKey();
   let error:unknown=null,errorPanel='',notFound=false,remote:PurchaseConflict|null=null,disposeDetail=()=>{},context=0;
   let index:ShoppingListIndex|null=null,indexError:unknown=null,indexBusy=false;
@@ -225,7 +234,9 @@ export function createPurchaseRenderer(api:TeamMealsApi){
       : pick(plan.name,lang)||w('已保存的计划','Saved plan','Збережений план');
     start.append(h('a',{class:'tm-button',href:hrefOf('purchase',`new/${id}/all`)},label));
    }
-   if(!planChoices.size||plansFailed)start.append(h('p',{},w('未能列出可用计划。可从排菜单页打开所需计划，再选择“建立采购清单”。','Available plans could not be listed. Open a plan on the planning page and choose “Create shopping list”.','Не вдалося показати доступні плани. Відкрийте потрібний план і виберіть «Створити список покупок».')));
+   if(publishedOnly){
+    if(!planChoices.size||plansFailed)start.append(h('p',{},w('暂时无法列出全部已发布的菜单。仍可打开已保存的清单。','Some published menus are unavailable. You can still open saved lists.','Деякі опубліковані меню недоступні. Збережені списки можна відкрити.')));
+   }else if(!planChoices.size||plansFailed)start.append(h('p',{},w('未能列出可用计划。可从排菜单页打开所需计划，再选择“建立采购清单”。','Available plans could not be listed. Open a plan on the planning page and choose “Create shopping list”.','Не вдалося показати доступні плани. Відкрийте потрібний план і виберіть «Створити список покупок».')));
    append(start,chefOnly(()=>h('a',{href:adminHref('plan',ctx.planId??'')},tr('plan'))));card.append(start);return card;
   }
   async function loadIndex(cursor?:string){
@@ -236,8 +247,8 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    }catch(e){if(live())indexError=e;}finally{indexBusy=false;paint();}
   }
   async function loadPlans(){
-   const ids=[...new Set([ctx.planId,...(ctx.publication?.manifest.plans??[])].filter((id):id is string=>!!id&&validId(id)))];
-   const results=await read(()=>Promise.allSettled(ids.slice(0,20).map(async id=>[id,(await api.getPlan(id))?.content??null] as const)));
+   const ids=[...new Set([ctx.planId,...(published?.plans??[])].filter((id):id is string=>!!id&&validId(id)&&allowed(id)))];
+   const results=await read(()=>Promise.allSettled(ids.slice(0,20).map(async id=>[id,(await api.getPlan(id,planRead))?.content??null] as const)));
    if(!live())return;plansFailed=ids.length>20;
    for(const result of results){if(result.status==='fulfilled'){planChoices.set(...result.value);if(!result.value[1])plansFailed=true;}else plansFailed=true;}paint();
   }
@@ -252,8 +263,8 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // Settling an older read is not a new user choice. Only input edits invalidate this scope.
    const captured=view.inputGeneration,planIds=view.planIds;
    const ids=[...new Set(planIds.split(',').map(s=>s.trim()).filter(Boolean))];
-   if(!ids.length||ids.some(id=>!validId(id)))throw new ApiError(400,'invalid_selection','');
-   const first=await api.getPlan(ids[0]!,{force:true});if(!first)throw new ApiError(404,'not_found','');
+   if(!ids.length||ids.some(id=>!validId(id)||!allowed(id)))throw new ApiError(400,'invalid_selection','');
+   const first=await api.getPlan(ids[0]!,{...planRead,force:true});if(!first)throw new ApiError(404,'not_found','');
    const sources:[string,Source<AnyMenuPlan>][]=[[ids[0]!,first]];
    for(const id of ids.slice(1)){const source=await api.getPlan(id,{revision:first.commit,force:true});if(!source)throw new ApiError(404,'not_found','');sources.push([id,source]);}
    if(!live()||view.inputGeneration!==captured)return;
@@ -273,7 +284,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // The page-level alert stays; this copy keeps a failed read/apply next to the action that caused it.
    const failed=(origin:string)=>error&&errorPanel===origin?[h('p',{class:'tm-error'},apiMessage(error,lang))]:[];
    // Reading only refreshes the choices shown here; applying stays a separate explicit action.
-   const read=action(t('read'),()=>void run(readScope,'read',false,'scope-read'));read.disabled=busy||(existing&&!form.canRebase);
+   const read=action(publishedOnly?w('读取已发布的菜单','Read published plans','Завантажити опубліковані меню'):t('read'),()=>void run(readScope,'read',false,'scope-read'));read.disabled=busy||(existing&&!form.canRebase);
    const advanced=panel('plan-ids',{class:'tm-purchase-advanced'},w('调整计划编号','Change plan IDs','Змінити номери планів'),field(t('plans'),input));
    const card=h('section',{class:'tm-card'},h('h3',{},existing?t('apply'):t('new')),h('p',{},w('选择日期和餐次；清单编号已自动生成。','Choose dates and meals. The list ID is generated automatically.','Виберіть дати та прийоми їжі. Номер списку створено автоматично.')),advanced,read,...failed('scope-read'));
    if(generated)card.prepend(resume());

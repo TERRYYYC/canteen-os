@@ -287,6 +287,41 @@ test('a published-only buyer declares read-only coverage while the first plan is
  }finally{finish?.();published.cleanup();f.cleanup();}
 });
 
+test('Mac buyers do not discover a previous chef plan or load it via a new-list link, but can edit saved lists',async()=>{
+ const f=await setup({existing:true,mode:'real',token:()=> 'fixture-buyer'});
+ try{
+  const mount=async rest=>{
+   const el=new Element('main');document.body.replaceChildren(el);
+   await f.render(el,{route:'purchase',rest,lang:'en',planId:'team-week',refreshLocalPublication:async()=>{},
+    publication:{kind:'team-meals',manifest:{commit:B,plans:[]}}});await f.flush();return el;
+  };
+  for(const rest of ['','new/team-week/all','new']){
+   const el=await mount(rest);
+   assert.ok(!walk(el).some(n=>decodeURIComponent(n.attrs.href??'').includes('new/team-week')));
+   assert.ok(!f.calls.some(c=>c.path.startsWith('/source/plan/')));
+   assert.ok(walk(el).some(n=>n.attrs.href==='#/purchase/team-shop'));
+  }
+  const saved=await mount('team-shop');btn(saved,'Buy').click();btn(saved,'Save list').click();await f.flush();
+  assert.equal(f.writes.length,1);assert.equal(f.writes[0].content.basis.sourceRevision,A);
+  assert.ok(f.writes[0].content.items.some(item=>item.decision==='buy'));
+ }finally{f.cleanup();}
+});
+test('Mac buyer plan choices and scope use the published commit and reject a mixed manual selection before reading',async()=>{
+ const f=await setup({mode:'real',token:()=> 'fixture-buyer'});f.revision(B);
+ try{
+  const mount=async rest=>{
+   const el=new Element('main');document.body.replaceChildren(el);
+   await f.render(el,{route:'purchase',rest,lang:'en',planId:'team-week',refreshLocalPublication:async()=>{},
+    publication:{kind:'team-meals',manifest:{commit:A,plans:['team-week']}}});await f.flush();return el;
+  };
+  const index=await mount('');assert.ok(walk(index).some(n=>decodeURIComponent(n.attrs.href??'').includes('new/team-week/all')));
+  const el=await mount('new/team-week/all');assert.ok(boxes(el).length);assert.equal(el.querySelector('code')?.textContent,A);
+  const reads=()=>f.calls.filter(c=>c.path.startsWith('/source/plan/'));
+  const before=reads();assert.ok(before.length&&before.every(c=>c.revision===A));
+  input(el,'plan-ids','team-week,private-week');btn(el,'Read published plans').click();await f.flush();
+  assert.deepEqual(reads(),before);assert.ok(el.querySelector('[role="alert"]'));
+ }finally{f.cleanup();}
+});
 test('Mac shopping uses the same plan dates as the menu switcher to distinguish saved plans',async()=>{
  const f=await setup();
  try{

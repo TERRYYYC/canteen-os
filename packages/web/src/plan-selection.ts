@@ -53,7 +53,7 @@ export function publishedPlanChoice(id:string,plan:Pick<AnyMenuPlan,'name'|'date
  const dates=plan.meals.map(meal=>meal.date).sort(),range=plan.dateRange;
  return {id,name:plan.name,start:range?.start??dates[0],end:range?.end??dates.at(-1)};
 }
-export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'>|null=null) {
+export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'> & Partial<Pick<Storage,'removeItem'>>|null=null) {
  let selected:string|null=null,explicit=false,choices:PlanChoice[]=[],generation=0;
  const privateNames=new Map<string,AnyMenuPlan['name']>();
  const slots=new Map<string,{date:string;mealType:MealType}>();
@@ -75,11 +75,18 @@ export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'>|nu
   get id(){return selected;},get choices(){return visibleChoices();},select,
   selectSlot(date:string,mealType:MealType){const at=Date.parse(`${date}T12:00:00Z`);if(selected&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(at)&&new Date(at).toISOString().slice(0,10)===date&&['breakfast','lunch','dinner'].includes(mealType))slots.set(selected,{date,mealType});},
   clearPrivateNames(){privateNames.clear();},
+  forgetUnpublished(){
+   if(!selected||choices.some(choice=>choice.id===selected))return false;
+   slots.delete(selected);privateNames.delete(selected);selected=null;explicit=false;
+   try{storage?.removeItem?.(storageKey);}catch{/* The in-memory selection is already cleared. */}
+   return true;
+  },
   href(page:Route,rest='',displayedSlot?:PlanSlot){return slotHref(page,rest,selected,displayedSlot??(selected?slots.get(selected):undefined));},
-  snapshot():PlanSelection{
-   const id=selected,slot=id?slots.get(id):undefined;
+  snapshot({publishedOnly=false}={}):PlanSelection{
+   const id=publishedOnly&&!choices.some(choice=>choice.id===selected)?null:selected;
+   const slot=id?slots.get(id):undefined;
    const publishedChoices=choices.filter(choice=>choice.dishNames!==undefined);
-   return {id,choices:visibleChoices(),publishedChoices,slot:slot??null,select,
+   return {id,choices:publishedOnly?choices:visibleChoices(),publishedChoices,slot:slot??null,select,
     href:(page,rest='',displayedSlot)=>slotHref(page,rest,id,displayedSlot??slot)};
   },
   async resolve(publication:Publication|null,data:DataApi,today=localDateIso()):Promise<boolean>{

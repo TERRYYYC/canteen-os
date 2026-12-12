@@ -58,7 +58,9 @@ function boot(): void {
   function updateSelection():void {
     const auth=getAuthSessionVersion();
     if(auth!==selectionAuth){selectionAuth=auth;selection.clearPrivateNames();}
-    shell.setPlanSelection?.(selection.snapshot(),id=>{
+    // During a role lookup even the links built by the shell must be public.
+    const publishedOnly=import.meta.env?.VITE_LOCAL_MODE==='1'&&kitchenAccess()!==true;
+    shell.setPlanSelection?.(selection.snapshot({publishedOnly}),id=>{
       selection.select(id);
       updateSelection();
       if(!current)return;
@@ -106,6 +108,14 @@ function boot(): void {
             // Update the chrome before mounting an editor, never redraw a live shopping form.
             updateSelection();
             shell.setTitle(t(TITLE[route]));
+          }
+          // The kitchen's selected week may outlive its token in this tab. Drop
+          // private selections before creating any buyer links or page context.
+          if (kitchenAccess() === false && source && selection.forgetUnpublished()) {
+            if (route === 'purchase' && rest.startsWith('new/')) entry.rest = '';
+            history.replaceState(history.state, '', planHref(route, entry.rest));
+            renderPage();
+            return;
           }
           if (route === 'admin' && kitchenAccess() !== true) {
             if (kitchenAccess() === false) {

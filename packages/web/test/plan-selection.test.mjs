@@ -10,6 +10,20 @@ const esbuild=await import(pathToFileURL(createRequire(require.resolve('vite/pac
 const dir=await mkdtemp(join(tmpdir(),'selected-plan-'));after(()=>rm(dir,{recursive:true,force:true}));
 const bundle=await esbuild.build({stdin:{contents:"export * from './src/plan-selection';export {parseHash} from './src/router';",resolveDir:web},bundle:true,write:false,format:'esm',platform:'browser',logLevel:'silent'});
 const file=join(dir,'selection.mjs');await writeFile(file,bundle.outputFiles[0].text);const m=await import(pathToFileURL(file));
+test('a buyer can forget an unpublished plan and its meal across reload without losing a published choice',async()=>{
+ const storage=new Map(),store={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+ const owner=m.createPlanSelection(store);
+ await owner.resolve({kind:'team-meals',manifest:{plans:['shared']}},{loadPublishedTeamPlan:async()=>({projection:{menuPlans:{shared:{meals:[]}}}})});
+ owner.select('private-week',{zh:'未发布菜单'});owner.selectSlot('2026-12-14','lunch');
+ const reader=owner.snapshot({publishedOnly:true});
+ assert.equal(reader.id,null);assert.equal(reader.slot,null);assert.equal(reader.href('prep'),'#/prep');
+ assert.deepEqual(reader.choices.map(c=>c.id),['shared']);
+ assert.equal(owner.snapshot().id,'private-week','waiting for access must not discard the chef selection');
+ assert.ok(owner.forgetUnpublished());assert.equal(owner.id,null);assert.equal(m.createPlanSelection(store).id,null);
+ owner.select('private-week');assert.equal(owner.snapshot().slot,null);
+ owner.select('shared',{zh:'未发布标题'});assert.equal(owner.forgetUnpublished(),false);assert.equal(m.createPlanSelection(store).id,'shared');
+ const shared=owner.snapshot({publishedOnly:true});assert.equal(shared.href('menu'),'#/menu?plan=shared');assert.equal(shared.choices[0].name,undefined);
+});
 test('public date/meal identity is copyable across Menu and Prep without changing old rest',()=>{
  const owner=m.createPlanSelection();owner.select('week-2026-41');owner.selectSlot('2026-10-06','dinner');
  const prep=m.parseHash(owner.href('prep')),menu=m.parseHash(owner.href('menu'));
