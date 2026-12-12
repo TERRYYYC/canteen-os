@@ -22,8 +22,15 @@ const coverControllers = new Set<AbortController>();
 const referenceControllers = new Set<AbortController>();
 let coverObserver: IntersectionObserver | null = null;
 function releaseImages(preserveReferenceReads=false) { coverObserver?.disconnect(); coverObserver = null; for (const controller of coverControllers) controller.abort(); coverControllers.clear(); if(!preserveReferenceReads){for(const controller of referenceControllers)controller.abort();referenceControllers.clear();} for (const url of urls) URL.revokeObjectURL(url); urls.clear(); }
-onRoute(()=>releaseImages(), false);
+// Only the two local list screens share submitted terms. Leave the URL, history and browser storage clean.
+type CatalogSearch = { q: string };
+let catalogSearch: CatalogSearch | undefined;
+onRoute((route, rest) => {
+  releaseImages();
+  if (route !== 'admin' || (rest !== 'knowledge' && rest !== 'knowledge/inbox')) catalogSearch = undefined;
+}, false);
 onAuthSessionChange(() => {
+  catalogSearch = undefined;
   for (const draft of drafts.values()) draft.registration.dispose();
   drafts.clear(); releaseImages();
   if (mounted?.isConnected) replace(mounted);
@@ -50,7 +57,8 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   replace(el, root); mounted = root;
   const t = words(ctx.lang), auth = getAuthSessionVersion();
   const active = () => root.isConnected && getAuthSessionVersion() === auth;
-  if (rest === 'inbox') { ctx.setReloadCoverage?.('read-only'); const { renderInbox } = await import('./knowledge/inbox.js'); if(active()) await renderInbox(root,ctx,active); return; }
+  if (import.meta.env?.VITE_LOCAL_MODE === '1' && (!rest || rest === 'inbox')) catalogSearch ??= { q: '' };
+  if (rest === 'inbox') { ctx.setReloadCoverage?.('read-only'); const { renderInbox } = await import('./knowledge/inbox.js'); if(active()) await renderInbox(root,ctx,active,catalogSearch); return; }
   const historical=/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/revisions\/([1-9][0-9]*)$/.exec(rest);
   if(historical){
     ctx.setReloadCoverage?.('read-only');
@@ -70,7 +78,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     }catch(error){if(active())replace(root,status(message(error,t,ctx.lang),true),h('a',{href:href(recipeId)},t('返回菜谱','Back to recipe','Назад до рецепта')));}
     return;
   }
-  if (!rest) { ctx.setReloadCoverage?.('read-only'); await library(root, ctx, active); return; }
+  if (!rest) { ctx.setReloadCoverage?.('read-only'); await library(root, ctx, active, catalogSearch); return; }
   if (rest !== 'new' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rest)) {
     root.append(status(t('无效的菜谱标识。', 'Invalid recipe ID.', 'Недійсний ідентифікатор рецепта.'), true)); ctx.setReloadCoverage?.('read-only'); return;
   }
@@ -95,10 +103,10 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   editor(root, ctx, draft, auth);
 }
 
-async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean) {
+async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, shared?: CatalogSearch) {
   const t = words(ctx.lang), title = t('菜谱知识库', 'Recipe library', 'Бібліотека рецептів');
   const results = h('div', { class: 'kb-grid' }), info = h('div'), more = button(t('继续加载', 'Load more', 'Завантажити ще'), () => void load(false));
-  let query = '', tag = '', cursor: string | null = null, generation = 0, listEpoch = 0, loading = false;
+  let query = shared?.q ?? '', tag = '', cursor: string | null = null, generation = 0, listEpoch = 0, loading = false;
   type CoverTask = { element: HTMLElement; url: string; name: string; listEpoch: number; visible: boolean; fetching: boolean; queued: boolean; failed: boolean; epoch: number; objectUrl?: string; controller?: AbortController };
   const covers = new Map<Element, CoverTask>(), queue: CoverTask[] = [];
   let imageReads = 0;
@@ -159,18 +167,26 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean) {
     }, { rootMargin: '160px 0px' });
     coverObserver.observe(task.element);
   }
-  const search = input('', value => { query = value; }); search.setAttribute('type', 'search');
+  const search = input(query, value => { query = value; }); search.setAttribute('type', 'search');
   const tagInput = input('', value => { tag = value; });
-  const form = h('form', { class: 'kb-panel' }, h('div', { class: 'kb-grid' }, field(t('搜索名称或内容', 'Search name or content', 'Пошук за назвою або вмістом'), search), field(t('标签', 'Tag', 'Мітка'), tagInput)), button(t('搜索', 'Search', 'Шукати'), () => void load(true), true));
+  const searchLabel = shared ? t('按菜名或食材搜索', 'Search by dish or ingredient', 'Пошук за стравою або інгредієнтом') : t('搜索名称或内容', 'Search name or content', 'Пошук за назвою або вмістом');
+  const searchAction = t('搜索', 'Search', 'Шукати');
+  const submit = shared ? h('button', { type: 'submit', class: 'kb-primary' }, searchAction) : button(searchAction, () => void load(true), true);
+  const tagField = field(t('标签', 'Tag', 'Мітка'), tagInput);
+  const form = shared
+    ? h('form', { class: 'kb-panel kb-library-search' }, field(searchLabel, search), tagField, submit,
+        h('a', { class: 'kb-link', href: href('new') }, t('＋ 新建菜谱', '＋ New recipe', '＋ Новий рецепт')))
+    : h('form', { class: 'kb-panel' }, h('div', { class: 'kb-grid' }, field(searchLabel, search), tagField), submit);
   form.addEventListener('submit', event => { event.preventDefault(); void load(true); });
-  root.append(h('div', { class: 'kb-header' }, h('h2', {}, title), h('a', { class: 'kb-link', href: href('inbox') }, t('收藏收件箱', 'Favorites inbox', 'Вхідні обраного')), h('a', { class: 'kb-link', href: href('new') }, t('＋ 收藏新做法', '＋ New recipe', '＋ Новий рецепт'))),
-    h('p', { class: 'kb-muted' }, t('同一道菜可以收藏多款做法，每款独立保存。这里的修改不会自动替换已发布菜单中的版本。', 'Keep several versions of a dish as independent recipes. Edits here do not replace published menu versions.', 'Зберігайте різні способи приготування як окремі рецепти. Зміни тут не замінюють версії в опублікованому меню.')),
-    form, info, results, more);
+  if (!shared) root.append(h('div', { class: 'kb-header' }, h('h2', {}, title), h('a', { class: 'kb-link', href: href('inbox') }, t('收藏收件箱', 'Favorites inbox', 'Вхідні обраного')), h('a', { class: 'kb-link', href: href('new') }, t('＋ 收藏新做法', '＋ New recipe', '＋ Новий рецепт'))),
+    h('p', { class: 'kb-muted' }, t('同一道菜可以收藏多款做法，每款独立保存。这里的修改不会自动替换已发布菜单中的版本。', 'Keep several versions of a dish as independent recipes. Edits here do not replace published menu versions.', 'Зберігайте різні способи приготування як окремі рецепти. Зміни тут не замінюють версії в опублікованому меню.')));
+  root.append(form, info, results, more);
   let filter = { q: '', tag: '' }, seen = new Set<string>();
   async function load(reset: boolean) {
     if (loading && !reset) return;
     const current = ++generation;
     if (reset) { listEpoch++; cursor = null; filter = { q: query.trim(), tag: tag.trim() }; seen = new Set(); covers.clear(); queue.length = 0; imageReads = 0; releaseImages(); replace(results); }
+    if (reset && shared) shared.q = filter.q;
     loading = true; more.disabled = true; replace(info, status(t('正在加载…', 'Loading…', 'Завантаження…')));
     const params = new URLSearchParams({ limit: '20' });
     if (filter.q) params.set('q', filter.q); if (filter.tag) params.set('tag', filter.tag); if (cursor) params.set('cursor', cursor);
@@ -183,15 +199,22 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean) {
         const externalCover = !localCover && item.cover?.kind === 'image' ? safeExternal(item.cover.url) : null;
         const cover = h('div', { class: 'kb-card-cover', 'data-asset-state': localCover || externalCover ? 'loading' : item.cover ? 'unavailable' : 'not-recorded' },
           h('span', {}, localCover || externalCover ? t('图片读取中', 'Loading image', 'Завантаження зображення') : item.cover ? t('图片未载入', 'Image unavailable', 'Зображення недоступне') : t('未录图片', 'No image recorded', 'Зображення не записано')));
+        const name = label(item.title, ctx.lang), description = label(item.description, ctx.lang);
+        if (shared && !item.cover) {
+          cover.setAttribute('aria-hidden','true');
+          replace(cover, [...name][0] ?? '');
+        }
         results.append(h('a', { class: 'kb-card', href: href(item.id), 'data-recipe-id': item.id }, cover,
-          h('div', { class: 'kb-card-body' }, h('h3', {}, label(item.title, ctx.lang)), h('p', {}, label(item.description, ctx.lang)),
-            h('small', {}, `${(item.tags || []).join(' · ')} · v${item.version}`), h('small', { class: 'kb-identity' }, item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(ctx.lang) : ''))));
+          h('div', { class: 'kb-card-body' }, h('h3', {}, name), description && h('p', {}, description),
+            h('small', {}, [...(item.tags || []), `v${item.version}`].join(' · ')), h('small', { class: 'kb-identity' }, item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(ctx.lang) : ''))));
         if (localCover) observeImage({ element: cover, url: item.cover!.url, name: label(item.title, ctx.lang), listEpoch, visible: false, fetching: false, queued: false, failed: false, epoch: 0 });
         else if (externalCover) showImage(cover, externalCover, label(item.title, ctx.lang), listEpoch);
       }
       cursor = data.nextCursor;
       replace(info, ...(!seen.size ? [status(t('这里还没有符合条件的菜谱。收藏里的做法可以直接存为菜谱。', 'No recipe matches. Recipes from your favorites can be saved directly.', 'Відповідного рецепта немає. Рецепти з обраного можна зберегти напряму.')),
-        h('a',{href:href('inbox')},t('打开收藏','Open favorites','Відкрити обране'))] : []));
+        h('a',{href:href('inbox'),class:shared?'kb-link kb-search-more':null},shared && filter.q
+          ? t('在收藏与草稿中搜索','Search favorites and drafts','Шукати в обраному й чернетках')
+          : t('打开收藏','Open favorites','Відкрити обране'))] : []));
       more.hidden = !cursor;
     } catch (error) {
       if (active() && current === generation) replace(info, status(message(error, t, ctx.lang), true), button(t('重试', 'Retry', 'Спробувати знову'), () => void load(reset)));

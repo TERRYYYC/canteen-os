@@ -87,6 +87,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
   const drawer = h("div", { id: "drawer", class: "drawer", role: "dialog", "aria-modal": "true", hidden: true });
 
   const coreNav = h("nav", {class:"core-nav"});
+  if(local)root.setAttribute('data-local-app','');
   root.replaceChildren(appbar,planBar, main, coreNav, scrim, drawer);
 
   // ---- 语言下拉 ----
@@ -105,11 +106,46 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
   const localized=(zh:string,en:string,uk:string)=>({zh,en,uk})[getLang()];
   const currentId=()=>selected?selected.id:build?.plans.at(0)??null;
   const sharedHref=(page:Route,rest='')=>selected?.href(page,rest)??planHref(page,rest,null);
-  /** Shared QR links carry no token: entries that only open behind the chef link leave the shared bars
-   * (the drawer keeps them, and the lock screen explains). Presence only; no role is read from the token. */
+  /** Presence controls navigation only. Authorization is still checked by the service. */
   const hasToken=()=>peekToken()!==null;
+  // The Mac launcher opens the library. Route identities stay intact so that
+  // publication refreshes can never replace a live editor with a reader.
+  function localNavigation() {
+    const editing=hasToken();
+    const section=active==='admin' ? activeRest.split('/')[0] : active;
+    const recipes=active==='dishes'||(editing&&section==='knowledge');
+    const menu=active==='menu'||(editing&&(section==='plan'||section==='publish'));
+    const tools=localized('更多工具','More tools','Інші інструменти');
+    const primary=[
+      {key:'menu',href:sharedHref('menu'),label:t('page.menu'),current:menu},
+      {key:'dishes',href:editing?'#/admin/knowledge':sharedHref('dishes'),
+        label:editing?localized('菜谱','Recipes','Рецепти'):t('page.dishes'),current:recipes},
+      {key:'prep',href:sharedHref('prep'),label:t('page.prep'),current:active==='prep'},
+      {key:'purchase',href:sharedHref('purchase'),label:localized('采购','Shopping','Закупівлі'),current:active==='purchase'},
+    ] as const;
+    const id=currentId()??weekPlanId();
+    const inbox=activeRest==='knowledge/inbox';
+    const steps=!editing?[]:recipes?[
+      {href:'#/admin/knowledge',label:localized('已存菜谱','Saved recipes','Збережені рецепти'),current:section==='knowledge'&&!inbox},
+      {href:'#/admin/knowledge/inbox',label:localized('收藏与草稿','Favorites & drafts','Обране й чернетки'),current:inbox},
+      {href:sharedHref('dishes'),label:localized('菜单菜品','On the menu','Страви в меню'),current:section==='dishes'},
+    ]:menu?[
+      {href:sharedHref('menu'),label:localized('看菜单','View menu','Перегляд'),current:active==='menu'},
+      {href:planHref('admin',`plan/${id}`,id),label:localized('排菜','Plan meals','Планування'),current:section==='plan'},
+      {href:sharedHref('admin','publish'),label:localized('发布','Publish','Публікація'),current:section==='publish'},
+    ]:[];
+    const heading=active==='admin'&&!editing ? t('app.name')
+      : primary.find(item=>item.current)?.label ?? (active==='admin'?tools:t('page.qr'));
+    return {primary,steps,heading,tools,editing,showPicker:section!=='knowledge'&&active!=='qr'&&(active!=='admin'||editing)};
+  }
   function renderPlanSelection():void {
     if(!selected){replace(planBar);planBar.hidden=true;return;}
+    const nav=local?localNavigation():null;
+    const steps=nav?.steps.length ? h('nav',{class:'local-collections','aria-label':nav.heading},
+      ...nav.steps.map(step=>step.current
+        ? h('span',{'aria-current':'page'},step.label)
+        : h('a',{href:step.href},step.label))) : null;
+    if(nav&&!nav.showPicker){replace(planBar,steps);planBar.hidden=!steps;return;}
     planBar.hidden=false;
     const id=selected.id,lang=getLang(),control=h('select',{id:'plan-selection','aria-label':localized('所选计划','Selected plan','Вибраний план')});
     const current=weekPlanId(),next=weekPlanId(1),editing=hasToken();
@@ -132,23 +168,12 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
       const existing=control.value.startsWith('@')&&start&&end?choices.find(choice=>choice.start&&choice.end&&choice.start<=start&&choice.end>=end):undefined;
       choosePlan?.(existing?.id??target);
     });
-    replace(planBar,h('label',{for:'plan-selection'},h('span',{},localized('所选计划','Selected plan','Вибраний план')),control),
-      editing&&h('a',{class:'plan-selection-create',href:planHref('admin',`plan/${id??current}`,id??current)},localized(id?'排菜 / 编辑':'创建本周计划',id?'Plan / edit':'Create this week’s plan',id?'Планувати / редагувати':'Створити план на цей тиждень')));
-    if(local){
-      if(editing && (active==='dishes'||active==='menu'||(active==='admin'&&!activeRest))){
-        const links=h('nav',{class:'local-collections','aria-label':localized('录入与排菜','Recipes and planning','Рецепти та планування')});
-        links.append(
-          h('a',{href:'#/admin/knowledge'},localized('已存菜谱','Saved recipes','Збережені рецепти')),
-          h('a',{href:'#/admin/knowledge/inbox'},localized('收藏与草稿','Favorites and drafts','Обране й чернетки')),
-          h('a',{href:planHref('admin','publish',id)},localized('发布菜单','Publish menu','Опублікувати меню')));
-        planBar.append(links);
-      }else if(!editing && (active==='dishes'||active==='menu')){
-        planBar.append(h('p',{class:'local-reader-note'},localized(
-          '这里仅显示已发布的菜单。查看已录入的菜谱、收藏或排菜，请打开 Mac 桌面的「CanteenOS 后台」。',
-          'Only published menus appear here. Open “CanteenOS 后台” on the Mac desktop to view saved recipes, favorites or plan meals.',
-          'Тут лише опубліковані меню. Щоб відкрити рецепти, обране або скласти меню, запустіть «CanteenOS 后台» на робочому столі Mac.')));
-      }
-    }
+    replace(planBar,steps,h('label',{for:'plan-selection'},h('span',{class:local?'sr-only':null},localized('所选计划','Selected plan','Вибраний план')),control),
+      !local&&editing&&h('a',{class:'plan-selection-create',href:planHref('admin',`plan/${id??current}`,id??current)},localized(id?'排菜 / 编辑':'创建本周计划',id?'Plan / edit':'Create this week’s plan',id?'Планувати / редагувати':'Створити план на цей тиждень')),
+      local&&!editing&&(active==='dishes'||active==='menu')&&h('p',{class:'local-reader-note'},localized(
+        '只读 · 仅显示已发布的菜单。编辑请从 Mac 桌面打开「CanteenOS」。',
+        'Read only · Published menus. To edit, open CanteenOS on the Mac desktop.',
+        'Лише перегляд опублікованих меню. Для змін відкрийте CanteenOS на робочому столі Mac.')));
   }
   const iconPaths = {
     prep:'M4 8h16M6 8v10a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8M9 4h6M3 12h3m12 0h3',
@@ -159,15 +184,18 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
   };
   function renderCoreNav():void {
     const token = hasToken();
-    const onPlan = token && active === 'admin' && /^plan\/[^/]+$/.test(activeRest);
+    const [section,id,action]=activeRest.split('/');
+    const onPlan = token && active === 'admin' && (local
+      ? section==='plan' && id!=='import' && (!action||action==='select')
+      : /^plan\/[^/]+$/.test(activeRest));
     planImport.hidden = !onPlan;
-    if (onPlan) planImport.setAttribute('href',`${hrefOf('admin')}/${activeRest.split('/').map(encodeURIComponent).join('/')}/import`);
+    if (onPlan) planImport.setAttribute('href',planHref('admin',`plan/${id||currentId()||weekPlanId()}/import`));
     else planImport.removeAttribute('href');
     planImport.textContent = localized('导入','Import','Імпорт');
     planImport.setAttribute('aria-label',localized('粘贴导入','Paste import','Імпорт зі вставленого тексту'));
     coreNav.setAttribute('aria-label',localized('主导航','Main navigation','Основна навігація'));
     const planId=currentId();
-    const items=([
+    const items=local?localNavigation().primary:([
       {key:'prep',href:sharedHref('prep'),label:localized('备料','Prep','Підготовка')},
       {key:'menu',href:sharedHref('menu'),label:localized('菜单','Menu','Меню')},
       {key:'purchase',href:sharedHref('purchase'),label:localized('采购','Shopping','Закупівлі')},
@@ -177,14 +205,16 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
     replace(coreNav,...items.map(item=>{
       const svg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${iconPaths[item.key]}"/></svg>`;
       const glyph=h('span',{class:'nav-glyph','aria-hidden':'true',style:`--nav-icon:url("data:image/svg+xml,${encodeURIComponent(svg)}")`});
-      return h(item.href?'a':'span',{href:item.href,'aria-disabled':item.href?null:'true','aria-current':item.href&&isCurrent(item.href)?'page':null},glyph,h('span',{},item.label));
+      const current='current' in item?item.current:item.href&&isCurrent(item.href);
+      return h(item.href?'a':'span',{href:item.href,'aria-disabled':item.href?null:'true','aria-current':current?'page':null},glyph,h('span',{},item.label));
     }));
   }
-  function renderDrawer(): void {
-    const focused = open && drawer.contains(document.activeElement) ? document.activeElement : null;
-    const focusedHref = focused?.getAttribute('href');
-    const focusedTheme = focused?.getAttribute('data-theme-value');
-    const lang = getLang();
+  function drawerItems() {
+    if(local){
+      const {primary,editing,tools}=localNavigation();
+      return [...primary,...(editing?[{href:'#/admin',label:tools,current:active==='admin'&&!activeRest}]:[])]
+        .map(({href,label,current})=>h('a',{class:'di',href,'aria-current':current?'page':null},h('span',{class:'l1'},label)));
+    }
     const team = publicationKind === 'team-meals';
     const items: HTMLElement[] = NAV.map(({ route, icon, l1, l2 }) =>
       h(
@@ -217,6 +247,13 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
         h("span", { class: "l2" }, t(planHref ? "drawer.plan.role" : build ? "drawer.plan.empty" : "drawer.plan.unavailable"))),
     );
 
+    return [...items,chefInbox,plan];
+  }
+  function renderDrawer(): void {
+    const focused = open && drawer.contains(document.activeElement) ? document.activeElement : null;
+    const focusedHref = focused?.getAttribute('href');
+    const focusedTheme = focused?.getAttribute('data-theme-value');
+    const lang = getLang();
     const themeLabel = h("span", { class: "label", id: "theme-label" }, t("theme.label"));
     const toggle = h("div", { class: "toggle", role: "group", "aria-labelledby": "theme-label" });
     const cur = getTheme();
@@ -254,7 +291,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
         h("span", { class: "corner", "aria-hidden": "true" }, ...cornerGlyph()),
         h("div", {}, h("div", { class: "n" }, t("app.name")), h("div", { class: "s" }, t("app.tagline"))),
       ),
-      h("nav", { "aria-label": t("drawer.title") }, ...items, chefInbox, plan),
+      h("nav", { "aria-label": t("drawer.title") }, ...drawerItems()),
       h("div", { class: "theme" }, themeLabel, toggle),
       foot,
     );
@@ -344,14 +381,15 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
       return el;
     },
     setTitle(text) {
-      if(active==='admin'&&/^plan\/[^/]+$/.test(activeRest))text=localized('菜单计划','Meal plan','План меню');
+      if(local)text=localNavigation().heading;
+      else if(active==='admin'&&/^plan\/[^/]+$/.test(activeRest))text=localized('菜单计划','Meal plan','План меню');
       title.textContent = text;
       document.title = text ? `${text} · ${t("app.name")}` : t("app.name");
     },
     setActive(route, rest = "") {
       active = route;
       activeRest = rest;
-      if(local)renderPlanSelection();
+      if(local){renderPlanSelection();renderDrawer();return;}
       renderCoreNav();
       for (const a of drawer.querySelectorAll<HTMLAnchorElement>("a.di")) {
         const isActive = isCurrent(a.getAttribute("href") ?? "");

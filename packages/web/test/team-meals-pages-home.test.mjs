@@ -85,9 +85,21 @@ async function setup({ mode = 'real', input = fixture(), response, planId = 'wee
   const harness = { team, online: true, getLegacy() { legacyReads.push('getApi'); return legacy; } };
   globalThis.__homeHarness = harness;
   const coverage = page.createPageReloadCoverage();
-  const mount = (lang = 'zh') => { page.switchLanguage(lang); const el = new NodeDouble('section'); document.body.append(el); page.render(el, { lang, planId, rest: '', setReloadCoverage: coverage.beginRender('admin', '') }, ''); return el; };
+  const mount = (lang = 'zh', refreshLocalPublication) => { page.switchLanguage(lang); const el = new NodeDouble('section'); document.body.append(el); page.render(el, { lang, planId, rest: '', refreshLocalPublication, setReloadCoverage: coverage.beginRender('admin', '') }, ''); return el; };
   return { page, team, legacy, calls, legacyReads, harness, mount, input, events, bumpIdentity() { identity++; }, async flush() { for (let i = 0; i < 6; i++) await tick(); }, cleanup() { team.dispose(); legacy.dispose(); document.body.replaceChildren(); } };
 }
+
+test('local utilities retain the selected plan without a separate back-office title', async () => {
+  const s = await setup();
+  try {
+    for (const [lang, label] of [['zh', '更多工具'], ['en', 'More tools'], ['uk', 'Інші інструменти']]) {
+      const el = s.mount(lang, async () => {}); await s.flush();
+      assert.equal(byClass(el, 'adm-home-tiles')[0].getAttribute('aria-label'), label);
+      assert.doesNotMatch(el.textContent, /师傅后台|Back office|Кабінет шефа/);
+      assert.equal(byClass(el, 'adm-home-tile-plan')[0].getAttribute('href'), '#/admin/plan/week-38');
+    }
+  } finally { s.cleanup(); }
+});
 
 test('home follows the provided saved plan and counts meal slots rather than dish rows',async()=>{
  const input=fixture();input.plan.name={zh:'午餐安排'};input.plan.meals=[input.plan.meals[0],{...input.plan.meals[0],dishRef:'a-v2'}];

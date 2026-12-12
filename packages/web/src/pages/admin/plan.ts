@@ -40,7 +40,7 @@ function selectedRow(list:AnyMenuPlan['meals'],index:number):SelectedRow {
   const position=list.slice(0,index).filter(row=>sameSlot(row,{date,mealType})).length;
   return {date,mealType,position};
 }
-interface View { preview?:boolean; editing?:number; addExpanded?:boolean; catalogCommit?:string; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
+interface View { preview?:boolean; editing?:number; addExpanded?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
 export interface PlanAuxiliaryState { readonly ownerId:string; readonly identity:{readonly kind:'plan';readonly id:string}; readonly generation:number; readonly dirty:boolean; readonly phase:'idle'|'busy' }
 const placePending=(view:View)=>view.addDate!==view.addBaseline[0]||view.addMeal!==view.addBaseline[1];
 const addPending=(view:View)=>placePending(view)||view.addDish!==view.addBaseline[2];
@@ -101,10 +101,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const selectedDish=actionName==='select'&&selectedDishRef&&/^kb-[0-9a-f]{32}-v[1-9][0-9]*$/.test(selectedDishRef)?selectedDishRef:null;
     if(!/^[a-z][a-z0-9-]*$/.test(id)){el.append(h('p',{role:'alert'},tr('error')));ctx.setReloadCoverage?.('read-only');return;}
     el.classList.add('tm-page');el.classList.add('tm-plan');
-    const header=h('div',{class:'tm-head'},h('a',{href:adminHref()},tr('back')),h('h2',{class:'tm-plan-sr'},tr('plan')),h('a',{href:adminHref('plan',id,'import')},tr('import')));
+    const heading=h('h2',{class:'tm-plan-sr'},tr('plan'));
     // The unsaved reminder is appended to the outlet itself, after the footer links: sticky can only move inside its
     // containing block, so it needs the whole page (like .adm-dish-bottom inside its form), not a wrapper of its own height.
-    const body=h('div',{}),reminder=h('p',{class:'tm-plan-unsaved'});el.append(body,header);
+    const body=h('div',{}),reminder=h('p',{class:'tm-plan-unsaved'});
+    // The local shell already has the menu tabs and the import action for this plan.
+    if(ctx.refreshLocalPublication)el.append(heading,body);
+    else el.append(body,h('div',{class:'tm-head'},h('a',{href:adminHref()},tr('back')),heading,h('a',{href:adminHref('plan',id,'import')},tr('import'))));
     if(api.mode==='unconfigured'){body.append(h('div',{class:'tm-status',role:'status'},tr('unconfigured')));ctx.setReloadCoverage?.('read-only');return;}
     let catalog:TeamCatalog|null=null,loadError:unknown=null,remote:Source<AnyMenuPlan>|null|undefined;
     let compareError:unknown=null,comparing=false,contextId=0;
@@ -123,7 +126,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     if(!auxiliary.has(view))auxiliary.set(view,registerAuxiliaryEdits({ownerId:`plan-buffer/${id}`,identity:{kind:'plan',id},boundary:api,operationTracking:'tickets',
       read:()=>({generation:view.generation,dirty:rawPending(view),phase:view.reads?'busy':'idle'})}));
     const isLive=()=>renderTicket===renderSequence&&el.isConnected&&owner===form&&auth===api.sessionKey();
-    const sourceKey=()=>view.catalogCommit??owner.session.getState().source?.commit??'current-unsaved';
+    // A newly fixed recipe can be newer than the plan being edited. Reuse that
+    // exact catalog on redraw, but only while the plan's save baseline is unchanged.
+    const sourceKey=()=>owner.session.getState().source?.commit??'current-unsaved';
     // Bind what actually arrived, never whichever source happens to be current after an await.
     const catalogKey=(value:TeamCatalog|null)=>sourceKey()==='current-unsaved'?'current-unsaved':value?.commit;
     const imported=()=>{view.addedSelection=undefined;drafts.clearDraftPlan(id);};
@@ -152,6 +157,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       if(!isLive())return;
       const s=owner.session.getState();contextId=s.contextId;
       if(s.identity?.id!==id){reminder.remove();replace(body,h('p',{role:'status'},tr('loading')),...(loadError?[h('p',{role:'alert'},apiMessage(loadError,lang)),action(tr('retry'),()=>void reloadCatalog())]:[]));return;}
+      if(view.freshCatalog&&view.freshCatalog.base!==sourceKey())view.freshCatalog=undefined;
+      if(view.freshCatalog){catalog=view.freshCatalog.value;boundKey=requestedKey=view.freshCatalog.base;}
       if(boundKey!==sourceKey()){catalog=null;disposePhotos();}
       if(initialized&&!catalog&&requestedKey!==sourceKey()){requestedKey=sourceKey();void reloadCatalog(false);}
       const active=document.activeElement instanceof HTMLElement?document.activeElement.dataset.focus:undefined;
@@ -617,8 +624,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           ? force?await owner.loadLatestCatalog():await owner.loadCatalog(false)
           : await owner.load(id,isLive,drafts.getDraftPlan(id)??undefined,imported);
         if(isLive()&&owner.session.getState().identity?.id===id&&(state.identity?.id!==id||sourceKey()===key)){
-          if(force&&result)view.catalogCommit=result.commit;
-          catalog=result;boundKey=catalogKey(result);requestedKey=boundKey;loadError=null;
+          if(force&&result)view.freshCatalog={base:key,value:result};
+          catalog=result;boundKey=catalogKey(result);requestedKey=key;loadError=null;
         }
       }catch(error){if(isLive())loadError=error;}paint();
     }
@@ -631,9 +638,10 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       catalog=await owner.load(id,isLive,drafts.getDraftPlan(id)??undefined,imported);
       if(!isLive())return;
       if(selectedDish){
+        const base=sourceKey();
         const latest=await owner.loadLatestCatalog();
         if(!isLive())return;
-        catalog=latest;view.catalogCommit=latest.commit;
+        catalog=latest;view.freshCatalog={base,value:latest};
         if(Object.hasOwn(latest.dishes,selectedDish)){
           if(!addPending(view)||view.addDish===selectedDish){view.addDish=selectedDish;view.pendingSelection=undefined;touch(view);}
           else view.pendingSelection=selectedDish;

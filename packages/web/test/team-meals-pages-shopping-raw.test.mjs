@@ -286,3 +286,15 @@ test('a published-only buyer declares read-only coverage while the first plan is
   assert.deepEqual(f.calls,[]);
  }finally{finish?.();published.cleanup();f.cleanup();}
 });
+
+test('Mac shopping uses the same plan dates as the menu switcher to distinguish saved plans',async()=>{
+ const f=await setup();
+ try{
+  const el=new Element('main');document.body.replaceChildren(el);
+  await f.render(el,{route:'purchase',rest:'',lang:'zh',planId:'team-week',refreshLocalPublication:async()=>{}});
+  await f.flush();
+  const link=walk(el).find(n=>n.tagName==='A'&&decodeURIComponent(n.attrs.href).includes('new/team-week/all'));
+  assert.ok(link);assert.match(link.textContent,/固定样本菜单.*9月14日.*15日/);
+  assert.equal(f.writes.length,0);
+ }finally{f.cleanup();}
+});

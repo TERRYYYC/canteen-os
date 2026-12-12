@@ -1,0 +1,47 @@
+import { getApi } from '../api/client';
+import { getTeamMealsApi } from '../api/team-meals';
+import { h } from '../dom';
+import { pick, type Lang } from '../i18n';
+import { planChoiceLabel, planHref, publishedPlanChoice } from '../plan-selection';
+import { word } from './record-display';
+
+/** Recent saved plans are private. The changes index is bounded, newest first.
+ * Read their names and dishes at the same snapshot, never from the live editor. */
+export async function renderPendingMenus(panel: HTMLElement, lang: Lang, published: string, active: () => boolean) {
+  const api = getTeamMealsApi();
+  if (api.mode !== 'real') return;
+  const { onlineCommit, unpublished, truncated } = await getApi().getChanges({ force: true });
+  if (!active() || onlineCommit !== published) return;
+  const ids = new Set<string>();
+  for (const change of unpublished) for (const file of change.files) {
+    const id = /^data\/menu-plans\/([a-z][a-z0-9-]*)\.json$/.exec(file)?.[1];
+    if (id) ids.add(id);
+  }
+  const revision = unpublished[0]?.sha;
+  const limit = 3;
+  if (ids.size && revision) {
+    const recent = [...ids].slice(0, limit);
+    const [catalog, plans] = await Promise.all([
+      api.getCatalog({revision}),
+      Promise.all(recent.map(async id => ({id, source: await api.getPlan(id, {revision})}))),
+    ]);
+    if (!active()) return;
+    const rows = [];
+    for (const {id, source} of plans) {
+      if (!source) continue;
+      const plan = source.content;
+      const names = [...new Set(plan.meals.map(meal => pick(catalog.dishes[meal.dishRef]?.name, lang)).filter(Boolean))];
+      const description = names.slice(0, 3).join(lang === 'zh' ? '、' : ', ') + (names.length > 3 ? '…' : '');
+      const label = planChoiceLabel(publishedPlanChoice(id, plan), lang);
+      rows.push(h('a', {href:planHref('admin', 'plan/'+id, id)},
+        h('span', {}, h('strong', {}, label), description && h('small', {}, description)),
+        h('span', {class:'local-continue'}, word(lang,'继续排菜','Edit plan','До плану'))));
+    }
+    if (rows.length) panel.append(
+      h('h2', {}, word(lang,'已保存，待发布','Saved, awaiting publication','Збережено, очікує публікації')),
+      h('div', {class:'published-options'}, ...rows));
+  }
+  if (truncated || ids.size > limit) panel.append(h('a', {href:'#/admin/publish'},
+    word(lang,'查看近期待发布的改动','See recent changes','Переглянути останні зміни')));
+  panel.hidden = !panel.firstChild;
+}

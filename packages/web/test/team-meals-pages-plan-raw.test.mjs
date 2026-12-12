@@ -35,6 +35,22 @@ async function setup({post,read,image=false,previewLoad}={}){
  return{page,api,render,writes,mount,start,events,auth(){identity++;page.changeAuth();},async flush(){for(let i=0;i<5;i++)await tick();},cleanup(){api.dispose();document.body.replaceChildren();delete globalThis.__planPreviewModuleGate;}};
 }
 
+test('Mac planning leaves navigation and import to the shell without losing draft input',async()=>{
+ const f=await setup();
+ try{
+  const web=await f.mount();
+  assert.ok(web.querySelector('[href="#/admin"]'));
+  assert.ok(web.querySelector('[href="#/admin/plan/week-a/import"]'));
+  input(web,'servings-1',raw);
+  const local=new Element('main');document.body.replaceChildren(local);
+  await f.render(local,{lang:'zh',planId:'week-a',route:'admin',rest:'week-a',refreshLocalPublication:async()=>{}},'week-a');
+  assert.ok(!local.querySelector('[href="#/admin"]'));
+  assert.ok(!local.querySelector('[href="#/admin/plan/week-a/import"]'));
+  assert.equal(focus(local,'servings-1').value,raw);
+  assert.equal(f.writes.length,0);
+ }finally{f.cleanup();}
+});
+
 test('deleting row 0 preserves the precise invalid raw text on original row 1 as remaining row 0 and blocks save',async()=>{
  const f=await setup();try{let el=await f.mount();input(el,'servings-1',raw);assert.equal(focus(el,'servings-1').value,raw);remove(el,0).click();assert.equal(focus(el,'servings-0').value,raw);assert.equal(focus(el,'servings-0').getAttribute('aria-invalid'),'true');assert.equal(save(el).disabled,true);el=await f.mount('week-a','uk');assert.equal(focus(el,'servings-0').value,raw);assert.equal(save(el).disabled,true);assert.equal(f.writes.length,0);}finally{f.cleanup();}
 });
@@ -88,8 +104,9 @@ test('compact Plan keeps three direct count inputs, day navigation and first-scr
 });
 test('inbox selection opens the newly frozen version in an already visited plan',async()=>{
  const recipeId='12345678-1234-4234-8234-123456789abc',dishRef=`kb-${recipeId.replaceAll('-','')}-v2`;
- const f=await setup({read:u=>u.pathname==='/catalog'?Response.json({commit:u.searchParams.has('revision')?A:B,
-   dishes:{soup:{schemaVersion:'3',name:{en:'Soup'},components:[]},...(u.searchParams.has('revision')?{}:{[dishRef]:{schemaVersion:'3',name:{en:'Soup'},components:[],provenance:{source:'knowledge',recipeId,recipeVersion:2,candidateId:recipeId,snapshotHash:'e'.repeat(64)}}})},
+ // A is the old plan. Both latest and the post-save read pinned to B include this dish.
+ const f=await setup({read:u=>u.pathname==='/catalog'?Response.json({commit:u.searchParams.get('revision')??B,
+   dishes:{soup:{schemaVersion:'3',name:{en:'Soup'},components:[]},...(u.searchParams.get('revision')===A?{}:{[dishRef]:{schemaVersion:'3',name:{en:'Soup'},components:[],provenance:{source:'knowledge',recipeId,recipeVersion:2,candidateId:recipeId,snapshotHash:'e'.repeat(64)}}})},
    ingredients:{},techniques:[],suppliers:[],translations:{machine:0,human:0,stale:0}}):undefined});
  const previousHistory=globalThis.history;
  globalThis.history={state:null,replaceState(_state,_title,url){location.hash=url;}};
@@ -107,6 +124,36 @@ test('inbox selection opens the newly frozen version in an already visited plan'
    assert(cls(el,'tm-plan-photo').some(node=>/Source frames are chef-only/.test(node.getAttribute('aria-label')??'')));
    assert.equal(location.hash,'#/admin/plan/week-a','saved one-time selection must not repeat after reload');
  }finally{f.cleanup();if(previousHistory===undefined)delete globalThis.history;else globalThis.history=previousHistory;}
+});
+test('reopening a plan preserves freshly selected dishes until save, then adopts the saved revision without a repaint loop',async()=>{
+ const C='c'.repeat(40),rest='week-a/select/'+frozenDishRef,reads=[];
+ const f=await setup({post:()=>Response.json({ok:true,commit:C,blobSha:'after',unchanged:false,warnings:[]}),
+   read:u=>{
+    if(u.pathname!=='/catalog')return;
+    const revision=u.searchParams.get('revision')??B;
+    reads.push(revision);
+    return Response.json({commit:revision,dishes:{soup:{schemaVersion:'3',name:{en:'Soup'},components:[]},
+      ...(revision===A?{}:{[frozenDishRef]:{schemaVersion:'3',name:{en:revision===B?'Newly frozen':'Saved cabbage'},components:[]}})},
+      ingredients:{},techniques:[],suppliers:[],translations:{machine:0,human:0,stale:0}});
+   }});
+ async function reopen(path){
+  let paints=0;
+  const el=new Element('main');document.body.replaceChildren(el);
+  await f.render(el,{lang:'en',planId:'week-a',route:'admin',rest:path,
+   // Disconnect runaway renders so the regression fails instead of hanging the test runner.
+   planSelection:{select(){if(++paints>15)el.remove();}},setReloadCoverage(){}},path);
+  await f.flush();assert.ok(el.isConnected,'catalog resolution must settle after navigation');return el;
+ }
+ try{
+   const initial=await reopen(rest);cls(initial,'tm-add-form')[0].dispatch('submit');
+   const pending=await reopen('week-a');
+   assert.match(pending.textContent,/Newly frozen/);assert.equal(f.writes.length,0);
+   save(pending).click();await f.flush();
+   assert.equal(f.writes[0].body.meals.at(-1).dishRef,frozenDishRef);
+   const saved=await reopen('week-a');
+   assert.match(saved.textContent,/Saved cabbage/);assert.doesNotMatch(saved.textContent,/Newly frozen/);
+   assert.deepEqual(reads,[A,B,C]);
+ }finally{f.cleanup();}
 });
 test('a frozen knowledge dish explains private source images without claiming no image was recorded',async()=>{
  const recipeId='12345678-1234-4234-8234-123456789abc';

@@ -13,7 +13,7 @@ const esbuild = await import(pathToFileURL(viteRequire.resolve('esbuild')));
 const dir = await mkdtemp(join(tmpdir(), 'knowledge-web-'));
 after(() => rm(dir, { recursive: true, force: true }));
 const output = join(dir, 'knowledge.mjs');
-const bundle = await esbuild.build({ stdin: { contents: `export {render} from './pages/admin/knowledge'; export * from './api/knowledge'; export * from './pages/admin/knowledge/model'; export {inspectReloadSafety} from './view-models/reload-safety';`, loader: 'ts', resolveDir: join(here, '../src') }, bundle: true, write: false, format: 'esm', platform: 'browser', loader: { '.css': 'empty' }, define: { 'import.meta.env.VITE_WORKER_URL': '"/worker"' }, logLevel: 'silent', plugins: [{ name: 'auth-boundary', setup(build) {
+const bundle = await esbuild.build({ stdin: { contents: `export {render} from './pages/admin/knowledge'; export * from './api/knowledge'; export * from './pages/admin/knowledge/model'; export {inspectReloadSafety} from './view-models/reload-safety';`, loader: 'ts', resolveDir: join(here, '../src') }, bundle: true, write: false, format: 'esm', platform: 'browser', loader: { '.css': 'empty' }, define: { 'import.meta.env.VITE_LOCAL_MODE': 'globalThis.fixture.localMode', 'import.meta.env.VITE_WORKER_URL': '"/worker"' }, logLevel: 'silent', plugins: [{ name: 'auth-boundary', setup(build) {
   build.onResolve({ filter: /(?:\/admin\/token|^\.\/token)$/ }, () => ({ path: 'token', namespace: 'test' }));
   build.onResolve({ filter: /\/router$/ }, () => ({ path: 'router', namespace: 'test' }));
   build.onResolve({ filter: /\/api\/team-meals$/ }, () => ({ path: 'team-meals', namespace: 'test' }));
@@ -27,8 +27,8 @@ const detail = (overrides = {}) => ({ id, version: 1, createdAt: '2026-09-19T00:
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', etag: '"v1"', ...headers } });
 const defer = () => { let resolve, reject; const promise = new Promise((a,b) => { resolve=a; reject=b; }); return {promise,resolve,reject}; };
 let serial = 0;
-async function setup(handler = () => json(detail()), plans = {}) {
-  globalThis.fixture = { token: 'test-only-token', auth: 1, authHooks: [], routeHooks: [], calls: [], handler, teamApi: { sessionKey: () => 1, getPlan: async id => plans[id] ? { content: plans[id] } : null } };
+async function setup(handler = () => json(detail()), plans = {}, localMode = '0') {
+  globalThis.fixture = { localMode, token: 'test-only-token', auth: 1, authHooks: [], routeHooks: [], calls: [], handler, teamApi: { sessionKey: () => 1, getPlan: async id => plans[id] ? { content: plans[id] } : null } };
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
   globalThis.window = { addEventListener() {}, confirm: () => true };
   globalThis.location = { hash: '#/admin/knowledge' };
@@ -387,6 +387,40 @@ test('transport refuses missing configuration/auth and discards a late prior-ses
   const api=h.m.createKnowledgeApi({base:'/w',session:()=>session,token:()=> 'same',fetch:async()=>{await held.promise;return json(detail());}});
   const request=api.request('/recipes');session=2;held.resolve();await assert.rejects(request,e=>e.code==='session_changed');
 });
+test('Mac recipe tabs share the submitted search without putting private terms in links or retaining them across sessions', async () => {
+  const h = await setup(url => {
+    if (url.endsWith('/favorites/processing')) return json({configured:false});
+    return json({items:[],nextCursor:null});
+  }, {}, '1');
+  const search = () => h.all('input[type="search"]')[0];
+  const params = () => new URL(fixture.calls.filter(c => c.url.includes('/favorites/items?')).at(-1).url, 'http://local.test').searchParams;
+  const visit = async rest => {
+    fixture.routeHooks.forEach(fn => fn('admin', rest ? 'knowledge/inbox' : 'knowledge'));
+    await h.mount(rest);
+  };
+  await visit('');
+  h.set(search(),' 白菜 ');
+  assert(h.all('button[type="submit"]').some(b => b.textContent==='搜索'), 'two inputs need a real submit button for Enter');
+  h.all('form')[0].dispatchEvent({type:'submit',preventDefault(){}}); await h.flush();
+  const next = h.all('a').find(a => a.textContent === '在收藏与草稿中搜索');
+  assert.equal(next?.getAttribute('href'), '#/admin/knowledge/inbox');
+  assert.equal(h.all('a').filter(a => a.getAttribute('href') === '#/admin/knowledge/inbox').length, 1);
+  assert(h.all('a').some(a => a.textContent === '＋ 新建菜谱' && a.getAttribute('href') === '#/admin/knowledge/new'));
+  h.set(search(),'尚未搜索');
+  await visit('inbox');
+  assert.equal(search().value, '白菜');
+  assert.equal(params().get('q'),'白菜'); assert.equal(params().get('scope'),'source');
+  assert(!h.all('a').some(a => a.textContent.includes('返回菜谱库')));
+  h.click('菜谱草稿'); await h.flush();
+  assert.equal(params().get('state'),'needs_review'); assert.equal(params().get('q'),'白菜');
+  h.set(search(),'排骨'); h.click('搜索收藏'); await h.flush(); await visit('');
+  assert.equal(search().value, '排骨');
+  fixture.auth++; fixture.authHooks.forEach(fn => fn()); await visit('inbox');
+  assert.equal(search().value, ''); assert.equal(params().get('q'), null);
+  h.set(search(),'香菜'); h.click('搜索收藏'); await h.flush(); h.leave(); await visit('');
+  assert.equal(search().value, '');
+});
+
 test('list search and cursor paging preserve same-name independent UUIDs', async () => {
   const h=await setup(url=>json({items:[{id:url.includes('cursor=')?id2:id,title:{zh:'红烧肉'},version:1}],nextCursor:url.includes('cursor=')?null:'cursor-safe'}));
   await h.mount(''); assert.equal(h.all('.kb-card').length,1);h.click('继续加载');await h.flush();assert.equal(h.all('.kb-card').length,2);

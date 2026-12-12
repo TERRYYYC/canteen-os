@@ -219,7 +219,12 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   function discovery(){
    const card=savedIndex();
    const start=h('section',{class:'tm-card'},h('h3',{},w('从计划新建清单','Create from a plan','Створити з плану')));
-   for(const [id,plan] of planChoices){if(plan)start.append(h('a',{class:'tm-button',href:hrefOf('purchase',`new/${id}/all`)},pick(plan.name,lang)||w('已保存的计划','Saved plan','Збережений план')));}
+   for(const [id,plan] of planChoices){
+    if(!plan)continue;
+    const label=ctx.refreshLocalPublication ? planChoiceLabel(publishedPlanChoice(id,plan),lang)
+      : pick(plan.name,lang)||w('已保存的计划','Saved plan','Збережений план');
+    start.append(h('a',{class:'tm-button',href:hrefOf('purchase',`new/${id}/all`)},label));
+   }
    if(!planChoices.size||plansFailed)start.append(h('p',{},w('未能列出可用计划。可从排菜单页打开所需计划，再选择“建立采购清单”。','Available plans could not be listed. Open a plan on the planning page and choose “Create shopping list”.','Не вдалося показати доступні плани. Відкрийте потрібний план і виберіть «Створити список покупок».')));
    append(start,chefOnly(()=>h('a',{href:adminHref('plan',ctx.planId??'')},tr('plan'))));card.append(start);return card;
   }

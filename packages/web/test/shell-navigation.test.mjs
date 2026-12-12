@@ -234,14 +234,52 @@ test('plan editing entries follow the session in and out without a reload',async
  e.shell.setPlanSelection(plan,()=>{});assert.equal(edit(),null);
 });
 
-test('local reader guidance and chef collections remain distinct without a plan',async()=>{
+test('Mac shared and locked pages keep every private action out of the entire navigation',async()=>{
  const e=await setup('zh',null,true),plan=sharedPlan(null),bar=e.root.querySelector('.plan-selection');
  e.shell.setActive('dishes');e.shell.setPlanSelection(plan,()=>{});
- assert.match(bar.textContent,/CanteenOS 后台/);
+ assert.match(bar.textContent,/只读/);
+ assert.doesNotMatch(e.root.textContent,/后台/);
  assert.equal(bar.querySelectorAll('a').length,0);
- e.session.set('canteenos.token',chefToken);e.shell.setPlanSelection(plan,()=>{});
- const paths=bar.querySelectorAll('a').map(a=>a.getAttribute('href'));
- for(const href of ['#/admin/knowledge','#/admin/knowledge/inbox','#/admin/publish'])assert.ok(paths.includes(href));
- e.session.clear();e.shell.setPlanSelection(plan,()=>{});
- assert.equal(bar.querySelectorAll('a').length,0);
+ assert.deepEqual(e.root.querySelector('.core-nav').children.map(c=>c.textContent),['菜单','菜品','备料','采购']);
+ const privateLinks=()=>e.root.querySelectorAll('a').filter(a=>a.getAttribute('href')?.startsWith('#/admin'));
+ assert.equal(privateLinks().length,0);
+ e.session.set('canteenos.token',chefToken);e.shell.setActive('menu');e.shell.setPlanSelection(plan,()=>{});
+ assert.ok(privateLinks().some(a=>/^#\/admin\/plan\/(week-\d{4}-\d+)\?plan=\1$/.test(a.getAttribute('href'))));
+ e.session.clear();e.shell.setPlanSelection(plan,()=>{});e.shell.setActive('admin','knowledge/inbox');e.shell.setTitle('师傅后台');
+ assert.equal(privateLinks().length,0);assert.doesNotMatch(e.root.textContent,/后台/);
+});
+
+test('one Mac navigation groups browsing, planning and publishing, preserving the selected week',async()=>{
+ const e=await setup('zh',chefToken,true),bar=e.root.querySelector('.plan-selection'),nav=e.root.querySelector('.core-nav');
+ e.shell.setPlanSelection(sharedPlan('week-41'),assert.fail);
+ const visit=(route,rest,tab,sub)=>{
+   e.shell.setActive(route,rest);e.shell.setTitle(route==='admin'?'师傅后台':'用餐安排');
+   assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜谱','备料','采购']);
+   assert.deepEqual(nav.children.map(a=>a.getAttribute('href')),['#/menu?plan=week-41','#/admin/knowledge','#/prep?plan=week-41','#/purchase?plan=week-41']);
+   assert.equal(nav.querySelector('[aria-current="page"]')?.textContent,tab);
+   assert.equal(bar.querySelector('[aria-current="page"]')?.textContent,sub);
+   assert.doesNotMatch(e.root.textContent,/后台/);
+ };
+ visit('admin','knowledge','菜谱','已存菜谱');
+ assert.equal(bar.querySelector('select'),null);
+ assert.equal(e.root.querySelector('.t').textContent,'菜谱');
+ assert.ok(bar.querySelector('a[href="#/admin/knowledge/inbox"]'));
+ assert.ok(bar.querySelector('a[href="#/dishes?plan=week-41"]'));
+ visit('admin','knowledge/inbox','菜谱','收藏与草稿');
+ visit('admin','knowledge/recipe-id/revisions/1','菜谱','已存菜谱');
+ visit('dishes','dish-a','菜谱','菜单菜品');
+ assert.equal(bar.querySelector('select').value,'week-41');
+ visit('menu','','菜单','看菜单');
+ assert.ok(bar.querySelector('a[href="#/admin/plan/week-41?plan=week-41"]'));
+ assert.ok(bar.querySelector('a[href="#/admin/publish?plan=week-41"]'));
+ visit('admin','plan/week-41/select/kb-11111111111111111111111111111111-v1','菜单','排菜');
+ assert.equal(e.root.querySelector('.plan-import').getAttribute('href'),'#/admin/plan/week-41/import');
+ assert.equal(bar.querySelector('a[aria-current="page"]'),null,'the current step cannot discard a pending selection');
+ visit('admin','plan/week-41/import','菜单','排菜');
+ assert.equal(e.root.querySelector('.plan-import').hidden,true);
+ visit('admin','publish','菜单','发布');
+ assert.ok(e.byHref('#/admin'));
+ visit('prep','','备料',undefined);
+ visit('purchase','','采购',undefined);
+ assert.equal(e.root.textContent.includes(chefToken),false);
 });

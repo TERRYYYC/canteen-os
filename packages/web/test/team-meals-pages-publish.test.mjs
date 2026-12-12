@@ -49,6 +49,19 @@ async function setup({mode='real',respond,refreshLocalPublication}={}){
 const publish=el=>byClass(el,'adm-pub-publish')[0],rollback=el=>byClass(el,'adm-pub-rollback')[0],confirm=el=>byClass(el,'adm-pub-rollback-go')[0];
 const postCount=(f,path)=>f.calls.filter(c=>c.method==='POST'&&c.path===path).length;
 
+test('Mac publication goes back to the selected menu even if the worker is unavailable',async()=>{
+ for(const mode of ['real','unconfigured']){
+  for(const local of [true,false]){
+   const f=await setup({mode,refreshLocalPublication:local ? async()=>{} : undefined});
+   try{
+    const el=f.mount();await f.flush();
+    assert.equal(byClass(el,'adm-topbar-back')[0].getAttribute('href'),local?'#/menu?plan=week-38':'#/admin');
+    assert.equal(postCount(f,'/publish'),0);
+   }finally{f.cleanup();}
+  }
+ }
+});
+
 test('unconfigured and explicit simulation never enter the default legacy mock publish flow',async()=>{
  for(const mode of ['unconfigured','mock']){const f=await setup({mode});try{for(const lang of ['zh','en','uk']){const el=f.mount(lang);await f.flush();assert.equal(f.legacyCalls(),0);assert.equal(f.calls.length,0);assert.equal(publish(el),undefined);assert.doesNotMatch(el.textContent,/Everything is published|都发布了/);}}finally{f.cleanup();}}
 });

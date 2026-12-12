@@ -26,6 +26,7 @@ import {currentPlan,selectPlan} from './plan-context';
 const T = {
   "home.title": { uk: "Кабінет шефа", zh: "师傅后台", en: "Back office" },
   "home.nav": { uk: "Розділи кабінету", zh: "后台入口", en: "Back-office sections" },
+  "home.tools": { uk: "Інші інструменти", zh: "更多工具", en: "More tools" },
   "home.unpublished": { uk: "Змін ще не опубліковано: {n}", zh: "{n} 项改动还没发布", en: "{n} changes not published yet" },
   "home.unpublished.none": { uk: "Немає змін, що очікують публікації", zh: "没有待发布的改动", en: "No changes awaiting publication" },
   "home.lastPublished": { uk: "Остання публікація: {t}", zh: "上次发布 {t}", en: "Last published {t}" },
@@ -354,8 +355,8 @@ export function render(el: HTMLElement, ctx: PageCtx, rest: string): void {
   log.sub.textContent = tt(lang, "home.block.log.sub");
   log.href = adminHref("publish");
 
-  const nav = h("nav", { class: "adm-home-tiles", "aria-label": tt(lang, "home.nav") }, ...tiles.map((t) => t.el));
-  el.append(h("div", { class: "adm adm-home" }, topBar({ title: tt(lang, "home.title") }), offlineSlot, statSlot, nav));
+  const nav = h("nav", { class: "adm-home-tiles", "aria-label": tt(lang, ctx.refreshLocalPublication ? "home.tools" : "home.nav") }, ...tiles.map((t) => t.el));
+  el.append(h("div", { class: "adm adm-home" }, ctx.refreshLocalPublication ? null : topBar({ title: tt(lang, "home.title") }), offlineSlot, statSlot, nav));
 
   let bar: StatBar | null = null;
   let expired = false;

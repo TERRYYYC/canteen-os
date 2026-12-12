@@ -1,5 +1,6 @@
 import {renderRecordNotice} from './record-notices';
 import {publishedPlanPicker} from './published-plan-picker';
+import { getAuthSessionVersion, onAuthSessionChange, peekAuthSessionVersion, peekToken } from '../admin/token';
 import {displayDate} from '../display-date';
 import {supportDetails,word} from './record-display';
 /** Page-owned navigation and presentation for C's verified public reader. */
@@ -54,6 +55,23 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   replace(el);
   const current = () => live && el.isConnected && stops.get(el) === dispose;
   const { publication, lang } = ctx;
+  // A separate, session-bound shortcut to saved work. It must neither supply
+  // data to the published reader nor delay or replace its content on failure.
+  function showPendingMenus() {
+    if(page!=='menu'||!ctx.refreshLocalPublication||!peekToken()||ctx.rest.includes('/')||!publication)return;
+    const session=getAuthSessionVersion();
+    const panel=h('aside',{class:'local-pending-menus',hidden:true});
+    el.prepend(panel);
+    children.push(onAuthSessionChange(()=>panel.remove()));
+    const active=()=>current()&&panel.isConnected&&peekAuthSessionVersion()===session;
+    void import('./local-pending-menus').then(async ({renderPendingMenus})=>{
+      if(active())await renderPendingMenus(panel,lang,publication.manifest.commit,active);
+    }).catch(()=>{
+      if(!active())return;
+      replace(panel,h('p',{class:'muted',role:'status'},word(lang,'暂时无法读取待发布的菜单，可从「排菜」打开计划。','Pending menus unavailable. Open a plan from Plan meals.','Не вдалося завантажити збережені меню. Відкрийте план у розділі «Планування».')));
+      panel.hidden=false;
+    });
+  }
   const t = (key: keyof typeof copy) => copy[key][lang];
   const status = (state: string, message: string) => replace(el, h('p', { class: 'card', role: 'status', 'data-publication-state': state }, message));
   const failure = (error: unknown) => {
@@ -63,9 +81,9 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   if (ctx.publicationError) { failure(ctx.publicationError); return true; }
   if (!publication) { status('loading', ctx.t('data.loading')); return true; }
   if (publication.kind === 'legacy') { dispose(); return false; }
-  if (!publication.manifest.plans.length) { status('no-plans', t('noPlans')); return true; }
+  if (!publication.manifest.plans.length) { status('no-plans', t('noPlans')); showPendingMenus(); return true; }
   if(!ctx.planId || !publication.manifest.plans.includes(ctx.planId)){
-    replace(el,publishedPlanPicker(ctx));return true;
+    replace(el,publishedPlanPicker(ctx));showPendingMenus();return true;
   }
   status('loading', ctx.t('data.loading'));
   let plan: PublishedTeamPlan;
@@ -76,6 +94,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   const record = plan.projection.menuPlans[plan.planId]!;
   const root = h('div', { class: page === 'menu' ? 'menu-page menu-publication' : 'prep prep-publication', 'data-publication-state': record.meals.length ? 'published' : 'empty-plan', 'data-published-plan': plan.planId });
   replace(el, root);
+  showPendingMenus();
   const publicationInfo=h('details',{class:page==='menu'?'menu-publication-info':'prep-publication-info'},h('summary',{},word(lang,'发布与支持用资料','Publication and support information','Дані публікації та підтримки')),h('code',{},plan.sourceRevision),h('p',{},plan.builtAt));
   // A plan name is optional: an unnamed plan reads like the plan bar; its raw ID stays in the support record.
   if(page==='menu'){root.append(h('p',{class:'menu-plan-context'},pick(record.name,lang)||planChoiceLabel(publishedPlanChoice(plan.planId,record),lang)));publicationInfo.append(h('p',{'data-published-plan-id':''},`${word(lang,'计划标识','Plan ID','Ідентифікатор плану')}: ${plan.planId}`));}

@@ -34,3 +34,15 @@
 .kb .kb-inbox-platforms button{padding:6px 12px;border-radius:999px;font-size:13px}
 .kb .kb-inbox-platforms button[aria-pressed=true]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
 .kb-inbox-platform{display:inline-block;background:var(--surface-2);border-radius:6px;padding:0 6px;color:var(--ink)}
+
+.kb .kb-library-search{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto auto;gap:12px;align-items:end}
+.kb .kb-library-search .kb-field{margin:0}
+.kb .kb-library-search :is(a,button,input),.kb .kb-search-more{min-height:44px}
+.kb .kb-library-search a,.kb .kb-search-more{display:inline-flex;justify-content:center;align-items:center;color:var(--accent);font-weight:600}
+.kb .kb-platform-filter summary{cursor:pointer;min-height:44px;line-height:44px;color:var(--muted)}
+[data-local-app] .kb-card{align-items:center;padding:15px;gap:12px}
+[data-local-app] .kb-card-cover{width:72px;min-width:72px}
+[data-local-app] .kb-card-cover[data-asset-state=not-recorded]{color:var(--accent);background:var(--ok-bg);font-size:26px;font-weight:600}
+[data-local-app] .kb-card h3{margin-bottom:6px}
+[data-local-app] .kb-card .kb-identity{display:inline;margin-left:10px}
+@media(max-width:700px){.kb .kb-library-search{grid-template-columns:repeat(2,minmax(0,1fr));padding:14px;gap:10px}.kb .kb-library-search .kb-field{grid-column:1/-1}.kb .kb-library-search a{text-align:center}}

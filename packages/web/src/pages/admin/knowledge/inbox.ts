@@ -77,7 +77,7 @@ function recipeProposal(title: string, titleQuote: string, ingredientsText: stri
     fieldEvidence:{ title:{ quote:titleQuote.trim(),locator:'作品正文或字幕' },ingredients:ingredients.map(x => x.evidence),steps:steps.map(x => x.evidence) } };
 }
 
-export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () => boolean): Promise<void> {
+export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () => boolean, shared?: { q: string }): Promise<void> {
   releaseInboxImages();
   const generation = ++inboxGeneration; mountedInbox = root;
   const current = () => generation === inboxGeneration && active();
@@ -101,13 +101,19 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
   const titleText=(value:I18n|undefined)=>value?.[ctx.lang]||value?.zh||value?.en||value?.uk||'';
   const importBuffer=inboxBuffer('favorites-import');
   importBuffer.refresh=()=>{if(current()){updateImportControls();importRetryNotice();if(!importBuffer.error)void Promise.all([loadBatches(),loadItems(true)]);}};
-  let csvRows=importBuffer.extras.csvRows as FavoriteCsvRow[]|undefined, prepared=importBuffer.extras.prepared as Batch|undefined, loading=false, cursor:string|null=null, searchTerm='', platformFilter='all', listEpoch=0, fileReadEpoch=0;
+  let csvRows=importBuffer.extras.csvRows as FavoriteCsvRow[]|undefined, prepared=importBuffer.extras.prepared as Batch|undefined, loading=false, cursor:string|null=null, searchTerm=shared?.q ?? '', platformFilter='all', listEpoch=0, fileReadEpoch=0;
   const info = h('div'), cards = h('div', { class:'kb-inbox-list' }), batchInfo = h('div');
   const localCatalog = import.meta.env?.VITE_LOCAL_MODE === '1';
   const searchInput=h('input',{type:'search',placeholder:t('例如：陈皮排骨','For example: tangerine peel ribs','Наприклад: реберця')}) as HTMLInputElement;
-  const searchButton=button(localCatalog ? t('搜索收藏','Search favorites','Шукати в обраному') : t('搜索菜名','Search recipe names','Пошук за назвою'),()=>{searchTerm=searchInput.value.trim();void loadItems(true);});
+  searchInput.value=searchTerm;
+  function search() {
+    searchTerm=searchInput.value.trim();
+    if(shared)shared.q=searchTerm;
+    void loadItems(true);
+  }
+  const searchButton=button(localCatalog ? t('搜索收藏','Search favorites','Шукати в обраному') : t('搜索菜名','Search recipe names','Пошук за назвою'),search);
   const searchForm=h('form',{class:'kb-inbox-search'},field(localCatalog ? t('按菜名、食材、做法、作品文字或作者搜索','Search by dish, ingredient, method, source text or creator','Шукати за назвою, інгредієнтом, способом приготування, текстом чи автором') : t('按菜名搜索','Search by recipe name','Пошук за назвою'),searchInput),searchButton);
-  searchForm.addEventListener('submit',event=>{event.preventDefault();searchTerm=searchInput.value.trim();void loadItems(true);});
+  searchForm.addEventListener('submit',event=>{event.preventDefault();search();});
   let stateFilter='';
   const states=h('div',{class:'kb-inbox-platforms',role:'group','aria-label':t('菜谱状态','Recipe status','Стан рецепта')});
   for(const [value,label] of [
@@ -135,10 +141,11 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
   const inspect = button(t('检查 CSV','Inspect CSV','Перевірити CSV'),()=>void prepare(),true);
   const apply = button(t('确认入箱','Add to inbox','Додати до вхідних'),()=>void importRows()); apply.disabled = !prepared || importBuffer.busy || importBuffer.unknown;
   const more = button(t('继续加载','Load more','Завантажити ще'),()=>void loadItems(false)); more.hidden = true;
-  root.append(h('div',{class:'kb-header'},h('h2',{},t('收藏','Favorites','Обране')),h('a',{class:'kb-link',href:'#/admin/knowledge'},t('返回菜谱库','Back to recipe library','До бібліотеки рецептів'))),
-    h('p',{class:'kb-muted'},t('找到想要的菜，存为菜谱，再在菜谱里排进菜单。保存菜谱不会自动发布菜单。','Find a dish, save it as a recipe, then put it on a menu from the recipe. Saving never publishes a menu.','Знайдіть страву, збережіть як рецепт, потім додайте в меню з рецепта. Збереження не публікує меню.')),
-    h('section',{class:'kb-panel'},h('h3',{},t('找一款做法','Find a recipe','Знайти рецепт')),searchForm,states,platformChips,
-      h('p',{class:'kb-muted'},t('列表显示原片参考图与做法摘要。','The list shows source-frame previews and recipe summaries.','Список показує кадри оригіналу й короткий опис.'))),
+  if(!localCatalog)root.append(h('div',{class:'kb-header'},h('h2',{},t('收藏','Favorites','Обране')),h('a',{class:'kb-link',href:'#/admin/knowledge'},t('返回菜谱库','Back to recipe library','До бібліотеки рецептів'))),
+    h('p',{class:'kb-muted'},t('找到想要的菜，存为菜谱，再在菜谱里排进菜单。保存菜谱不会自动发布菜单。','Find a dish, save it as a recipe, then put it on a menu from the recipe. Saving never publishes a menu.','Знайдіть страву, збережіть як рецепт, потім додайте в меню з рецепта. Збереження не публікує меню.')));
+  root.append(h('section',{class:'kb-panel'},!localCatalog && h('h3',{},t('找一款做法','Find a recipe','Знайти рецепт')),searchForm,states,
+      localCatalog ? h('details',{class:'kb-platform-filter'},h('summary',{},t('按平台筛选','Filter by platform','Фільтр за платформою')),platformChips) : platformChips,
+      !localCatalog && h('p',{class:'kb-muted'},t('列表显示原片参考图与做法摘要。','The list shows source-frame previews and recipe summaries.','Список показує кадри оригіналу й короткий опис.'))),
     h('section',{class:'kb-panel'},h('h3',{},t('收藏作品','Favorites','Обрані матеріали')),cards,more),
     h('details',{class:'kb-panel kb-inbox-import'},h('summary',{},t('导入抖音收藏 CSV（管理）','Import Douyin favorites CSV (administration)','Імпорт CSV обраного Douyin (керування)')),
       h('div',{class:'kb-inbox-import-body'},h('div',{class:'kb-actions'},field(t('CSV 文件','CSV file','Файл CSV'),file),field(t('收藏夹页面计数','Collection count','Кількість у колекції'),claimed),inspect,apply),
@@ -150,7 +157,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
     const start = button(t('解析「吃的」收藏夹','Process food favorites','Обробити кулінарну колекцію'), () => void refresh(true));
     start.hidden = true;
     panel.append(h('summary', {}, t('本机解析','Local processing','Локальна обробка')), counts, inboxTotals, start);
-    root.querySelector('.kb-inbox-list')?.closest('section')?.before(panel);
+    root.append(panel);
     type BatchProgress = {configured:boolean; running:boolean; canStart:boolean; processed:number; total:number; existing:number; candidates:number; evidence:number; failed:number;inbox?:{recipes:number;sourceOnly:number;unavailable:number;skipped:number;pending:number}};
     async function refresh(begin = false) {
       if (!current() || !panel.isConnected) return;

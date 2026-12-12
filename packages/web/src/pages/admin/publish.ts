@@ -1055,9 +1055,12 @@ export function render(el: HTMLElement, ctx: PageCtx, rest: string): void {
   const lang = ctx.lang;
   closeDialog?.();
   const team = getTeamMealsApi(), session = team.sessionKey();
+  const plan = currentPlan(ctx, team);
+  const menuHref = planHref('menu', '', plan.id);
+  const back = ctx.refreshLocalPublication ? menuHref : adminHref();
   if (team.mode !== "real") {
     invalidateOwner();
-    replace(el, h("div", { class: "adm adm-pub", "data-mode": team.mode }, topBar({ back: adminHref(), title: tt(lang, "pub.title") }), h("p", { role: "status" }, teamText(lang, team.mode === "mock" ? "mock" : "unconfigured"))));
+    replace(el, h("div", { class: "adm adm-pub", "data-mode": team.mode }, topBar({ back, title: tt(lang, "pub.title") }), h("p", { role: "status" }, teamText(lang, team.mode === "mock" ? "mock" : "unconfigured"))));
     ctx.setReloadCoverage?.("read-only"); return;
   }
   if (!owner || owner.team !== team || owner.session !== session) {
@@ -1074,14 +1077,13 @@ export function render(el: HTMLElement, ctx: PageCtx, rest: string): void {
   const changesBox = h("div", { class: "adm-pub-section adm-pub-changes" });
   const progressBox = h("div", { class: "adm-pub-section adm-pub-progress-box" });
   const logBox = h("div", { class: "adm-pub-section adm-pub-log" });
-  const planContext=h('div',{class:'adm-pub-plan-context'});
-  const root = h("div", { class: "adm adm-pub" }, topBar({ back: adminHref(), title: tt(lang, "pub.title"), actions: [btn] }), planContext, notices, changesBox, progressBox, logBox);
-  const plan=currentPlan(ctx,team);
-  if(plan.id)planContext.append(h('p',{class:'muted'},word(lang,'当前计划：','Current plan: ','Поточний план: '),h('a',{href:adminHref('plan',plan.id)},pick(plan.name,lang)||teamText(lang,'plan'))));
-  if(ctx.publication && !ctx.refreshLocalPublication)planContext.append(h('p',{class:'muted'},word(lang,'当前页面载入的资料生成于 ','Loaded page data was built at ','Дані поточної сторінки створено '),fmtWhen(ctx.publication.manifest.builtAt,lang),word(lang,'；与线上状态分别核对。','; verify live status separately.','; стан онлайн перевіряється окремо.')));
+  const planContext = ctx.refreshLocalPublication ? null : h('div', { class: 'adm-pub-plan-context' });
+  const root = h("div", { class: "adm adm-pub" }, topBar({ back, title: tt(lang, "pub.title"), actions: [btn] }), planContext, notices, changesBox, progressBox, logBox);
+  if(plan.id)planContext?.append(h('p',{class:'muted'},word(lang,'当前计划：','Current plan: ','Поточний план: '),h('a',{href:adminHref('plan',plan.id)},pick(plan.name,lang)||teamText(lang,'plan'))));
+  if(ctx.publication)planContext?.append(h('p',{class:'muted'},word(lang,'当前页面载入的资料生成于 ','Loaded page data was built at ','Дані поточної сторінки створено '),fmtWhen(ctx.publication.manifest.builtAt,lang),word(lang,'；与线上状态分别核对。','; verify live status separately.','; стан онлайн перевіряється окремо.')));
   replace(el, root);
 
-  const v: View = { refreshLocalPublication: ctx.refreshLocalPublication, menuHref: planHref('menu', '', plan.id), el, root, lang, btn, notices, changes: changesBox, progress: progressBox, log: logBox, noticeSig: "", statusLine: null, logWaiting: null };
+  const v: View = { refreshLocalPublication: ctx.refreshLocalPublication, menuHref, el, root, lang, btn, notices, changes: changesBox, progress: progressBox, log: logBox, noticeSig: "", statusLine: null, logWaiting: null };
   view = v;
 
   // 先用模块级状态画一遍（切语言时不闪），再让 api 层决定要不要真的重读（它自己有缓存，写入 / 发布 / 回退后会失效）

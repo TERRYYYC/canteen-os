@@ -263,10 +263,22 @@ html{scroll-padding-bottom:calc(var(--core-nav-height) + 96px)}
 .published-options a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .published-options small{display:block;margin-top:4px;color:var(--muted);font-size:13px}
 .published-options [aria-hidden]{font-size:22px;color:var(--accent)}
+.local-pending-menus{width:100%;margin:4px auto;max-width:1040px}
+.local-pending-menus h2{font-size:16px;margin:0 0 10px}
+.local-pending-menus .published-options a{background:var(--ok-bg);font-size:15px}
+.local-continue{color:var(--accent);font-weight:650;font-size:14px;flex:none;max-width:35%}
+[data-local-app] .local-pending-menus:not([hidden])+.published-picker{padding-top:4px}
+[data-local-app] .local-pending-menus:not([hidden])+.published-picker[data-publication-state=choose-plan]>h2{display:none}
+[data-local-app] .local-pending-menus:not([hidden])+.published-picker[data-publication-state=choose-plan]>p{margin-top:0;font-size:16px;color:var(--ink);font-weight:650}
 /* Same column as the page below it, whether or not the chef-only link is shown. */
 @media(min-width:900px){.plan-selection{max-width:1080px}}
 
-.local-collections{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.local-collections a{display:inline-flex;align-items:center;min-height:44px;padding:8px 10px;border-radius:10px;text-decoration:none;font-size:14px;color:var(--accent);background:var(--surface);border:1px solid var(--line)}
-.local-collections a:hover,.local-collections a:focus-visible{border-color:var(--accent)}
+.local-collections{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:4px;border-radius:15px;background:var(--surface-2);flex:1 1 360px;max-width:510px}
+.local-collections>*{display:flex;justify-content:center;align-items:center;min-height:44px;padding:6px;border-radius:11px;text-decoration:none;text-align:center;font-size:14px;font-weight:550;color:var(--muted);line-height:1.3;overflow-wrap:anywhere}
+.local-collections [aria-current=page]{background:var(--surface);color:var(--accent);font-weight:700;box-shadow:0 1px 4px #14271912}
+.local-collections a:hover{color:var(--accent)}
+.local-collections a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.plan-selection:has(.local-collections){align-items:center;gap:8px}
+@media(max-width:579px){.local-collections,.local-collections+label[for=plan-selection]{flex-basis:100%;max-width:none}}
+@media(max-width:359px){.local-collections>*{font-size:13px;padding:5px 2px}}
 .local-reader-note{flex:1 1 290px;margin:0;color:var(--muted);font-size:13px;line-height:1.6}
