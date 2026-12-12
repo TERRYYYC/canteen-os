@@ -23,17 +23,20 @@ export const STAGE_STEPS: Record<StageKey, readonly string[]> = {
   validate: [
     "Validate data/**/*.json against schemas/*.schema.json",
     "Gate — build-data --check --compare-snapshots",
+    "Validate local projection inputs",
   ],
   translate: [
     "Machine-translate missing en/uk (only when DEEPL_API_KEY is set)",
     "Commit machine translations back to main",
+    "Translate local menu",
   ],
   build: [
     "Build @canteenos/core",
     "Build data (three sheets + build.json → packages/web/public/data/)",
     "Build web (vite → packages/web/dist/)",
+    "Build local menu projection",
   ],
-  deploy: [],
+  deploy: ["Activate local menu projection"],
 };
 
 export const STAGE_LABELS: Record<StageKey, string> = {

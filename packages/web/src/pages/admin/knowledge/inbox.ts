@@ -126,6 +126,38 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
     h('details',{class:'kb-panel kb-inbox-import'},h('summary',{},t('导入抖音收藏 CSV（管理）','Import Douyin favorites CSV (administration)','Імпорт CSV обраного Douyin (керування)')),
       h('div',{class:'kb-inbox-import-body'},h('div',{class:'kb-actions'},field(t('CSV 文件','CSV file','Файл CSV'),file),field(t('收藏夹页面计数','Collection count','Кількість у колекції'),claimed),inspect,apply),
         h('p',{class:'kb-muted'},t('检查不会写库。卡片文字只作为线索，不能直接批准成菜谱。','Inspection does not write. Card text is a lead, not verified recipe evidence.','Перевірка не записує дані. Текст картки — лише підказка.')),info,batchInfo)));
+  if (import.meta.env?.VITE_LOCAL_MODE === '1') {
+    const panel = h('section', {class:'kb-panel'});
+    const counts = h('p', {role:'status'});
+    const start = button(t('解析「吃的」收藏夹','Process food favorites','Обробити кулінарну колекцію'), () => void refresh(true));
+    start.hidden = true;
+    panel.append(h('h3', {}, t('本机解析','Local processing','Локальна обробка')), counts, start);
+    root.querySelector('.kb-inbox-list')?.closest('section')?.before(panel);
+    type BatchProgress = {configured:boolean; running:boolean; canStart:boolean; processed:number; total:number; existing:number; candidates:number; evidence:number; failed:number};
+    async function refresh(begin = false) {
+      if (!current() || !panel.isConnected) return;
+      start.disabled = true;
+      try {
+        if (begin) await api.request('/favorites/processing', {method:'POST'});
+        const {data} = await api.request<BatchProgress>('/favorites/processing');
+        if (!current() || !panel.isConnected) return;
+        start.hidden = !data.canStart || !data.configured;
+        start.disabled = data.running;
+        const state = data.running ? t('正在解析','Processing','Виконується')
+          : (data.total && data.processed < data.total ? t('已中断，可接续','Interrupted, ready to resume','Перервано, можна продовжити') : t('空闲','Idle','Очікує'));
+        counts.textContent = data.configured
+          ? state + ' · ' + data.processed + '/' + data.total + ' · ' +
+            t(`已有结果 ${data.existing}，本批新增菜谱草稿 ${data.candidates}，仅有原文 ${data.evidence}，失败 ${data.failed}`,
+              `${data.existing} existing, ${data.candidates} new drafts, ${data.evidence} source only, ${data.failed} failed`,
+              `${data.existing} наявних, ${data.candidates} нових чернеток, ${data.evidence} лише джерел, ${data.failed} помилок`)
+          : t('请先配置本机收藏解析环境。','Configure local favorites processing first.','Спершу налаштуйте локальну обробку.');
+        if (data.running) window.setTimeout(() => void refresh(), 15000);
+      } catch (error) {
+        if (current()) { counts.textContent = errorText(error); start.disabled = false; }
+      }
+    }
+    void refresh();
+  }
   function updateImportControls(){const locked=importBuffer.busy||importBuffer.unknown;file.disabled=locked;claimed.disabled=locked;inspect.disabled=locked||loading;apply.disabled=locked||loading||!importBuffer.extras.prepared;}
   updateImportControls();
   file.addEventListener('change',async()=>{if(importBuffer.busy||importBuffer.unknown)return;const epoch=++fileReadEpoch;importBuffer.generation++;delete importBuffer.extras.file;delete importBuffer.extras.csvRows;prepared=undefined;delete importBuffer.extras.prepared;apply.disabled=true;csvRows=undefined;replace(info);

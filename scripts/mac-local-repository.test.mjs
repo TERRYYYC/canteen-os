@@ -49,11 +49,20 @@ test('the normal Worker saves and publishes a plan to the local reader without a
   env.ALLOWED_ORIGIN='http://127.0.0.1:'+webPort;
   env.PAGES_BASE_URL=env.ALLOWED_ORIGIN+'/';
   const web=await createWebServer({root:dir,port:webPort,dataDir:repo.output});
-  const server=createWorkerServer({worker,env,port:apiPort});
+  let starts = 0;
+  const folder = {status:async () => ({running:true}), start:async () => { starts++; return {accepted:true}; }};
+  const server=createWorkerServer({worker,env,port:apiPort,folder});
   for(const [s,n] of [[web,webPort],[server,apiPort]]) {
     s.listen(n,'127.0.0.1');await once(s,'listening');t.after(()=>s.close());
   }
   const api=(path,options={})=>fetch('http://127.0.0.1:'+apiPort+path,{...options,headers:{Authorization:'Bearer '+key,...options.headers}});
+  const processUrl = '/knowledge/favorites/processing';
+  assert.equal((await fetch('http://127.0.0.1:'+apiPort+processUrl)).status, 401);
+  assert.equal((await api(processUrl,{method:'POST',headers:{Origin:'http://example.invalid'}})).status, 403);
+  assert.equal((await (await api(processUrl)).json()).running, true);
+  const operator = await api(processUrl,{method:'POST'});
+  assert.equal(operator.status, 202);
+  assert.equal(starts, 1);
   const readBuild=async()=>await(await fetch(env.PAGES_BASE_URL+'data/build.json')).json();
   const initial=await readBuild();
   const plan=JSON.parse(repo.getFile('data/menu-plans/week-2026-43.json',initial.commit).text);
@@ -66,6 +75,7 @@ test('the normal Worker saves and publishes a plan to the local reader without a
   assert.ok(pub.runId);
   const status=await(await api('/publish/'+pub.runId)).json();
   assert.equal(status.status,'success');
+  assert.deepEqual(status.steps.map(step => step.state), ['success','skipped','success','success']);
   const current=await readBuild();
   assert.equal(current.commit,repo.getHeadSha());assert.ok(current.plans.includes('week-local-test'));
 });

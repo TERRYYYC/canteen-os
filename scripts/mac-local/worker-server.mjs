@@ -35,13 +35,26 @@ async function readBody(req) {
 }
 
 /** 返回还没 listen 的 http.Server。worker 是 dist/index.js 的 default export，env 来自 validateConfig。 */
-export function createWorkerServer({ worker, env, port, originals }) {
+export function createWorkerServer({ worker, env, port, originals, folder }) {
   const host = `127.0.0.1:${port}`;
   const origin = env.ALLOWED_ORIGIN;
   return createServer(async (req, res) => {
     try {
       if (req.headers.host !== host) return refuse(res, 403, 'forbidden', '只能用 127.0.0.1 访问本机 Worker');
       if (req.headers.origin !== undefined && req.headers.origin !== origin) return refuse(res, 403, 'forbidden', '这个网页来源不能用本机 Worker');
+      if (folder && req.url === '/knowledge/favorites/processing' && ['GET','POST'].includes(req.method)) {
+        const { resolveRole } = await import('../../packages/worker/dist/auth.js');
+        const role = await resolveRole(env, req.headers.authorization ?? null);
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Cache-Control', 'no-store');
+        if (!role || (role !== 'admin' && (role !== 'chef' || req.method !== 'GET'))) {
+          return refuse(res, role ? 403 : 401, 'forbidden', '需要管理员权限启动解析；厨师可查看进度');
+        }
+        const result = await (req.method === 'POST' ? folder.start() : folder.status());
+        res.writeHead(req.method === 'POST' ? 202 : 200, {'Content-Type':'application/json; charset=utf-8'});
+        res.end(JSON.stringify({...result, canStart:role === 'admin'}));
+        return;
+      }
       const movie = originals && ['GET','HEAD'].includes(req.method) && /^\/knowledge\/favorites\/originals\/([a-f0-9]{64})$/.exec(req.url);
       if (movie) {
         const { resolveRole } = await import('../../packages/worker/dist/auth.js');
@@ -74,7 +87,9 @@ export async function startWorkerServer({ config, workerPath = WORKER_DIST }) {
     const { LocalRepository } = await import('./local-repository.mjs');
     env.LOCAL_REPOSITORY = new LocalRepository(config.localStore, config.web.origin);
   }
-  const server = createWorkerServer({ worker, env, port: config.ports.worker, originals:config.localStore && join(config.localStore,'originals') });
+  const folder = config.localStore ? (await import('./folder-job.mjs')).folderJob(config) : undefined;
+  const server = createWorkerServer({worker, env, port:config.ports.worker, folder,
+    originals:config.localStore && join(config.localStore,'originals')});
   server.requestTimeout = 180_000; // 发布要等 Actions 认领 run，最长 PUBLISH_CLAIM_TIMEOUT_MS。
   server.headersTimeout = 15_000;
   await new Promise((resolve, reject) => {

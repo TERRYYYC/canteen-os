@@ -93,8 +93,7 @@ def identity_for(media, settings):
         "settings": {"fps": fps, "language": language, "audioSampleRate": 16000,
                      "conditionOnPreviousText": False, "temperature": 0.0,
                      "ocrLanguages": ["zh-Hans", "zh-Hant", "en-US"]},
-        "implementation": {file.name: digest(file) for file in sorted(HERE.glob("*"))
-                           if file.suffix in (".py", ".swift")},
+        "implementation": {name: digest(HERE / name) for name in ("prepare.py", "asr.py", "ocr.swift")},
         "tools": {name: {"path": path, "sha256": digest(path)} for name, path in tools.items()},
         "asrEnvironment": {str(file.relative_to(prefix)): digest(file) for file in env_files},
         "model": {"path": str(model), "files": {str(file.relative_to(model)): digest(file)

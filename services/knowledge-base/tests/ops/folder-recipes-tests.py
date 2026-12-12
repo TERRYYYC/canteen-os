@@ -10,10 +10,23 @@ folder=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(folder)
 
 
+from asr import bound_final_segment
+
+
 class FolderImport(unittest.TestCase):
-    def test_model_line_numbers_resolve_only_inside_the_current_window(self):
-        reading = {'titleRefs':[2], 'ingredients':[{'refs':[1,1,312]}], 'steps':[{'refs':[3]}]}
-        resolved = folder.resolve_line_numbers(reading, [{'id':'s17'},{'id':'t12_3'}])
+    def test_last_whisper_token_uses_real_audio_end_and_retains_original(self):
+        result = {'segments':[{'start':30, 'end':32}]}
+        bound_final_segment(result, 31531)
+        self.assertEqual(result['segments'][0], {'start':30, 'end':31.531, 'modelEndSeconds':32})
+        result = {'segments':[{'start':30, 'end':38}]}
+        bound_final_segment(result, 31531)
+        self.assertEqual(result['segments'][0]['end'], 38)
+
+    def test_model_quotes_resolve_only_in_their_source_window(self):
+        reading = {'titleRefs':['葱油拌面'], 'ingredients':[{'refs':['放入葱花','放入葱花','312']}],
+                   'steps':[{'refs':['煮到收汁']}]}
+        resolved = folder.resolve_observations(reading, [{'id':'s17','text':'接着放入葱花'},
+                                                         {'id':'t12_3','text':'葱油拌面'}])
         self.assertEqual(resolved['titleRefs'], ['t12_3'])
         self.assertEqual(resolved['ingredients'][0]['refs'], ['s17'])
         self.assertEqual(resolved['steps'][0]['refs'], [])
@@ -23,6 +36,13 @@ class FolderImport(unittest.TestCase):
         candidate={'ingredients':[{'name':'绿豆面','evidenceIds':['s1']}],
                    'steps':[{'action':'加入绿豆面','evidenceIds':['s1']}]}
         self.assertTrue(folder.audit(candidate,raw))
+
+    def test_matching_captions_and_audio_cannot_create_two_different_ingredients(self):
+        raw = [dict(id='s1',kind='spoken',text='放入虾子',startMs=14000,endMs=15200),
+               dict(id='t1',kind='subtitle',text='放入皮芽子',startMs=14200,endMs=14800)]
+        candidate = {'ingredients':[{'name':'虾子','evidenceIds':['s1']},{'name':'皮芽子','evidenceIds':['t1']}],
+                     'steps':[{'action':'放入虾子','evidenceIds':['s1']},{'action':'放入皮芽子','evidenceIds':['t1']}]}
+        self.assertTrue(any('口播和字幕' in issue for issue in folder.audit(candidate,raw)))
 
     def test_background_words_are_not_quantities(self):
         raw=[dict(id='s1',text='放入青椒')]

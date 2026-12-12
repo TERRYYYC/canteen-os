@@ -25,7 +25,7 @@ from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 ZH = re.compile('[\u3400-\u9fff]')
-VERSION = 'mac-reading-3'
+VERSION = 'mac-reading-4'
 
 
 def dump(path, value):
@@ -48,7 +48,13 @@ def command(args, payload=None, timeout=1800):
             info = json.loads(run.stdout)
             detail = str(info.get('stage',info.get('status','failed'))) + ' ' + str(info.get('errorType',''))
         except ValueError:
-            detail = run.stderr[-500:] if Path(args[0]).name == 'node' else 'exit ' + str(run.returncode)
+            if len(args)>1 and Path(str(args[1])).name == 'prepare.py':
+                try:
+                    detail = json.loads(run.stderr)['error']
+                except (ValueError, KeyError):
+                    detail = 'evidence preparation failed'
+            else:
+                detail = run.stderr[-500:] if Path(args[0]).name == 'node' else 'exit ' + str(run.returncode)
         raise ValueError(Path(str(args[0])).name + ': ' + detail)
     return json.loads(run.stdout)
 
@@ -112,12 +118,21 @@ def contact_sheet(parent, frames, target):
     sheet.save(target)
 
 
-def resolve_line_numbers(reading, rows):
-    """Only accept references to numbered lines actually shown in this window."""
-    by_number = {str(i): row['id'] for i, row in enumerate(rows, 1)}
+def resolve_observations(reading, rows):
+    """Resolve each quoted phrase in its source window, independent of model numbering."""
+    def normalize(value):
+        return ''.join(re.findall(r'[\w]', unicodedata.normalize('NFKC', value))).lower()
+
+    texts = [(normalize(row['text']),row['id']) for row in rows]
 
     def resolve(refs):
-        return list(dict.fromkeys(by_number[str(n)] for n in refs if str(n) in by_number))
+        found=[]
+        for ref in refs:
+            ref=str(ref).strip()
+            quote=normalize(ref)
+            if len(quote)>=2 and not quote.isdigit():
+                found.extend(key for text,key in texts if quote in text)
+        return list(dict.fromkeys(found))[:12]
 
     reading['titleRefs'] = resolve(reading['titleRefs'])
     for field in reading['ingredients'] + reading['steps']:
@@ -164,12 +179,12 @@ def read_segments(manifest, directory, reader):
             continue
         sheet = directory/f'frames-{start}.jpg'
         contact_sheet(manifest.parent,[f for f in frames if start <= f['timeMs'] < end],sheet)
-        body = ('每一行都有整数编号，引用时填写确实含有对应信息的行号。读完本段的口播和字幕再归纳。'
+        body = ('读完本段。refs 须逐字复制能证明本字段的短句，保留原字，方便回查。不要引用背景包装。'
                 '不能将背景包装误当食材；勺数、时间、火候按原话。菜名取能核实的最具体名称。'
                 '先写完整材料（含调味），后按实际顺序完整写做法，每步含食材和动作。\n')
-        body += '\n'.join(f"[{i}] {r['text']}" for i, r in enumerate(rows, 1))
+        body += '\n'.join(r['text'] for r in rows)
         reading = command([reader],json.dumps({'text':body,'image':str(sheet) if sheet.exists() else None}),timeout=240)
-        reading = resolve_line_numbers(reading, rows)
+        reading = resolve_observations(reading, rows)
         dump(part, reading)
         readings.append((reading,{r['id'] for r in rows}))
     return raw,readings
@@ -204,6 +219,10 @@ def combine(raw, readings, source):
                 steps.append(dict(order=len(steps)+1,action=action,evidenceIds=refs))
     if not titles or not ingredients or not steps:
         raise ValueError('needs_source_reading: insufficient evidence for recipe title, ingredients or method')
+    if all('startMs' in r for r in raw):
+        steps.sort(key=lambda step:min(observations_by_id[k]['startMs'] for k in step['evidenceIds']))
+        for order, step in enumerate(steps, 1):
+            step['order'] = order
     title,refs = titles[0]
     return dict(status='needs_human_review',classification='recipe',sourceSha256=source['sha256'],title=title,titleEvidenceIds=refs,
                 ingredients=list(ingredients.values()),steps=steps,approvedForMenu=False,approvedForProcurement=False,
@@ -239,15 +258,41 @@ def audit(candidate,raw):
         words=characters(cited(row))
         if not name or len(name & words)<max(1,0.65*len(name)):
             defects.append('食材未核对：'+row['name'])
-    verbs = re.compile('煎|煮|蒸|烤|炒|炸|焖|燜|炖|燉|泡|洗|切|拌|搅|攪|加|放|倒|入|翻|捞|撈|撒|刷|淋|腌|醃|压|壓|剥|剝|煸|煨|摊|攤|煲|烫|燙|焯|揉|擀|夹|夾|挤|擠|盛|裝|装|沥|瀝|捏|煸|剁')
+    verbs = re.compile('来点|來點|下锅|下鍋|出锅|出鍋|收汁|煎|煮|蒸|烤|炒|炸|焖|燜|炖|燉|泡|洗|切|拌|搅|攪|加|放|倒|入|翻|捞|撈|撒|刷|淋|腌|醃|压|壓|剥|剝|煸|煨|摊|攤|煲|烫|燙|焯|揉|擀|夹|夾|挤|擠|盛|裝|装|沥|瀝|捏|煸|剁')
     for row in candidate['steps']:
         action=characters(row['action'])
         text=cited(row)
         if not verbs.search(text) or not action or len(action & characters(text))<0.55*len(action):
             defects.append('步骤未核对：'+row['action'])
+    # Different named additions at the same instant are often a Whisper
+    # homophone versus an on-screen caption. Keep the clip for direct reading.
+    additions = []
+    for step in candidate['steps']:
+        match = re.fullmatch(r'(?:放入|加入|倒入)([\u3400-\u9fff]{1,8})',step['action'])
+        if match:
+            for key in step['evidenceIds']:
+                r=lookup[key]
+                if 'startMs' in r:
+                    additions.append((match[1],r))
+    for n,(name,row) in enumerate(additions):
+        for other,ref in additions[n+1:]:
+            if (name!=other and name not in other and other not in name and row['kind']!=ref['kind']
+                    and row['startMs']<ref['endMs']+250 and ref['startMs']<row['endMs']+250
+                    and name not in ref['text'] and other not in row['text']):
+                defects.append('同一处口播和字幕的食材不同：'+name+' / '+other)
+                return defects
     if len(candidate['steps'])<2:
         defects.append('缺少连续做法')
     return defects
+
+
+def attach_verified_images(args, directory, candidate_id):
+    if not args.apply or not (directory/'illustrations.json').is_file():
+        return
+    receipt = command(['node', HERE.parent/'import-candidate-illustrations.mjs',
+                       '--api-base', args.base, '--artifact-dir', directory,
+                       '--candidate-id', candidate_id, '--apply'])
+    dump(directory/'illustrations-receipt.json', receipt)
 
 
 def process(item,args,reader):
@@ -277,6 +322,17 @@ def process(item,args,reader):
     mode = [] if args.apply else ['--dry-run']
     receipt = command(invocation+['--capture-only','--evidence',directory/'capture-evidence.json']+mode)
     dump(directory/('capture-receipt.json' if args.apply else 'capture-validation.json'),receipt)
+    verified = args.cache/'verified'/work
+    if (verified/'candidate.json').is_file():
+        # The existing import tool rechecks source hash, ingredient and step
+        # references, and approval flags against this freshly resolved favorite.
+        result = command(invocation + ['--evidence', verified/'evidence.json',
+                                       '--candidate', verified/'candidate.json'] + mode)
+        if args.apply:
+            dump(verified/'local-import-receipt.json', result)
+            attach_verified_images(args, verified, result['candidateId'])
+        dump(directory/('import.json' if args.apply else 'validation.json'), result)
+        return {'state':'imported' if args.apply else 'validated', 'directory':str(verified), **result}
     try:
         if not (directory/'candidate.json').exists():
             raw,parts = read_segments(manifest,directory,reader)
@@ -301,6 +357,24 @@ def process(item,args,reader):
     return {'state':'imported' if args.apply else 'validated','directory':str(directory),**result}
 
 
+def batch_status(cache):
+    busy = False
+    lock_file = cache/'folder.lock'
+    if lock_file.is_file():
+        with lock_file.open('r') as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                busy = True
+    report_file = cache/'folder-report.json'
+    report = load(report_file) if report_file.is_file() else {}
+    counts = collections.Counter(item['state'] for item in report.get('items', {}).values())
+    return {'running':busy, 'total':report.get('total',0), 'processed':sum(counts.values()),
+            'candidates':counts['imported']+counts['gallery_recipe'], 'existing':counts['existing'],
+            'evidence':counts['evidence_only']+counts['gallery_evidence'], 'failed':counts['needs_attention'],
+            'updatedAt':report.get('updatedAt')}
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--base',choices=['http://127.0.0.1:4391','http://127.0.0.1:4392'],default='http://127.0.0.1:4391')
@@ -314,6 +388,8 @@ def main():
         cli.add_argument('--'+key,required=key not in paths,type=Path,default=paths.get(key))
     cli.add_argument('--work-id',action='append')
     cli.add_argument('--notes-only',action='store_true')
+    cli.add_argument('--status',action='store_true',help='Print local batch counts and exit')
+    cli.add_argument('--if-idle',action='store_true',help='Return immediately if another batch is running')
     cli.add_argument('--from-index',type=int,default=1)
     cli.add_argument('--to-index',type=int)
     mode = cli.add_mutually_exclusive_group()
@@ -323,9 +399,16 @@ def main():
     args.cache = args.cache.resolve()
     if args.cache.is_relative_to(HERE.parents[3]) or any((p/'.git').exists() for p in [args.cache,*args.cache.parents]):
         cli.error('Choose a cache directory outside source control')
+    if args.status:
+        print(json.dumps(batch_status(args.cache)))
+        return 0
     args.cache.mkdir(parents=True,exist_ok=True,mode=0o700)
     with (args.cache/('prepare.lock' if args.prepare_only else 'folder.lock')).open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX | (fcntl.LOCK_NB if args.if_idle else 0))
+        except BlockingIOError:
+            print(json.dumps({'accepted':False,'running':True}),flush=True)
+            return 0
         swift = HERE/'read-recipe.swift'
         reader = args.cache/('reader-'+hashlib.sha256(swift.read_bytes()).hexdigest()[:12])
         if not (args.prepare_only or args.notes_only) and not reader.exists():
@@ -359,15 +442,28 @@ def main():
         elif args.work_id: report_name = 'work-report.json'
         elif args.from_index!=1 or args.to_index: report_name = f'folder-{args.from_index}-{args.to_index or "last"}.json'
         results = {}
+        if args.apply:
+            dump(args.cache/report_name, {'folder':args.folder,'mode':'apply','total':len(rows),
+                 'updatedAt':datetime.now(timezone.utc).isoformat(),'items':results})
+        if args.if_idle:
+            print(json.dumps({'accepted':True,'running':True}),flush=True)
+            # The UI only waits for this receipt. Closing its connection or
+            # restarting the web server must not interrupt the batch.
+            with open(os.devnull, 'w') as sink:
+                os.dup2(sink.fileno(), sys.stdout.fileno())
         for row in rows:
             work = row['contentId']
-            if row.get('candidateSummary') or row['state'] in ('approved','rejected','non_recipe'):
-                result = {'state':'existing','previousState':row['state']}
-            else:
-                try:
+            try:
+                if row.get('candidateSummary') or row['state'] in ('approved','rejected','non_recipe'):
+                    result = {'state':'existing','previousState':row['state']}
+                    verified = args.cache/'verified'/work
+                    prior = verified/'local-import-receipt.json'
+                    if row['state']=='needs_review' and prior.exists() and not (verified/'illustrations-receipt.json').exists():
+                        attach_verified_images(args, verified, load(prior)['candidateId'])
+                else:
                     result = read_note(row,args,command,dump) if row['kind']=='note' else process(row,args,reader)
-                except (OSError,ValueError,subprocess.SubprocessError) as error:
-                    result = {'state':'needs_attention','reason':str(error)[:500]}
+            except (OSError,ValueError,subprocess.SubprocessError) as error:
+                result = {'state':'needs_attention','reason':str(error)[:500]}
             results[work] = result
             report = {'folder':args.folder,'mode':'prepare' if args.prepare_only else ('apply' if args.apply else 'dry-run'),'total':len(rows),
                       'updatedAt':datetime.now(timezone.utc).isoformat(),'items':results}

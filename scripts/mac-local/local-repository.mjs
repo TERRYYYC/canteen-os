@@ -103,14 +103,17 @@ export class LocalRepository {
     const releases = join(this.directory,'releases');
     mkdirSync(releases,{recursive:true,mode:0o700});
     const stage = mkdtempSync(join(releases,'release-'));
+    let stageName = 'build';
     try {
       const data = join(stage,'data');
       execFileSync(process.execPath,[join(REPO_ROOT,'scripts/build-data.mjs'),'--target','team-meals','--root',this.root,'--revision',sha,'--out',data],{stdio:['ignore','pipe','pipe']});
+      stageName = 'deploy';
       const next = join(stage,'current');
       symlinkSync(data,next);
       renameSync(next,this.current);
     } catch (error) {
       rmSync(stage,{recursive:true,force:true});
+      error.localStage = stageName;
       throw error;
     }
   }
@@ -124,7 +127,16 @@ export class LocalRepository {
   listRunJobs(id) {
     const run = this.getRun(id);
     if (!run) return [];
-    return [{...run, name:'本机发布', steps:[{name:'Build data (three sheets + build.json → packages/web/public/data/)',status:run.status,conclusion:run.conclusion,startedAt:run.runStartedAt,completedAt:run.completedAt}]}];
+    const buildFailed = run.conclusion !== 'success' && run.failedStage !== 'deploy';
+    const stages = [
+      ['Validate local projection inputs', buildFailed ? 'skipped' : 'success'],
+      ['Translate local menu', 'skipped'],
+      ['Build local menu projection', buildFailed ? 'failure' : 'success'],
+      ['Activate local menu projection', buildFailed ? 'skipped' : run.conclusion],
+    ];
+    return [{name:'本机发布', steps:stages.map(([name,conclusion])=>({
+      name, conclusion, status:'completed', startedAt:run.runStartedAt, completedAt:run.completedAt,
+    }))}];
   }
 
   dispatchWorkflow(_workflow, branch, inputs) {
@@ -133,9 +145,10 @@ export class LocalRepository {
     const sha = this.getHeadSha();
     const started = new Date().toISOString();
     let conclusion = 'success';
-    try { this.build(sha); } catch { conclusion = 'failure'; }
+    let failedStage;
+    try { this.build(sha); } catch (error) { conclusion = 'failure'; failedStage = error.localStage ?? 'build'; }
     const run = {id:(runs[0]?.id ?? 0)+1, name:'publish · '+inputs.request_id, status:'completed',
-      conclusion, htmlUrl:this.site+'/#/menu', headSha:sha, createdAt:started, runStartedAt:started, completedAt:new Date().toISOString()};
+      conclusion, failedStage, htmlUrl:this.site+'/#/menu', headSha:sha, createdAt:started, runStartedAt:started, completedAt:new Date().toISOString()};
     const scratch = this.history+'.tmp';
     writeFileSync(scratch, JSON.stringify([run,...runs]), {mode:0o600});
     renameSync(scratch,this.history);
