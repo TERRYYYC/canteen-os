@@ -55,6 +55,10 @@ Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/descr
 
 字段或返回格式需要调整时，先与主调度和另一实现任务同步；不能各自猜测。
 
+## 收藏收件箱查询
+
+`GET /api/v1/favorites/items` 可用 `folder`、`state` 过滤，`limit` 为 1–100。单独传 `q` 会匹配每条作品最新候选的三语菜名。传 `q` 及 `scope=source` 还会匹配作品卡片文字、作者和作品编号，用于查找尚无候选的收藏。搜索词按字面匹配，最长 200 字符。翻页时保留原查询和范围，使用返回的 `nextCursor`。
+
 ## UUID 表示约定
 
 所有行 ID 和引用 ID 使用小写、36 字符、无前缀的标准 UUID（与 `crypto.randomUUID()` 一致）；大写或 `urn:uuid:` 表示返回 400。共享 JSON Schema 的 `format` 和 `pattern` 同时约束此规则。

@@ -103,9 +103,10 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
   importBuffer.refresh=()=>{if(current()){updateImportControls();importRetryNotice();if(!importBuffer.error)void Promise.all([loadBatches(),loadItems(true)]);}};
   let csvRows=importBuffer.extras.csvRows as FavoriteCsvRow[]|undefined, prepared=importBuffer.extras.prepared as Batch|undefined, loading=false, cursor:string|null=null, searchTerm='', platformFilter='all', listEpoch=0, fileReadEpoch=0;
   const info = h('div'), cards = h('div', { class:'kb-inbox-list' }), batchInfo = h('div');
+  const localCatalog = import.meta.env?.VITE_LOCAL_MODE === '1';
   const searchInput=h('input',{type:'search',placeholder:t('例如：陈皮排骨','For example: tangerine peel ribs','Наприклад: реберця')}) as HTMLInputElement;
-  const searchButton=button(t('搜索菜名','Search recipe names','Пошук за назвою'),()=>{searchTerm=searchInput.value.trim();void loadItems(true);});
-  const searchForm=h('form',{class:'kb-inbox-search'},field(t('按菜名搜索','Search by recipe name','Пошук за назвою'),searchInput),searchButton);
+  const searchButton=button(localCatalog ? t('搜索收藏','Search favorites','Шукати в обраному') : t('搜索菜名','Search recipe names','Пошук за назвою'),()=>{searchTerm=searchInput.value.trim();void loadItems(true);});
+  const searchForm=h('form',{class:'kb-inbox-search'},field(localCatalog ? t('按菜名、作品文字或作者搜索','Search by recipe, source text or creator','Шукати за стравою, текстом чи автором') : t('按菜名搜索','Search by recipe name','Пошук за назвою'),searchInput),searchButton);
   searchForm.addEventListener('submit',event=>{event.preventDefault();searchTerm=searchInput.value.trim();void loadItems(true);});
   const platformChips=h('div',{class:'kb-inbox-platforms',role:'group','aria-label':t('平台','Platform','Платформа')});
   for(const [code,label] of [['all',t('全部','All','Усі')],...PLATFORMS.map(row=>[row[0],t(row[1],row[2],row[3])])] as [string,string][]){
@@ -196,8 +197,15 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
   }catch(error){if(current())replace(batchInfo,h('p',{role:'alert'},errorText(error)));}}
   async function loadItems(reset:boolean){if(reset){listEpoch++;releaseInboxImages();cursor=null;replace(cards);}const epoch=listEpoch;
     // No folder filter: favorites from every platform and collection are listed; the platform is a tag (#164).
-    const page=async(limit:number,after:string|null)=>{const params=new URLSearchParams({limit:String(limit)});if(searchTerm)params.set('q',searchTerm);if(after)params.set('cursor',after);
-      return (await api.request<{items:Item[];nextCursor:string|null}>(`/favorites/items?${params}`)).data;};
+    const page=async(limit:number,after:string|null)=>{
+      const params=new URLSearchParams({limit:String(limit)});
+      if(searchTerm){
+        params.set('q',searchTerm);
+        if(localCatalog)params.set('scope','source');
+      }
+      if(after)params.set('cursor',after);
+      return (await api.request<{items:Item[];nextCursor:string|null}>(`/favorites/items?${params}`)).data;
+    };
     try{
       // truncated: the platform scan stopped at its page limit, so a later page may still hold matches.
       let shown=0,truncated=false;
@@ -209,7 +217,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         while(after&&pages<PLATFORM_SCAN_PAGES);
         truncated=!!after;
         if(truncated&&shown)cards.append(h('p',{class:'kb-muted'},t('收藏太多，这里只按平台筛了前 3000 条。','Too many favorites: only the first 3000 were filtered by platform.','Забагато обраного: за платформою відфільтровано лише перші 3000.')));}
-      if(reset&&!shown)cards.append(h('p',{class:'kb-muted'},truncated?(searchTerm?t('已筛的前 3000 条里没有找到这个菜名的草稿，后面的还没筛。','No candidate in the first 3000 favorites matches that recipe name; the rest were not filtered.','Серед перших 3000 обраних рецептів за цією назвою немає; решту не фільтрували.'):t('已筛的前 3000 条里没有这个平台的收藏，后面的还没筛。','None of the first 3000 favorites is from this platform; the rest were not filtered.','Серед перших 3000 обраних немає жодного з цієї платформи; решту не фільтрували.')):searchTerm?t('没有找到这个菜名的草稿。','No candidate matches that recipe name.','За цією назвою рецептів не знайдено.'):platformFilter!=='all'?t('这个平台还没有收藏。','No favorites from this platform yet.','З цієї платформи ще немає обраного.'):t('收件箱还没有作品。','The inbox is empty.','Вхідні порожні.')));
+      if(reset&&!shown)cards.append(h('p',{class:'kb-muted'},localCatalog && searchTerm ? (truncated ? t('已筛的作品里没有匹配的收藏。','No matching favorites in the scanned items.','Серед переглянутих немає збігів.') : t('没有匹配的收藏。','No matching favorites.','Немає відповідного обраного.')) : truncated?(searchTerm?t('已筛的前 3000 条里没有找到这个菜名的草稿，后面的还没筛。','No candidate in the first 3000 favorites matches that recipe name; the rest were not filtered.','Серед перших 3000 обраних рецептів за цією назвою немає; решту не фільтрували.'):t('已筛的前 3000 条里没有这个平台的收藏，后面的还没筛。','None of the first 3000 favorites is from this platform; the rest were not filtered.','Серед перших 3000 обраних немає жодного з цієї платформи; решту не фільтрували.')):searchTerm?t('没有找到这个菜名的草稿。','No candidate matches that recipe name.','За цією назвою рецептів не знайдено.'):platformFilter!=='all'?t('这个平台还没有收藏。','No favorites from this platform yet.','З цієї платформи ще немає обраного.'):t('收件箱还没有作品。','The inbox is empty.','Вхідні порожні.')));
     }catch(error){if(current()&&epoch===listEpoch)cards.append(h('p',{role:'alert'},errorText(error)));}}
   function previewImage(assetId:string,title:string):{element:HTMLElement;dispose:()=>void}{
     const frame=h('span',{class:'kb-inbox-preview','data-asset-state':'loading'},t('原片参考图读取中','Loading source frame','Завантаження кадру'));
@@ -238,7 +246,9 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
     function summaryParts():HTMLElement[]{
       const candidate=item.candidateSummary,title=titleText(candidate?.title);
       const status=stateText(candidate?.status??item.state);
-      const label=h('span',{class:'kb-inbox-summary-text'},h('strong',{},title||`#${item.index} · ${item.author}`),
+      const original = localCatalog ? (item.cardAlt || item.displayText || '').replace(/\s+/g,' ').trim() : '';
+      const sourceTitle = original.startsWith(item.author+'：') ? original.slice(item.author.length+1).trim() : original;
+      const label=h('span',{class:'kb-inbox-summary-text'},h('strong',{},title||sourceTitle.slice(0,95)||`#${item.index} · ${item.author}`),
         h('small',{},h('span',{class:'kb-inbox-platform','data-platform':item.platform??''},platformText(item.platform)),` · ${status} · #${item.index} · ${item.author} · ${item.kind==='note'?t('图文','Photo post','Фото'):t('视频','Video','Відео')}`));
       if(!candidate)return [h('span',{class:'kb-inbox-badge'},status),label];
       label.append(h('small',{},`${candidate.ingredientCount} ${t('项食材','ingredients','інгредієнтів')} · ${candidate.stepCount} ${t('步做法','steps','кроків')} · ${candidate.illustrationCount} ${t('张原片参考图','source frames','кадрів оригіналу')}`));

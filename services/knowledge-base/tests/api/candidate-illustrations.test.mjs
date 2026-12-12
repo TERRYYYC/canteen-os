@@ -113,6 +113,12 @@ test('inbox list finds Chinese recipe titles and summarizes the latest candidate
  assert.equal(second.items[0].candidateSummary,undefined,'items without a candidate remain compatible');
  assert.equal(second.nextCursor,null);
  const otherItem=second.items[0];
+ const sourceQuery='/favorites/items?q='+encodeURIComponent(otherItem.contentId);
+ assert.equal((await req(f.app,'GET',sourceQuery)).json().items.length,0);
+ const sourceOnly=await req(f.app,'GET',sourceQuery+'&scope=source');
+ assert.equal(sourceOnly.statusCode,200,sourceOnly.body);
+ assert.deepEqual(sourceOnly.json().items.map(x=>x.id),[otherItem.id]);
+ assert.equal(sourceOnly.json().items[0].candidateSummary,undefined);
  const otherCapture=await req(f.app,'POST',`/favorites/items/${otherItem.id}/captures`,{method:'manual_post',status:'ready',evidence:{sourceUrl:otherItem.url,text:'红烧排骨 排骨两斤 慢炖',segments:[{kind:'post_text',locator:'正文',text:'红烧排骨 排骨两斤 慢炖'}]}});
  assert.equal(otherCapture.statusCode,201,otherCapture.body);
  const otherCandidate=await req(f.app,'POST',`/favorites/items/${otherItem.id}/candidates`,{captureId:otherCapture.json().id,

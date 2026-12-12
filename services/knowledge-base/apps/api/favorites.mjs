@@ -354,26 +354,27 @@ export class FavoritesRepository {
   }
 
   items(query) {
-    if (!query || Array.isArray(query) || typeof query !== 'object' || Object.keys(query).some(k => !['folder','state','q','cursor','limit'].includes(k))) fail(400,'INVALID_QUERY','查询参数不正确。');
+    if (!query || Array.isArray(query) || typeof query !== 'object' || Object.keys(query).some(k => !['folder','state','q','scope','cursor','limit'].includes(k))) fail(400,'INVALID_QUERY','查询参数不正确。');
     const folder = query.folder ?? '';
     if (typeof folder !== 'string' || folder.length > 200) fail(400,'INVALID_QUERY','收藏夹名称不正确。');
     const state = query.state ?? '';
     if (typeof state !== 'string' || state.length > 40) fail(400,'INVALID_QUERY','状态不正确。');
     if (query.q !== undefined && (typeof query.q !== 'string' || query.q.length > 200 || /[\u0000-\u001f\u007f]/.test(query.q))) fail(400,'INVALID_QUERY','菜名查询不正确。');
     const q = query.q?.trim() ?? '';
+    if (query.scope !== undefined && (query.scope !== 'source' || !q)) fail(400,'INVALID_QUERY','请指定原收藏的搜索词。');
     const limit = query.limit === undefined ? 50 : Number(query.limit);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || String(limit) !== String(query.limit ?? limit)) fail(400,'INVALID_LIMIT','每页数量必须为 1 到 100。');
     const where = [], args = [];
     if (folder) { where.push('i.folder=?'); args.push(folder); }
     if (state) { where.push('i.state=?'); args.push(state); }
     if (q) {
-      where.push(`(instr(lower(json_extract(c.document,'$.recipe.title.zh')),lower(?))>0 OR
-        instr(lower(json_extract(c.document,'$.recipe.title.en')),lower(?))>0 OR
-        instr(lower(json_extract(c.document,'$.recipe.title.uk')),lower(?))>0)`);
-      args.push(q,q,q);
+      const fields = ['zh','en','uk'].map(lang => `json_extract(c.document,'$.recipe.title.${lang}')`);
+      if (query.scope === 'source') fields.push('i.card_alt','i.display_text','i.author','i.content_id');
+      where.push('(' + fields.map(field => `instr(lower(${field}),lower(?))>0`).join(' OR ') + ')');
+      args.push(...fields.map(() => q));
     }
     // Keep old no-search cursors valid; a search term is part of the filter only when present.
-    const filter = hash({ folder,state,...(q ? { q } : {}) });
+    const filter = hash({ folder,state,...(q ? { q } : {}),...(query.scope ? {scope:query.scope} : {}) });
     if (query.cursor) {
       try {
         if (typeof query.cursor !== 'string' || query.cursor.length > 1000 || !/^[A-Za-z0-9_-]+$/.test(query.cursor)) throw Error();

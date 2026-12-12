@@ -8,15 +8,25 @@ from pathlib import Path
 
 
 def bound_final_segment(result, duration_ms):
-    """Whisper can place the last token boundary just past the final WAV sample."""
-    segments = result.get("segments", [])
-    if not segments:
-        return
-    last = segments[-1]
-    end = last["end"] * 1000
-    if 0 <= last["start"] * 1000 < duration_ms < end <= duration_ms + 1000:
-        last["modelEndSeconds"] = last["end"]
-        last["end"] = duration_ms / 1000
+    """Separate predictions in Whisper's padded tail from real audio evidence."""
+    usable = []
+    outside = []
+    for segment in result.get("segments", []):
+        start, end = segment["start"] * 1000, segment["end"] * 1000
+        if start < 0 or end < start:
+            raise ValueError("asr: invalid segment order")
+        if start >= duration_ms or end > duration_ms + 1000:
+            outside.append(segment)
+            continue
+        if end > duration_ms:
+            segment = {**segment, "modelEndSeconds":segment["end"], "end":duration_ms / 1000}
+        usable.append(segment)
+    result["segments"] = usable
+    if outside:
+        result["outsideAudioSegments"] = outside
+        if "text" in result:
+            result["modelText"] = result["text"]
+            result["text"] = "".join(s["text"] for s in usable)
 
 
 def main():

@@ -193,6 +193,7 @@ def read_segments(manifest, directory, reader):
 def combine(raw, readings, source):
     observations_by_id = {r['id']:r for r in raw}
     ingredients, steps, titles = {},[],[]
+    uncited_ingredients, uncited_steps = set(), set()
     for part, allowed in readings:
         def valid(refs):
             return list(dict.fromkeys(ref for ref in refs if ref in allowed))
@@ -204,6 +205,8 @@ def combine(raw, readings, source):
             refs = valid(row['refs'])
             name = row['name'].strip()
             if not refs or not name:
+                if name:
+                    uncited_ingredients.add(name)
                 continue
             amount = unicodedata.normalize('NFKC',row['amount'].strip())
             cited = ''.join(unicodedata.normalize('NFKC',observations_by_id[key]['text']) for key in refs)
@@ -215,8 +218,16 @@ def combine(raw, readings, source):
         for row in part['steps']:
             refs = valid(row['refs'])
             action = row['action'].strip()
+            if action and not refs:
+                uncited_steps.add(action)
             if refs and action and not any(s['action']==action for s in steps):
                 steps.append(dict(order=len(steps)+1,action=action,evidenceIds=refs))
+    missing_names = sorted(uncited_ingredients - ingredients.keys())
+    missing_actions = sorted(uncited_steps - {s['action'] for s in steps})
+    if missing_names:
+        raise ValueError('食材没有原文：'+missing_names[0])
+    if missing_actions:
+        raise ValueError('步骤没有原文：'+missing_actions[0])
     if not titles or not ingredients or not steps:
         raise ValueError('needs_source_reading: insufficient evidence for recipe title, ingredients or method')
     if all('startMs' in r for r in raw):
@@ -240,12 +251,34 @@ def capture_rows(raw):
         batch = max(1,(len(group)+479)//480)
         for offset in range(0,len(group),batch):
             chunk=group[offset:offset+batch]
-            rows.append(dict(id=kind[0]+str(offset),kind=kind,startMs=chunk[0]['startMs'],
+            rows.append(dict(id=f'{kind}_{offset}',kind=kind,startMs=chunk[0]['startMs'],
                              endMs=max(r['endMs'] for r in chunk),text=' / '.join(r['text'] for r in chunk)))
     return sorted(rows,key=lambda r:r['startMs'])
 
 
-def audit(candidate,raw):
+def title_issue(title, cited_rows, raw):
+    def words(value):
+        return ''.join(re.findall(r'\w', unicodedata.normalize('NFKC', value))).casefold()
+
+    name = words(title)
+    matches = [row for row in cited_rows if name and name in words(row['text'])]
+    if not matches:
+        return '菜名缺少对应原文：' + title
+    if len(name) < 3 or any(row.get('kind') != 'spoken' for row in matches):
+        return None
+
+    # A short dish-name caption can disambiguate one wrongly transcribed character.
+    for row in matches:
+        captions = [words(other['text']) for other in raw if other.get('kind') == 'subtitle'
+                    and other['endMs'] >= row['startMs'] and other['startMs'] <= row['endMs']]
+        if any(name in caption for caption in captions):
+            return None
+        if any(len(caption) == len(name) and sum(a != b for a,b in zip(caption,name)) == 1 for caption in captions):
+            return '口播和同期字幕的菜名不同：' + title
+    return None
+
+
+def audit(candidate,raw,author=None):
     """Ambiguous model output remains a local suggestion beside its evidence."""
     lookup={r['id']:r for r in raw}
     def cited(row):
@@ -253,7 +286,16 @@ def audit(candidate,raw):
     def characters(words):
         return set(re.findall(r'[\u3400-\u9fff0-9]',words))-set('将把再至后并中然后就它的一')
     defects=[]
+    title=candidate.get('title','').strip()
+    if title and author and len(title)>1 and title in author:
+        defects.append('菜名与作者署名重复：'+title)
+    if title:
+        issue = title_issue(title, [lookup[k] for k in candidate['titleEvidenceIds']], raw)
+        if issue:
+            defects.append(issue)
     for row in candidate['ingredients']:
+        if len(row['name'])==1 and row['name'] not in '油盐鹽糖醋水葱蔥姜薑蒜蛋面麵粉米肉鱼魚虾蝦茶酒奶酱醬瓜豆':
+            defects.append('单字食材需看原片：'+row['name'])
         name=characters(row['name'])
         words=characters(cited(row))
         if not name or len(name & words)<max(1,0.65*len(name)):
@@ -334,18 +376,15 @@ def process(item,args,reader):
         dump(directory/('import.json' if args.apply else 'validation.json'), result)
         return {'state':'imported' if args.apply else 'validated', 'directory':str(verified), **result}
     try:
-        if not (directory/'candidate.json').exists():
-            raw,parts = read_segments(manifest,directory,reader)
-            candidate = combine(raw,parts,source)
-            cited = set(candidate['titleEvidenceIds'])
-            for row in candidate['ingredients']+candidate['steps']:
-                cited.update(row['evidenceIds'])
-            evidence = raw if len(raw)<=1000 else [r for r in raw if r['id'] in cited]
-            dump(directory/'evidence.json',evidence)
-            dump(directory/'candidate.json',candidate)
-        else:
-            candidate=load(directory/'candidate.json')
-        defects=audit(candidate,raw)
+        raw,parts = read_segments(manifest,directory,reader)
+        candidate = combine(raw,parts,source)
+        cited = set(candidate['titleEvidenceIds'])
+        for row in candidate['ingredients']+candidate['steps']:
+            cited.update(row['evidenceIds'])
+        evidence = raw if len(raw)<=1000 else [r for r in raw if r['id'] in cited]
+        dump(directory/'evidence.json',evidence)
+        dump(directory/'candidate.json',candidate)
+        defects=audit(candidate,raw,item.get('author'))
         if defects:
             dump(directory/'needs-reading.json',defects)
             raise ValueError('核对未通过：'+defects[0])
@@ -355,6 +394,23 @@ def process(item,args,reader):
     result = command(invocation + mode)
     dump(directory/('import.json' if args.apply else 'validation.json'),result)
     return {'state':'imported' if args.apply else 'validated','directory':str(directory),**result}
+
+
+def resumable_results(rows, prior):
+    """Only retain completed work still represented in this local inbox."""
+    result = {}
+    for row in rows:
+        work = row['contentId']
+        saved = prior.get(work, {})
+        state = saved.get('state')
+        candidate_id = (row.get('candidateSummary') or {}).get('candidateId')
+        if state in ('imported', 'gallery_recipe') and candidate_id and saved.get('candidateId') == candidate_id:
+            result[work] = saved
+        elif state in ('evidence_only', 'gallery_evidence') and saved.get('captureId') and row['state'] == 'evidence_ready':
+            result[work] = saved
+        elif state == 'existing' and saved.get('previousState') == row['state'] and (candidate_id or row['state'] in ('approved','rejected','non_recipe')):
+            result[work] = saved
+    return result
 
 
 def batch_status(cache):
@@ -442,8 +498,20 @@ def main():
         elif args.work_id: report_name = 'work-report.json'
         elif args.from_index!=1 or args.to_index: report_name = f'folder-{args.from_index}-{args.to_index or "last"}.json'
         results = {}
+        if args.apply and report_name == 'folder-report.json' and (args.cache/report_name).is_file():
+            prior = load(args.cache/report_name)
+            if (prior.get('mode')=='apply' and prior.get('folder')==args.folder
+                    and prior.get('base','http://127.0.0.1:4391')==args.base):
+                results = resumable_results(rows, prior['items'])
+                # Give a pending private illustration import its normal replay path.
+                for row in rows:
+                    verified = args.cache/'verified'/row['contentId']
+                    if (verified/'illustrations.json').is_file() and not (verified/'illustrations-receipt.json').is_file():
+                        results.pop(row['contentId'], None)
+        if not args.apply and not args.prepare_only:
+            report_name = 'validation-' + report_name
         if args.apply:
-            dump(args.cache/report_name, {'folder':args.folder,'mode':'apply','total':len(rows),
+            dump(args.cache/report_name, {'folder':args.folder,'base':args.base,'mode':'apply','total':len(rows),
                  'updatedAt':datetime.now(timezone.utc).isoformat(),'items':results})
         if args.if_idle:
             print(json.dumps({'accepted':True,'running':True}),flush=True)
@@ -453,6 +521,8 @@ def main():
                 os.dup2(sink.fileno(), sys.stdout.fileno())
         for row in rows:
             work = row['contentId']
+            if work in results:
+                continue
             try:
                 if row.get('candidateSummary') or row['state'] in ('approved','rejected','non_recipe'):
                     result = {'state':'existing','previousState':row['state']}
@@ -465,7 +535,7 @@ def main():
             except (OSError,ValueError,subprocess.SubprocessError) as error:
                 result = {'state':'needs_attention','reason':str(error)[:500]}
             results[work] = result
-            report = {'folder':args.folder,'mode':'prepare' if args.prepare_only else ('apply' if args.apply else 'dry-run'),'total':len(rows),
+            report = {'folder':args.folder,'base':args.base,'mode':'prepare' if args.prepare_only else ('apply' if args.apply else 'dry-run'),'total':len(rows),
                       'updatedAt':datetime.now(timezone.utc).isoformat(),'items':results}
             dump(args.cache/report_name,report)
             print(work,result['state'],result.get('reason',''),flush=True)

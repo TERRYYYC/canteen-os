@@ -20,7 +20,59 @@ class FolderImport(unittest.TestCase):
         self.assertEqual(result['segments'][0], {'start':30, 'end':31.531, 'modelEndSeconds':32})
         result = {'segments':[{'start':30, 'end':38}]}
         bound_final_segment(result, 31531)
-        self.assertEqual(result['segments'][0]['end'], 38)
+        self.assertEqual(result['segments'], [])
+        self.assertEqual(result['outsideAudioSegments'][0]['end'], 38)
+
+    def test_padded_whisper_tail_is_archived_outside_usable_evidence(self):
+        result = {'segments':[{'start':0,'end':1,'text':'起锅'},
+                              {'start':106,'end':110,'text':'小火'},
+                              {'start':110,'end':112,'text':'小火'}]}
+        bound_final_segment(result, 107878)
+        self.assertEqual([r['text'] for r in result['segments']], ['起锅'])
+        self.assertEqual([r['end'] for r in result['outsideAudioSegments']], [110,112])
+
+    def test_shared_prefix_does_not_collide_in_long_mixed_capture(self):
+        raw = [dict(id=f'{kind}{i}',kind=kind,startMs=i,endMs=i,text='锅')
+               for i in range(601) for kind in ('spoken','subtitle')]
+        rows=folder.capture_rows(raw)
+        self.assertEqual(len(rows),len({r['id'] for r in rows}))
+
+    def test_resume_requires_a_matching_receipt_and_live_state(self):
+        rows=[{'contentId':'a','state':'needs_review','candidateSummary':{'candidateId':'saved'}},
+              {'contentId':'b','state':'evidence_ready'}, {'contentId':'c','state':'evidence_pending'},
+              {'contentId':'d','state':'evidence_ready'}, {'contentId':'e','state':'approved'}]
+        prior={'a':{'state':'imported','candidateId':'saved'},'b':{'state':'evidence_only','captureId':'source'},
+               'c':{'state':'evidence_only','captureId':'lost'},'d':{'state':'needs_attention'},
+               'e':{'state':'existing','previousState':'approved'},'other-folder':{'state':'existing'}}
+        self.assertEqual(set(folder.resumable_results(rows,prior)),{'a','b','e'})
+
+    def test_creator_name_and_verb_are_not_recipe_fields(self):
+        raw=[{'id':'a','text':'爱摸鱼的七七'}, {'id':'b','text':'沙出水洗一下'}]
+        draft={'title':'摸鱼的七七','titleEvidenceIds':['a'],'ingredients':[{'name':'沙','evidenceIds':['b']}],
+               'steps':[{'action':'洗一下','evidenceIds':['b']}]}
+        defects=folder.audit(draft,raw,author='爱摸鱼的七七')
+        self.assertTrue(any('作者' in d for d in defects))
+        self.assertTrue(any('单字' in d for d in defects))
+
+    def test_recipe_title_must_be_backed_by_its_own_source(self):
+        raw=[dict(id='s1',kind='spoken',text='切成小块',startMs=100,endMs=900)]
+        draft=dict(title='鸡肉炒菜',titleEvidenceIds=['s1'],ingredients=[],steps=[])
+        self.assertTrue(any('菜名' in d for d in folder.audit(draft,raw)))
+
+    def test_dish_name_disagreement_between_audio_and_caption_needs_reading(self):
+        raw=[dict(id='s1',kind='spoken',text='这就是干烧汤鱼',startMs=100,endMs=900),
+             dict(id='t1',kind='subtitle',text='“干烧鲳鱼”',startMs=300,endMs=800)]
+        draft=dict(title='干烧汤鱼',titleEvidenceIds=['s1'],ingredients=[],steps=[])
+        self.assertTrue(any('菜名' in d for d in folder.audit(draft,raw)))
+        raw[1]['text']='“干烧汤鱼”'
+        self.assertFalse(any('菜名' in d for d in folder.audit(draft,raw)))
+
+    def test_incomplete_model_references_do_not_make_a_complete_recipe(self):
+        raw=[{'id':'a','text':'青椒炒肉'}]
+        part={'title':'青椒炒肉','titleRefs':['a'],'ingredients':[{'name':'青椒','amount':'','refs':['a']},
+              {'name':'牛肉','amount':'','refs':[]}], 'steps':[{'action':'炒肉','refs':['a']}]}
+        with self.assertRaisesRegex(ValueError,'食材没有原文'):
+            folder.combine(raw,[(part,{'a'})],{'sha256':'a'*64})
 
     def test_model_quotes_resolve_only_in_their_source_window(self):
         reading = {'titleRefs':['葱油拌面'], 'ingredients':[{'refs':['放入葱花','放入葱花','312']}],

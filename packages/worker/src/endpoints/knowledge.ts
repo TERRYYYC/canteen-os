@@ -24,7 +24,7 @@ function targetPath(ctx: Ctx): string {
   const allowed = ctx.request.method !== "GET" ? new Map<string, number>()
     : canonical === "/knowledge/recipes" ? new Map([["q", 200], ["tag", 100], ["cursor", 2000], ["limit", 3]])
       : sourceIllustrations ? new Map([["version", 16]])
-      : canonical === "/knowledge/favorites/items" ? new Map([["folder", 200], ["state", 40], ["q", 200], ["cursor", 1000], ["limit", 3]])
+      : canonical === "/knowledge/favorites/items" ? new Map([["folder", 200], ["state", 40], ["q", 200], ["scope", 6], ["cursor", 1000], ["limit", 3]])
       : ["/knowledge/ingredients", "/knowledge/techniques"].includes(canonical)
         ? new Map([["q", 200], ["cursor", 1000], ["limit", 3]]) : new Map<string, number>();
   const seen = new Set<string>();

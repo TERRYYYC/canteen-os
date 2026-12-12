@@ -35,7 +35,7 @@ pnpm mac:favorites --csv ~/Downloads/吃的.csv --claimed-count 264 --apply
 - 图文收藏逐页识字，连同作品正文进入收件箱。读过原图的整理者可在对应缓存目录提供带原文引用的 `recipe.json`；导入器校验引用后创建候选。
 - 在 `~/.config/canteenos/favorites.json` 配置 `cache`、`f2-python`、`f2-source`、`asr-python`、`asr-model` 五个本机路径，也可通过同名命令行参数提供。缓存放仓库外。视频解析使用项目原有 F2、ffmpeg、Whisper 运行环境，主 Python 需有 Pillow，本机 Swift 需支持 FoundationModels 的图片输入；模型与语音包需预先就绪。
 - `--prepare-only` 下载并处理原片；省略 `--apply` 会校验结果。用 `--work-id 作品编号` 重试单条，或按原目录序号加 `--from-index 54 --to-index 80` 处理一段。
-- 全批每处理一条就更新缓存里的 `folder-report.json`，记录候选、仅有证据、已处理及失败原因。程序中断后重跑相同命令会沿用缓存和已有候选。原片、识别材料和数据库都留在本机。
+- 全批每处理一条就更新缓存里的 `folder-report.json`，记录候选、仅有证据、已处理及失败原因。整批中断后重跑会对照本机收件箱保留已完成条目，只处理失败、新增和缺少结果的作品。需要重新审读仅有原文的作品，可用单条命令。可在收件箱按菜名、作品文字、作者或抖音作品编号查找；尚无菜谱的作品也可打开原文。原片、识别材料和数据库都留在本机。
 
 ## 历史托管模式
 
