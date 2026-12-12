@@ -254,5 +254,14 @@ html{scroll-padding-bottom:calc(var(--core-nav-height) + 96px)}
 .plan-selection select{width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);font:inherit}
 .plan-selection-create{display:flex;align-items:center;min-height:44px;padding:10px 12px;color:var(--accent);font-size:14px;border-radius:10px;text-decoration:none}
 .plan-selection select:focus-visible,.plan-selection-create:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.published-picker{padding:16px 0;overflow-wrap:anywhere;color:var(--ink)}
+.published-picker h2{margin:0;font-size:20px;line-height:1.4}
+.published-picker p{margin:16px 0 8px;font-size:14px;color:var(--muted)}
+.published-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}
+.published-options a{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;min-height:54px;color:var(--ink);text-decoration:none;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.published-options a:hover,.published-options a:focus-visible{border-color:var(--accent)}
+.published-options a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.published-options small{display:block;margin-top:4px;color:var(--muted);font-size:13px}
+.published-options [aria-hidden]{font-size:22px;color:var(--accent)}
 /* Same column as the page below it, whether or not the chef-only link is shown. */
 @media(min-width:900px){.plan-selection{max-width:1080px}}

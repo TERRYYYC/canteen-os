@@ -8,6 +8,8 @@ import type {PublishedTeamPlan} from '../data';
 import {apiMessage} from '../admin/kit';
 import {append,h,replace} from '../dom';
 import {chefOnly} from './chef-only';
+import {planChoiceLabel,publishedPlanChoice} from '../plan-selection';
+import {publishedPlanPicker} from './published-plan-picker';
 import type {PageCtx} from '../types';
 import {hrefOf} from '../router';
 import {registerAuxiliaryEdits,type AuxiliaryEditHandle} from '../view-models/reload-safety';
@@ -60,7 +62,9 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   const validRange=['all','day','week'].includes(range)&&(!rangeDate||/^\d{4}-\d{2}-\d{2}$/.test(rangeDate)&&Number.isFinite(Date.parse(`${rangeDate}T12:00:00Z`))&&new Date(`${rangeDate}T12:00:00Z`).toISOString().slice(0,10)===rangeDate);
   const detail=!creating&&(detailKind==='ingredient'||detailKind==='dish')&&validId(detailId);
   if((!creating&&!validId(routeId))||extra||(!creating&&(rangeDate||detailKind&&!detail))||(creating&&(!validRange||detailKind&&!validId(detailKind)||range!=='all'&&!rangeDate))){el.append(h('p',{role:'alert'},t('missing')));return;}
-  if(api.mode==='unconfigured'){await renderPublishedOnly(el,ctx,{range:creating?range:'all',date:creating?rangeDate:'',savedList:!creating});return;}
+  if(api.mode==='unconfigured'||(api.mode==='real'&&!api.hasSessionToken())){
+   await renderPublishedOnly(el,ctx,{range:creating?range:'all',date:creating?rangeDate:'',savedList:!creating,shared:api.mode==='real'});return;
+  }
   const creationPlan=detailKind||ctx.planId||'';
   const key=creating?`new/${creationPlan}${detailId?`/${detailId}/${rangeDate}`:''}`:routeId;
   const previous=views.get(key);
@@ -354,21 +358,21 @@ function copyCard(lang:Lang,kind:'suppliers'|'record'|'section',label:string,con
  return {button,card:h('section',{class:'tm-card','data-copy':kind},button,...notes,feedback,area)};
 }
 /**
- * Unconfigured surface: only the verified publication can be read. Its preview is not a saved
+ * Shared or unconfigured surface: only the verified publication can be read. Its preview is not a saved
  * work list and does not inherit that list's basis or decisions. No saved/private API is read.
  */
-async function renderPublishedOnly(el:HTMLElement,ctx:PageCtx,scope:{range:string;date:string;savedList:boolean}):Promise<void>{
+async function renderPublishedOnly(el:HTMLElement,ctx:PageCtx,scope:{range:string;date:string;savedList:boolean;shared:boolean}):Promise<void>{
  const lang=ctx.lang,t=(key:ShoppingWord)=>shoppingText(lang,key),tr=(key:Parameters<typeof text>[1])=>text(lang,key);
  el.classList.add('tm-page');el.classList.add('tm-purchase');
  const body=h('div',{});
- el.append(h('p',{class:'tm-status',role:'status','data-purchase-readonly':'published'},t('readonly')),
+ el.append(h('p',{class:'tm-status',role:'status','data-purchase-readonly':'published'},t(scope.shared?'sharedReadonly':'readonly')),
   h('section',{class:'tm-purchase-intro'},h('small',{},t('intro')),h('h2',{},t('title'))),body);
  const say=(state:string,message:string)=>replace(body,h('p',{class:'tm-card',role:'status','data-purchase-readonly-state':state},message));
  const publication=ctx.publication;
  if(ctx.publicationError){say('unavailable',t('readonlySource'));return;}
  if(!publication){say('loading',tr('loading'));return;}
  if(publication.kind!=='team-meals'||!publication.manifest.plans.length){say('no-plans',t('readonlySource'));return;}
- if(!ctx.planId){say('no-selection',t('readonlySelect'));return;}
+ if(!ctx.planId||!publication.manifest.plans.includes(ctx.planId)){replace(body,publishedPlanPicker(ctx));return;}
  say('loading',tr('loading'));
  let plan:PublishedTeamPlan;
  try{plan=await ctx.data.loadPublishedTeamPlan(publication,ctx.planId??'');}
@@ -380,7 +384,8 @@ async function renderPublishedOnly(el:HTMLElement,ctx:PageCtx,scope:{range:strin
  // No saved source, current KB record or invented revision enters the calculation.
  const projection=scope.range==='all'?plan.projection:projectTeamMeals(plan.projection,{sourceRevision:plan.sourceRevision,selection});
  const estimate=scope.range==='all'?plan.estimates:estimateShoppingList(plan.projection,selection,plan.builtAt);
- const name=pick(plan.projection.menuPlans[plan.planId]?.name,lang)||t('missing');
+ const record=plan.projection.menuPlans[plan.planId];
+ const name=record?pick(record.name,lang)||planChoiceLabel(publishedPlanChoice(plan.planId,record),lang):t('missing');
  const summary=h('section',{class:'tm-card','data-purchase-readonly-scope':scope.range},h('h3',{},name),h('p',{},t('scope')),
   ...(scope.range!=='all'?[h('p',{},scope.range==='day'?displayDate(scope.date,lang):displayDateRange(scope.date,end!.toISOString().slice(0,10),lang))]:[]),
   ...selection.map(s=>h('p',{},`${displayDate(s.date,lang)} · ${tr(s.mealType)}`)));
@@ -396,7 +401,7 @@ async function renderPublishedOnly(el:HTMLElement,ctx:PageCtx,scope:{range:strin
  const orders=previewSupplierCopy(projection,lang,estimate,selection),previewSections=supplierSections(projection.collection.items,projection,lang,estimate).sections;
  const suppliers=copyCard(lang,'suppliers',t('copySuppliers'),orders.text,[h('p',{class:'muted'},t('copySuppliersPreview'))],()=>el.isConnected);suppliers.button.disabled=!orders.items;
  replace(body,
-  scope.savedList?h('p',{class:'tm-status',role:'status','data-purchase-saved-unavailable':'true'},t('readonlySaved')):null,
+  scope.savedList?h('p',{class:'tm-status',role:'status','data-purchase-saved-unavailable':'true'},t(scope.shared?'sharedSaved':'readonlySaved')):null,
   summary,
   h('div',{class:'tm-purchase-actions','data-purchase-writes':'blocked'},blocked(t('save')),blocked(t('read')),h('p',{class:'muted'},t('readonlyWrites'))),
   h('div',{class:'tm-purchase-actions'},suppliers.card),

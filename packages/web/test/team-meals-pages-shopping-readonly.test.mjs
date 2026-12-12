@@ -30,7 +30,7 @@ const tags=(n,tag)=>walk(n).filter(x=>x.tagName===tag),marked=(n,key)=>walk(n).f
 const boxes=n=>walk(n).filter(x=>x.tagName==='INPUT'&&x.attrs.type==='checkbox');
 const tick=()=>new Promise(r=>setImmediate(r)),flush=async()=>{for(let i=0;i<20;i++)await tick();};
 let serial=0;
-async function mount({lang='en',rest='',planId='week-41',projection='served',source=fixture}={}){
+async function mount({lang='en',rest='',planId='week-41',projection='served',source=fixture,mode='unconfigured',planSelection}={}){
  const priorGlobals=new Map(['HTMLElement','MutationObserver','window','location','document','localStorage','sessionStorage','navigator'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
  const restoreGlobals=()=>{for(const [key,descriptor] of priorGlobals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];}};
  Object.defineProperty(globalThis,'navigator',{configurable:true,writable:true,value:{onLine:true}});
@@ -38,8 +38,8 @@ async function mount({lang='en',rest='',planId='week-41',projection='served',sou
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
  const page=await import(`${pathToFileURL(file)}?case=${++serial}`),calls=[],reads=[];
- // An unset Worker must stay unset: any saved-API request here is a defect, not a fallback.
- const api=page.createTeamMealsApi('https://purchase-readonly-fixture.invalid',{mode:'unconfigured',identity:()=>1,token:()=>'never-used',fetch:async url=>{calls.push(String(url));throw new Error('unconfigured purchase must not reach the saved API');}});
+ // Both unconfigured and shared visits must stay on the published data.
+ const api=page.createTeamMealsApi('https://purchase-readonly-fixture.invalid',{mode,identity:()=>1,token:()=>null,fetch:async url=>{calls.push(String(url));throw new Error('a public visit must not reach the saved API');}});
  const data=page.createPublishedData({baseUrl:'https://fixture.invalid/data/',fetch:async address=>{
   const url=new URL(address);reads.push(url.pathname);
   if(url.pathname.endsWith('build.json'))return Response.json(source.manifest);
@@ -51,7 +51,7 @@ async function mount({lang='en',rest='',planId='week-41',projection='served',sou
  const el=new Element('main');document.body.append(el);
  const render=page.createPurchaseRenderer(api);
  let coverage=null;
- await render(el,{lang,rest,planId,route:'purchase',data,publication,publicationError,t:key=>key,setReloadCoverage:value=>{coverage=value;}});
+ await render(el,{lang,rest,planId,planSelection,route:'purchase',data,publication,publicationError,t:key=>key,setReloadCoverage:value=>{coverage=value;}});
  return{el,calls,reads,coverage,api,cleanup(){try{api.dispose();document.body.replaceChildren();}finally{restoreGlobals();}}};
 }
 const noticeCopy={zh:/只读清单/,en:/read only/,uk:/лише для читання/};
@@ -83,6 +83,17 @@ test('published purchase renders the already verified estimates that no screen u
   assert.match(oil.textContent,/宏达粮油调味批发/,'the published supplier line is visible');
   assert.match(oil.textContent,/2/,'pack count from the published estimate');
   assert.doesNotMatch(f.el.textContent,new RegExp(fixture.revision),'no chef token: the source revision is back-office information');
+ }finally{f.cleanup();}
+});
+
+test('a published plan without a name uses its date label in the shopping preview',async()=>{
+ const projection=structuredClone(fixture.projection),plan=projection.menuPlans['week-41'];
+ delete plan.name;
+ const f=await mount({lang:'zh',source:{...fixture,projection}});
+ try{
+  const summary=marked(f.el,'data-purchase-readonly-scope');
+  assert.ok(summary);
+  assert.match(tags(summary,'H3')[0].textContent,/菜单计划 · 10月/);
  }finally{f.cleanup();}
 });
 
@@ -185,6 +196,23 @@ test('saved-list links say that the publication preview has none of the saved de
   assert.match(f.el.textContent,/without that list’s purchase decisions/);
   assert.equal(f.calls.length,0);
  }finally{f.cleanup();}
+});
+
+test('a shared visit with a configured Worker reads public data only and can escape an unpublished week',async()=>{
+ const planSelection={publishedChoices:[{id:'week-41',start:'2026-10-05',end:'2026-10-11'}]};
+ for(const planId of ['week-2026-50','week-41']){
+  const f=await mount({lang:'zh',mode:'real',planId,planSelection});
+  try{
+   assert.equal(f.coverage,'read-only');assert.deepEqual(f.calls,[]);
+   assert.doesNotMatch(f.el.textContent,/链接失效|未连接后台/);
+   if(planId==='week-41'){
+    assert.ok(cls(f.el,'tm-material').length>0);assert.ok(boxes(f.el).every(b=>b.disabled));
+   }else{
+    assert.deepEqual(tags(f.el,'A').map(a=>a.attrs.href),['#/purchase?plan=week-41']);
+    assert.equal(f.reads.some(p=>p.includes('/team-meals/')),false);
+   }
+  }finally{f.cleanup();}
+ }
 });
 
 test('missing plan selection does not silently open the first published plan',async()=>{

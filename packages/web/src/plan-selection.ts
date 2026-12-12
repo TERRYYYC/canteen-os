@@ -1,5 +1,5 @@
 /** App-owned public plan identity. It never owns an editor, shopping basis, or auth. */
-import {datedPlanIdOfDate,isoWeekOf,mondayOfIsoWeek,type AnyMenuPlan,type MealType} from '@canteenos/core';
+import {datedPlanIdOfDate,isoWeekOf,mondayOfIsoWeek,type AnyMenuPlan,type I18nString,type MealType} from '@canteenos/core';
 import type {DataApi,Publication} from './data';
 import {displayDateRange} from './display-date';
 import type {Lang} from './i18n';
@@ -7,11 +7,20 @@ import {localDateIso} from './local-date';
 import type {Route} from './router';
 
 export const validPlanId=(id:unknown):id is string=>typeof id==='string'&&/^[a-z][a-z0-9-]*$/.test(id);
-export interface PlanChoice {readonly id:string;readonly name?:AnyMenuPlan['name'];readonly start?:string;readonly end?:string}
+export interface PlanChoice {
+ readonly id:string;
+ readonly name?:AnyMenuPlan['name'];
+ readonly start?:string;
+ readonly end?:string;
+ /** A preview for verified team plans, including [] for a readable plan with no dishes. */
+ readonly dishNames?:readonly I18nString[];
+}
 export interface PlanSlot {readonly date:string;readonly mealType:MealType}
 export interface PlanSelection {
  readonly id:string|null;
  readonly choices:readonly PlanChoice[];
+ /** Readable team plans from this publication only, before applying private editor titles. */
+ readonly publishedChoices?:readonly PlanChoice[];
  readonly slot?:PlanSlot|null;
  select(id:string,name?:AnyMenuPlan['name']):void;
  selectSlot?(date:string,mealType:MealType):void;
@@ -65,7 +74,12 @@ export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'>|nu
   selectSlot(date:string,mealType:MealType){const at=Date.parse(`${date}T12:00:00Z`);if(selected&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(at)&&new Date(at).toISOString().slice(0,10)===date&&['breakfast','lunch','dinner'].includes(mealType))slots.set(selected,{date,mealType});},
   clearPrivateNames(){privateNames.clear();},
   href(page:Route,rest='',displayedSlot?:PlanSlot){return slotHref(page,rest,selected,displayedSlot??(selected?slots.get(selected):undefined));},
-  snapshot():PlanSelection{const id=selected,slot=id?slots.get(id):undefined;return {id,choices:visibleChoices(),slot:slot??null,select,href:(page,rest='',displayedSlot)=>slotHref(page,rest,id,displayedSlot??slot)};},
+  snapshot():PlanSelection{
+   const id=selected,slot=id?slots.get(id):undefined;
+   const publishedChoices=choices.filter(choice=>choice.dishNames!==undefined);
+   return {id,choices:visibleChoices(),publishedChoices,slot:slot??null,select,
+    href:(page,rest='',displayedSlot)=>slotHref(page,rest,id,displayedSlot??slot)};
+  },
   async resolve(publication:Publication|null,data:DataApi,today=localDateIso()):Promise<boolean>{
    const ticket=++generation;
    if(!publication){choices=[];if(!explicit)selected=null;return true;}
@@ -73,7 +87,14 @@ export function createPlanSelection(storage:Pick<Storage,'getItem'|'setItem'>|nu
     try{
      if(publication.kind==='team-meals'){
       const loaded=await data.loadPublishedTeamPlan(publication,id),plan=loaded.projection.menuPlans[id];
-      return plan?publishedPlanChoice(id,plan):{id};
+      if(!plan)return {id};
+      const dishNames:I18nString[]=[];
+      for(const ref of new Set(plan.meals.map(meal=>meal.dishRef))){
+       const name=loaded.projection.dishes[ref]?.name;
+       if(name)dishNames.push(name);
+       if(dishNames.length===3)break;
+      }
+      return {...publishedPlanChoice(id,plan),dishNames};
      }
      const sheet=await data.loadMenu(id),dates=sheet.days.map(day=>day.date).sort();
      return {id,start:dates[0],end:dates.at(-1)};

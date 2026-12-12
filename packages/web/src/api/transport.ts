@@ -55,10 +55,15 @@ export class HttpTransport implements SessionBoundary {
     }
     return this.generation;
   }
+  private peekCredential(): string | null {
+    return this.token === getToken ? peekToken() : this.token();
+  }
+  /** Presence only. The service still authorizes each private request. */
+  hasSessionToken(): boolean { return Boolean(this.peekCredential()); }
   /** Read-only verification of the last observed lifetime. Never advances or emits events. */
   peekSessionKey(): number | null {
     try {
-      const token = this.token === getToken ? peekToken() : this.token();
+      const token = this.peekCredential();
       const auth = peekAuthSessionVersion();
       if (this.disposed || auth === null || auth !== this.authVersion || token !== this.credential || this.opts.identity?.() !== this.identity) return null;
       return this.generation;

@@ -112,12 +112,19 @@ export function mountShell(root: HTMLElement): Shell {
     if(!selected){replace(planBar);planBar.hidden=true;return;}
     planBar.hidden=false;
     const id=selected.id,lang=getLang(),control=h('select',{id:'plan-selection','aria-label':localized('所选计划','Selected plan','Вибраний план')});
-    const current=weekPlanId(),next=weekPlanId(1),choices=selected.choices;
-    control.append(h('option',{value:'',disabled:true},localized('选择或创建计划','Choose or create a plan','Виберіть або створіть план')));
-    control.append(h('option',{value:'@current'},localized('本周计划 · 选择或创建','This week · choose or create','Цей тиждень · вибрати або створити')),
+    const current=weekPlanId(),next=weekPlanId(1),editing=hasToken();
+    const choices=!editing&&publicationKind==='team-meals' ? selected.publishedChoices??selected.choices : selected.choices;
+    control.append(h('option',{value:'',disabled:true},editing
+      ?localized('选择或创建计划','Choose or create a plan','Виберіть або створіть план')
+      :localized('选择已发布的计划','Choose a published plan','Виберіть опублікований план')));
+    if(editing)control.append(h('option',{value:'@current'},localized('本周计划 · 选择或创建','This week · choose or create','Цей тиждень · вибрати або створити')),
       h('option',{value:'@next'},localized('下周计划 · 选择或创建','Next week · choose or create','Наступний тиждень · вибрати або створити')));
     for(const choice of choices)control.append(h('option',{value:choice.id},planChoiceLabel(choice,lang)));
-    if(id&&!choices.some(choice=>choice.id===id))control.append(h('option',{value:id},planChoiceLabel({id,start:weekStartOfPlanId(id,localDateIso())??undefined},lang)+' · '+localized('尚未发布','Not published yet','Ще не опубліковано')));
+    if(id&&!choices.some(choice=>choice.id===id)){
+      const state=build?.plans.includes(id)?localized('暂时无法读取','Unavailable','Недоступний'):localized('尚未发布','Not published yet','Ще не опубліковано');
+      control.append(h('option',{value:id,disabled:!editing},planChoiceLabel({id,start:weekStartOfPlanId(id,localDateIso())??undefined},lang)+' · '+state));
+    }
+    control.disabled=!editing&&!choices.length;
     control.value=id??'';
     control.addEventListener('change',()=>{
       const target=control.value==='@current'?current:control.value==='@next'?next:control.value;
@@ -126,7 +133,7 @@ export function mountShell(root: HTMLElement): Shell {
       choosePlan?.(existing?.id??target);
     });
     replace(planBar,h('label',{for:'plan-selection'},h('span',{},localized('所选计划','Selected plan','Вибраний план')),control),
-      hasToken()&&h('a',{class:'plan-selection-create',href:planHref('admin',`plan/${id??current}`,id??current)},localized(id?'排菜 / 编辑':'创建本周计划',id?'Plan / edit':'Create this week’s plan',id?'Планувати / редагувати':'Створити план на цей тиждень')));
+      editing&&h('a',{class:'plan-selection-create',href:planHref('admin',`plan/${id??current}`,id??current)},localized(id?'排菜 / 编辑':'创建本周计划',id?'Plan / edit':'Create this week’s plan',id?'Планувати / редагувати':'Створити план на цей тиждень')));
   }
   const iconPaths = {
     prep:'M4 8h16M6 8v10a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8M9 4h6M3 12h3m12 0h3',

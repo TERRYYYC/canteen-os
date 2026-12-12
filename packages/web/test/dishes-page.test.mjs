@@ -194,6 +194,19 @@ test('states: loading, no publication, no plan chosen, plan not published, read 
   assert.ok((await text('zh', { publicationError: new Error('x') })).includes('无法读取这版资料'));
 });
 
+test('unpublished or missing selection offers explicit published choices without adopting a plan or carrying a stale dish',async()=>{
+  const choice={id:'week',start:'2026-10-19',end:'2026-10-25',dishNames:[{zh:'陈皮排骨',en:'Ribs',uk:'Ребра'}]};
+  const planSelection={publishedChoices:[choice,{id:'stale',name:{zh:'旧发布'}}],choices:[{id:'draft',name:{zh:'私有草稿'}}],select(){assert.fail('silently changed plans');}};
+  for(const [lang,title] of [['zh','陈皮排骨'],['en','Ribs'],['uk','Ребра']])for(const planId of [null,'draft']){
+    const {el,c}=await run(lang,{planId,rest:'dish-a',planSelection});
+    const links=byTag(el,'a');
+    assert.deepEqual(links.map(a=>a.getAttribute('href')),['#/dishes?plan=week']);
+    assert.ok(links[0].textContent.includes(title));
+    assert.doesNotMatch(el.textContent,/私有草稿|旧发布/);
+    assert.equal(cards(el).length,0);assert.deepEqual(c.calls.plan,[]);
+  }
+});
+
 test('a plan with no dishes says so in plain words in every language', async () => {
   const empty = { ...ctx('zh').data, loadPublishedTeamPlan: async () => ({ planId: 'week', sourceRevision: revision, builtAt: '', issues: [], projection: { ...projection, menuPlans: { week: { schemaVersion: '3', meals: [] } } } }) };
   for (const [lang, words] of [['zh', '还没有安排菜'], ['en', 'No dishes are planned'], ['uk', 'ще немає страв']]) {

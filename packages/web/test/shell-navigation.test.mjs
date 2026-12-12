@@ -178,6 +178,19 @@ test('shared plan controls become inert while the drawer is modal',async()=>{
 // so the shared bars leave it out; the drawer keeps the chef's way in and the admin page explains the lock.
 const planCopy={zh:{nav:'菜单计划',edit:'排菜 / 编辑',create:'创建本周计划'},en:{nav:'Plan',edit:'Plan / edit',create:'Create this week’s plan'},uk:{nav:'План',edit:'Планувати / редагувати',create:'Створити план на цей тиждень'}};
 const sharedPlan=id=>({id,choices:[],href:(route,rest='')=>`#/${route}${rest?'/'+rest:''}${id?'?plan='+id:''}`,select(){}});
+test('readers can choose a published plan but cannot select an uncreated week; an incoming draft stays explicit',async()=>{
+ const e=await setup('zh'), draft='week-2026-50', published='week-2026-43';
+ e.shell.setBuild({plans:[published]},'team-meals');
+ const show=()=>e.shell.setPlanSelection({...sharedPlan(draft),choices:[{id:published,start:'2026-10-19',end:'2026-10-25'}]},()=>{});
+ const values=()=>e.root.querySelector('.plan-selection').querySelector('select').children.filter(o=>!o.hasAttribute('disabled')).map(o=>o.getAttribute('value'));
+ show();
+ assert.deepEqual(values(),[published]);
+ assert.equal(e.root.querySelector('.plan-selection').querySelector('select').value,draft);
+ assert.doesNotMatch(e.root.querySelector('.plan-selection').textContent,/创建/);
+ e.session.set('canteenos.token',chefToken);show();
+ assert.ok(values().includes('@current')&&values().includes('@next'));
+ e.session.clear();show();assert.deepEqual(values(),[published]);
+});
 for(const lang of ['zh','en','uk']){
  test(`shared links without a token keep plan editing out of the core and plan bars (${lang})`,async()=>{
   const e=await setup(lang),p=await e.publication(normal.manifest);e.shell.setBuild(p.manifest,p.kind);e.shell.setPlanSelection(sharedPlan('week-41'),()=>{});

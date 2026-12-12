@@ -27,6 +27,18 @@ test('router rejects arbitrary plan and meal query values and preserves encoded 
  assert.deepEqual(m.parseHash('#/prep/2026-10-06%2Flunch%2Ftomato?plan=week-2026-41&meal=lunch'),{page:'prep',rest:'2026-10-06/lunch/tomato',planId:'week-2026-41',mealType:'lunch'});
  assert.deepEqual(m.parseHash('#/menu?plan=invalid/token&meal=token'),{page:'menu',rest:''});
 });
+test('plan previews come from the verified publication, never the editor or an unrelated dish',async()=>{
+ const owner=m.createPlanSelection(), plan={name:{zh:'已发布'},meals:['rib','rib','gone'].map(dishRef=>({date:'2026-10-22',dishRef}))};
+ const projection={menuPlans:{week:plan},dishes:{rib:{name:{zh:'陈皮排骨'}},extra:{name:{zh:'未排入'}}}};
+ await owner.resolve({kind:'team-meals',manifest:{plans:['week','unreadable']}},{loadPublishedTeamPlan:async(_p,id)=>{
+  if(id==='unreadable')throw new Error('offline');
+  return {projection};
+ }},'2026-12-12');
+ owner.select('week',{zh:'私有改名'});owner.select('week-2026-50',{zh:'私有草稿'});
+ const {publishedChoices,id}=owner.snapshot();
+ assert.equal(id,'week-2026-50');
+ assert.deepEqual(publishedChoices?.map(c=>[c.id,c.name,c.dishNames]),[['week',{zh:'已发布'},[{zh:'陈皮排骨'}]]]);
+});
 test('only current/next-week real dates choose default, including the ISO year boundary',async()=>{
  const owner=m.createPlanSelection(),plans={demo:{dateRange:{start:'2026-09-12',end:'2026-09-13'},meals:[]},'week-2026-53':{dateRange:{start:'2026-12-28',end:'2027-01-03'},meals:[]},'week-2027-1':{dateRange:{start:'2027-01-04',end:'2027-01-10'},meals:[]}};
  await owner.resolve({kind:'team-meals',manifest:{plans:Object.keys(plans)}},{loadPublishedTeamPlan:async(_p,id)=>({projection:{menuPlans:{[id]:plans[id]}}})},'2027-01-03');assert.equal(owner.id,'week-2026-53');

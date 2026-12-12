@@ -7,6 +7,7 @@ import { append, h, replace } from '../dom';
 import { pick, type Lang } from '../i18n';
 import type { PageCtx } from '../types';
 import { word } from './record-display';
+import { publishedPlanPicker } from './published-plan-picker';
 import { onDetached } from './team-ui';
 import { rawQuantityText, recordedAmountText } from './prep';
 import { ALL_KINDS, dishUnknownLine, unknownLine, unknownsAt } from './recipe-unknowns';
@@ -76,8 +77,9 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
   if (ctx.publicationError) { status('unavailable', t('unavailable')); return; }
   if (!publication) { status('loading', ctx.t('data.loading')); return; }
   if (publication.kind === 'legacy' || !publication.manifest.plans.length) { status('no-plans', t('noPlans')); return; }
-  if (!ctx.planId) { status('choose-plan', word(lang, '选择一个计划，或创建本周计划后保存并发布。', 'Choose a plan, or create this week’s plan, save and publish it.', 'Виберіть план або створіть план на цей тиждень, збережіть і опублікуйте його.')); return; }
-  if (!publication.manifest.plans.includes(ctx.planId)) { status('not-published', word(lang, '所选计划尚未在本版发布。保存后还需要发布，其他计划不会替代它。', 'The selected plan is not in this publication. Save and publish it; other plans do not replace it.', 'Вибраного плану немає в цій публікації. Збережіть і опублікуйте його; інші плани його не замінюють.')); return; }
+  if (!ctx.planId || !publication.manifest.plans.includes(ctx.planId)) {
+    replace(el, publishedPlanPicker(ctx)); return;
+  }
   status('loading', ctx.t('data.loading'));
   let plan: PublishedTeamPlan;
   try { plan = await ctx.data.loadPublishedTeamPlan(publication, ctx.planId); }
