@@ -6,6 +6,7 @@ import { append, h } from '../dom';
 import { chefOnly } from './chef-only';
 import { pick, type Lang } from '../i18n';
 import { action, onDetached, text } from './team-ui';
+import {componentAmounts} from './purchase-amounts';
 import {displayQuantity,quantityText,unitName} from './quantity-text';
 import {knowledgeCoverState,type KnowledgeCoverState} from './knowledge-cover-status';
 export {quantityText} from './quantity-text';
@@ -96,8 +97,11 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
     if(!dish.components?.length)el.append(h('p',{role:'status'},t('missing')));
     for(const [index,component] of (dish.components??[]).entries()){
       const ingredient=lookup(projection.ingredients,component.ingredientRef),prep=component.prep;
-      const card=h('section',{class:'tm-card','data-component-index':index},h('h4',{},h('a',{href:options.href('ingredient',component.ingredientRef)},ingredient?pick(ingredient.name,lang):component.ingredientRef)),h('p',{},quantityText(component.qty,lang)),
-        'originalAmount' in component && component.originalAmount?h('p',{},`${word(lang,'原方','Original','Оригінал')}: ${component.originalAmount}`):null,
+      const {original,kitchen}=componentAmounts(dish,component,lang);
+      const card=h('section',{class:'tm-card','data-component-index':index},h('h4',{},h('a',{href:options.href('ingredient',component.ingredientRef)},ingredient?pick(ingredient.name,lang):component.ingredientRef)),
+        original?h('p',{},`${word(lang,'原方','Original','Оригінал')}: ${original}`):null,
+        kitchen?h('p',{},`${word(lang,'食堂配方','Kitchen recipe','Рецепт кухні')}: ${kitchen}`):null,
+        !original&&!kitchen?h('p',{},quantityText(undefined,lang)):null,
         h('p',{class:'muted'},`${t('role')}: ${ingredient?.role?t(ingredient.role):t('missing')}`));
       if(prep)card.append(technique(prep.techniqueRef),h('dl',{class:'tm-facts'},fact(t('size'),prep.size),fact(t('timing'),recordValue(prep.timing,lang)),fact(t('note'),prep.note?pick(prep.note,lang):undefined)),image(prep.image,owner,`/components/${index}/prep/image`));
       if('originalPreparation' in component&&component.originalPreparation)card.append(h('p',{},`${word(lang,'原方预处理','Original preparation','Підготовка')}: ${pick(component.originalPreparation,lang)}`));

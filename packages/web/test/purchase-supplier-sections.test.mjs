@@ -409,3 +409,32 @@ test('a single known occurrence alongside an unreadable dish is only a per-sourc
  assert.match(main.textContent,/分项.*40 克/);
  assert.equal(cls(main,'tm-estimate-value')[0].textContent,'待定');
 });
+
+test('different pack sizes block ordering but keep the complete 40 g + 90 g net demand',()=>{
+ const inputs=twoRecipes();
+ inputs.ingredients.b.purchase={...inputs.ingredients.b.purchase,packSize:200};
+ const v=fixed(inputs),[main]=tableRows(v)[0].children;
+ assert.deepEqual(v.estimate.items[0].reasons.map(r=>r.code),['ingredient-spec-conflict']);
+ assert.match(cls(main,'tm-usage-value')[0].textContent,/备料 130 克/);
+ assert.equal(cls(main,'tm-estimate-value')[0].textContent,'待定');
+ assert.doesNotMatch(m.supplierCopy(v.list,v.projection,'zh',v.estimate).text,/130 克/);
+});
+
+test('legacy KB conversions are not meal demand, even alongside a sourced kitchen amount',()=>{
+ for(const mixed of [false,true]){
+  const inputs=twoRecipes(),dish=inputs.dishes.a;
+  dish.provenance={source:'knowledge',recipeId:'00000000-0000-4000-8000-000000000001',recipeVersion:1};
+  dish.baseServings=2;
+  inputs.menuPlans.week.meals[0].plannedServings=4;
+  dish.components=[{ingredientRef:'a',qty:{value:1000,unit:'g'},originalAmount:'1000 克'}];
+  if(!mixed)inputs.menuPlans.week.meals.pop();
+  const v=fixed(inputs),[main,detail]=tableRows(v)[0].children;
+  assert.equal(v.projection.collection.items[0].sources[0].scaledQty.value,2000,'legacy fixed projection unchanged');
+  assert.match(main.textContent,/原方 1000 克/);
+  assert.doesNotMatch(main.textContent+detail.textContent,/备料[: ]+2([. ]|$)|2[.]09 千克|食堂配方[: ]+1 千克/);
+  if(mixed)assert.match(main.textContent,/分项.*90 克/);
+  assert.equal(cls(main,'tm-estimate-value')[0].textContent,'待定');
+  assert.ok(v.estimate.items[0].reasons.some(r=>r.code==='missing-qty'));
+  assert.doesNotMatch(m.supplierCopy(v.list,v.projection,'zh',v.estimate).text,/千克|1000 克|90 克/);
+ }
+});

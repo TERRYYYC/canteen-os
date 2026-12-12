@@ -9,6 +9,7 @@ const labels:Record<string,readonly [string,string,string]>={
  draft:['草稿，资料待完善','Draft; information needs completing','Чернетка; дані слід доповнити'],
  archived:['已归档','Archived','Архівовано'],
  manual:['手动录入','Entered manually','Введено вручну'],video:['从视频录入','Entered from video','Введено з відео'],
+ knowledge:['菜谱库','Recipe library','Бібліотека рецептів'],
  example:['示例配方','Example recipe','Приклад рецепта'],
  'day-before':['前一天','The day before','Напередодні'],morning:['当天早上','This morning','Сьогодні вранці'],'before-service':['出餐前','Before service','Перед подачею'],
 };

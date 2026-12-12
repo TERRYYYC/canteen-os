@@ -156,7 +156,7 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
   // A row remains actionable even with no recorded price, quantity or supplier.
   // Keep the two quantities in separate cells. Only a full estimate goes to suppliers.
   const entry=sectionEntry!;
-  const net=plannedNetQuantity(item,estimateItem);
+  const net=plannedNetQuantity(item,{collection,dishes});
   const usage=h('td',{class:'tm-usage-value'});
   if(net)usage.textContent=`${prepLabel} ${displayQuantity(net,lang)}`;
   else{

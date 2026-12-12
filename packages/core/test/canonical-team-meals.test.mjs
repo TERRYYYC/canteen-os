@@ -29,9 +29,8 @@ test('explicit shared identity groups sources, projection retains every snapshot
 test('net prep reference preserves repeated occurrences without counting original amounts or masking unknowns',()=>{
   const inputs=fixture();
   const net=()=>{
-    const [item]=collectIngredientReferences(inputs,selection).items;
-    const [estimate]=estimateShoppingList(inputs,selection,'2026-10-05').items;
-    return plannedNetQuantity(item,estimate);
+    const projection=projectTeamMeals(inputs,basis);
+    return plannedNetQuantity(projection.collection.items[0],projection);
   };
   const first=inputs.dishes.a.components[0],second=inputs.dishes.b.components[0];
   first.originalAmount='原方 1%';

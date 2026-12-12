@@ -171,6 +171,7 @@
   .tm-shopping-table, .tm-shopping-table thead, .tm-shopping-table tbody { display: block; }
   .tm-shopping-table tr { display: grid; grid-template-columns: 41% 34% 25%; }
   .tm-shopping-table th, .tm-shopping-table td { padding: 4px 7px; align-self: center; }
+  .tm-shopping-table thead tr { background: var(--surface-2); }
   .tm-shopping-table thead th:nth-child(2), .tm-shopping-table thead th:nth-child(3) { width: auto; }
   .tm-shopping-table thead th:nth-child(4) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; }
   .tm-shopping-table .tm-judgment { grid-column: 1/-1; padding: 0 6px 6px; }
