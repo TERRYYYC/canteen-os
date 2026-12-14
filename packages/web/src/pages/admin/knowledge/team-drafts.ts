@@ -27,11 +27,12 @@ const becameRecipe = (data:Candidate) => data.status==='approved'&&typeof data.r
 const version = (value:unknown):number|null => typeof value==='number'&&Number.isInteger(value)&&value>0?value:null;
 /** What one save made: the recipe, its source version and the version that can be used from now on. */
 type Receipt = { recipeId:string; source:number; effective:number };
-/** Only an old receipt without the organized version falls back to the source one. A bad version is refused, never replaced by the current one. */
+/** Only an old receipt without the organized version falls back to the source one. A bad version, or one older than
+ *  the source it organizes, is refused, never replaced by the current one (KITCHEN-CATALOG.md §4.1). */
 const receiptOf = (data:Candidate):Receipt|null => {
   const recipeId=becameRecipe(data), source=version(data.recipeVersion);
   const effective=data.effectiveRecipeVersion===undefined?source:version(data.effectiveRecipeVersion);
-  return recipeId&&source&&effective?{recipeId,source,effective}:null;
+  return recipeId&&source&&effective&&effective>=source?{recipeId,source,effective}:null;
 };
 const NO_VERSION = new Error('The service confirmed no usable version');
 /** The single-save record (ADR-0011) plus the version of the candidate the person checked, exactly as the list gave it. */
@@ -137,15 +138,17 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
   const more=button(combined?t('更多待整理','More to organize','Більше до впорядкування'):t('继续加载','Load more','Завантажити ще'),()=>void load(cursor));
 
   const loading=()=>h('p',{role:'status'},t('正在加载…','Loading…','Завантаження…'));
+  const reselect=t('这条做法已变更，请重新搜索后再选。','This recipe changed. Search again, then select it again.','Цей рецепт змінився. Повторіть пошук і виберіть його знову.');
   const failure=(error:unknown,retry:()=>void)=>{
-    const reason=error instanceof KnowledgeError ? contractErrorText(error.code,ctx.lang)||error.said(ctx.lang)[0] : '';
+    // A 409 is the service refusing this one save: a newer version replaced the candidate, or it holds another version
+    // than the row read. Sending again cannot help, so the notice says to read the list again, in the interface language.
+    const reason=!(error instanceof KnowledgeError)?'' : error.status===409?reselect : contractErrorText(error.code,ctx.lang)||error.said(ctx.lang)[0];
     return h('div',{role:'alert'},h('p',{},reason||t('未能完成操作，请重试。','Could not complete the request. Please retry.','Запит не виконано. Спробуйте ще раз.')),
       button(t('重试','Retry','Повторити'),retry));
   };
   const open=(got:Receipt)=>h('a',{class:'kb-full-video',href:versionHref(got.recipeId,got.effective)},t('打开这一版','Open this version','Відкрити цю версію'));
   const review=(id:string)=>inboxBuffer('review:'+id);
   const unusable=t('回执没有可用的版本号，未打开任何版本。','The receipt names no usable version, so no version was opened.','Квитанція не називає придатної версії, тому жодну версію не відкрито.');
-  const reselect=t('这条做法已变更，请重新搜索后再选。','This recipe changed. Search again, then select it again.','Цей рецепт змінився. Повторіть пошук і виберіть його знову.');
   const reason=(error:unknown)=>error===NO_VERSION?unusable : error instanceof KnowledgeError ? contractErrorText(error.code,ctx.lang)||error.said(ctx.lang)[0] : '';
   /** The versions beside a receipt: what was saved, and the one this save made usable when that is another. */
   const versions=(source:number,effective:number)=>source===effective
@@ -249,14 +252,20 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     notices();
     let saved:Candidate;
     try { saved=await request; }
-    catch { if(!buffer.previousSession)update?.();return; }
+    catch {
+      if(buffer.previousSession)return;
+      // A save the service refused outright is about this candidate: its row keeps that, as it does after a batch.
+      if(buffer.error instanceof KnowledgeError&&buffer.error.status===409){const row=liveRows.get(id);if(row)row.settled??={outcome:'conflict'};}
+      update?.();return;
+    }
     if(buffer.previousSession)return;
     const got=saved.id===id?receiptOf(saved):null;
     // Saved, yet the receipt names no usable version: nothing is confirmed for the person until it is read again.
     if(!got){if(current())update?.();return;}
     pending.delete(id);
-    // A late save should not take the team away from a newer search or save.
-    if(current()&&origin===generation&&ticket===lastSave)location.hash=recipeHref(got.recipeId);
+    // It opens the version this save made usable, as a fixed version: never whatever the recipe is at by now
+    // (ADR-0013 §6). A late save should not take the team away from a newer search or save.
+    if(current()&&origin===generation&&ticket===lastSave)location.hash=versionHref(got.recipeId,got.effective);
     else update?.(got);
   }
 
@@ -388,8 +397,10 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
         if(!current()||!row.isConnected)return;
         if(data.id!==id)throw new Error('Candidate changed');
         const recipe=data.recipe, got=receiptOf(data);
+        // A row that already knows it cannot be saved as it was read says so here, where the person is looking;
+        // a button that silently did nothing would be worse than none.
         const action=data.recipeId?(got?open(got):h('p',{role:'alert'},unusable))
-          :data.status==='needs_review'
+          :data.status==='needs_review'&&!control.settled
           ?button(t('存为菜谱','Save as recipe','Зберегти як рецепт'),()=>{
             if(!current()||!row.isConnected||pending.has(id)||control.settled||held(id))return;
             action.setAttribute('disabled','');

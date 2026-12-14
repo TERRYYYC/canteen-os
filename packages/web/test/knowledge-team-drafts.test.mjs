@@ -58,7 +58,7 @@ async function setup(intercept=()=>{}) {
   return {body,calls,shared,mount,open,click,app};
 }
 
-test('shared draft search preserves its recipe scope through pagination, reads a single recipe and goes straight to the saved recipe',async()=>{
+test('shared draft search preserves its recipe scope through pagination, reads a single recipe and goes straight to the version it saved',async()=>{
   const h=await setup(u=>u.pathname.endsWith('/items')&&!u.searchParams.has('cursor')?
     reply({items:[{...row,author:'PRIVATE'}],nextCursor:'more'}):undefined);
   await h.mount();
@@ -79,7 +79,7 @@ test('shared draft search preserves its recipe scope through pagination, reads a
   await h.click('存为菜谱');
   assert.equal(h.calls.length,4);
   assert.deepEqual(JSON.parse(h.calls[3].init.body),{decision:'approve',reviewer:'CanteenOS：直接存为菜谱（复核在 app 外，ADR-0011）',note:'app 里没有人审核来源；复核在 app 外进行。'});
-  assert.equal(location.hash,'#/admin/knowledge/'+recipeId);
+  assert.equal(location.hash,'#/admin/knowledge/'+recipeId+'/revisions/1','the version this save made, as a fixed version');
 });
 
 test('unconfirmed saves remain retryable with the same key after the draft disappears from the filtered list',async()=>{
@@ -97,7 +97,7 @@ test('unconfirmed saves remain retryable with the same key after the draft disap
   const keys=writes.map(call=>new Headers(call.init.headers).get('Idempotency-Key'));
   assert.ok(keys[0]);assert.equal(keys[1],keys[0]);
   assert.equal(writes[1].init.body,writes[0].init.body);
-  assert.equal(location.hash,'#/admin/knowledge/'+recipeId);
+  assert.equal(location.hash,'#/admin/knowledge/'+recipeId+'/revisions/1','the version this save made, as a fixed version');
   assert.notEqual(h.app.inspectReloadSafety().reason,'unknown');
 });
 

@@ -41,7 +41,16 @@ function knowledge(rows, { pageSize = rows.length, saved = [] } = {}) {
     }
     return kb.candidates.get(id);
   };
-  // A newer version of a candidate: what the service holds now, and what the next list read shows.
+  // The service holds a candidate as one version (KITCHEN-CATALOG.md §4.1). A new version of a dish is another
+  // candidate for the same source; the next list read shows it in place of the one it replaced.
+  kb.latest = new Map();
+  kb.supersede = (id, digest) => {
+    const older = candidate(id), newer = { ...older, id: candidateId(Number(id.slice(0, 8)) + 100), digest };
+    kb.candidates.set(newer.id, newer); kb.latest.set(id, newer);
+    const row = kb.rows.find(row => row.candidateSummary.candidateId === id);
+    if (row) row.candidateSummary = { ...row.candidateSummary, candidateId: newer.id, digest };
+  };
+  // The candidate itself now holds another version than the row read: the service says so, and never saves either.
   kb.revise = (id, digest) => { candidate(id).digest = digest; const row = kb.rows.find(row => row.candidateSummary.candidateId === id); if (row) row.candidateSummary.digest = digest; };
   // `versions` is the receipt a save answers with: `recipeVersion` is the source text, `effectiveRecipeVersion` the version this save made usable.
   kb.approve = (id, recipe = recipeId(Number(id.slice(0, 8))), list = true, versions = { recipeVersion: 1 }) => {
@@ -67,11 +76,14 @@ function knowledge(rows, { pageSize = rows.length, saved = [] } = {}) {
     const review = /^\/favorites\/candidates\/([^/]+)\/review$/.exec(path);
     if (review) {
       const current = candidate(review[1]);
-      // The first write checks the version the person chose. A newer one conflicts for this row only.
-      if (current.status === 'needs_review' && current.digest && JSON.parse(init.body).digest !== current.digest)
-        return json({ error: { code: 'CANDIDATE_CHANGED', message: '候选已有新版本。' } }, 409);
-      // Same decision, reviewer and note answers with the saved candidate, as the KB does; it never writes twice.
+      // The same request replays its receipt first, as the KB does; it never writes twice.
       if (current.status !== 'needs_review') return current.status === 'approved' ? json(current) : json({ error: { code: 'ALREADY_REVIEWED', message: '此候选已有不同的审核决定。' } }, 409);
+      // A first write checks the version the person chose, in the KB's own words and shape (Chinese only: the Worker
+      // passes `code` and `message` through, and the list words each refusal itself).
+      const latest = kb.latest.get(review[1]);
+      if (latest) return json({ error: { code: 'CANDIDATE_SUPERSEDED', message: '这条做法已有新版本，请重新选择后再保存。', details: { currentCandidateId: latest.id, currentDigest: latest.digest } } }, 409);
+      if (current.digest && JSON.parse(init.body).digest !== current.digest)
+        return json({ error: { code: 'CANDIDATE_DIGEST_MISMATCH', message: '所选版本与候选不符，请重新选择后再保存。', details: { currentDigest: current.digest } } }, 409);
       return json(kb.approve(review[1]));
     }
     const read = /^\/favorites\/candidates\/([^/]+)$/.exec(path);
@@ -432,35 +444,115 @@ test('each save names the version of the row the person checked, exactly as the 
   await h.open(BEANS);
   h.click('存为菜谱'); await h.flush();
   assert.deepEqual(bodies(kb).at(-1), savedRecord(digestOf(2)));
-  assert.equal(location.hash, '#/admin/knowledge/' + recipeId(2), 'the single save still opens the recipe it made');
+  assert.equal(location.hash, pinned(recipeId(2), 1), 'the single save opens the version it made, as a fixed version');
 });
 
-test('a candidate with a newer version conflicts for that row only; the others are saved and the row waits to be chosen again from a new list', async () => {
+test('a row whose candidate now holds another version conflicts for that row only; the others are saved and the row waits to be chosen again from a new list', async () => {
   const kb = knowledge(versioned(1, 2, 3, 4));
   const h = await setup(kb);
   await h.mount();
   for (const id of [BEEF, BEANS, EGG]) h.check(id);
-  kb.revise(BEANS, digestOf(9));               // 西瓜酱豆 gets a new version before its save is sent
+  kb.revise(BEANS, digestOf(9));               // the candidate now holds another version than the row was read from
   h.click('存为菜谱（3）'); await h.flush();
-  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG], 'the newer version does not stop the saves behind it');
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG], 'the other version does not stop the saves behind it');
   assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'conflict'], [EGG, 'saved']], 'only that row conflicts; the other results stay');
   assert.deepEqual(bodies(kb)[1], savedRecord(digestOf(2)), 'the save named the version that was checked, not the newer one');
-  assert.match(h.item(BEANS).textContent, /这条做法已变更，请重新搜索后再选/);
-  assert.equal(h.item(BEANS).querySelectorAll('button').length, 0, 'a newer version is not retried by itself');
-  assert.equal(h.box(BEANS).disabled, true, 'the row read from the old version cannot be chosen again');
+  assert.match(h.item(BEANS).textContent, /没有保存：这条做法已变更，请重新搜索后再选。/);
+  assert.doesNotMatch(h.item(BEANS).textContent, /所选版本与候选不符/, 'the service words its refusal in Chinese only; the receipt has its own words');
+  assert.equal(h.item(BEANS).querySelectorAll('button').length, 0, 'the other version is not retried by itself');
+  assert.equal(h.box(BEANS).disabled, true, 'the row read from the other version cannot be chosen again');
   assert.equal(kb.candidates.get(BEANS).status, 'needs_review', 'nothing was saved for it');
-  // A later batch never resends the old version, even once the conflict receipt has made room.
+  // A later batch never resends the other version, even once the conflict receipt has made room.
   h.check(NOODLES); h.click('存为菜谱（1）'); await h.flush();
   assert.deepEqual(writes(kb), [BEEF, BEANS, EGG, NOODLES]);
   assert.equal(h.box(BEANS).disabled, true, 'still waiting for a new list');
   assert.match(h.row(BEANS).textContent, /已变更/);
-  // Reading the list again brings the new version. Choosing it again saves that version.
+  // Reading the list again brings the version the candidate holds. Choosing it again saves that version.
   await h.search('');
   assert.equal(h.box(BEANS).disabled, false, 'chosen again from the new list');
   h.check(BEANS); h.click('存为菜谱（1）'); await h.flush();
   assert.deepEqual(bodies(kb).at(-1), savedRecord(digestOf(9)), 'the new choice names the new version');
   assert.equal(kb.candidates.get(BEANS).status, 'approved');
   assert.equal(h.item(BEANS).querySelector('a').getAttribute('href'), pinned(recipeId(2), 1));
+});
+
+test('a candidate that a newer one replaced conflicts for that row only; the newer candidate is the one chosen again from a new list', async () => {
+  const kb = knowledge(versioned(1, 2, 3, 4));
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  const newer = candidateId(102);
+  kb.supersede(BEANS, digestOf(9));            // 西瓜酱豆 gets a new version, as another candidate, before its save is sent
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG], 'the newer candidate does not stop the saves behind it');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'conflict'], [EGG, 'saved']], 'only that row conflicts; the other results stay');
+  assert.deepEqual(bodies(kb)[1], savedRecord(digestOf(2)), 'the save named the version that was checked, not the newer one');
+  assert.match(h.item(BEANS).textContent, /没有保存：这条做法已变更，请重新搜索后再选。/);
+  assert.doesNotMatch(h.item(BEANS).textContent, /这条做法已有新版本，请重新选择后再保存/, 'the service words its refusal in Chinese only; the receipt has its own words');
+  assert.equal(h.item(BEANS).querySelectorAll('button').length, 0, 'not retried by itself');
+  assert.equal(h.box(BEANS).disabled, true, 'the replaced candidate cannot be chosen again');
+  assert.equal(kb.candidates.get(BEANS).status, 'needs_review', 'nothing was saved for it');
+  h.check(NOODLES); h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG, NOODLES]);
+  assert.equal(h.box(BEANS).disabled, true, 'still waiting for a new list');
+  // Reading the list again brings the newer candidate in place of the one it replaced.
+  await h.search('');
+  assert.equal(h.row(BEANS), null, 'the replaced candidate is no longer listed');
+  assert.equal(h.box(newer).disabled, false, 'the newer candidate can be chosen');
+  h.check(newer); h.click('存为菜谱（1）'); await h.flush();
+  assert.equal(writes(kb).at(-1), newer, 'the newer candidate is the one saved');
+  assert.deepEqual(bodies(kb).at(-1), savedRecord(digestOf(9)), 'the new choice names the new version');
+  assert.equal(kb.candidates.get(newer).status, 'approved');
+  assert.equal(kb.candidates.get(BEANS).status, 'needs_review');
+  assert.equal(h.item(newer).querySelector('a').getAttribute('href'), pinned(recipeId(102), 1));
+});
+
+test('a single save refused because the dish has a newer version says to search again in each language, and never that retrying would help', async () => {
+  for (const [lang, words, retry] of [
+    ['zh', /这条做法已变更，请重新搜索后再选。/, '重试'],
+    ['en', /This recipe changed\. Search again, then select it again\./, 'Retry'],
+    ['uk', /Цей рецепт змінився\. Повторіть пошук і виберіть його знову\./, 'Повторити'],
+  ]) {
+    const kb = knowledge(versioned(1, 2, 3));
+    const h = await setup(kb);
+    await h.mount('drafts', lang);
+    const newer = candidateId(101);
+    kb.supersede(BEEF, digestOf(9));          // someone proposed a new version after this list was read
+    await h.open(BEEF);
+    h.click(lang === 'zh' ? '存为菜谱' : lang === 'en' ? 'Save as recipe' : 'Зберегти як рецепт'); await h.flush();
+    assert.deepEqual(bodies(kb), [savedRecord(digestOf(1))], `${lang}: the checked version was sent once`);
+    assert.equal(location.hash, '#/admin/knowledge/drafts', `${lang}: nothing was opened`);
+    const notice = h.el.querySelector('.kb-inbox-recovery');
+    assert.match(notice.textContent, words, `${lang}: the receipt says what to do`);
+    assert.doesNotMatch(notice.textContent, /请重新选择后再保存|Could not complete the request|Запит не виконано/, `${lang}: neither the service's Chinese-only words nor a promise that retrying helps`);
+    // As after a batch: the row keeps what the refusal said about it, and cannot be chosen until the list is read again.
+    assert.equal(h.box(BEEF).disabled, true, `${lang}: the row the service refused cannot be chosen for a batch either`);
+    assert.match(h.row(BEEF).textContent, lang === 'zh' ? /已变更/ : lang === 'en' ? /Changed/ : /Змінено/, `${lang}: the row says so where it sits`);
+    const before = writes(kb).length;
+    h.click(retry); await h.flush();           // reads the list again, which now holds the newer candidate
+    assert.equal(h.row(newer) !== null, true, `${lang}: the new list shows the newer candidate`);
+    assert.equal(h.el.querySelector('.kb-inbox-recovery'), null, `${lang}: the refusal leaves with the list it was about`);
+    assert.equal(writes(kb).length, before, `${lang}: retrying here reads; it does not send again`);
+    assert.equal(h.box(newer).disabled, false, `${lang}: the newer candidate can be chosen from the new list`);
+  }
+});
+
+test('a preview left open on a row that could not be saved says the dish changed where its save button was', async () => {
+  for (const [path, refuse] of [
+    ['a batch', async h => { h.check(BEEF); h.click('存为菜谱（1）'); }],
+    ['the single save', async h => { h.click('存为菜谱'); }],
+  ]) {
+    const kb = knowledge(versioned(1, 2));
+    const h = await setup(kb);
+    await h.mount();
+    kb.supersede(BEEF, digestOf(9));          // a newer version exists by the time this dish is saved
+    await h.open(BEEF);                       // the person is reading this very dish
+    await refuse(h); await h.flush();
+    const panel = h.el.querySelector('#candidate-' + BEEF);
+    assert.deepEqual(panel.querySelectorAll('button').map(node => node.textContent), [], `${path}: nothing there offers to save it again`);
+    assert.match(panel.textContent, /这条做法已变更，请重新搜索后再选。/, `${path}: the refusal stands where the button was`);
+    assert.equal(h.row(BEEF).querySelector('.kb-inbox-item').open, true, `${path}: the preview stays open`);
+  }
 });
 
 test('a receipt opens the version its save made usable, keeps the source version and never follows a later edit', async () => {
@@ -485,21 +577,24 @@ test('a receipt opens the version its save made usable, keeps the source version
 });
 
 test('only an old receipt without the organized version falls back to the source version; a bad version is an error and opens nothing', async () => {
-  for (const bad of [0, -1, 1.5, '2']) {
-    let broken = true;
+  const broken = [0, -1, 1.5, '2'].map(effectiveRecipeVersion => [String(effectiveRecipeVersion), { effectiveRecipeVersion }]);
+  // The organized version is never older than the source it organizes (KITCHEN-CATALOG.md §4.1).
+  broken.push(['organized before source', { recipeVersion: 3, effectiveRecipeVersion: 2 }]);
+  for (const [label, receipt] of broken) {
+    let once = true;
     const kb = knowledge(drafts(1));
-    kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && broken ? (broken = false, json({ ...kb.approve(BEEF), effectiveRecipeVersion: bad })) : undefined;
+    kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && once ? (once = false, json({ ...kb.approve(BEEF), ...receipt })) : undefined;
     const h = await setup(kb);
     await h.mount();
     h.check(BEEF); h.click('存为菜谱（1）'); await h.flush();
-    assert.deepEqual(h.outcomes(), [[BEEF, 'failed']], `${bad}: a receipt with a bad version is not reported as saved`);
-    assert.equal(h.item(BEEF).querySelector('a'), null, `${bad}: no version is opened, and never the current one`);
+    assert.deepEqual(h.outcomes(), [[BEEF, 'failed']], `${label}: a receipt with a bad version is not reported as saved`);
+    assert.equal(h.item(BEEF).querySelector('a'), null, `${label}: no version is opened, and never the current one`);
     assert.match(h.item(BEEF).textContent, /回执没有可用的版本号/);
-    assert.equal(h.m.inspectReloadSafety().reason, 'clear', `${bad}: nothing is left unconfirmed`);
+    assert.equal(h.m.inspectReloadSafety().reason, 'clear', `${label}: nothing is left unconfirmed`);
     h.click('重试'); await h.flush();
-    assert.deepEqual(h.outcomes(), [[BEEF, 'already']], `${bad}: reading the receipt settles it`);
-    assert.equal(writes(kb).length, 1, `${bad}: the save is not sent twice`);
-    assert.equal(h.item(BEEF).querySelector('a').getAttribute('href'), pinned(recipeId(1), 1), `${bad}: an old receipt opens its source version`);
+    assert.deepEqual(h.outcomes(), [[BEEF, 'already']], `${label}: reading the receipt settles it`);
+    assert.equal(writes(kb).length, 1, `${label}: the save is not sent twice`);
+    assert.equal(h.item(BEEF).querySelector('a').getAttribute('href'), pinned(recipeId(1), 1), `${label}: an old receipt opens its source version`);
   }
 });
 
@@ -521,6 +616,27 @@ test('after a lost answer and a later edit to v3, the retry still opens the v2 t
   assert.match(h.item(BEANS).textContent, /原文第 1 版，整理后第 2 版/);
   assert.deepEqual(writes(kb), [BEEF, BEANS], 'nothing is written twice');
   assert.equal(kb.calls.some(call => /^\/recipes\/[^/]+$/.test(call.path)), false);
+});
+
+test('a single save whose answer was lost lands, once its retry confirms it, on the version that save made: not a later v3', async () => {
+  let lost = true;
+  const kb = knowledge(drafts(1, 2, 3));
+  // The save lands as source v1 organized into v2 and only its answer is lost. The recipe is edited on to v3 afterwards.
+  kb.interceptor = call => {
+    if (call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && lost) { lost = false; kb.approve(BEEF, undefined, true, { recipeVersion: 1, effectiveRecipeVersion: 2 }); return json({ error: { code: 'unavailable', message: 'Knowledge service unavailable' } }, 503); }
+  };
+  const h = await setup(kb);
+  await h.mount();
+  await h.open(BEEF);
+  h.click('存为菜谱'); await h.flush();
+  assert.match(h.el.querySelector('.kb-inbox-recovery').textContent, /保存结果尚未确认/);
+  assert.equal(location.hash, '#/admin/knowledge/drafts', 'nothing is opened while the save is unconfirmed');
+  h.click('确认或重试原请求'); await h.flush();
+  const sent = kb.calls.filter(call => call.init.method === 'POST');
+  assert.equal(sent.length, 2);
+  assert.equal(new Headers(sent[0].init.headers).get('Idempotency-Key'), new Headers(sent[1].init.headers).get('Idempotency-Key'), 'the retry replays the same keyed request');
+  assert.equal(location.hash, pinned(recipeId(1), 2), 'the usable version of this save, as a fixed version');
+  assert.equal(kb.calls.some(call => /^\/recipes\/[^/]+$/.test(call.path)), false, 'nothing asked which version is current, so v3 could not be picked up');
 });
 
 test('a single save made while the person moved on reports both versions inline and opens the usable one in place', async () => {
