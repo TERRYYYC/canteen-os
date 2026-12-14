@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkTranslation } from '../../apps/api/translation-checks.mjs';
 
-const check = (source, text, lang = 'en', field = 'amount') => checkTranslation({ field, source, text, lang });
+const check = (source, text, lang = 'en', field = 'original') => checkTranslation({ field, source, text, lang });
 
 test('100%, 1%, 0.5%, 3 g and negation survive or the translation is rejected', () => {
   assert.deepEqual(check('100%（原片配方基准）', '100% (base of the original recipe)'), []);
@@ -11,12 +11,100 @@ test('100%, 1%, 0.5%, 3 g and negation survive or the translation is rejected', 
   assert.deepEqual(check('腌鸡0.5%；汤料另加3克', '0.5% for marinating the chicken; another 3 g for the soup base'), []);
   assert.deepEqual(check('腌鸡0.5%；汤料另加3克', '0,5% для маринування курки; ще 3 г до бульйону', 'uk'), []);
   assert.deepEqual(check('腌鸡0.5%；汤料另加3克', '5% for the chicken; 3 g for the soup'), ['number_missing:0.5']);
-  assert.deepEqual(check('腌鸡0.5%；汤料另加3克', '0.5 for the chicken; another 3 for the soup'), ['percent_missing', 'unit_missing:g']);
-  assert.deepEqual(check('100%（原片配方基准）', '100％（原片配方基准）'), ['untranslated_chinese', 'percent_missing']);
+  assert.deepEqual(check('腌鸡0.5%；汤料另加3克', '0.5 for the chicken; another 3 for the soup'), ['quantity_missing:0.5%', 'quantity_missing:3g']);
+  assert.deepEqual(check('100%（原片配方基准）', '100％（原片配方基准）'), ['untranslated_chinese', 'quantity_missing:100%']);
   assert.deepEqual(check('无糖酸奶', 'Unsweetened yogurt', 'en', 'name'), []);
   assert.deepEqual(check('无糖酸奶', 'Йогурт без цукру', 'uk', 'name'), []);
   assert.deepEqual(check('无糖酸奶', 'Yogurt', 'en', 'name'), ['negation_missing']);
   assert.deepEqual(check('汤汁用半碗；姜水及调浆另有水，未定量', 'Half a bowl for the sauce; extra water for the ginger water and slurry'), ['negation_missing', 'uncertainty_missing']);
+});
+
+test('a swapped value and unit, a lost second percent sign and a split range are rejected (Sol P1-5)', () => {
+  // Every number and every unit is still there, but they belong to the wrong quantity.
+  assert.deepEqual(check('腌鸡0.5%；汤料另加3克', '3%; add another 0.5 g'), ['quantity_missing:0.5%', 'quantity_missing:3g']);
+  assert.deepEqual(check('腌鸡0.5%；汤料另加3克', '3% для курки; ще 0,5 г до бульйону', 'uk'), ['quantity_missing:0.5%', 'quantity_missing:3g']);
+  // The first percent sign no longer stands for the second.
+  assert.deepEqual(check('盐1%，糖2%', 'salt 1%, sugar 2'), ['quantity_missing:2%']);
+  assert.deepEqual(check('盐1%，糖2%', 'сіль 1%, цукор 2', 'uk'), ['quantity_missing:2%']);
+  assert.deepEqual(check('盐1%，糖2%', 'сіль 1%, цукор 2 відсотки', 'uk'), []);
+  // A range is one quantity: split in two, or with one end dropped, it says something else.
+  assert.deepEqual(check('腌制20～30分钟', 'Marinate for 20 minutes, then 30 minutes', 'en', 'text'), ['quantity_missing:20-30min']);
+  assert.deepEqual(check('腌制20～30分钟', 'Маринувати 20 хвилин, потім ще 30 хвилин', 'uk', 'text'), ['quantity_missing:20-30min']);
+  assert.deepEqual(check('腌制20～30分钟', 'Marinate for 30 minutes', 'en', 'text'), ['number_missing:20']);
+  assert.deepEqual(check('腌制20～30分钟', 'Marinate for 20–30 hours', 'en', 'text'), ['quantity_missing:20-30min']);
+  assert.deepEqual(check('200度烤10分钟', 'Roast at 10°C for 200 minutes', 'en', 'text'), ['quantity_missing:200°C', 'quantity_missing:10min']);
+  assert.deepEqual(check('3克', '3'), ['quantity_missing:3g']);
+  assert.deepEqual(check('3个', '3 g'), ['quantity_missing:3']);
+});
+
+test('a range keeps both ends and may share one unit', () => {
+  assert.deepEqual(check('1～2%', '1–2%'), []);
+  assert.deepEqual(check('1%～2%', '1-2%'), []);
+  assert.deepEqual(check('1～2%', '1% to 2%'), []);
+  assert.deepEqual(check('1～2%', '1–2'), ['quantity_missing:1-2%']);
+  assert.deepEqual(check('1～2%', '1%, 2%'), ['quantity_missing:1-2%']);
+  assert.deepEqual(check('腌制20～30分钟', 'Marinate for 20 to 30 minutes', 'en', 'text'), []);
+  assert.deepEqual(check('腌制20～30分钟', 'Маринувати від 20 до 30 хвилин', 'uk', 'text'), []);
+  assert.deepEqual(check('6至8瓣', '6–8 cloves'), []);
+  assert.deepEqual(check('100–150g，可选', '100–150 г, за бажанням', 'uk'), []);
+  assert.deepEqual(check('226–229.5秒', 'at 226–229,5 секунді', 'uk', 'text'), []);
+});
+
+test('an added quantity is allowed only as a conversion or a unit definition that checks out', () => {
+  assert.deepEqual(check('5斤', '5 jin (2.5 kg)'), []);
+  assert.deepEqual(check('5斤', '5 цзінів (2,5 кг)', 'uk'), []);
+  assert.deepEqual(check('5斤', '5 jin (1 jin = 500 g)'), []);
+  assert.deepEqual(check('5斤', '5 jin (3 kg)'), ['quantity_unverified:3kg']);
+  assert.deepEqual(check('5斤', '5 jin (1 jin = 600 g)'), ['quantity_unverified:1jin', 'quantity_unverified:600g']);
+  assert.deepEqual(check('5斤', '2.5 kg'), ['number_missing:5']);
+  assert.deepEqual(check('1两', '1 liang (5 g)'), ['quantity_unverified:5g']);
+  assert.deepEqual(check('1斤2两', '1 jin 2 liang (600 g)'), []);
+  assert.deepEqual(check('1斤2两', '1 jin 2 liang (700 g)'), ['quantity_unverified:700g']);
+  assert.deepEqual(check('1斤2两3钱', '1 jin 2 liang 3 qian (615 g)'), []);
+  // Chinese numerals need not reappear as digits, but they let a translation state their quantity.
+  assert.deepEqual(check('半斤', 'half a jin (250 g)'), []);
+  assert.deepEqual(check('半斤', 'half a jin (300 g)'), ['quantity_unverified:300g']);
+  assert.deepEqual(check('焯水一两，炒肉100克', '1 liang (50 g) for blanching, 100 g for stir-frying the meat'), []);
+  assert.deepEqual(check('一斤六两', '1 jin 6 liang (800 g)'), []);
+  assert.deepEqual(check('三四分钟', '3–4 minutes', 'en', 'text'), []);
+  assert.deepEqual(check('大批量说一至两小时', 'for a large batch it says 1 to 2 hours', 'en', 'text'), []);
+  // A quantity the Chinese never gives is a new fact.
+  assert.deepEqual(check('适量', 'to taste (about 5 g)'), ['quantity_unverified:5g']);
+  assert.deepEqual(check('炒香', 'Stir-fry for 2 minutes until fragrant', 'en', 'text'), ['quantity_unverified:2min']);
+  assert.deepEqual(check('3克', '3 g (5 ml)'), ['quantity_unverified:5ml']);
+});
+
+test('Ukrainian decimal commas, halves, tenths and market weights keep their meaning', () => {
+  assert.deepEqual(check('0.5克', '0,5 г', 'uk'), []);
+  assert.deepEqual(check('0.5克', '5 г', 'uk'), ['number_missing:0.5']);
+  assert.deepEqual(check('6勺半', '6 and a half spoonfuls'), []);
+  assert.deepEqual(check('6勺半', '6 з половиною ложок', 'uk'), []);
+  assert.deepEqual(check('6勺半', '6 spoonfuls'), ['number_missing:6.5']);
+  assert.deepEqual(check('1个半小时', '1.5 hours', 'en', 'text'), []);
+  assert.deepEqual(check('1个半小时', '1 hour', 'en', 'text'), ['number_missing:1.5']);
+  // 成 / 分熟 are tenths; a translation may give them as percent.
+  assert.deepEqual(check('油温按原话“8成油温”', 'the original words say “8 cheng oil heat” (80%)', 'en', 'text'), []);
+  assert.deepEqual(check('油温按原话“8成油温”', 'the original words say “8 cheng oil heat” (90%)', 'en', 'text'), ['quantity_unverified:90%']);
+  assert.deepEqual(check('油温四到五成时下排骨', 'add the ribs when the oil is at 4 to 5 cheng (40–50%)', 'en', 'text'), []);
+  assert.deepEqual(check('煮至七八分熟', 'boil until 70–80% cooked', 'en', 'text'), []);
+  // 2两8 is 2.8 两 (two liang eight qian).
+  assert.deepEqual(check('单片2两8–3两', 'each slice 2 liang 8 to 3 liang (i.e. 2.8–3 liang; 1 liang = 50 g)'), []);
+  assert.deepEqual(check('单片2两8至3两', 'each slice 2 liang 8 qian to 3 liang (140–150 g)'), []);
+  assert.deepEqual(check('单片2两8至3两', 'each slice 2 to 3 liang'), ['number_missing:2.8']);
+  assert.deepEqual(check('106秒', 'на 106-й секунді', 'uk', 'text'), []);
+  assert.deepEqual(check('再蒸1分钟', 'steam for 1 more minute', 'en', 'text'), []);
+  assert.deepEqual(check('炖 3 分钟', 'stew for 3 minutes', 'en', 'text'), []);
+  assert.deepEqual(check('1000克', '1,000 g'), []);
+  assert.deepEqual(check('占干椒1/3', '1/2 of the dried chilies'), ['number_missing:1/3']);
+});
+
+test('old and new locator field names are checked the same way', () => {
+  for (const [field, legacy] of [['original', 'amount'], ['kitchenPrep.note', 'kitchenNote'], ['kitchenPrep.size', 'size'], ['rawText', 'amount']]) {
+    for (const [source, text] of [['腌鸡0.5%；汤料另加3克', '3%; add another 0.5 g'], ['切2厘米块', 'cut into 2 cm pieces'], ['两指宽', 'two fingers wide']]) {
+      assert.deepEqual(checkTranslation({ field, source, text, lang: 'en' }), checkTranslation({ field: legacy, source, text, lang: 'en' }));
+    }
+  }
+  assert.deepEqual(check('切2厘米块', 'cut into 2 mm pieces', 'en', 'kitchenPrep.size'), ['quantity_missing:2cm']);
 });
 
 test('ratios, decimals in Ukrainian and metric units are kept', () => {
@@ -25,7 +113,7 @@ test('ratios, decimals in Ukrainian and metric units are kept', () => {
   assert.deepEqual(check('原话“水和糯米粉的比例是1:0.45”', 'Quoted: water and flour, 1 and 0.45'), ['ratio_missing:1:0.45']);
   assert.deepEqual(check('110克（东古和红烧酱油3∶1）', '110 g (Donggu and braising soy sauce 3:1)'), []);
   assert.deepEqual(check('2千克', '2 kg'), []);
-  assert.deepEqual(check('2千克', '2 g'), ['unit_missing:kg']);
+  assert.deepEqual(check('2千克', '2 g'), ['quantity_missing:2kg']);
   assert.deepEqual(check('5斤', '5 jin (1 jin = 500 g)'), []);
 });
 
