@@ -53,7 +53,7 @@ async function setup(handler = () => json(detail()), plans = {}) {
 // bc59641 (05): the collapsed row shows whether it is bound and to what, and 详情 → 对应的标准食材 records an explicit
 // 不绑定 or 恢复自动匹配 as a decision on the saved version, distinct from a row that was simply never bound.
 const rowA = '10000000-0000-4000-8000-0000000000a1', rowB = '10000000-0000-4000-8000-0000000000a2', rowC = '10000000-0000-4000-8000-0000000000a3', rowD = '10000000-0000-4000-8000-0000000000a4';
-const ginger = '30000000-0000-4000-8000-000000000001';
+const ginger = '30000000-0000-4000-8000-000000000001', pepper = '30000000-0000-4000-8000-000000000002';
 function kitchen() {
   const world = { decisions: [], bindings: new Map([[rowA, { state: 'bound', by: 'rule', ingredientId: ginger, standardName: '生姜' }], [rowB, { state: 'proposed', standardName: '生姜', key: 'base=姜|part=|form=|variety=' }],
     [rowC, { state: 'unbound', by: 'person' }], [rowD, { state: 'none', reason: 'undetermined' }]]) };
@@ -63,7 +63,7 @@ function kitchen() {
   const handler = (url, init) => {
     if (url.includes('/source-illustrations')) return json({ recipeId: id, recipeVersion: world.stored.version, illustrations: [], stepLinks: [] });
     if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: world.stored.version, current: { version: world.stored.version, archived: false }, origin: { kind: 'manual', originalRecipeVersion: 1 }, source: { status: 'needs_review' }, kitchenApproval: null, issues: [] });
-    if (url.includes('/ingredients?')) return json({ items: [{ id: ginger, version: 1, name: { zh: '生姜', en: 'Ginger', uk: 'Імбир' } }], nextCursor: null });
+    if (url.includes('/ingredients?')) return json({ items: [{ id: ginger, version: 1, name: { zh: '生姜', en: 'Ginger', uk: 'Імбир' } }, { id: pepper, version: 1, name: { zh: '白胡椒粉' } }], nextCursor: null });
     if (url.includes('/techniques?')) return json({ items: [], nextCursor: null });
     if (url.endsWith(`/ingredients/${ginger}`)) return json({ id: ginger, version: 1, ingredient: { name: { zh: '生姜', en: 'Ginger', uk: 'Імбир' }, trackStock: false } });
     if (url.endsWith('/classification')) return json({ recipeId: id, version: world.stored.version, rows: world.stored.recipe.ingredients.map(row => ({ rowId: row.id, name: row.name, binding: world.bindings.get(row.id) ?? { state: 'none' } })) });
@@ -99,6 +99,11 @@ test('each collapsed row shows 已绑定, 建议, 人工不绑定 or 未绑定, 
   assert.ok('__auto__' in c && !('__unbind__' in c));
   assert.ok('__unbind__' in d && !('__auto__' in d));
   assert.equal(b[''], '不绑定：采购单上单独一行');
+  // A person's 不绑定 stands: that row offers no name suggestion, and every standard stays choosable by its own name.
+  const values = choosers(h)[2].querySelectorAll('option').map(option => option.getAttribute('value'));
+  assert.equal(values[0], '', 'the decided state comes first, not 按名字建议');
+  assert.equal(c[pepper], '白胡椒粉');
+  assert.equal(h.all('[data-testid="standard-suggestion"]').length, 0, 'no 按名字建议 under a row a person decided');
 });
 
 test('明确不绑定 is recorded at once on the saved version, for a proposal and for a bound row, then the editor rereads', async () => {
