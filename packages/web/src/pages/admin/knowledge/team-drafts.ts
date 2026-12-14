@@ -35,15 +35,22 @@ const receiptOf = (data:Candidate):Receipt|null => {
   return recipeId&&source&&effective&&effective>=source?{recipeId,source,effective}:null;
 };
 const NO_VERSION = new Error('The service confirmed no usable version');
+/** The two refusals that mean a row was read from a version that is no longer the one to save. Every other refusal is
+ *  about the dish as it is; the row stays a dish to organize. */
+const CHANGED = new Set(['CANDIDATE_SUPERSEDED','CANDIDATE_DIGEST_MISMATCH']);
 /** The single-save record (ADR-0011) plus the version of the candidate the person checked, exactly as the list gave it. */
 const reviewBody = (digest?:string) => ({decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE,...(digest?{digest}:{})});
 
 // A batch save outlives the list that started it. A write with no confirmed answer stays
 // recoverable across a redraw or a changed search, and never crosses a sign-in.
-type Outcome = 'queued'|'checking'|'saving'|'saved'|'already'|'conflict'|'failed'|'unknown';
+// `skipped` is a dish of a batch whose save was never sent: its turn came after the person took it back or left.
+type Outcome = 'queued'|'checking'|'saving'|'saved'|'already'|'conflict'|'failed'|'unknown'|'skipped';
 type State = { outcome:Outcome; recipeId?:string; source?:number; effective?:number; error?:unknown };
-type Transfer = State & { title:I18n; digest?:string; replay:boolean };
+/** `back` is the receipt a retry returns to when it is given up before anything is sent. */
+type Transfer = State & { title:I18n; digest?:string; replay:boolean; back?:Transfer };
 const BUSY = new Set<Outcome>(['queued','checking','saving']), SETTLED = new Set<Outcome>(['saved','already','conflict']);
+/** What the next batch, or another page, replaces: a finished receipt, or one for a save that was never sent. */
+const CLOSED = new Set<Outcome>([...SETTLED,'skipped']);
 const transfers = new Map<string,Transfer>();
 /** What the receipt of one candidate says. */
 function said(outcome:Outcome,t:Words):string {
@@ -56,6 +63,7 @@ function said(outcome:Outcome,t:Words):string {
     case 'conflict': return t('没有保存：','Not saved: ','Не збережено: ');
     case 'failed': return t('没有存上','Not saved','Не збережено');
     case 'unknown': return t('保存结果尚未确认。','Save not yet confirmed.','Збереження ще не підтверджено.');
+    case 'skipped': return t('没有发送：轮到它之前，选择已取消，或已离开这张列表。','Not sent: before its turn its selection was cancelled, or this list was left.','Не надіслано: до його черги вибір скасовано або цей список залишено.');
   }
 }
 /** The short state a row carries where it sits. */
@@ -66,23 +74,33 @@ function mark(outcome:Outcome,t:Words):string {
     case 'conflict': return t('已变更','Changed','Змінено');
     case 'failed': return t('没有存上','Not saved','Не збережено');
     case 'unknown': return t('尚未确认','Unconfirmed','Не підтверджено');
+    // Never shown on a row: a save that was not sent leaves the row a dish to organize, with no state from it.
+    case 'skipped': return '';
   }
 }
 
 // A write may reach SQLite and disappear from needs_review before its response arrives.
 // Keep a way to replay the exact request even when the card is no longer in the list.
 const pending = new Map<string,I18n>();
-let update: ((saved?:Receipt)=>void) | undefined;
+// A single save the service answered without a usable version. Its entry stays, with a way to read that one receipt,
+// until a read names the version to open; the value is the error of the last such read, when it failed.
+const unreadable = new Map<string,unknown>();
+const forget=(id:string)=>{pending.delete(id);unreadable.delete(id);};
+let update: (()=>void) | undefined;
 let draftPreviews:ReturnType<typeof createFoodPreviews>|undefined;
+// The sign-in now. Every save belongs to the one that asked for it.
+let signIn=0;
 function detach() {
   update=undefined;
   draftPreviews?.dispose();
   draftPreviews=undefined;
   // Receipts of finished saves leave with the page. A refused or unconfirmed one stays recoverable.
-  for (const [id,item] of transfers) if (SETTLED.has(item.outcome)) transfers.delete(id);
+  for (const [id,item] of transfers) if (CLOSED.has(item.outcome)) transfers.delete(id);
 }
 onRoute(detach,false);
-onAuthSessionChange(() => { pending.clear(); transfers.clear(); detach(); });
+onAuthSessionChange(() => { signIn++; pending.clear(); unreadable.clear(); transfers.clear(); detach(); });
+/** Whether a node is inside another one, whatever the document gives for the keyboard position. */
+const within=(root:Node,node:Node)=>{for(let at:Node|null=node;at;at=at.parentNode)if(at===root)return true;return false;};
 
 function amount(row:Ingredient,t:Words):string {
   if (row.amount?.kind==='exact') return row.amount.value+' '+row.amount.unit;
@@ -134,22 +152,35 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
   const t=words(ctx.lang), api=getKnowledgeApi(), name=(v?:I18n)=>pick(v,ctx.lang);
   const info=h('div'), rows=h('tbody',{class:'kb-inbox-list'}), receipts=h('div');
   let term='', cursor:string|null=null, generation=0, lastSave=0;
+  // The list on the page now. A new search, or a reload of it, is another list: a save that belonged to the one before
+  // is not sent from this one. The next page of the same list is not another list.
+  let list=0;
   const seen=new Set<string>();
   const more=button(combined?t('更多待整理','More to organize','Більше до впорядкування'):t('继续加载','Load more','Завантажити ще'),()=>void load(cursor));
 
   const loading=()=>h('p',{role:'status'},t('正在加载…','Loading…','Завантаження…'));
   const reselect=t('这条做法已变更，请重新搜索后再选。','This recipe changed. Search again, then select it again.','Цей рецепт змінився. Повторіть пошук і виберіть його знову.');
+  const couldNot=t('未能完成操作，请重试。','Could not complete the request. Please retry.','Запит не виконано. Спробуйте ще раз.');
+  // The service's other refusals of a save, in the interface language: it words them in Chinese only.
+  const REFUSED:Record<string,[string,string,string]>={
+    ORIGINAL_POST_REQUIRED:['这条做法只有卡片文字。先核对作品正文或字幕，才能存为菜谱。','This dish has only its card text. Check the original post or its subtitles before saving it as a recipe.','Ця страва має лише текст картки. Перевірте допис або субтитри, перш ніж зберегти її як рецепт.'],
+    ALREADY_CLASSIFIED:['这个作品已归入别的类别，不能再存为菜谱。','This work was classified as something else, so it is not saved as a recipe.','Цю роботу віднесено до іншої категорії, тому її не збережено як рецепт.'],
+    EVIDENCE_NOT_READY:['这次采集没有成功，还不能存为菜谱。','This capture did not succeed, so it cannot be saved as a recipe yet.','Цей збір не вдався, тож страву ще не можна зберегти як рецепт.'],
+    ALREADY_REVIEWED:['这条做法已有别的审核决定，没有再保存。','This recipe already has another review decision, so nothing was saved again.','Цей рецепт уже має інше рішення перегляду, тому повторно нічого не збережено.'],
+  };
+  const refusal=(error:KnowledgeError)=>{const own=REFUSED[error.code];return CHANGED.has(error.code)?reselect:own?t(...own):error.said(ctx.lang)[0]||error.message;};
   const failure=(error:unknown,retry:()=>void)=>{
-    // A 409 is the service refusing this one save: a newer version replaced the candidate, or it holds another version
-    // than the row read. Sending again cannot help, so the notice says to read the list again, in the interface language.
-    const reason=!(error instanceof KnowledgeError)?'' : error.status===409?reselect : contractErrorText(error.code,ctx.lang)||error.said(ctx.lang)[0];
-    return h('div',{role:'alert'},h('p',{},reason||t('未能完成操作，请重试。','Could not complete the request. Please retry.','Запит не виконано. Спробуйте ще раз.')),
+    // A 409 is the service refusing this one save, and its code says why: a newer version replaced the candidate, it holds
+    // another version than the row read, or the dish cannot be saved as it is. Sending again cannot help, so the notice says
+    // what is the matter, in the interface language.
+    const reason=!(error instanceof KnowledgeError)?'' : error.status===409?refusal(error) : contractErrorText(error.code,ctx.lang)||error.said(ctx.lang)[0];
+    return h('div',{role:'alert'},h('p',{},reason||couldNot),
       button(t('重试','Retry','Повторити'),retry));
   };
   const open=(got:Receipt)=>h('a',{class:'kb-full-video',href:versionHref(got.recipeId,got.effective)},t('打开这一版','Open this version','Відкрити цю версію'));
   const review=(id:string)=>inboxBuffer('review:'+id);
   const unusable=t('回执没有可用的版本号，未打开任何版本。','The receipt names no usable version, so no version was opened.','Квитанція не називає придатної версії, тому жодну версію не відкрито.');
-  const reason=(error:unknown)=>error===NO_VERSION?unusable : error instanceof KnowledgeError ? contractErrorText(error.code,ctx.lang)||error.said(ctx.lang)[0] : '';
+  const reason=(error:unknown)=>error===NO_VERSION?unusable : error instanceof KnowledgeError ? error.status===409?refusal(error):contractErrorText(error.code,ctx.lang)||error.said(ctx.lang)[0] : '';
   /** The versions beside a receipt: what was saved, and the one this save made usable when that is another. */
   const versions=(source:number,effective:number)=>source===effective
     ? t(`第 ${source} 版`,`v${source}`,`v${source}`)
@@ -188,13 +219,20 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
   /** One line of the receipt list. Actions carry a key so a repaint can keep the keyboard focus on them. */
   function receipt(id:string,item:Transfer) {
     const text=(outcome:Outcome)=>said(outcome,t);
+    // Nothing was asked of it in the end: said as that, with nothing to retry.
+    if(item.outcome==='skipped')return h('span',{class:'kb-batch-result',role:'status'},text('skipped'));
     if(item.outcome==='saved'||item.outcome==='already')
       return h('span',{class:'kb-batch-result'},text(item.outcome),t(' · ',' · ',' · '),versions(item.source!,item.effective!),
         h('a',{'data-key':'open:'+id,href:versionHref(item.recipeId!,item.effective!)},t('打开这一版','Open this version','Відкрити цю версію')));
     // Retrying waits for the batch in front of it instead of being ignored.
     const retry=(label:string)=>{const control=button(label,()=>void run(id));if(running)control.setAttribute('disabled','');control.setAttribute('data-key','retry:'+id);return control;};
     if(item.outcome==='unknown')return h('div',{class:'kb-batch-result',role:'alert'},h('p',{},text(item.outcome)),retry(t('确认或重试原请求','Check or retry original request','Перевірити або повторити початковий запит')));
-    if(item.outcome==='failed')return h('div',{class:'kb-batch-result',role:'alert'},h('p',{},text(item.outcome),t('：',': ',': '),reason(item.error)||t('未能完成操作，请重试。','Could not complete the request. Please retry.','Запит не виконано. Спробуйте ще раз.')),retry(t('重试','Retry','Повторити')));
+    if(item.outcome==='failed'){
+      // A save that landed and named no usable version was not refused: nothing of it is confirmed until its receipt is read,
+      // which is what the retry does first.
+      const lead=item.error===NO_VERSION?text('unknown'):text('failed')+t('：',': ',': ');
+      return h('div',{class:'kb-batch-result',role:'alert'},h('p',{},lead,reason(item.error)||couldNot),retry(t('重试','Retry','Повторити')));
+    }
     // Not retried from here: the row keeps the version it was read from, so it has to be chosen again from a new list.
     if(item.outcome==='conflict')return h('div',{class:'kb-batch-result',role:'alert'},h('p',{},text(item.outcome),reason(item.error)||reselect));
     return h('span',{class:'kb-batch-result',role:'status'},text(item.outcome));
@@ -215,38 +253,66 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     // Its `tabindex` lets the keyboard land here when a batch started from its button; it never joins the Tab order by itself.
     return h('section',{class:'kb-batch-receipts','aria-label':t('批量保存回执','Batch save receipts','Квитанції пакетного збереження')},h('p',{class:'kb-batch-summary',role:'status',tabindex:'-1','data-key':'summary'},summary),list);
   }
-  function notices(saved?:Receipt) {
+  // Where the keyboard is in the receipts, kept across repaints. Chromium moves the keyboard to the page as soon as the
+  // control it is on leaves the document, and the repaint that removes a retry button comes long before there is a
+  // result to put the keyboard on. `placed` is the control the last repaint moved it to.
+  let anchor:string|null=null, placed:HTMLElement|null=null;
+  // The receipt of the single save that answered in place, as the batch receipts below it do across a repaint.
+  let inline:{id:string;got:Receipt}|null=null;
+  const reading=new Set<string>();
+  /** The entry of a single save whose receipt named no usable version: what is the matter, and the one way on. */
+  const unread=(id:string)=>{
+    const again=button(t('重新读取这条回执','Read this receipt again','Прочитати цю квитанцію ще раз'),()=>void reread(id));
+    if(reading.has(id))again.setAttribute('disabled','');
+    again.setAttribute('data-key','retry:'+id);
+    const error=unreadable.get(id);
+    return h('div',{role:'alert'},h('p',{},unusable),error===undefined?null:h('p',{},reason(error)||couldNot),again);
+  };
+  function notices() {
     if(!current())return;
-    const focused=document.activeElement?.getAttribute?.('data-key');
+    const active=document.activeElement as HTMLElement|null, key=active?.getAttribute?.('data-key') as string|undefined;
+    // The keyboard is where the last repaint put it, or the person moved it: onto a control of the receipts, or away from them.
+    if(active!==placed)anchor=key&&active&&within(receipts,active)?key:null;
     // A single save made while the person moved on keeps the same receipt line as a batch: both versions, and the usable one to open.
-    replace(receipts,saved?h('p',{role:'status'},said('saved',t),t(' · ',' · ',' · '),versions(saved.source,saved.effective),
-      h('a',{class:'kb-full-video',href:versionHref(saved.recipeId,saved.effective)},t('打开这一版','Open this version','Відкрити цю версію'))):null);
+    replace(receipts,inline?h('p',{role:'status'},said('saved',t),t(' · ',' · ',' · '),versions(inline.got.source,inline.got.effective),
+      h('a',{class:'kb-full-video','data-key':'open:'+inline.id,href:versionHref(inline.got.recipeId,inline.got.effective)},t('打开这一版','Open this version','Відкрити цю версію'))):null);
     // A candidate in a batch has its own receipt below, with the same replay of the same request.
     for (const [id,title] of pending) {
       if(transfers.has(id))continue;
       const buffer=review(id);
+      const recover=()=>{const control=button(t('确认或重试原请求','Check or retry original request','Перевірити або повторити початковий запит'),()=>void save(id,title));control.setAttribute('data-key','retry:'+id);return control;};
       const status=buffer.busy?h('p',{role:'status'},t('正在存为菜谱…','Saving recipe…','Зберігаємо рецепт…'))
-        :buffer.unknown?h('div',{role:'alert'},h('p',{},t('保存结果尚未确认。','Save not yet confirmed.','Збереження ще не підтверджено.')),
-          button(t('确认或重试原请求','Check or retry original request','Перевірити або повторити початковий запит'),()=>void save(id,title)))
-        :failure(buffer.error,()=>{pending.delete(id);notices();void load(null);});
+        :buffer.unknown?h('div',{role:'alert'},h('p',{},t('保存结果尚未确认。','Save not yet confirmed.','Збереження ще не підтверджено.')),recover())
+        :unreadable.has(id)?unread(id)
+        :failure(buffer.error,()=>{forget(id);notices();void load(null);});
       receipts.append(h('section',{class:'kb-inbox-recovery'},h('strong',{},name(title)),status));
     }
     const panel=batchReceipts();if(panel)receipts.append(panel);
     for(const row of liveRows.values())row.show();
     sync();
-    if(focused){
-      // The control the keyboard was on may be gone once its receipt settled; the result it produced is the place to be.
-      const again=receipts.querySelector<HTMLElement>(`[data-key="${focused}"]`)??receipts.querySelector<HTMLElement>(`[data-key="${focused.replace(/^retry:/,'open:')}"]`);
-      if(again&&again!==document.activeElement)again.focus({preventScroll:true});
+    if(anchor){
+      // The control the keyboard was on may be gone once its receipt settled; the result it produced is the place to be,
+      // and while a save runs, the summary above the receipts is.
+      const again=receipts.querySelector<HTMLElement>(`[data-key="${anchor}"]`)??receipts.querySelector<HTMLElement>(`[data-key="${anchor.replace(/^retry:/,'open:')}"]`)??receipts.querySelector<HTMLElement>('[data-key="summary"]');
+      if(again&&again!==active){again.focus({preventScroll:true});placed=again;}
     }
   }
   update=notices;
   notices();
+  /** A single save is confirmed. Its row is saved from now on, and the usable version of that save opens as a fixed version
+   *  (ADR-0013 §6): never whatever the recipe is at by now, and never over a newer search or a batch still running. */
+  function landed(id:string,got:Receipt,origin:number,ticket:number) {
+    forget(id);
+    const row=liveRows.get(id);if(row)row.settled??={outcome:'saved',recipeId:got.recipeId,source:got.source,effective:got.effective};
+    if(current()&&origin===generation&&ticket===lastSave&&!running)location.hash=versionHref(got.recipeId,got.effective);
+    else{inline={id,got};update?.();}
+  }
   async function save(id:string,title:I18n,digest?:string) {
     if(!current())return;
     const buffer=review(id);
     if(buffer.busy)return;
     const ticket=++lastSave, origin=generation;
+    unreadable.delete(id);
     pending.set(id,title);
     const request=writeInbox<Candidate>(buffer,'/favorites/candidates/'+id+'/review',reviewBody(digest));
     notices();
@@ -255,18 +321,36 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     catch {
       if(buffer.previousSession)return;
       // A save the service refused outright is about this candidate: its row keeps that, as it does after a batch.
-      if(buffer.error instanceof KnowledgeError&&buffer.error.status===409){const row=liveRows.get(id);if(row)row.settled??={outcome:'conflict'};}
+      if(buffer.error instanceof KnowledgeError&&buffer.error.status===409&&CHANGED.has(buffer.error.code)){const row=liveRows.get(id);if(row)row.settled??={outcome:'conflict'};}
       update?.();return;
     }
     if(buffer.previousSession)return;
     const got=saved.id===id?receiptOf(saved):null;
-    // Saved, yet the receipt names no usable version: nothing is confirmed for the person until it is read again.
-    if(!got){if(current())update?.();return;}
-    pending.delete(id);
-    // It opens the version this save made usable, as a fixed version: never whatever the recipe is at by now
-    // (ADR-0013 §6). A late save should not take the team away from a newer search or save.
-    if(current()&&origin===generation&&ticket===lastSave)location.hash=versionHref(got.recipeId,got.effective);
-    else update?.(got);
+    // Saved, yet the receipt names no usable version: nothing is confirmed for the person until that receipt is read again.
+    // A retry that only reads the list would spend the entry and, with the dish gone from it, the way on too.
+    if(!got){unreadable.set(id,undefined);if(current())update?.();return;}
+    landed(id,got,origin,ticket);
+  }
+  /** Read the receipt of one single save again. It never sends. A usable receipt opens the version it names, as a fixed version. */
+  async function reread(id:string) {
+    if(!current()||reading.has(id))return;
+    const origin=generation, ticket=++lastSave;
+    reading.add(id);update?.();
+    try {
+      const {data}=await api.request<Candidate>('/favorites/candidates/'+id);
+      if(!current())return;
+      const got=data.id===id?receiptOf(data):null;
+      // The receipt still names no usable version, or is not this candidate's: the entry stays exactly as it is.
+      if(got)landed(id,got,origin,ticket);
+      else if(!(data.id===id&&becameRecipe(data))){
+        // The receipt says this candidate is not a recipe yet, or has another decision. Nothing of that save is confirmed,
+        // and the row, read again, says which it is and offers its save again.
+        forget(id);update?.();void load(null);
+      }
+    } catch(error) {
+      // A receipt that could not be read is not read: the entry stays, now with what went wrong.
+      if(current()){unreadable.set(id,error);update?.();}
+    } finally { reading.delete(id);update?.(); }
   }
 
   /** Save the checked candidates one by one with the single-save transaction. `only` retries one receipt. */
@@ -275,32 +359,47 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     const earlier=only?transfers.get(only):undefined;
     // Retrying one receipt never interrupts a save of the same candidate that is still in flight.
     if(only&&(!earlier||BUSY.has(earlier.outcome)))return;
-    // A new batch replaces the settled receipts of the one before. Unfinished ones stay until resolved.
-    if(!only)for(const [id,item] of transfers)if(SETTLED.has(item.outcome))transfers.delete(id);
+    // A new batch replaces the finished receipts of the one before. Unfinished ones stay until resolved.
+    if(!only){inline=null;for(const [id,item] of transfers)if(CLOSED.has(item.outcome))transfers.delete(id);}
     // Each save names the version its row carries now: the one from the list, or a newer one its preview read.
     const queue=only?[{id:only,title:earlier?.title??{},digest:liveRows.get(only)?.digest??earlier?.digest}]
-      :[...liveRows].filter(([id,row])=>selection.has(id)&&!row.settled).map(([id,row])=>({id,title:row.title,digest:row.digest}));
+      :[...liveRows].filter(([id,row])=>selection.has(id)&&!row.settled&&!held(id)).map(([id,row])=>({id,title:row.title,digest:row.digest}));
     // A keyboard that started the batch from its button keeps a place: the button goes grey, so the summary takes over.
     const fromButton=document.activeElement===batch;
+    // Any later save, this batch or one of its retries, keeps an earlier single save from taking the person away.
+    lastSave++;
+    // A row's save belongs to the list and the sign-in that asked for it, and goes out only while the person still has it
+    // checked. A retry belongs to the page and the sign-in only: its receipt is not a row's, and it was asked for by hand.
+    const asked={list,signIn}, live=()=>current()&&asked.signIn===signIn&&(!!only||asked.list===list);
     running=true;sync();
-    for(const {id,title,digest} of queue){
-      // Leaving the page or changing the sign-in ends the batch. Nothing more is sent from the old list.
-      if(!current())return;
+    for(const [at,{id,title,digest}] of queue.entries()){
+      if(!live()){
+        // The page was left, which ends the batch: nothing more is sent from it. What was not sent is said to be that, for
+        // whoever reads these receipts next. Nothing at all is kept across a sign-in.
+        if(asked.signIn===signIn){for(const rest of queue.slice(at))if(!transfers.has(rest.id))transfers.set(rest.id,{title:rest.title,outcome:'skipped',replay:false});paint();}
+        return;
+      }
+      if(!only&&(asked.list!==list||!selection.has(id))){
+        // Its turn came after the person unchecked it, or replaced the list it was checked on.
+        if(!transfers.has(id))transfers.set(id,{title,digest,outcome:'skipped',replay:false});
+        paint();continue;
+      }
       const prior=transfers.get(id);
       // The same save is already in flight from an earlier list or from the single button.
       if((prior&&BUSY.has(prior.outcome))||(pending.has(id)&&review(id).busy))continue;
-      transfers.set(id,{title,digest,outcome:'queued',replay:prior?.outcome==='unknown'});
+      transfers.set(id,{title,digest,outcome:'queued',replay:prior?.outcome==='unknown',...(only&&prior?{back:prior}:{})});
       selection.delete(id);
       const check=liveRows.get(id)?.check;if(check)check.checked=false;
       paint();
-      await transfer(id);
+      await transfer(id,live);
       // Nothing further can be confirmed without a connection. The rest stays selected for the next click.
       if(transfers.get(id)?.outcome==='unknown')break;
     }
     if(current()){running=false;paint();if(fromButton)receipts.querySelector<HTMLElement>('.kb-batch-summary')?.focus({preventScroll:true});}
   }
-  /** Read the receipt first: a candidate that is already a recipe, or no longer waiting, is never written. */
-  async function transfer(id:string) {
+  /** Read the receipt first: a candidate that is already a recipe, or no longer waiting, is never written.
+   *  `live` says whether the page, the sign-in, and for a row's save the list and its selection, are still the ones that asked. */
+  async function transfer(id:string,live:()=>boolean) {
     const item=transfers.get(id)!;
     const done=(outcome:Outcome,got?:Receipt,error?:unknown)=>{
       if(transfers.get(id)!==item)return;
@@ -309,14 +408,18 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       // a saved row stays saved, and one that can no longer be saved as it was read waits for a new list.
       const row=liveRows.get(id);if(row&&SETTLED.has(outcome))row.settled??={outcome,recipeId:got?.recipeId,source:got?.source,effective:got?.effective};
       // From here its receipt is the one below, for as long as it is unresolved.
-      pending.delete(id);paint();
+      forget(id);paint();
     };
+    // Given up before anything was sent. A retry goes back to the receipt it started from, so its way on is not spent.
+    const givenUp=()=>{const back=item.back;if(back)transfers.set(id,back);else item.outcome='skipped';paint();};
     // A read settled the retained attempt without resending it.
     const settled=(outcome:'completed'|'failed')=>{if(item.replay||pending.has(id))closeInboxAttempt(review(id),outcome);};
     item.outcome='checking';paint();
     try {
       const {data}=await api.request<Candidate>('/favorites/candidates/'+id);
       if(transfers.get(id)!==item)return;
+      // The read was out while the person left the page or replaced the list. This save is not sent from what is gone.
+      if(!live()){givenUp();return;}
       const got=data.id===id?receiptOf(data):null;
       if(got){settled('completed');done(item.replay?'saved':'already',got);return;}
       // Already a recipe whose receipt names no usable version: reported as that, not as a changed recipe.
@@ -339,7 +442,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     } catch(error) {
       if(transfers.get(id)!==item)return;
       if(buffer.unknown)done('unknown',undefined,error);
-      else done(error instanceof KnowledgeError&&error.status===409?'conflict':'failed',undefined,error);
+      // Only the two version refusals make the row as it was read unusable. Any other refusal is about the dish as it is.
+      else done(error instanceof KnowledgeError&&error.status===409&&CHANGED.has(error.code)?'conflict':'failed',undefined,error);
     }
   }
 
@@ -359,16 +463,19 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     const badge=h('span',{class:'kb-catalog-badge pending'},t('待整理','To organize','До опрацювання'));
     let painted='',wasBusy=false;
     const control:Row={title:item.title,digest:item.digest,check,show(){
-      const state=control.settled??transfers.get(id),key=state?state.outcome+(state.recipeId??'')+(state.effective??''):'';
+      // A receipt that says a save was never sent is no state of this row.
+      const kept=transfers.get(id), state=control.settled??(kept?.outcome==='skipped'?undefined:kept), key=state?state.outcome+(state.recipeId??'')+(state.effective??''):'';
       if(key===painted)return;
       painted=key;
       const outcome=state?.outcome,finished=outcome!==undefined&&SETTLED.has(outcome),busy=outcome!==undefined&&BUSY.has(outcome);
-      check.disabled=finished||busy;
+      // An unconfirmed save is not checked either: its receipt below is the only way on, the rule "select all" already keeps.
+      check.disabled=finished||busy||outcome==='unknown';
       if(check.disabled){check.checked=false;selection.delete(id);sync();}
       const view=outcome==='saved'||outcome==='already'
         ?state?.recipeId&&state.effective?h('a',{class:'kb-catalog-badge','data-key':'open:'+id,href:versionHref(state.recipeId,state.effective)},mark(outcome,t))
           :h('span',{class:'kb-catalog-badge'},mark(outcome,t))
-        :outcome?h('span',{class:'kb-catalog-badge pending'},mark(outcome,t)):null;
+        // A save that landed and named no usable version is unconfirmed; the row does not say that nothing was saved.
+        :outcome?h('span',{class:'kb-catalog-badge pending'},mark(state?.error===NO_VERSION?'unknown':outcome,t)):null;
       // The shared table keeps status in its last column; the drafts table has none, so it goes under the name.
       if(combined)replace(badge,view??h('span',{class:'kb-catalog-badge pending'},t('待整理','To organize','До опрацювання')));
       else{replace(line,view);line.hidden=!view;}
@@ -378,7 +485,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       if(follow&&loaded){loaded=false;if(row.open)void details();}
     }};
     check.addEventListener('change',()=>{
-      if(control.settled){check.checked=false;selection.delete(id);sync();return;}
+      // The box, "select all" and the queue keep one rule about a row that is saved, changed, busy or unconfirmed.
+      if(control.settled||held(id)){check.checked=false;selection.delete(id);sync();return;}
       if(check.checked)selection.add(id);else selection.delete(id);
       sync();
     });
@@ -407,8 +515,9 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
             void save(id,recipe.title,control.digest);
           },true)
           :h('p',{role:'status'},reselect);
-        // While a batch owns this candidate its receipt below holds the way forward.
-        if(held(id))action.setAttribute('disabled','');
+      // While a batch owns this candidate, or a single save of it is out or waits in the recovery entry below, its receipt
+      // there holds the way forward. The button is grey, not one that does nothing when pressed.
+      if(held(id)||pending.has(id))action.setAttribute('disabled','');
         // A row that turns out to be saved, or no longer waiting, leaves the selection for good.
         loaded=false;
         control.settled??=data.recipeId?{outcome:'already',recipeId:data.recipeId,source:got?.source,effective:got?.effective}:data.status!=='needs_review'?{outcome:'conflict'}:undefined;
@@ -434,8 +543,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     control.show();
   }
 
-  // Every row is replaced, so nothing checked before can hide in the new list.
-  const reset=()=>{selection.clear();liveRows.clear();replace(rows);sync();};
+  // Every row is replaced, so nothing checked before can hide in the new list. This is another list from now on.
+  const reset=()=>{list++;selection.clear();liveRows.clear();replace(rows);sync();};
   async function load(after:string|null) {
     if(!current())return;
     const ticket=++generation;
