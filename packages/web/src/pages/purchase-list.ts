@@ -180,7 +180,8 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
   const label=name('ingredient',recordRef);
   const key=JSON.stringify(['ingredient',entry.ingredientRef,rowNumber]);
   const id=`tm-purchase-source-${rowNumber++}`;
-  const button=h('button',{type:'button',class:'tm-source-toggle','aria-controls':id,'aria-label':`${label} · ${detailsTitle}`},label);
+  // A name still in Chinese on an English or Ukrainian page is marked like every other fallback (ADR-0013 §3).
+  const button=h('button',{type:'button',class:'tm-source-toggle','aria-controls':id,'aria-label':`${label} · ${detailsTitle}`},markContent(h('span',{},label),label,lang));
   const source=h('tr',{class:'tm-material-source',id},h('td',{colspan:controls?4:3},details));
   const show=(open:boolean)=>{
    source.hidden=!open;

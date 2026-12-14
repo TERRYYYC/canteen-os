@@ -83,6 +83,9 @@ test('purchase rows mark recorded original words still in Chinese, in the source
   const usage = all(table).filter(n => n.getAttribute('data-original-amount') !== null && n.getAttribute('data-untranslated') !== null);
   assert.ok(usage.some(n => n.textContent === '一块'), 'the usage cell marks it too');
   assert.ok(all(table).some(n => n.getAttribute('data-original-amount') !== null && n.textContent === '3 г' && n.getAttribute('data-untranslated') === null));
+  // The first column names the item; a name still in Chinese is marked there too (Sol review 3), a translated one is not.
+  const toggles = all(table).filter(n => n.getAttribute('class') === 'tm-source-toggle').map(b => [b.textContent, all(b).some(n => n.getAttribute('data-untranslated') !== null)]);
+  assert.deepEqual(toggles.sort(), [['Сіль', false], ['生姜', true]]);
   const zh = renderCandidates({ lang: 'zh', collection: projection.collection, estimate, ingredients: projection.ingredients, dishes: projection.dishes, localized: projection.localized });
   assert.equal(marked(zh).length, 0);
 });

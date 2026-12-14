@@ -173,7 +173,8 @@ function changingKnowledgeBase(document) {
     const revision = /\/revisions\/([0-9]+)$/.exec(path);
     if (revision) {
       const saved = versions.find(item => item.version === Number(revision[1]));
-      if (state.hold && saved.version === 1) return new Promise(resolve => state.held.push(() => resolve(reply(saved))));
+      // A held read answers later with what the KB had when it was asked (holdVersion holds that version's reads).
+      if ((state.hold && saved.version === 1) || state.holdVersion === saved.version) { const response = reply(saved); return new Promise(resolve => state.held.push(() => resolve(response))); }
       return reply(saved);
     }
     if (path.endsWith('/revisions')) return json({ items: versions.map(item => ({ version: item.version, createdAt: item.createdAt })) });
@@ -215,6 +216,25 @@ test('a hints reply for the old version that arrives after a save is dropped', a
   assert.equal(stepHint(back).getAttribute('placeholder'), 'Boil the soup, version 2', 'the saved version’s own hints');
   kb.state.held.splice(0).forEach(release => release()); await h.flush();
   assert.equal(stepHint(back).getAttribute('placeholder'), 'Boil the soup, version 2', 'the late reply for version 1 changes nothing');
+});
+
+test('a slow hints read from before a withdrawal cannot bring the withdrawn hints back after a newer read dropped them (Sol review 3)', async () => {
+  const kb = changingKnowledgeBase(recipe()), h = await setup(kb.handler);
+  kb.state.sidecars[2] = { steps: { [step]: { text: m('Boil the soup, version 2') } } };
+  // The read of the saved version that follows a save is slow; it was asked while version 2 still had hints.
+  kb.state.holdVersion = 2;
+  type(langInput(fieldset(h.el, 'Title (at least one language)'), 'en'), 'Saved title');
+  h.el.querySelectorAll('button').find(b => b.textContent === 'Save recipe').click(); await h.flush();
+  assert.equal(kb.puts.length, 1);
+  assert.equal(kb.state.held.length, 1, 'the read after the save is still pending');
+  // The batch is withdrawn; the cook reopens version 2 in the same editor, and that newer read answers first.
+  kb.state.sidecars[2] = undefined; kb.state.holdVersion = undefined;
+  h.el.querySelectorAll('button').find(b => b.textContent === 'Discard input and reload').click(); await h.flush();
+  assert.equal(stepHint(h.el).getAttribute('placeholder'), null);
+  // The slow reply from before the withdrawal arrives last and is dropped.
+  kb.state.held.splice(0).forEach(release => release()); await h.flush();
+  assert.equal(h.el.querySelector('[data-adopt-machine]'), null, 'no withdrawn hint can be adopted');
+  assert.equal(stepHint(h.el).getAttribute('placeholder'), null);
 });
 
 test('the compact original column shows the same-version translation of the recorded words, or marks them while still Chinese', async () => {

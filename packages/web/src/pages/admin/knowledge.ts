@@ -263,13 +263,13 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, s
           const summary=[...(item.tags||[]),description].filter(Boolean).join(' · ');
           const date=item.updatedAt?new Date(item.updatedAt).toLocaleDateString(ctx.lang):'';
           const link=h('a',{class:'kb-card',href:href(item.id),'data-recipe-id':item.id},cover,
-            h('span',{class:'kb-card-body'},h('strong',{},name),summary&&h('small',{title:summary},summary)));
+            h('span',{class:'kb-card-body'},markContent(h('strong',{},name),name,ctx.lang),summary&&h('small',{title:summary},summary)));
           results.append(h('tr',{},h('th',{scope:'row'},link),
             h('td',{},[date,`v${item.version}`].filter(Boolean).join(' · ')),
             h('td',{},h('span',{class:'kb-catalog-badge'},t('已入库','Saved','Збережено')))));
           if(!item.cover)previews?.observe(cover,{recipeId:item.id,version:item.version},name);
         } else results.append(h('a', { class: 'kb-card', href: href(item.id), 'data-recipe-id': item.id }, cover,
-          h('div', { class: 'kb-card-body' }, h('h3', {}, name), description && h('p', {}, description),
+          h('div', { class: 'kb-card-body' }, markContent(h('h3', {}, name), name, ctx.lang), description && h('p', {}, description),
             h('small', {}, [...(item.tags || []), `v${item.version}`].join(' · ')), h('small', { class: 'kb-identity' }, item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(ctx.lang) : ''))));
         if (localCover) observeImage({ element: cover, url: item.cover!.url, name: label(item.title, ctx.lang), listEpoch, visible: false, fetching: false, queued: false, failed: false, epoch: 0 });
         else if (externalCover) showImage(cover, externalCover, label(item.title, ctx.lang), listEpoch);
@@ -441,12 +441,17 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   }
   // A write response carries no machine translations, so its receipt replays byte for byte (ADR-0013 §3). Read the
   // saved revision once more for the hints; if that fails the save still stands and only the hints wait.
+  // Shares its order with reloadTranslations: only the newest read of the hints is applied, so a slow reply from before
+  // a withdrawal cannot bring withdrawn hints back after a newer read has dropped them.
   async function refreshTranslations(id: string, version: number) {
+    const request = draft.hintsRequest = (draft.hintsRequest ?? 0) + 1;
     try {
       const response = await api.request<RecipeDetail>(`/recipes/${id}/revisions/${version}`);
-      if (!current() || draft.detail?.id !== id || draft.detail.version !== version || draft.detail.translations) return;
-      if (response.data.id !== id || response.data.version !== version || !response.data.translations) return;
-      draft.detail = { ...draft.detail, translations: response.data.translations };
+      if (!current() || request !== draft.hintsRequest || draft.detail?.id !== id || draft.detail.version !== version) return;
+      if (response.data.id !== id || response.data.version !== version) return;
+      const { translations: _previous, ...kept } = draft.detail;
+      draft.detail = response.data.translations ? { ...kept, translations: response.data.translations } : kept;
+      draft.hintsReady = true;
       paint();
     } catch { /* hints are optional */ }
   }
