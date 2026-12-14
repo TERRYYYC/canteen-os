@@ -29,7 +29,9 @@ const ajv = new Ajv2020({ strict: true, allErrors: true });
 addFormats(ajv);
 ajv.addSchema(schema);
 const checkBatch = ajv.compile({ $ref: `${schema.$id}#/$defs/batch` });
-const GENERATOR = { name: 'kitchen-classify', version: '1' };
+// Version 2: every step is sent in full (18f1556 on). The knowledge base trusts a whole-dish judgment from version 2 on;
+// an older one only where the judged version fit inside the old cut of 30 steps of 240 characters.
+const GENERATOR = { name: 'kitchen-classify', version: '2' };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const pad = n => String(n).padStart(3, '0');
 const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);

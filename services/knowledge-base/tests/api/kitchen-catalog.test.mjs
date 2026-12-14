@@ -620,3 +620,25 @@ test('a replay-only batch request returns an earlier receipt, or 409 with nothin
   const again = await ok(await ask(), 201);
   assert.equal(again.batchId, done.batchId, 'the earlier receipt by its key');
 });
+
+// Sol's review of de84701 (finding 2): the job judges a row's role from the whole dish it sends, steps included. Changing
+// only a step ('鲜虾作主料' → '少许提鲜') must let a new answer replace the role AI wrote; a person's role stays.
+test('a role AI wrote is judged again when the dish it was judged in changes, steps included; a person\'s role stays', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, { title: { zh: '工程夹具·虾仁炒蛋' }, ingredients: [row('鲜虾'), row('鸡蛋'), row('葱', { role: 'seasoning' })], steps: [{ id: randomUUID(), text: { zh: '鲜虾作主料，与鸡蛋同炒。' } }] });
+  const read = async () => ok(await call(f.app, 'GET', `/recipes/${a.id}`));
+  const rowOf = (recipe, name) => recipe.ingredients.find(r => r.name.zh === name);
+  const role = async name => (await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === a.id).rows.find(r => r.name.zh === name).role;
+  const answer = (detail, roles) => batch([recipeItem(detail, { rows: Object.entries(roles).map(([name, value]) => rowResult(detail.recipe, name, value, undetermined('工程夹具'))) })]);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(a, { 鲜虾: 'main', 鸡蛋: 'main', 葱: 'main' })), 201);
+  let current = await read();
+  assert.deepEqual([rowOf(current.recipe, '鲜虾').role, rowOf(current.recipe, '葱').role], ['main', 'seasoning']);
+  current = await ok(await call(f.app, 'PUT', `/recipes/${a.id}`, (recipe => { recipe.steps[0].text = { zh: '鸡蛋炒熟，鲜虾少许提鲜。' }; return recipe; })(structuredClone(current.recipe)),
+    { 'x-kb-client': 'web', 'if-match': `"v${current.version}"` }));
+  assert.equal((await role('鲜虾')).status, 'stale', 'the dish it was judged in has changed');
+  assert.equal((await role('葱')).status, 'kept', 'a person\'s role is not queued');
+  const rerun = await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 鲜虾: 'seasoning', 鸡蛋: 'main', 葱: 'main' })), 201);
+  current = await read();
+  assert.deepEqual([rowOf(current.recipe, '鲜虾').role, rowOf(current.recipe, '葱').role], ['seasoning', 'seasoning'], 'the new answer replaces AI\'s own role; the person\'s stays');
+  assert.equal(rerun.items[0].rows.find(r => r.rowId === rowOf(current.recipe, '鲜虾').id).role, 'applied');
+});

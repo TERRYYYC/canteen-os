@@ -56,6 +56,16 @@ export function judgmentBasis(recipe) {
 /** The dish judgment fingerprint (v2). v1 covered only title, description and row names, which Sol showed is not proof. */
 export const dishFingerprint = recipe => hash({ v: 2, basis: judgmentBasis(recipe) });
 
+/**
+ * The dish a row's role was judged in: the job sends the whole dish (every row and every step), so a role depends on all of
+ * it, not on the row alone (Sol's review of de84701, finding 2). The roles themselves are left out, so writing a role does
+ * not change the context it was judged in.
+ */
+export const roleContext = recipe => {
+  const basis = judgmentBasis(recipe);
+  return hash({ v: 1, basis: { ...basis, rows: basis.rows.map(({ role: _role, ...rest }) => rest) } });
+};
+
 /** Every translatable source field of a recipe or candidate document, with its locator target and fingerprint. */
 export function translatableFields(recipe) {
   const out = [];

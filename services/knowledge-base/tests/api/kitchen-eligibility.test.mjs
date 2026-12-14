@@ -32,6 +32,14 @@ async function judge(app, detail, dish, rows) {
       ...rows[r.name.zh] })) }] }), 201);
 }
 const eligibility = async (app, detail, version = detail.version) => ok(await call(app, 'GET', `/recipes/${detail.id}/revisions/${version}/eligibility`));
+// The same as judge(), with the batch's rule (generator) given.
+async function judgeWith(app, detail, generator, dish, rows) {
+  const subjects = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items;
+  const view = subjects.find(s => s.subject.recipeId === detail.id);
+  return ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator, items: [{ subject: view.subject,
+    dish: { fingerprint: view.dish.fingerprint, basis: '按同版菜名、用料、用途、预处理和步骤判断', ...dish },
+    rows: view.rows.map(r => ({ rowId: r.rowId, fingerprint: r.fingerprint, roleBasis: '按本菜用途', identity: { status: 'undetermined', reason: '本测试不判身份' }, ...rows[r.name.zh] })) }] }), 201);
+}
 const cucumber = () => ({ title: { zh: '工程夹具·凉拌黄瓜' }, ingredients: [row('黄瓜'), row('蒜', { preparation: { zh: '拍碎' } }), row('调味料', { preparation: { zh: '盐、醋、香油调匀' } })],
   steps: steps('黄瓜拍碎。', '加蒜和调味料拌匀。') });
 const vegetableRows = { 黄瓜: { role: 'main', animal: 'none' }, 蒜: { role: 'seasoning', animal: 'none' }, 调味料: { role: 'seasoning', animal: 'none' } };
@@ -147,4 +155,45 @@ test('an answer made before two rows swapped ids is not recorded for the new ver
   assert.deepEqual([late.items[0].dish.course, late.items[0].dish.composition], ['stale', 'stale'], 'the answer rested on rows that have since moved');
   const read = await eligibility(app, await ok(await call(app, 'GET', `/recipes/${first.id}`)));
   assert.deepEqual([read.status, read.standalone, read.course], ['missing', null, null], 'the new version keeps its gap');
+});
+
+// Sol's review of de84701 (finding 1): two rows with the same name, told apart only by their kitchen notes, have the same
+// row fingerprint. Swapping their ids after the job collected the dish must still refuse the late whole-dish answer.
+test('a late answer is refused when rows that look alike swapped ids', async t => {
+  const app = await fixture(t);
+  const first = await save(app, { title: { zh: '工程夹具·两行配料' }, recipeFormatVersion: '2', ingredients: [
+    row('配料', { kitchenPrep: { note: { zh: '黄瓜，作主料' } } }), row('配料', { kitchenPrep: { note: { zh: '虾皮，只提鲜' } } })], steps: steps('拌匀。') });
+  await ok(await call(app, 'PUT', `/recipes/${first.id}/classification`, { composition: 'meat', note: '师傅原标签' }, { 'x-kb-client': 'web', 'if-match': '"v1"' }));
+  const view = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === first.id);
+  const [a, b] = view.rows;
+  assert.equal(a.fingerprint, b.fingerprint, 'the row fingerprints cannot tell them apart');
+  const swapped = await edit(app, first, recipe => { const [x, y] = recipe.ingredients; [x.id, y.id] = [y.id, x.id]; return recipe; });
+  const late = await ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: GENERATOR, items: [{ subject: view.subject,
+    dish: { fingerprint: view.dish.fingerprint, course: 'side', composition: 'mixed', basis: '按收集时的用料判断', standalone: true, containsAnimalIngredients: true, animalBasis: '第二行虾皮只提鲜' },
+    rows: [{ rowId: a.rowId, fingerprint: a.fingerprint, role: 'main', roleBasis: '黄瓜作主料', animal: 'none', identity: { status: 'undetermined', reason: '本测试不判身份' } },
+      { rowId: b.rowId, fingerprint: b.fingerprint, role: 'seasoning', roleBasis: '虾皮只提鲜', animal: 'flesh', identity: { status: 'undetermined', reason: '本测试不判身份' } }] }] }), 201);
+  assert.equal(late.items[0].dish.course, 'stale', 'the rows are no longer where the answer saw them');
+  const read = await eligibility(app, swapped);
+  assert.notEqual(read.status, 'valid');
+  assert.equal(read.meatSlotEligible, null);
+});
+
+// Sol's review of de84701 (finding 3): a judgment from a job that cut steps at 30 of 240 characters only counts where the
+// judged version fit inside that cut; a job that sends every step says so (generator version 2). Otherwise: judge again.
+test('a judgment that cannot prove it saw every step does not count; one from a full-input job does', async t => {
+  const app = await fixture(t);
+  const long = [...Array.from({ length: 30 }, (_, i) => `第${i + 1}步，翻拌。`), '最后加入炒香的肉末拌匀。'];
+  const first = await save(app, { title: { zh: '工程夹具·三十一步' }, ingredients: [row('黄瓜')], steps: steps(...long) });
+  const answer = (generator) => judgeWith(app, first, generator, { course: 'side', composition: 'vegetable', standalone: true, containsAnimalIngredients: false }, { 黄瓜: { role: 'main', animal: 'none' } });
+  await answer({ ...GENERATOR, version: '1' });
+  let read = await eligibility(app, await ok(await call(app, 'GET', `/recipes/${first.id}`)));
+  assert.notEqual(read.status, 'valid', 'an old job may have seen only 30 steps');
+  const pending = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=pending'))).items.find(s => s.subject.recipeId === first.id);
+  assert.ok(pending?.gaps.includes('dish.judgment'), 'queued for a judgment on the full input');
+  await answer({ ...GENERATOR, version: '2' });
+  read = await eligibility(app, await ok(await call(app, 'GET', `/recipes/${first.id}`)));
+  assert.equal(read.status, 'valid', 'a full-input job counts');
+  const short = await save(app, { title: { zh: '工程夹具·两步' }, ingredients: [row('黄瓜')], steps: steps('拍黄瓜。', '拌匀。') });
+  await judgeWith(app, short, { ...GENERATOR, version: '1' }, { course: 'side', composition: 'vegetable', standalone: true, containsAnimalIngredients: false }, { 黄瓜: { role: 'main', animal: 'none' } });
+  assert.equal((await eligibility(app, await ok(await call(app, 'GET', `/recipes/${short.id}`)))).status, 'valid', 'an old job saw all of a dish that fit its cut');
 });
