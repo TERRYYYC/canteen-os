@@ -52,12 +52,25 @@ created: 2026-12-14
 2. **已采纳的规则自动复用**：键已有身份记录时直接绑定，键唯一，所以不会二义。
 3. **新映射只是建议**（`proposed`）：不建档、不绑定，各行在采购里仍各自成行。标准名在库内或本批内已被另一身份占用，判为 `name-conflict`；肉、禽没有部位，判为 `part-unknown`；判不出，判为 `undetermined`。后三种都保持本菜行身份。
 4. **预览** `GET /kitchen/proposals`：按身份键分组，列出标准名、名称变体、身份属性、作用的菜和行、合并前后（`mergeEffect`：原来各成一行，采纳后合成一行）、产生建议的规则版本、名称冲突，以及每组的 `digest`。
-5. **整批采纳** `POST /kitchen/adoptions` `{groups:[{key,digest}], operator, note?}`：只接受团队入口（`web`），Worker 侧限师傅和管理员。每组摘要必须与当前建议一致，否则 `409 PREVIEW_CHANGED`（`details.keys` 列出变化的组）；有名称冲突的组为 `409 NAME_CONFLICT`。采纳后建标准食材 v1 和身份记录（操作者、摘要、规则版本、作用行），已存菜写出新修订绑定作用行，候选在转存时绑定；人逐行决定过的行不动。同一请求重放原样返回回执，不会重复建档或升版。
-6. **逐行纠正**沿用「食材与调料 → 详情 → 对应的标准食材」：师傅或管理员换绑或选「不绑定」并保存，服务端比较前后两版，记下这一行的人工决定，只影响这一行。之后改切法、重开、重排、重跑或迟到的结果都不会改它。显式不绑定由人工决定记录表示，而不只是空着的 `ingredientId`。
-7. **恢复自动** `POST /recipes/:id/ingredient-decisions` `{rowId, note?}`（`If-Match` 当前版本）：解除这一行的人工保护；若已有在已采纳规则下仍有效的绑定结论，立即写出新修订。
+5. **整批采纳** `POST /kitchen/adoptions` `{groups:[{key,digest}], operator, note?}`：只接受团队入口（`web`），Worker 侧限师傅和管理员。每组摘要必须与当前建议一致，否则 `409 PREVIEW_CHANGED`（`details.keys` 列出变化的组）；有名称冲突的组为 `409 NAME_CONFLICT`。采纳后建标准食材 v1 和身份记录（操作者、摘要、规则版本、作用行），已存菜写出新修订绑定作用行，候选在转存时绑定；人逐行决定过的行不动。行名成为别名的条件：没有任何当前建议以它为标准名，也没有另一种建议身份出现同名行，所以一个名称不会既是标准名又是别名，也不会同时是两条记录的别名。同一请求键重放原样返回回执，不会重复建档或升版；内容相同但换了请求键，按新请求处理（组已采纳则为 `409 PREVIEW_CHANGED`）。
+6. **逐行纠正**沿用「食材与调料 → 详情 → 对应的标准食材」，只影响这一行。之后改切法、重开、重排、重跑或迟到的结果都不会改它。
+   - **换绑**：选另一条标准食材并保存菜谱。服务端比较前后两版，记下人工 `bind`。
+   - **明确不绑定**：选「明确不绑定：单独一行，不参与合并」，立即记录为人工决定 `POST /recipes/:id/ingredient-decisions` `{rowId, decision:"unbind", note?}`（`If-Match` 当前版本）。已绑定的行写出不含绑定的新修订，决定记在新修订上；从未绑定、只有建议的行不升版，只记决定，这条建议从此不进预览和合并。显式不绑定由人工决定记录表示，而不只是空着的 `ingredientId`。在已绑定的行上选「不绑定」并保存，服务端同样记为人工 `unbind`。
+   - 本页有未保存的修改时，先保存或放弃，再记录决定。
+7. **恢复自动** 同一接口 `{rowId, decision:"auto", note?}`（不写 `decision` 时即为 `auto`）：解除这一行的人工保护；若已有在已采纳规则下仍有效的绑定结论，立即写出新修订。
+   - 人的每次写入（菜类、决定、采纳）各是一个请求：同一请求键重放原样返回；内容相同但换了请求键，就是新的一次写入，不会被当成旧请求（Sol 复审第 5 条）。
 8. **Mac 采购账号**照常编辑和转存菜谱，但 Worker 按所编辑的那一版恢复每行绑定，所以它既改不了绑定，也不会因客户端漏传而丢失绑定。
 
 主体视图中行的 `ingredient.status`：`missing`/`stale`（尚无判断）、`proposed`（已有建议）、`classified`/`recorded`/`kept`（已绑定）、`human`（人的决定；`value` 为空即明确不绑定）、`unknown`（判不出或冲突，附 `reason`）。
+
+`GET /recipes/:id/classification` 另给每行的 `binding`，编辑器的折叠行据此显示：
+
+| `state` | 折叠行 | 其他字段 |
+|---|---|---|
+| `bound` | 已绑定：标准名 | `by`：`person` 人工选择、`rule` 已采纳的映射、`existing` 原有绑定；`ingredientId`、`standardName` |
+| `proposed` | 建议：标准名，待采纳 | `standardName`、`key` |
+| `unbound` | 人工不绑定 | `by: "person"` |
+| `none` | 未绑定 | `reason`：`undetermined`、`part-unknown`、`name-conflict`、`stale` 等；从未判断时不带 |
 
 ## 4. 接口
 
@@ -73,9 +86,9 @@ created: 2026-12-14
 | `GET /api/v1/kitchen/report` | 作业、验收 | 分母、覆盖、菜判断状态、建议、已采纳规则、人工决定和全部未决项 |
 | `GET /api/v1/kitchen/proposals` | 师傅、管理员 | 待采纳的映射建议（§3） |
 | `POST /api/v1/kitchen/adoptions` | 师傅、管理员（仅 `web`） | 整批采纳（§3） |
-| `POST /api/v1/recipes/:id/ingredient-decisions` | 师傅、管理员（仅 `web`） | 某行恢复自动匹配（§3） |
+| `POST /api/v1/recipes/:id/ingredient-decisions` | 师傅、管理员（仅 `web`） | 某行明确不绑定或恢复自动匹配（§3） |
 | `GET /api/v1/recipes/:id/revisions/:version/eligibility` | 08 | 确切版本的菜判断与资格（§5） |
-| `GET /api/v1/recipes/:id/classification` | 页面 | 单道菜当前菜类（ETag 为菜谱版本） |
+| `GET /api/v1/recipes/:id/classification` | 页面 | 单道菜当前菜类，及每行的绑定状态 `rows[].binding`（§3） |
 | `PUT /api/v1/recipes/:id/classification` | 师傅、管理员（仅 `web`） | 人工菜类，需 `If-Match` 当前菜谱版本 |
 
 Worker 网关新增 `GET /knowledge/kitchen/catalog`、`GET /knowledge/kitchen/proposals`、`POST /knowledge/kitchen/adoptions`、`GET|PUT /knowledge/recipes/:id/classification`、`GET /knowledge/recipes/:id/revisions/:version/eligibility`、`POST /knowledge/recipes/:id/ingredient-decisions`，均限师傅和管理员。
@@ -145,8 +158,10 @@ node scripts/kitchen-classify.mjs report --api http://127.0.0.1:<知识库端口
 - **发给 AI 的只有**：菜名、描述、各行名称、原话、预处理、`rawText`、食堂用量、厨房备注与切法，以及每步不超过 240 字的做法，外加现有标准食材的名称、身份属性和别名。来源网址、作者、原片、证据引文、审核记录、菜谱和行的 ID 都不发（`tests/ops/kitchen-classify.test.mjs` 核验）。
 - **生成器**：默认 `claude -p`，在空的临时目录运行，关闭全部工具（`--tools ""`）和 MCP，不保存会话；归类规则 [`scripts/kitchen-classify/instructions.md`](../scripts/kitchen-classify/instructions.md) 作为系统提示，菜谱文字只作为数据。`--model` 可换模型；`--generator file` 时作业写出 `input.json` 后停下，由代理写 `output.json` 再续跑。
 - **校验**：回答多出任何约定以外的字段（如用量）整批拒收重答，不删字段凑合；缺菜、缺行同样重答，最多三次。随后按契约校验，再由服务端校验指纹和身份规则。
-- **写回与续跑**：每批一个幂等键；计划目录保留每批的输入、原始回答、请求和回执，中断后再跑会从未完成的批次继续，已写回的批次只重放回执。全部批次后，对 `name-conflict` 的行用更新后的标准食材表重试一轮。
-- **报告**：`report.json` 与 `report.md` 列出分母、覆盖和全部未决项及原因。
+- **写回与续跑**：每批一个幂等键；计划目录保留每批的输入、原始回答、请求和回执，中断后再跑会从未完成的批次继续，已写回的批次只重放回执；回执丢失时，用同一请求键重发，取回原回执，不新建批次、不升版。
+- **失败**：坏回答、写入被拒、模型失败都会在该批目录留下 `error.json`（原因与时间），退出码为 1；下次运行重试该批，成功后清掉标记。
+- **名称冲突重试**：首轮全部通过后，只规划一次，对 `name-conflict` 的行用更新后的标准食材表重试，并告诉模型哪个名称已被占用。它和首轮一样可等待（`--generator file`）、中断后接续、失败后重试，计入本轮状态；首轮还有失败批次时先不规划。
+- **报告**：`report.json` 与 `report.md` 列出分母和覆盖，按「当前候选」「已存菜谱」分开计数（已绑定、已有建议、人工不绑定、尚无判断/待定），写明实际发给模型的字段（含标准目录的标准名、身份属性和别名，以及本次条数）和不发送的内容，列出本轮每批状态（完成、等待、失败及原因）和全部未决项。
 - 计划目录含菜谱原文，必须放在仓库外。
 
 ## 9. 不做的事

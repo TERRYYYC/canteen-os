@@ -311,3 +311,108 @@ test('batches never carry amounts; the catalog pages every saved dish class for 
   assert.equal(report.coverage.dish.course.unknown, 1);
   assert.ok(report.pending.some(x => x.title.zh === '师傅私房小炒'));
 });
+
+// Sol's review of 27040f9, finding 5: a person's third write (main → side → main) answered 200 but was not stored,
+// because a write with the same content was taken for the earlier one. A person's writes are their own requests.
+test('each request from a person is its own write; only the same request key replays', async t => {
+  const f = await fixture(t);
+  const first = await saved(f.app, beefDish());
+  const put = (body, key) => call(f.app, 'PUT', `/recipes/${first.id}/classification`, body, { 'x-kb-client': 'web', 'if-match': '"v1"', 'idempotency-key': key });
+  const keys = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [index, course] of ['main', 'side', 'main'].entries()) assert.equal((await ok(await put({ course }, keys[index]))).course, course);
+  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${first.id}/classification`))).course, 'main', 'the third write is stored, not mistaken for the first');
+  const batches = async () => (await ok(await call(f.app, 'GET', '/kitchen/report'))).batches;
+  const before = await batches();
+  assert.equal((await ok(await put({ course: 'main' }, keys[2]))).course, 'main');
+  assert.equal(await batches(), before, 'a same-key replay writes nothing');
+  assert.equal((await put({ course: 'soup' }, keys[2])).statusCode, 409, 'a reused key with other content is refused');
+  // Restoring automatic matching twice on one version is two requests with two answers, never a server error.
+  const rowId = first.recipe.ingredients[1].id;
+  for (let i = 0; i < 2; i++) await ok(await call(f.app, 'POST', `/recipes/${first.id}/ingredient-decisions`, { rowId }, { 'x-kb-client': 'web', 'if-match': '"v1"' }));
+});
+
+// Sol's review, finding 2: in one batch 葱 became an alias of 大葱 and the standard name of another record.
+test('one adoption never makes a name both a standard name and an alias, nor an alias of two records', async t => {
+  const f = await fixture(t);
+  const steps = () => [{ id: randomUUID(), text: { zh: '拌匀。' } }];
+  const d = await saved(f.app, { title: { zh: '工程夹具·三葱拌' }, ingredients: [row('大葱'), row('葱'), row('小葱'), row('香葱', { amount: text('一把') })], steps: steps() });
+  const e = await saved(f.app, { title: { zh: '工程夹具·葱油面' }, ingredients: [row('葱')], steps: steps() });
+  const veg = (base, standard) => identified('vegetable', base, standard);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batch([
+    recipeItem(d, { rows: [rowResult(d.recipe, '大葱', 'main', veg('大葱', '大葱')), rowResult(d.recipe, '葱', 'main', veg('大葱', '大葱')),
+      rowResult(d.recipe, '小葱', 'seasoning', veg('小葱', '小葱')), rowResult(d.recipe, '香葱', 'seasoning', veg('小葱', '小葱'))] }),
+    recipeItem(e, { rows: [rowResult(e.recipe, '葱', 'seasoning', veg('葱', '葱'))] })])), 201);
+  const preview = await ok(await call(f.app, 'GET', '/kitchen/proposals'));
+  const byName = Object.fromEntries(preview.groups.map(group => [group.standardName, group]));
+  // 大葱 first: its row named 葱 must not become an alias, because 葱 is the standard name adopted alongside it.
+  const body = { groups: ['大葱', '葱', '小葱'].map(name => ({ key: byName[name].key, digest: byName[name].digest })), operator: OPERATOR };
+  await ok(await call(f.app, 'POST', '/kitchen/adoptions', body, { 'x-kb-client': 'web' }), 201);
+  const registry = (await ok(await call(f.app, 'GET', '/kitchen/registry'))).items;
+  const uses = name => registry.filter(item => item.name.zh === name || item.aliases.includes(name)).length;
+  assert.equal(uses('葱'), 1, '葱 is one record\'s standard name and nobody\'s alias');
+  assert.deepEqual(registry.find(item => item.name.zh === '大葱').aliases, []);
+  assert.deepEqual(registry.find(item => item.name.zh === '小葱').aliases, ['香葱']);
+
+  // Two groups that both saw a row named 青葱: the alias is ambiguous, so neither record takes it.
+  const g = await saved(f.app, { title: { zh: '工程夹具·双葱' }, ingredients: [row('青葱'), row('韭葱')], steps: steps() });
+  const h = await saved(f.app, { title: { zh: '工程夹具·葱爆' }, ingredients: [row('青葱'), row('分葱')], steps: steps() });
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batch([
+    recipeItem(g, { rows: [rowResult(g.recipe, '青葱', 'main', veg('韭葱', '韭葱')), rowResult(g.recipe, '韭葱', 'main', veg('韭葱', '韭葱'))] }),
+    recipeItem(h, { rows: [rowResult(h.recipe, '青葱', 'main', veg('分葱', '分葱')), rowResult(h.recipe, '分葱', 'main', veg('分葱', '分葱'))] })])), 201);
+  await adopt(f.app, group => ['韭葱', '分葱'].includes(group.standardName));
+  const after = (await ok(await call(f.app, 'GET', '/kitchen/registry'))).items;
+  assert.equal(after.filter(item => item.aliases.includes('青葱')).length, 0, 'an alias seen under two identities belongs to neither');
+});
+
+// bc59641: a row shows one of four states, and an explicit 不绑定 is a recorded decision, not just an empty ingredientId.
+test('rows show 尚无判断, 已有建议, 已绑定 or 人工明确不绑定; an explicit 不绑定 keeps a proposal out of the merge', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, beefDish());
+  const b = await saved(f.app, { title: { zh: '工程夹具·胡椒豆腐' }, ingredients: [row('豆腐'), row('白胡椒粉', { amount: text('少许') })], steps: [{ id: randomUUID(), text: { zh: '豆腐煎香撒胡椒。' } }] });
+  const tofuBatch = detail => batch([recipeItem(detail, { rows: [rowResult(detail.recipe, '豆腐', 'main', identified('soy', '豆腐', '豆腐')),
+    rowResult(detail.recipe, '白胡椒粉', 'seasoning', identified('spice', '白胡椒', '白胡椒粉', { form: '粉' }))] })]);
+  const states = async id => Object.fromEntries((await ok(await call(f.app, 'GET', `/recipes/${id}/classification`))).rows.map(r => [r.name.zh, r.binding]));
+  const detail = async id => ok(await call(f.app, 'GET', `/recipes/${id}`));
+  const decide = (id, body, version, client = 'web') => call(f.app, 'POST', `/recipes/${id}/ingredient-decisions`, body, { 'x-kb-client': client, 'if-match': `"v${version}"` });
+  assert.deepEqual((await states(a.id))['生姜'], { state: 'none' }, '尚无判断');
+  await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(a)), 201);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', tofuBatch(await detail(b.id))), 201);
+  let rows = await states(a.id);
+  assert.deepEqual([rows['生姜'].state, rows['生姜'].standardName], ['proposed', '生姜'], '已有建议');
+  assert.deepEqual(rows['水'], { state: 'none', reason: 'undetermined' }, 'judged, but nothing to propose');
+
+  // 不绑定 on a row that was never bound: nothing to remove, so no new revision, but the decision is kept with its note.
+  let current = await detail(b.id);
+  const pepperB = current.recipe.ingredients[1].id;
+  assert.equal((await decide(b.id, { rowId: pepperB, decision: 'unbind' }, current.version, 'agent')).statusCode, 403, 'only people decide');
+  assert.equal((await decide(b.id, { rowId: pepperB, decision: 'bind' }, current.version)).statusCode, 400, 'binding is chosen in the editor, not here');
+  const decided = await ok(await decide(b.id, { rowId: pepperB, decision: 'unbind', note: '这道菜单独采购现磨胡椒（工程测试）' }, current.version));
+  assert.deepEqual([decided.decision, decided.version], ['unbind', current.version]);
+  assert.deepEqual((await states(b.id))['白胡椒粉'], { state: 'unbound', by: 'person' }, '人工明确不绑定');
+  const pepperGroup = (await ok(await call(f.app, 'GET', '/kitchen/proposals'))).groups.find(group => group.standardName === '白胡椒粉');
+  assert.deepEqual(pepperGroup.rows.map(r => r.rowId), [a.recipe.ingredients[1].id], 'the declined row is not in the merge preview');
+  await adopt(f.app);
+  rows = await states(a.id);
+  assert.deepEqual([rows['白胡椒粉'].state, rows['白胡椒粉'].by, rows['白胡椒粉'].standardName], ['bound', 'rule', '白胡椒粉'], '已绑定');
+  assert.equal((await detail(b.id)).recipe.ingredients[1].ingredientId, undefined, 'adopting the group leaves the declined row alone');
+  const late = await ok(await call(f.app, 'POST', '/kitchen/batches', tofuBatch(await detail(b.id))), 201);
+  assert.equal(late.items[0].rows.find(r => r.rowId === pepperB).binding, 'human', 'a late or rerun batch does not bind it');
+
+  // 不绑定 on a bound row writes a new revision without the binding; restoring auto lets the adopted rule bind again.
+  current = await detail(a.id);
+  const ginger = current.recipe.ingredients.find(r => r.name.zh === '生姜');
+  const unbound = await ok(await decide(a.id, { rowId: ginger.id, decision: 'unbind' }, current.version));
+  assert.equal(unbound.version, current.version + 1);
+  assert.equal((await detail(a.id)).recipe.ingredients.find(r => r.id === ginger.id).ingredientId, undefined);
+  assert.deepEqual((await states(a.id))['生姜'], { state: 'unbound', by: 'person' });
+  const restored = await ok(await decide(a.id, { rowId: ginger.id, decision: 'auto' }, unbound.version));
+  assert.equal(restored.ingredientId, ginger.ingredientId);
+  assert.deepEqual([(await states(a.id))['生姜'].state, (await states(a.id))['生姜'].by], ['bound', 'rule']);
+
+  // A new explicit choice in the editor (a normal save) also lifts the protection and is the person's binding.
+  current = await detail(b.id);
+  const chosen = structuredClone(current.recipe);
+  chosen.ingredients[1].ingredientId = rows['白胡椒粉'].ingredientId;
+  await ok(await call(f.app, 'PUT', `/recipes/${b.id}`, chosen, { 'x-kb-client': 'web', 'if-match': `"v${current.version}"` }));
+  assert.deepEqual([(await states(b.id))['白胡椒粉'].state, (await states(b.id))['白胡椒粉'].by], ['bound', 'person']);
+});
