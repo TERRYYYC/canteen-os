@@ -170,3 +170,25 @@ test('two candidate versions of one source answered in one batch keep their own 
   const read = await ok(await call(app, 'GET', `/recipes/${saved.recipeId}/classification`));
   assert.deepEqual([read.course, read.eligibility.standalone], ['side', true], 'and keeps it once saved');
 });
+
+// Sol's review of 9b8d138 (finding 2): a new candidate of the same source keeps its rows, and only a step changed. The old
+// candidate's roles were judged in another dish, so the new one shows them as to be judged again, not as recorded, and
+// saving it writes none of them.
+test('a new candidate where only a step changed does not take the old candidate\'s roles, read or saved', async t => {
+  const app = await fixture(t);
+  const shrimp = randomUUID(), cucumber = randomUUID();
+  const recipe = step => ({ title: { zh: '工程夹具·同源改步' }, ingredients: [{ id: cucumber, name: { zh: '黄瓜' }, amount: { kind: 'unknown' } }, { id: shrimp, name: { zh: '鲜虾' }, amount: { kind: 'unknown' } }],
+    steps: [{ id: randomUUID(), text: { zh: step } }] });
+  const older = await candidate(app, '7000000000000000210', recipe('鲜虾作主料，与黄瓜同炒。'));
+  await ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: { ...GENERATOR, version: '2' }, items: [{ subject: { kind: 'candidate', candidateId: older.candidate.id, digest: older.candidate.digest },
+    rows: older.candidate.recipe.ingredients.map(row => ({ rowId: row.id, fingerprint: rowFingerprint(older.candidate.recipe, row), role: 'main', roleBasis: '按步骤',
+      identity: { status: 'undetermined', reason: '工程夹具' } })) }] }), 201);
+  const newer = await propose(app, older.item, recipe('黄瓜作主料，鲜虾少许提鲜。'));
+  assert.notEqual(newer.candidate.id, older.candidate.id);
+  const view = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(v => v.subject.candidateId === newer.candidate.id);
+  assert.equal(view.rows.find(r => r.rowId === shrimp).role.status, 'stale', 'judged in the old dish: to be judged again');
+  assert.ok(view.gaps.includes(`row:${shrimp}.role`), 'listed for the job');
+  const saved = await ok(await approve(app, newer.candidate.id, { digest: newer.candidate.digest }));
+  const detail = await ok(await call(app, 'GET', `/recipes/${saved.recipeId}`));
+  assert.equal(detail.recipe.ingredients.find(r => r.id === shrimp).role ?? 'unspecified', 'unspecified', 'saving it writes no old role');
+});
