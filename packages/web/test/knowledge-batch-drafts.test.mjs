@@ -870,6 +870,25 @@ test('after another search ends a batch, the list that is on can still save: its
   assert.deepEqual(writes(kb), [BEEF, EGG], 'the next batch saves on the list that is on');
 });
 
+test('after another search ends a batch, the retry of the row that was refused as it ended is not left grey either', async () => {
+  let release, first = true;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && first ? (first = false, held) : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  h.click('存为菜谱（2）'); await h.flush();
+  await h.search('醋');                     // the search leaves only the third dish on the page
+  release(json({ error: { code: 'FORBIDDEN', message: 'refused' } }, 403)); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'failed'], [BEANS, 'skipped']]);
+  const retry = h.item(BEEF).querySelector('button');
+  assert.equal(retry.textContent, '重试');
+  assert.equal(retry.disabled, false, 'the batch that was ended released the retry of the row it refused, as it released the save button');
+  h.click('重试'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'skipped']], 'and that retry saves the row on the list that is on');
+});
+
 test('a receipt that says a batch did not send a dish does not hide the single save of that dish made afterwards', async () => {
   let phase = 'batch', release, lost = true;
   const held = new Promise(resolve => release = resolve);
