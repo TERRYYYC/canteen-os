@@ -371,3 +371,24 @@ test('the visible search scope matches only what a restricted team view shows', 
   assert.equal(await search('作者', 'visible'), 0, 'source fields stay out');
   assert.equal(await search('作者', 'source'), 1);
 });
+
+test('through the write API, a ratio the Chinese never gives is refused however it is written; a range of the Chinese is written (Sol review 4)', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const SOY = '99999999-1111-4111-8111-000000000001', EGG = '99999999-1111-4111-8111-000000000002';
+  const created = await request(app, 'POST', '/recipes', { title: { zh: '工程验例·酱油与鸡蛋' }, ingredients: [
+    { id: SOY, name: { zh: '酱油' }, amount: { kind: 'text', raw: '照原方加酱油适量' } }, { id: EGG, name: { zh: '鸡蛋' }, amount: { kind: 'text', raw: '1到3个' } }], steps: [] }, { 'idempotency-key': 'ratio-api' });
+  assert.equal(created.statusCode, 201, created.body);
+  const item = (await request(app, 'GET', '/translations/inventory')).json().items.find(i => i.subject.id === created.json().id);
+  const field = row => item.fields.find(f => f.field === 'original' && f.target.id === row);
+  const entry = (row, lang, text) => ({ subject: item.subject, target: field(row).target, field: 'original', lang, sourceHash: field(row).sourceHash, text });
+  const response = await write(app, 'ratio-api-1', { job: job('ratio'), entries: [
+    entry(SOY, 'en', 'Soy sauce to taste, at a ratio of 1 to 9 by weight'), entry(SOY, 'uk', 'Соєвий соус за смаком, у співвідношенні 1 до 9 за вагою'),
+    entry(EGG, 'en', '1 to 3'), entry(EGG, 'uk', 'від 1 до 3')] });
+  assert.deepEqual(response.json().results.map(r => [r.status, r.reasons ?? []]),
+    [['rejected', ['ratio_unverified:1:9']], ['rejected', ['ratio_unverified:1:9']], ['written', []], ['written', []]]);
+  const read = (await request(app, 'GET', `/recipes/${created.json().id}?translations=1`)).json().translations.ingredients;
+  assert.equal(read[SOY], undefined, 'nothing refused can be read back');
+  assert.deepEqual([read[EGG].original.en.text, read[EGG].original.uk.text], ['1 to 3', 'від 1 до 3']);
+});

@@ -211,3 +211,19 @@ test('a ratio in Chinese numerals allows its digits or words, never another rati
   assert.deepEqual(check('肥瘦三比七', 'fat to lean 3:7'), []);
   assert.deepEqual(check('肥瘦三比七', 'fat to lean 7:3'), ['ratio_unverified:7:3']);
 });
+
+test('every ratio a translation writes is checked, "to" / "до" included, while ranges of the Chinese stay ranges (Sol review 4, P1)', () => {
+  // A ratio the Chinese never gives, written with to / до (the parser reads it as a ratio), is refused like a colon one.
+  assert.deepEqual(check('照原方加酱油适量', 'Soy sauce to taste, at a ratio of 1 to 9 by weight'), ['ratio_unverified:1:9']);
+  assert.deepEqual(check('照原方加酱油适量', 'Соєвий соус за смаком, у співвідношенні 1 до 9 за вагою', 'uk'), ['ratio_unverified:1:9']);
+  assert.deepEqual(check('按1:3配比', 'Mix 1:3, or 1 to 9 by weight'), ['ratio_unverified:1:9']);
+  // Ranges the Chinese gives still read as ranges, with or without a unit after them.
+  assert.deepEqual(check('鸡蛋1到3个', 'Eggs: 1 to 3'), []);
+  assert.deepEqual(check('鸡蛋一到三个', 'Eggs: 1 to 3'), []);
+  assert.deepEqual(check('鸡蛋1到3个', 'Яйця: 1 до 3', 'uk'), []);
+  assert.deepEqual(check('炒1到3分钟', 'Stir-fry 1 to 3 minutes'), []);
+  assert.deepEqual(check('炒1到3分钟', 'Обсмажувати від 1 до 3 хвилин', 'uk'), []);
+  // The ratio itself, written with to / до, still passes.
+  assert.deepEqual(check('按1:3配比', 'Mix 1 to 3 by weight'), []);
+  assert.deepEqual(check('按1:3配比', 'Змішайте 1 до 3 за вагою', 'uk'), []);
+});

@@ -47,9 +47,10 @@ const UNCERTAIN = {
 // A ratio a:b(:c…) of complete, signed numbers: never part of a longer number on either side. The Chinese writes
 // : ∶ ： or 比 with Arabic digits (a ratio the translation must keep), or 比 with Chinese numerals (一比一, which may be
 // written 1:1 or in words, so it only allows a translation's 1:1). A translation writes a ratio with ":", or with
-// "to" / "до" when no word follows: "1 to 3 cups" or "from 1 to 3" is a range, never the ratio 1:3. Both ways count
-// in both directions: a ratio of the Chinese that is missing, and a colon ratio the Chinese never gives ("1:3 or 1:9"),
-// are refused.
+// "to" / "до" when no word follows: "1 to 3 cups" or "from 1 to 3" is a range, never the ratio 1:3. Both directions
+// count, for every ratio the translation writes: a ratio of the Chinese that is missing, and a ratio the Chinese never
+// gives ("1:3 or 1:9", "at a ratio of 1 to 9 by weight"), are refused. A "to" pair may still be a range the Chinese
+// gives ("1到3个" → "1 to 3").
 const RATIO_NUMBER = { zh: '[-−]?\\d+(?:\\.\\d+)?', en: '[-−]?\\d+(?:\\.\\d+)?', uk: '[-−]?\\d+(?:[.,]\\d+)?' };
 const RATIO_SEP = { zh: '\\s*(?::|比)\\s*', en: '\\s*(?::|to(?![\\p{L}]))\\s*', uk: '\\s*(?::|до(?![\\p{L}]))\\s*' };
 const RATIO_CHAIN = Object.fromEntries(Object.keys(RATIO_NUMBER).map(lang => [lang,
@@ -67,7 +68,8 @@ function ratiosIn(text, lang) {
     if (!colon && lang !== 'zh') {
       // A "to" / "до" pair is a ratio only when no word follows it (other than ratio words) and nothing makes it a range.
       const before = text.slice(0, match.index), after = text.slice(match.index + match[0].length);
-      if (RANGE_BEFORE[lang].test(before) || (/^\s*\p{L}/u.test(after) && !RATIO_WORD_AFTER[lang].test(after))) continue;
+      // A unit after the pair (a word, or °, ℃, %) makes it a quantity range: "−18 to −12 °C", "1 to 3 cups".
+      if (RANGE_BEFORE[lang].test(before) || (/^\s*(?:\p{L}|°|℃|%)/u.test(after) && !RATIO_WORD_AFTER[lang].test(after))) continue;
     }
     out.push({ terms: parts.map(part => ratioTerm(part, lang)), label: parts.map(part => part.replace('−', '-')).join(':'), colon });
   }
@@ -83,16 +85,30 @@ function zhNumeralRatios(text) {
   return out;
 }
 const sameRatio = (a, b) => a.terms.length === b.terms.length && a.terms.every((t, k) => near(t, b.terms[k]));
-/** Each ratio of the Chinese once for every time it is written; no colon ratio the Chinese does not give. */
+/** Ranges the Chinese gives with two plain numbers (1到3, 1~3, 一到三): a "to" pair in a translation may be one of them. */
+function zhRanges(text) {
+  const out = [];
+  for (const match of text.matchAll(/(?<![\d.])([-−]?\d+(?:\.\d+)?)\s*(?:到|至|~|-|–|—)\s*([-−]?\d+(?:\.\d+)?)(?![\d]|\.\d)/gu)) {
+    out.push({ terms: [match[1], match[2]].map(term => Number(term.replace('−', '-'))) });
+  }
+  for (const match of text.matchAll(/([零〇一二两三四五六七八九十百千万]+)(?:到|至)([零〇一二两三四五六七八九十百千万]+)/gu)) {
+    const terms = [zhInteger(match[1]), zhInteger(match[2])];
+    if (terms.every(Number.isFinite)) out.push({ terms });
+  }
+  return out;
+}
+/** Each ratio of the Chinese once for every time it is written; no ratio, colon or "to", that the Chinese does not give. */
 function ratioIssues(source, text, lang) {
-  const plain = sourceText(source), required = ratiosIn(plain, 'zh'), allowed = [...required, ...zhNumeralRatios(plain)];
+  const plain = sourceText(source), required = ratiosIn(plain, 'zh'), allowed = [...required, ...zhNumeralRatios(plain)], ranges = zhRanges(plain);
   const written = ratiosIn(translationAscii(text), lang), used = new Set(), issues = [];
   for (const want of required) {
     const at = written.findIndex((got, i) => !used.has(i) && sameRatio(got, want));
     if (at >= 0) used.add(at); else issues.push(`ratio_missing:${want.label}`);
   }
   written.forEach((got, i) => {
-    if (!used.has(i) && got.colon && !allowed.some(want => sameRatio(got, want))) issues.push(`ratio_unverified:${got.label}`);
+    if (used.has(i) || allowed.some(want => sameRatio(got, want))) return;
+    if (!got.colon && ranges.some(range => sameRatio(got, range))) return;
+    issues.push(`ratio_unverified:${got.label}`);
   });
   return issues;
 }
