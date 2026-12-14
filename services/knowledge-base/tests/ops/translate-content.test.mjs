@@ -224,6 +224,12 @@ test('a late answer fills only the real gaps: a place another job filled after c
   await f.job('report');
   const later = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));
   assert.deepEqual([later.kept.length, later.batches.find(b => b.batch === batch).kept], [1, 1]);
+  // A record written before `kept` existed (by 49fa91c) names the list `filled`: the report still counts it.
+  const recordFile = join(f.jobDir, 'batches', `${batch}.applied.json`), { kept: keptNow, ...rest } = JSON.parse(await readFile(recordFile, 'utf8'));
+  await writeFile(recordFile, JSON.stringify({ ...rest, filled: keptNow.filter(k => k.status === 'filled').map(({ status, ...item }) => item) }));
+  await f.job('report');
+  const legacy = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));
+  assert.deepEqual([legacy.kept.map(k => [k.status, k.entry.subject.version]), legacy.batches.find(b => b.batch === batch).kept], [[['filled', '2']], 1]);
 });
 
 test('a place another batch of the same job already wrote is not this batch\'s: it is not placed, it is kept visibly, and no later correction reaches it (Sol review of 49fa91c, P2)', async t => {

@@ -305,7 +305,11 @@ async function report(options) {
   // Places this job left as they were when it wrote them (kept): another batch showed text there, a later revision of
   // the batch did, or the original batch never wrote the place. From every apply of a batch, its revisions included.
   const kept = state ? Object.entries(state.batches).flatMap(([batch, b]) => [`${batch}.applied.json`, ...Array.from({ length: b.revisions ?? 0 }, (_, i) => `${batch}.r${i + 1}.applied.json`)]
-    .flatMap(name => { const file = join(dir, 'batches', name); return existsSync(file) ? (readJson(file).kept ?? []).map(item => ({ batch, ...item })) : []; })) : [];
+    .flatMap(name => { const file = join(dir, 'batches', name); if (!existsSync(file)) return [];
+      // A record written before `kept` (49fa91c) named the list `filled`, all of that one status.
+      const record = readJson(file);
+      return (record.kept ?? (record.filled ?? []).map(item => ({ status: 'filled', ...item }))).map(item => ({ batch, ...item }));
+    })) : [];
   const result = { generatedAt: new Date().toISOString(), job: state?.job ?? null, objects, objectCount: inventory.objectCount, table, missing,
     missingSnapshots: state?.missingSnapshots ?? [], missingRevisions: inventory.missing, kept,
     // A batch's kept count comes from the same records as the list, so a later revision does not hide it.

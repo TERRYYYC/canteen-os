@@ -69,7 +69,7 @@ async function twoVersions(app) {
   };
   const shown = async (version, field, lang, row = '') => {
     const sidecar = (await request(app, 'GET', `/recipes/${recipeId}/revisions/${version}?translations=1`)).json().translations ?? {};
-    return (row ? sidecar.ingredients?.[row]?.[field] : sidecar[field])?.[lang]?.text ?? null;
+    return (field === 'text' ? sidecar.steps?.[row]?.text : row ? sidecar.ingredients?.[row]?.[field] : sidecar[field])?.[lang]?.text ?? null;
   };
   return { recipeId, place, shown };
 }
@@ -607,4 +607,48 @@ test('a correction is judged by what its batch actually wrote and what is record
       assert.deepEqual(await directRows(dataDir), expectedRows, `${name} direct rows`);
     } finally { await app.close(); await rm(dataDir, { recursive: true, force: true }); }
   }
+});
+
+test('writes in the same millisecond keep the revision order: a higher revision shows at once and a later lower one is superseded, alike in reads, search and writes (Sol review of a37b8fe)', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const { recipeId, place, shown } = await twoVersions(app);
+  const fix = (n, batch) => ({ id: `job-b.r${n}`, batch, generator: 'test translator v2', revises: 'job-b' });
+
+  // Rows written in one millisecond, the original's ID sorting after the revision's: the case a tie-break on time and
+  // then a random ID got wrong. They go straight into SQLite so the case is exact.
+  const p = place('2', 'title'), at0 = '2026-12-14T08:52:00.000Z';
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(dataDir, 'knowledge.sqlite'));
+  try {
+    const batch = db.prepare('INSERT INTO content_translation_batches(job_id,batch_id,generator,created_at,revises) VALUES(?,?,?,?,?)');
+    batch.run('job-b', '0001.uk', 'test translator v2', at0, null);
+    batch.run('job-b.r3', '0001.uk', 'test translator v2', at0, 'job-b');
+    const row = db.prepare(`INSERT INTO content_translations(id,subject_kind,subject_id,subject_version,target_kind,target_id,field,lang,source_hash,text,origin,job_id,batch_id,created_at)
+      VALUES(?,'recipe',?,'2','dish','','title','uk',?,?,'machine',?,'0001.uk',?)`);
+    row.run('ffffffff-ffff-4fff-8fff-ffffffffffff', recipeId, p.sourceHash, 'Карі-суп', 'job-b', at0);
+    row.run('00000000-0000-4000-8000-000000000000', recipeId, p.sourceHash, 'Суп з карі', 'job-b.r3', at0);
+  } finally { db.close(); }
+  assert.equal(await shown('2', 'title', 'uk'), 'Суп з карі', 'the higher revision shows at once');
+  const older = await write(app, 'same-ms-r2', { job: fix(2, '0001.uk'), entries: [at(p, 'uk', 'Суп із карі')] });
+  assert.deepEqual(older.json().results, [{ index: 0, status: 'superseded', by: { job: 'job-b.r3', batch: '0001.uk' } }]);
+  assert.equal(await shown('2', 'title', 'uk'), 'Суп з карі');
+  const library = async q => (await request(app, 'GET', `/recipes?q=${encodeURIComponent(q)}`)).json().items.length;
+  assert.deepEqual([await library('Суп з карі'), await library('Карі-суп'), await library('Суп із карі')], [1, 0, 0], 'search shows the same word');
+
+  // Through the API with the clock frozen, at every place of version 1: whatever the random IDs are, the revision
+  // written last shows, and a lower one arriving after it is superseded.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-14T09:00:00.000Z') });
+  const places = [['title', '', EN.title], ['name', LEG], ['preparation', LEG], ['original', LEG], ['name', CURRY], ['original', CURRY], ['text', STEP]]
+    .map(([field, row, text]) => ({ place: place('1', field, row), field, row, text: text ?? EN[`${row}:${field}`] }));
+  for (const [i, { place: q, field, row, text }] of places.entries()) {
+    const batch = `${String(i + 2).padStart(4, '0')}.en`, send = (key, job, words) => write(app, `frozen-${i}-${key}`, { job, entries: [at(q, 'en', words)] });
+    assert.deepEqual((await send('b', { id: 'job-b', batch, generator: 'test translator v2' }, text)).json().counts, { written: 1 }, `${field} original`);
+    assert.deepEqual((await send('r3', fix(3, batch), `${text} (newer wording)`)).json().counts, { written: 1 }, `${field} r3`);
+    assert.equal(await shown('1', field, 'en', row), `${text} (newer wording)`, `${field}: r3 shows at once`);
+    assert.deepEqual((await send('r2', fix(2, batch), `${text} (older wording)`)).json().results, [{ index: 0, status: 'superseded', by: { job: 'job-b.r3', batch } }], `${field} r2`);
+    assert.equal(await shown('1', field, 'en', row), `${text} (newer wording)`, `${field}: r3 still shows`);
+  }
+  t.mock.timers.reset();
 });

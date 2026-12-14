@@ -91,8 +91,10 @@ export class ContentTranslations {
   }
 
   /**
-   * Rows of active batches of the given subjects, best per target/field/language/fingerprint: nearest, then newest
-   * (then id, so every reader agrees). A row field other than the name depends on its row ("两根" of a spring onion is
+   * Rows of active batches of the given subjects, best per target/field/language/fingerprint: nearest, then the last
+   * written (SQLite rowid: the order rows were written, which two rows of one millisecond still keep). Writes only
+   * ever add a correction above the text it replaces, so at one place the last written row is the highest revision;
+   * reads, search and the write check all use this one order. A row field other than the name depends on its row ("两根" of a spring onion is
    * not of cinnamon): it is borrowed from another subject only while that subject's row has the same name source.
    * `exclude` ({job, batch}) leaves out one batch's own rows: what readers see apart from it.
    */
@@ -100,7 +102,7 @@ export class ContentTranslations {
     if (!subjects.length) return new Map();
     const allowed = new Map(subjects.map(s => [`${s.kind}\u0000${s.id}\u0000${s.version}`, s]));
     const ids = [...new Set(subjects.map(s => s.id))];
-    const rows = this.all(`SELECT ct.* FROM content_translations ct JOIN content_translation_batches cb
+    const rows = this.all(`SELECT ct.*, ct.rowid AS seq FROM content_translations ct JOIN content_translation_batches cb
       ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
       WHERE ct.subject_id IN (${ids.map(() => '?').join(',')})${fields ? ` AND ct.field IN (${fields.map(() => '?').join(',')})` : ''}`, ...ids, ...(fields ?? []));
     const best = new Map();
@@ -111,8 +113,7 @@ export class ContentTranslations {
       if (current && row.target_kind === 'ingredient' && row.field !== 'name' && subject.rank > 0 &&
         this.rowNames(subject).get(row.target_id) !== current.names.get(row.target_id)) continue;
       const k = rowKey(row, row.lang), prior = best.get(k), rank = subject.rank;
-      if (!prior || rank < prior.rank || (rank === prior.rank && (row.created_at > prior.row.created_at ||
-        (row.created_at === prior.row.created_at && row.id > prior.row.id)))) best.set(k, { rank, row });
+      if (!prior || rank < prior.rank || (rank === prior.rank && row.seq > prior.row.seq)) best.set(k, { rank, row });
     }
     return best;
   }

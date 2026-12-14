@@ -396,7 +396,7 @@ export class FavoritesRepository {
           AND instr(kb_fold(term.value),?)>0
       )`);
       // Machine translations of the latest candidate as its pages show them (ADR-0013 §3): its title, or with a scope any
-      // translated field; per field and language only the row a reader picks (newest, then id). A candidate never
+      // translated field; per field and language only the row a reader picks (the last written, by rowid). A candidate never
       // changes and a translation is refused where it has its own text, so a stored fingerprint still matches.
       const translated = `EXISTS (SELECT 1 FROM content_translations ct JOIN content_translation_batches cb
         ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
@@ -406,7 +406,7 @@ export class FavoritesRepository {
             ON bb.job_id=b.job_id AND bb.batch_id=b.batch_id AND bb.disabled_at IS NULL
             WHERE b.subject_kind='candidate' AND b.subject_id=ct.subject_id AND b.subject_version=ct.subject_version
               AND b.target_kind=ct.target_kind AND b.target_id=ct.target_id AND b.field=ct.field AND b.lang=ct.lang
-              AND b.source_hash=ct.source_hash AND (b.created_at > ct.created_at OR (b.created_at = ct.created_at AND b.id > ct.id))))`;
+              AND b.source_hash=ct.source_hash AND b.rowid > ct.rowid))`;
       where.push('(' + [...matches, translated].join(' OR ') + ')');
       const folded = q.normalize('NFKC').toLowerCase();
       args.push(...matches.map(() => folded), folded);

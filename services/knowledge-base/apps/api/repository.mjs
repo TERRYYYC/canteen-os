@@ -76,7 +76,7 @@ export class Repository {
               WHERE b.target_kind=ct.target_kind AND b.target_id=ct.target_id AND b.field=ct.field AND b.lang=ct.lang
                 AND b.source_hash=ct.source_hash AND ${lineage('b')}
                 AND (${rank('b')} < ${rank('ct')} OR (${rank('b')} = ${rank('ct')}
-                  AND (b.created_at > ct.created_at OR (b.created_at = ct.created_at AND b.id > ct.id)))))))`);
+                  AND b.rowid > ct.rowid)))))`);
       const folded = q.normalize('NFKC').toLowerCase();
       params.push(folded, folded, folded);
     }
