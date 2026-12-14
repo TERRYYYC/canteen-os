@@ -137,3 +137,50 @@ test('words that only look negative or uncertain are not forced to carry a marke
   // A Ukrainian word that starts like a negation is not one: ніжки (legs), чистий (clean).
   assert.deepEqual(check('鸡腿腌制后煎香，汤料未定量', 'Замаринувати ніжки й обсмажити', 'uk', 'text'), ['negation_missing', 'uncertainty_missing']);
 });
+
+test('a ratio is read as complete numbers and compared term by term, as often as it is written (Sol review 2, P1-1)', () => {
+  // "1:3" must not be found inside "11:30" (the old check matched without number boundaries).
+  assert.deepEqual(check('比例1:3', 'ratio 11:30'), ['ratio_missing:1:3']);
+  assert.deepEqual(check('比例1:3', 'співвідношення 11:30', 'uk'), ['ratio_missing:1:3']);
+  assert.deepEqual(check('比例1:3', 'ratio 1:30'), ['ratio_missing:1:3']);
+  assert.deepEqual(check('比例1:3', 'ratio 21:3'), ['ratio_missing:1:3']);
+  assert.deepEqual(check('比例1:3', 'ratio 1:3'), []);
+  // Every term of a longer ratio, in order.
+  assert.deepEqual(check('1:3:5', '1:3'), ['ratio_missing:1:3:5']);
+  assert.deepEqual(check('1:3:5', '1:3:6'), ['ratio_missing:1:3:5']);
+  assert.deepEqual(check('1:3:5', '1 : 3 : 5', 'uk'), []);
+  // A repeated ratio is needed as many times as the Chinese writes it.
+  assert.deepEqual(check('酱油与醋1:1，糖与盐1:1', 'soy sauce and vinegar 1:1, sugar and salt in equal parts'), ['ratio_missing:1:1']);
+  assert.deepEqual(check('酱油与醋1:1，糖与盐1:1', 'soy sauce and vinegar 1:1, sugar and salt 1:1'), []);
+  // Written forms that keep a ratio: to / до, a Ukrainian decimal comma, 比 in the Chinese.
+  assert.deepEqual(check('3∶1', '3 to 1'), []);
+  assert.deepEqual(check('3∶1', '3 до 1', 'uk'), []);
+  assert.deepEqual(check('3∶1', '1:3'), ['ratio_missing:3:1']);
+  assert.deepEqual(check('水和糯米粉1:0.45', 'вода й борошно 1:0,45', 'uk'), []);
+  assert.deepEqual(check('水和糯米粉1:0.45', 'water to flour 1:4.5'), ['ratio_missing:1:0.45']);
+  assert.deepEqual(check('肥瘦3比7', 'fat to lean 3:7'), []);
+  assert.deepEqual(check('肥瘦3比7', 'fat to lean 3 to 7'), []);
+  assert.deepEqual(check('肥瘦3比7', 'fat to lean 7:3'), ['ratio_missing:3:7']);
+  // A clock time is kept as written too.
+  assert.deepEqual(check('11:30开始', 'start at 11:30'), []);
+});
+
+test('a number below zero stays below zero; a hyphen between two quantities is not a minus sign (Sol review 2, P1-1)', () => {
+  for (const source of ['冷冻至−18°C', '冷冻至-18℃', '零下18度冷冻', '负18度冷冻']) {
+    assert.deepEqual(check(source, 'Freeze to 18°C'), ['number_missing:-18'], source);
+    assert.deepEqual(check(source, 'Заморозити до 18 °C', 'uk'), ['number_missing:-18'], source);
+    for (const [text, lang] of [['Freeze to −18 °C', 'en'], ['Freeze to -18°C', 'en'], ['Freeze to minus 18°C', 'en'], ['Freeze to 18 °C below zero', 'en'],
+      ['Заморозити до −18 °C', 'uk'], ['Заморозити до мінус 18 °C', 'uk'], ['Заморозити до 18 °C нижче нуля', 'uk']]) assert.deepEqual(check(source, text, lang), [], `${source} → ${text}`);
+  }
+  // A signed range keeps both ends signed.
+  assert.deepEqual(check('-18~-12℃保存', 'Store at −18 to −12 °C'), []);
+  assert.deepEqual(check('-18~-12℃保存', 'Зберігати від −18 до −12 °C', 'uk'), []);
+  assert.deepEqual(check('-18~-12℃保存', 'Store at 18 to 12 °C'), ['number_missing:-18', 'number_missing:-12']);
+  // 1-2, 5g-10g and 1%-2% are ranges: no end becomes negative.
+  assert.deepEqual(check('加1-2克', 'add 1-2 g'), []);
+  assert.deepEqual(check('加1-2克', 'add 1–2 g'), []);
+  assert.deepEqual(check('加1-2克', 'додати 1-2 г', 'uk'), []);
+  assert.deepEqual(check('加1-2克', 'add -1 to 2 g'), ['number_missing:1'], 'a lower end turned negative is refused');
+  assert.deepEqual(check('5g-10g', '5 g–10 g'), []);
+  assert.deepEqual(check('1%-2%', '1–2%'), []);
+});

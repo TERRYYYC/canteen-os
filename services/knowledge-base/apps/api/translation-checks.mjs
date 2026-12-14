@@ -7,6 +7,9 @@
 // one quantity: "20–30 minutes" split into "20 minutes, then 30 minutes" is rejected. A translation may add a
 // quantity only when it can be checked: a conversion of a quantity the Chinese gives ("5斤" → "5 jin (2.5 kg)") or
 // the definition of a traditional unit ("1 jin = 500 g").
+//
+// Numbers are complete and signed: "1:3" is not found inside "11:30", and −18 °C (零下18度) stays below zero. A ratio is
+// compared term by term, as often as the Chinese writes it.
 const HAN = /\p{Script=Han}/u;
 const FULL_WIDTH = /[０-９．：∶／％]/g;
 const WIDE = { '．': '.', '：': ':', '∶': ':', '／': '/', '％': '%' };
@@ -39,8 +42,31 @@ const UNCERTAIN = {
   en: /\b(?:about|approx\w*|around|roughly|nearly|almost|some|several|few|little|bit|pinch|splash|dash|handful|taste|needed|pending|tbd|unclear|uncertain|unconfirmed|unsure|maybe|may|might|possibly|probably|likely|seems?|appears?|apparently|looks?|sounds?|resembl\w*|or|estimated?|unspecified|unknown|unstated|undetermined|unverified|stated|specified|measured|quantified|verif\w*|check\w*|confirm\w*|either)\b|~/i,
   uk: new RegExp(`${B}(?:або|чи|десь)${E}|${B}(?:близько|приблизно|майже|трохи|трішк|трошк|кілька|декілька|небагато|щіпк|дрібк|смак|потреб|можливо|мабуть|ймовірно|схоже|здається|нагаду|вигляда|орієнтовно|невизнач|невідом|неясн|уточн|очікує|перевір|підтвердж|вказ|зазнач|вимір)`, 'iu'),
 };
-const RATIO = /(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)/g;
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// ---- Ratios -----------------------------------------------------------------------------------------------------
+
+// A ratio a:b(:c…) of complete, signed numbers: never part of a longer number on either side. The Chinese writes
+// : ∶ ： or 比; a translation writes : or "to" / "до".
+const RATIO_NUMBER = { zh: '[-−]?\\d+(?:\\.\\d+)?', en: '[-−]?\\d+(?:\\.\\d+)?', uk: '[-−]?\\d+(?:[.,]\\d+)?' };
+const RATIO_SEP = { zh: '\\s*(?::|比)\\s*', en: '\\s*(?::|to(?![\\p{L}]))\\s*', uk: '\\s*(?::|до(?![\\p{L}]))\\s*' };
+const RATIO_CHAIN = Object.fromEntries(Object.keys(RATIO_NUMBER).map(lang => [lang,
+  new RegExp(`(?<![\\d.,])${RATIO_NUMBER[lang]}(?:${RATIO_SEP[lang]}${RATIO_NUMBER[lang]})+(?![\\d]|[.,]\\d)`, 'gu')]));
+const ratioTerm = (term, lang) => Number((lang === 'uk' ? term.replace(',', '.') : term).replace('−', '-'));
+/** Every ratio a text writes, as its terms: [{ terms: [1, 3], label: '1:3' }]. */
+function ratiosIn(text, lang) {
+  return [...text.matchAll(RATIO_CHAIN[lang])].map(match => {
+    const parts = match[0].split(new RegExp(RATIO_SEP[lang], 'u'));
+    return { terms: parts.map(part => ratioTerm(part, lang)), label: parts.map(part => part.replace('−', '-')).join(':') };
+  });
+}
+/** Each ratio of the Chinese must appear in the translation with the same terms, once for every time it is written. */
+function ratioIssues(source, text, lang) {
+  const written = ratiosIn(translationAscii(text), lang), used = new Set(), issues = [];
+  for (const want of ratiosIn(sourceText(source), 'zh')) {
+    const at = written.findIndex((got, i) => !used.has(i) && got.terms.length === want.terms.length && got.terms.every((t, k) => near(t, want.terms[k])));
+    if (at >= 0) used.add(at); else issues.push(`ratio_missing:${want.label}`);
+  }
+  return issues;
+}
 
 // ---- Quantities -------------------------------------------------------------------------------------------------
 
@@ -85,8 +111,16 @@ const QIAN_AFTER_LIANG = {
   en: /^\s+(\d)(?:\s*qian(?![\p{L}])|(?![\d.,])(?=\s*(?:~|-|–|—|to(?![\p{L}])|[,;.()]|$)))/iu,
   uk: /^\s+(\d)(?:\s*цян\p{L}*|(?![\d.,])(?=\s*(?:~|-|–|—|до(?![\p{L}])|[,;.()]|$)))/iu,
 };
-const RANGE = { zh: /^\s*(?:~|-|–|—|至|到)\s*(?=\d)/u, en: /^\s*(?:~|～|〜|-|–|—|to(?![\p{L}])|through(?![\p{L}]))\s*(?=\d)/iu,
-  uk: /^\s*(?:~|～|〜|-|–|—|до(?![\p{L}]))\s*(?=\d)/iu };
+// The second end of a range may be signed: "-18~-12℃", "−18 to −12 °C", "零下18到零下12度".
+const RANGE = { zh: /^\s*(?:~|-|–|—|至|到)\s*(?=(?:[-−]|零下|负)?\d)/u, en: /^\s*(?:~|～|〜|-|–|—|to(?![\p{L}])|through(?![\p{L}]))\s*(?=(?:[-−]|minus\s+)?\d)/iu,
+  uk: /^\s*(?:~|～|〜|-|–|—|до(?![\p{L}]))\s*(?=(?:[-−]|мінус\s+)?\d)/iu };
+// A number is negative when a minus is written against it ("−18", "(-18", "至-18") but not between two quantities
+// ("1-2", "5g-10g", "1%-2%"); when 零下 / 负 comes before it; or minus / мінус as a word. "18 °C below zero" too.
+const MINUS_CONTEXT = '(?:^|[^0-9A-Za-z.,%°℃\\u0400-\\u04ff])[-−]';
+const SIGN_BEFORE = { zh: new RegExp(`(?:${MINUS_CONTEXT}|零下\\s*|负\\s*)$`, 'u'), en: new RegExp(`(?:${MINUS_CONTEXT}|(?<![\\p{L}])minus\\s+)$`, 'iu'),
+  uk: new RegExp(`(?:${MINUS_CONTEXT}|(?<![\\p{L}])мінус\\s+)$`, 'iu') };
+const SIGN_AT = { zh: /^(?:[-−]|零下\s*|负\s*)(?=\d)/u, en: /^(?:[-−]|minus\s+)(?=\d)/iu, uk: /^(?:[-−]|мінус\s+)(?=\d)/iu };
+const BELOW_ZERO = { zh: /^(?!)/u, en: /^\s*below\s+zero(?![\p{L}])/iu, uk: /^\s*нижче\s+нуля(?![\p{L}])/iu };
 const BETWEEN = { en: [/between\s*$/iu, /^\s*and\s+(?=\d)/iu], uk: [/між\s*$/iu, /^\s*(?:і|й|та)\s+(?=\d)/iu] };
 const DEFINITION = /^\s*(?:=|≈|is|equals|дорівнює)\s*$/iu;
 const near = (a, b) => Math.abs(a - b) < 1e-9;
@@ -106,7 +140,11 @@ function numberValue(text, lang) {
  */
 function quantities(text, lang) {
   const numbers = new RegExp(NUMBER_AT[lang].source, 'gu'), out = [];
-  const read = at => {
+  const read = start => {
+    let at = start, negative = false;
+    const prefix = SIGN_AT[lang].exec(ahead(text, at));
+    if (prefix) { negative = true; at += prefix[0].length; }
+    else negative = SIGN_BEFORE[lang].test(behind(text, at));
     numbers.lastIndex = at;
     const match = numbers.exec(text);
     if (!match || match.index !== at) return null;
@@ -120,15 +158,21 @@ function quantities(text, lang) {
       if (qian) { value += Number(qian[1]) / 10; end += qian[0].length; }
       else if (!half && (half = HALF_AFTER_UNIT[lang].exec(ahead(text, end)))) { value += 0.5; end += half[0].length; }
     }
+    if (unit === 'c' && !negative) { const below = BELOW_ZERO[lang].exec(ahead(text, end)); if (below) { negative = true; end += below[0].length; } }
+    if (negative) value = -value;
     // Reasons name a fraction as written ("1/3"), any other value as a number.
-    return Number.isFinite(value) ? { value, unit, end, label: match[0].includes('/') && value === numberValue(match[0], lang) ? match[0] : String(value) } : null;
+    return Number.isFinite(value) ? { value, unit, end, label: match[0].includes('/') && Math.abs(value) === numberValue(match[0], lang) ? `${negative ? '-' : ''}${match[0]}` : String(value) } : null;
   };
-  const ratio = (at, end) => /\d\s*:\s*$/.test(behind(text, at)) || /^\s*:\s*\d/.test(ahead(text, end));
+  // Numbers of a ratio (a:b, 3比7 in Chinese) are left to the ratio check; "to" between numbers stays a range.
+  const ratioSep = lang === 'zh' ? '(?::|比)' : ':';
+  const RATIO_BEFORE = new RegExp(`\\d\\s*${ratioSep}\\s*[-−]?$`, 'u'), RATIO_AFTER = new RegExp(`^\\s*${ratioSep}\\s*[-−]?\\d`, 'u');
+  const ratio = (at, end) => RATIO_BEFORE.test(behind(text, at)) || RATIO_AFTER.test(ahead(text, end));
   numbers.lastIndex = 0;
   for (let match; (match = numbers.exec(text));) {
     const at = match.index, first = ratio(at, at + match[0].length) ? null : read(at);
     if (!first) { numbers.lastIndex = at + match[0].length; continue; }
     let token = { lo: first.value, hi: first.value, unit: first.unit, start: at, end: first.end, labels: [first.label, first.label] };
+    // A range "−18 ~ −12" reads its first end as written; a range with a lower end above its upper end is kept as written.
     // A range is one quantity; one unit may serve both ends ("1～2%", "1%～2%", "20 to 30 minutes").
     const rest = ahead(text, first.end);
     const sep = RANGE[lang].exec(rest) ?? (BETWEEN[lang]?.[0].test(behind(text, at)) ? BETWEEN[lang][1].exec(rest) : null);
@@ -279,11 +323,7 @@ export function checkTranslation({ field, source, text, lang }) {
   if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) issues.push('control_character');
   if (HAN.test(text)) issues.push('untranslated_chinese');
   issues.push(...quantityIssues(source, text, lang));
-  const plain = toAscii(source), translated = toAscii(text);
-  for (const [, a, b] of plain.matchAll(RATIO)) {
-    const form = n => lang === 'uk' ? `(?:${escape(n)}|${escape(n.replace('.', ','))})` : escape(n);
-    if (!new RegExp(`${form(a)}\\s*(?::|to|до)\\s*${form(b)}`, 'iu').test(translated)) issues.push(`ratio_missing:${a}:${b}`);
-  }
+  issues.push(...ratioIssues(source, text, lang));
   const negating = source.replace(ZH_NOT_NEGATION, '');
   if (NEGATION.zh.test(negating) && !NEGATION[lang].test(text)) issues.push('negation_missing');
   if (UNCERTAIN.zh.test(negating) && !UNCERTAIN[lang].test(text) && !NEGATION[lang].test(text)) issues.push('uncertainty_missing');
