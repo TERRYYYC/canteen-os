@@ -24,7 +24,8 @@ const versionHref = (recipeId:string, version:number) => recipeHref(recipeId)+'/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A save counts only when the service answers with the recipe this candidate became. */
 const becameRecipe = (data:Candidate) => data.status==='approved'&&typeof data.recipeId==='string'&&UUID.test(data.recipeId)?data.recipeId:null;
-const version = (value:unknown):number|null => typeof value==='number'&&Number.isInteger(value)&&value>0?value:null;
+/** A version is a positive integer the fixed-version page can take in its address (`[1-9][0-9]*`): whole and safe, never one that is a number in form only. */
+const version = (value:unknown):number|null => typeof value==='number'&&Number.isSafeInteger(value)&&value>0?value:null;
 /** What one save made: the recipe, its source version and the version that can be used from now on. */
 type Receipt = { recipeId:string; source:number; effective:number };
 /** Only an old receipt without the organized version falls back to the source one. A bad version, or one older than
@@ -94,6 +95,9 @@ let signIn=0;
 // finished saves leave with the page. A batch still saving when the page is left is the exception, whole: its receipts
 // stay until the person is back on this list, where they are told what was sent and what was not (B10).
 let saving=0,cutByLeaving=false;
+// The receipt of the single save that answered in place. It belongs to that save, so whichever page of this sign-in is on
+// shows it: a language change redraws the list while the save is still out (B13).
+let inline:{id:string;got:Receipt}|null=null;
 function detach(page?:string,rest?:string) {
   update=undefined;
   draftPreviews?.dispose();
@@ -101,10 +105,10 @@ function detach(page?:string,rest?:string) {
   // Receipts of finished saves leave with the page. A refused or unconfirmed one stays recoverable.
   const keep=saving>0||cutByLeaving;
   cutByLeaving=keep&&!(page==='admin'&&rest==='knowledge/drafts');
-  if(!keep)for(const [id,item] of transfers)if(CLOSED.has(item.outcome))transfers.delete(id);
+  if(!keep){for(const [id,item] of transfers)if(CLOSED.has(item.outcome))transfers.delete(id);inline=null;}
 }
 onRoute(detach,false);
-onAuthSessionChange(() => { signIn++;pending.clear();unreadable.clear();transfers.clear();detach();cutByLeaving=false; });
+onAuthSessionChange(() => { signIn++;pending.clear();unreadable.clear();transfers.clear();inline=null;detach();cutByLeaving=false; });
 /** Whether a node is inside another one, whatever the document gives for the keyboard position. */
 const within=(root:Node,node:Node)=>{for(let at:Node|null=node;at;at=at.parentNode)if(at===root)return true;return false;};
 
@@ -191,8 +195,9 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
   const versions=(source:number,effective:number)=>source===effective
     ? t(`第 ${source} 版`,`v${source}`,`v${source}`)
     : t(`原文第 ${source} 版，整理后第 ${effective} 版`,`Source v${source}, organized v${effective}`,`Джерело v${source}, впорядковано v${effective}`);
-  // An earlier save with no confirmed answer waits for its own receipt, never for a different request.
-  const held=(id:string)=>{const outcome=transfers.get(id)?.outcome;return outcome==='unknown'||(outcome!==undefined&&BUSY.has(outcome));};
+  // An earlier save with no confirmed answer waits for its own receipt, never for a different request. One that landed on a
+  // receipt naming no usable version is as unconfirmed as a lost answer: its way on is the receipt's retry, which reads first.
+  const held=(id:string)=>{const item=transfers.get(id);return item?.outcome==='unknown'||(item?.outcome==='failed'&&item.error===NO_VERSION)||(item!==undefined&&BUSY.has(item.outcome));};
 
   // Selection belongs to this rendered list. What is not a to-organize row on the page
   // right now cannot be submitted: not a saved row, not one hidden by another filter.
@@ -263,8 +268,6 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
   // control it is on leaves the document, and the repaint that removes a retry button comes long before there is a
   // result to put the keyboard on. `placed` is the control the last repaint moved it to.
   let anchor:string|null=null, placed:HTMLElement|null=null;
-  // The receipt of the single save that answered in place, as the batch receipts below it do across a repaint.
-  let inline:{id:string;got:Receipt}|null=null;
   const reading=new Set<string>();
   /** The entry of a single save whose receipt named no usable version: what is the matter, and the one way on. */
   const unread=(id:string)=>{
@@ -284,7 +287,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       h('a',{class:'kb-full-video','data-key':'open:'+inline.id,href:versionHref(inline.got.recipeId,inline.got.effective)},t('打开这一版','Open this version','Відкрити цю версію'))):null);
     // A candidate in a batch has its own receipt below, with the same replay of the same request.
     for (const [id,title] of pending) {
-      if(transfers.has(id))continue;
+      // A batch that never sent this dish says nothing about a save made since: its receipt does not stand in for this entry.
+      if(transfers.has(id)&&transfers.get(id)?.outcome!=='skipped')continue;
       const buffer=review(id);
       const recover=()=>{const control=button(t('确认或重试原请求','Check or retry original request','Перевірити або повторити початковий запит'),()=>void save(id,title));control.setAttribute('data-key','retry:'+id);return control;};
       const status=buffer.busy?h('p',{role:'status'},t('正在存为菜谱…','Saving recipe…','Зберігаємо рецепт…'))
@@ -348,11 +352,10 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       const got=data.id===id?receiptOf(data):null;
       // The receipt still names no usable version, or is not this candidate's: the entry stays exactly as it is.
       if(got)landed(id,got,origin,ticket);
-      else if(!(data.id===id&&becameRecipe(data))){
-        // The receipt says this candidate is not a recipe yet, or has another decision. Nothing of that save is confirmed,
-        // and the row, read again, says which it is and offers its save again.
-        forget(id);update?.();void load(null);
-      }
+      // Only this candidate's own receipt, saying it is not a recipe yet or has another decision, spends the entry: nothing of
+      // that save is confirmed, and the row, read again, says which it is and offers its save again. Another candidate's
+      // answer settles nothing, so the entry stays: the save may have landed, and this is its only way on.
+      else if(data.id===id&&!becameRecipe(data)){forget(id);update?.();void load(null);}
     } catch(error) {
       // A receipt that could not be read is not read: the entry stays, now with what went wrong.
       if(current()){unreadable.set(id,error);update?.();}
@@ -381,10 +384,10 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     // The loop outlives the page it started on whenever that page is left with a save out.
     try{for(const [at,{id,title,digest}] of queue.entries()){
       if(!live()){
-        // The page was left, which ends the batch: nothing more is sent from it. What was not sent is said to be that, for
-        // whoever reads these receipts next. Nothing at all is kept across a sign-in.
+        // The page was left or its list replaced, which ends the batch: nothing more is sent from it. What was not sent is
+        // said to be that, for whoever reads these receipts next. Nothing at all is kept across a sign-in.
         if(asked.signIn===signIn){for(const rest of queue.slice(at))if(!transfers.has(rest.id))transfers.set(rest.id,{title:rest.title,outcome:'skipped',replay:false});paint();}
-        return;
+        break;
       }
       if(!only&&(asked.list!==list||!selection.has(id))){
         // Its turn came after the person unchecked it, or replaced the list it was checked on.
@@ -402,7 +405,11 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       // Nothing further can be confirmed without a connection. The rest stays selected for the next click.
       if(transfers.get(id)?.outcome==='unknown')break;
     }}finally{saving--;}
-    if(current()){running=false;paint();if(fromButton)receipts.querySelector<HTMLElement>('.kb-batch-summary')?.focus({preventScroll:true});}
+    // A batch ended by its list being replaced still releases the controls of the page that is on. The keyboard goes to the
+    // summary only when it is still where the batch left it: the person may have moved it on while the saves were out, and
+    // then it stays there, as it does after a retry.
+    const where=document.activeElement,moved=!!where&&where!==document.body&&where!==batch&&!within(receipts,where);
+    if(current()){running=false;paint();if(fromButton&&!moved)receipts.querySelector<HTMLElement>('.kb-batch-summary')?.focus({preventScroll:true});}
   }
   /** Read the receipt first: a candidate that is already a recipe, or no longer waiting, is never written.
    *  `live` says whether the page, the sign-in, and for a row's save the list and its selection, are still the ones that asked. */
@@ -422,21 +429,23 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     // A read settled the retained attempt without resending it.
     const settled=(outcome:'completed'|'failed')=>{if(item.replay||pending.has(id))closeInboxAttempt(review(id),outcome);};
     item.outcome='checking';paint();
-    try {
-      const {data}=await api.request<Candidate>('/favorites/candidates/'+id);
-      if(transfers.get(id)!==item)return;
-      // The read was out while the person left the page or replaced the list. This save is not sent from what is gone.
-      if(!live()){givenUp();return;}
-      const got=data.id===id?receiptOf(data):null;
+    // What the read answered, or how it failed, is decided only once it is back and this save is still asked for. A page, a
+    // sign-in, or a list that is gone by then sends nothing, whatever the read said: a read that failed is no way round.
+    let read:{data:Candidate}|undefined,failure:unknown;
+    try { read=await api.request<Candidate>('/favorites/candidates/'+id); }
+    catch(error) { failure=error; }
+    if(transfers.get(id)!==item)return;
+    if(!live()){givenUp();return;}
+    if(read){
+      const {data}=read,got=data.id===id?receiptOf(data):null;
       if(got){settled('completed');done(item.replay?'saved':'already',got);return;}
       // Already a recipe whose receipt names no usable version: reported as that, not as a changed recipe.
       if(data.id===id&&becameRecipe(data)){settled('completed');done('failed',undefined,NO_VERSION);return;}
       if(data.id===id&&data.status!=='needs_review'){settled('failed');done('conflict');return;}
-    } catch(error) {
-      if(transfers.get(id)!==item)return;
-      if(error instanceof KnowledgeError&&error.status===404){settled('failed');done('conflict');return;}
+    } else {
+      if(failure instanceof KnowledgeError&&failure.status===404){settled('failed');done('conflict');return;}
       // An unconfirmed request waits for a readable receipt. A first attempt lets its own answer decide.
-      if(item.replay&&!(error instanceof KnowledgeError&&error.status>=400&&error.status<500)){item.outcome='unknown';item.error=error;paint();return;}
+      if(item.replay&&!(failure instanceof KnowledgeError&&failure.status>=400&&failure.status<500)){item.outcome='unknown';item.error=failure;paint();return;}
     }
     item.outcome='saving';paint();
     const buffer=review(id);
@@ -475,8 +484,10 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       if(key===painted)return;
       painted=key;
       const outcome=state?.outcome,finished=outcome!==undefined&&SETTLED.has(outcome),busy=outcome!==undefined&&BUSY.has(outcome);
+      // A save that landed and named no usable version is as unconfirmed as a lost answer.
+      const unconfirmed=outcome==='unknown'||(outcome==='failed'&&state?.error===NO_VERSION);
       // An unconfirmed save is not checked either: its receipt below is the only way on, the rule "select all" already keeps.
-      check.disabled=finished||busy||outcome==='unknown';
+      check.disabled=finished||busy||unconfirmed;
       if(check.disabled){check.checked=false;selection.delete(id);sync();}
       const view=outcome==='saved'||outcome==='already'
         ?state?.recipeId&&state.effective?h('a',{class:'kb-catalog-badge','data-key':'open:'+id,href:versionHref(state.recipeId,state.effective)},mark(outcome,t))
@@ -487,7 +498,7 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       if(combined)replace(badge,view??h('span',{class:'kb-catalog-badge pending'},t('待整理','To organize','До опрацювання')));
       else{replace(line,view);line.hidden=!view;}
       // An open preview follows the save once the batch lets go of this candidate or settles it.
-      const follow=finished||outcome==='unknown'||(wasBusy&&!busy);
+      const follow=finished||unconfirmed||(wasBusy&&!busy);
       wasBusy=busy;
       if(follow&&loaded){loaded=false;if(row.open)void details();}
     }};
