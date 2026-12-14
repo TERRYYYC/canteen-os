@@ -136,6 +136,8 @@ test('the same identity in two dishes binds one standard ingredient; chicken par
     rowResult(third.recipe, '姜粉', 'main', identified('spice', '姜', '生姜', { form: '粉' })) ] })])), 201);
   assert.equal(clash.items[0].rows[0].binding, 'name-conflict');
   assert.equal((await ok(await call(f.app, 'GET', `/recipes/${third.id}`))).recipe.ingredients[0].ingredientId, undefined);
+  const conflicted = (await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=all'))).items.find(x => x.subject.recipeId === third.id).rows[0].ingredient;
+  assert.deepEqual([conflicted.status, conflicted.reason, conflicted.proposed, conflicted.conflictWith], ['unknown', 'name-conflict', '生姜', [ids['姜丝']]], 'people and the retry see what it collided with');
 });
 
 test('people keep their values and stale fingerprints are refused', async t => {

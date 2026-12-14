@@ -81,30 +81,33 @@ const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
 const writeJson = (path, value) => writeFile(path, `${JSON.stringify(value, null, 1)}\n`, { mode: 0o600 });
 
 // The snapshot of one subject that the batch answers for: which rows and dish fields are gaps, with fingerprints.
-function snapshot(view, rowGap) {
+function snapshot(view, rowGap, hint = () => null) {
   const dishGap = view.gaps.some(gap => gap.startsWith('dish.'));
   return { subject: view.subject, title: view.title, dishFingerprint: view.dish.fingerprint, dishGap,
     rows: view.rows.map(row => ({ rowId: row.rowId, fingerprint: row.fingerprint, gap: rowGap(view, row) })),
     // Only the allowed business fields (ADR-0013 §2.2). Kept here so a resumed batch sends the same input.
     input: { title: sourceText(view.title), ...(view.description ? { description: sourceText(view.description) } : {}),
       rows: view.rows.map(row => ({ name: sourceText(row.name), ...(row.original ? { original: row.original } : {}),
-        ...(row.preparation ? { preparation: sourceText(row.preparation) } : {}), ...(row.rawText ? { rawText: row.rawText.trim() } : {}) })),
+        ...(row.preparation ? { preparation: sourceText(row.preparation) } : {}), ...(row.rawText ? { rawText: row.rawText.trim() } : {}),
+        ...(hint(view, row) ? { conflict: hint(view, row) } : {}) })),
       steps: view.steps.slice(0, 30).map(step => clip(sourceText(step.text), 240)).filter(Boolean) } };
 }
-function plan(views, opts, rowGap) {
+function plan(views, opts, rowGap, hint) {
   const batches = [];
   let current = [];
   for (const view of views) {
     const rows = current.reduce((sum, s) => sum + s.rows.length, 0);
     if (current.length && (current.length >= opts.batchSize || rows + view.rows.length > opts.maxRows)) { batches.push(current); current = []; }
-    current.push(snapshot(view, rowGap));
+    current.push(snapshot(view, rowGap, hint));
   }
   if (current.length) batches.push(current);
   return batches;
 }
 
 function aiInput(subjects, registry) {
-  return { registry: registry.items.filter(item => item.identity).map(item => ({ standardName: sourceText(item.name), ...item.identity.attributes })),
+  // Aliases are the row names already bound to a record: without them the model cannot see that a name is taken.
+  return { registry: registry.items.filter(item => item.identity).map(item => ({ standardName: sourceText(item.name), ...item.identity.attributes,
+      ...(item.aliases.length ? { aliases: item.aliases } : {}) })),
     dishes: subjects.map((s, si) => ({ ref: `s${si + 1}`, ...s.input, rows: s.input.rows.map((row, ri) => ({ ref: `r${ri + 1}`, ...row })) })) };
 }
 
@@ -281,7 +284,11 @@ async function main() {
     const views = (await allSubjects(opts, 'all')).filter(view => view.rows.some(row => row.ingredient.reason === 'name-conflict'));
     if (views.length) {
       const rowGap = (_view, row) => row.ingredient.reason === 'name-conflict';
-      state.retry = { batches: plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap) };
+      const names = new Map((await api(opts, 'GET', '/kitchen/registry')).items.map(item => [item.id, sourceText(item.name)]));
+      const hint = (_view, row) => row.ingredient.reason !== 'name-conflict' ? null
+        : `上次提议的标准名${row.ingredient.proposed ? `「${row.ingredient.proposed}」` : ''}与${row.ingredient.conflictWith?.length ? `现有标准食材「${row.ingredient.conflictWith.map(id => names.get(id)).join('、')}」的名称或别名`
+          : row.ingredient.conflictWith ? '同批另一种身份的标准名' : '现有标准食材的名称或别名'}重复`;
+      state.retry = { batches: plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap, hint) };
       await writeJson(statePath, state);
       log(`retrying ${views.length} dishes with name conflicts`);
       const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches };

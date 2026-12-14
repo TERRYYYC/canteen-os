@@ -79,7 +79,8 @@ export class KitchenCatalog {
     const basis = result ? JSON.parse(result.basis) : undefined;
     if (documentValue) return result?.value === documentValue ? { value: documentValue, status: 'classified', origin: 'ai' } : { value: documentValue, status: 'kept', origin: null };
     if (result) return { value: result.value, status: result.value === null ? 'unknown' : 'recorded', origin: 'ai',
-      ...(result.value === null && basis ? { reason: basis.outcome ?? 'unspecified', ...(basis.identity?.reason ? { note: basis.identity.reason } : basis.text ? { note: basis.text } : {}) } : {}) };
+      ...(result.value === null && basis ? { reason: basis.outcome ?? 'unspecified', ...(basis.identity?.reason ? { note: basis.identity.reason } : basis.text ? { note: basis.text } : {}),
+        ...(basis.conflictWith ? { proposed: basis.identity?.standardName?.zh, conflictWith: basis.conflictWith } : {}) } : {}) };
     const old = this.repo.one('SELECT 1 FROM kitchen_results WHERE row_id=? AND field=? LIMIT 1', rowId, field);
     return { value: null, status: old ? 'stale' : 'missing', origin: null };
   }
@@ -248,7 +249,11 @@ export class KitchenCatalog {
       const existing = this.repo.one('SELECT ingredient_id FROM ingredient_identities WHERE identity_key=?', proposal.key);
       if (existing) { proposal.row.binding = { outcome: 'bound', ingredientId: existing.ingredient_id, key: proposal.key }; continue; }
       const name = normalizeName(proposal.name);
-      if (ctx.names.has(name) || keysByName.get(name).size > 1) { proposal.row.binding = { outcome: 'name-conflict', key: proposal.key }; continue; }
+      if (ctx.names.has(name) || keysByName.get(name).size > 1) {
+        // Keep who holds the name, so people and a retry can see what it collided with.
+        proposal.row.binding = { outcome: 'name-conflict', key: proposal.key, conflictWith: [...(ctx.names.get(name) ?? [])].sort() };
+        continue;
+      }
       if (!creating.has(proposal.key)) creating.set(proposal.key, []);
       creating.get(proposal.key).push(proposal);
     }
@@ -296,7 +301,7 @@ export class KitchenCatalog {
       const ingredientId = binding.outcome === 'bound' ? binding.ingredientId : null;
       this.insertResult(ctx, target, row.id, 'role', role, result.fingerprint, { text: result.roleBasis });
       this.insertResult(ctx, target, row.id, 'ingredient', ingredientId, result.fingerprint,
-        { outcome: binding.outcome, identity: result.identity, ...(binding.key ? { key: binding.key } : {}) });
+        { outcome: binding.outcome, identity: result.identity, ...(binding.key ? { key: binding.key } : {}), ...(binding.conflictWith ? { conflictWith: binding.conflictWith } : {}) });
       if (ingredientId) {
         if (!ctx.aliases.has(ingredientId)) ctx.aliases.set(ingredientId, []);
         ctx.aliases.get(ingredientId).push(sourceText(row.name));
@@ -444,7 +449,7 @@ export class KitchenCatalog {
           const bindingOpen = !['classified', 'kept', 'recorded'].includes(row.ingredient.status);
           if (roleOpen || bindingOpen) open.rows.push({ rowId: row.rowId, name: row.name,
             ...(roleOpen ? { role: row.role.status } : {}), ...(bindingOpen ? { ingredient: row.ingredient.status, ...(row.ingredient.reason ? { reason: row.ingredient.reason } : {}),
-              ...(row.ingredient.note ? { note: row.ingredient.note } : {}) } : {}) });
+              ...(row.ingredient.note ? { note: row.ingredient.note } : {}), ...(row.ingredient.conflictWith ? { proposed: row.ingredient.proposed, conflictWith: row.ingredient.conflictWith } : {}) } : {}) });
         }
         if (Object.keys(open.dish).length || open.rows.length) pending.push(open);
       }
