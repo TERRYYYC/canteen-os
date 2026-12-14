@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { buildApp } from '../../apps/api/app.mjs';
+import { dishFingerprint, rowFingerprint, fieldFingerprint } from '../../apps/api/kitchen-locator.mjs';
+
+const GENERATOR = { name: 'kitchen-classify', version: '1', model: 'engineering-fixture', instructions: '0'.repeat(64) };
+async function fixture(t) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-eligibility-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  return app;
+}
+const call = (app, method, path, payload, headers = {}) => app.inject({ method, url: `/api/v1${path}`,
+  headers: { host: '127.0.0.1:4390', ...(method === 'GET' ? {} : { 'x-kb-client': 'agent', 'idempotency-key': randomUUID() }), ...headers },
+  ...(payload === undefined ? {} : { payload }) });
+async function ok(response, status = 200) { assert.equal(response.statusCode, status, response.body); return response.json(); }
+const row = (zh, extra = {}) => ({ id: randomUUID(), name: { zh }, amount: { kind: 'unknown' }, ...extra });
+const steps = (...texts) => texts.map(zh => ({ id: randomUUID(), text: { zh } }));
+const save = async (app, recipe) => ok(await call(app, 'POST', '/recipes', recipe, { 'x-kb-client': 'web' }), 201);
+const edit = async (app, detail, change) => ok(await call(app, 'PUT', `/recipes/${detail.id}`, change(structuredClone(detail.recipe)), { 'x-kb-client': 'web', 'if-match': `"v${detail.version}"` }));
+// The judgment as the job would send it: one answer per dish, roles and animal sources per row.
+async function judge(app, detail, dish, rows) {
+  const subjects = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items;
+  const view = subjects.find(s => s.subject.recipeId === detail.id);
+  return ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: GENERATOR, items: [{ subject: view.subject,
+    dish: { fingerprint: view.dish.fingerprint, basis: '按同版菜名、用料、用途、预处理和步骤判断', ...dish },
+    rows: view.rows.map(r => ({ rowId: r.rowId, fingerprint: r.fingerprint, roleBasis: '按本菜用途', identity: { status: 'undetermined', reason: '本测试不判身份' },
+      ...rows[r.name.zh] })) }] }), 201);
+}
+const eligibility = async (app, detail, version = detail.version) => ok(await call(app, 'GET', `/recipes/${detail.id}/revisions/${version}/eligibility`));
+const cucumber = () => ({ title: { zh: '工程夹具·凉拌黄瓜' }, ingredients: [row('黄瓜'), row('蒜', { preparation: { zh: '拍碎' } }), row('调味料', { preparation: { zh: '盐、醋、香油调匀' } })],
+  steps: steps('黄瓜拍碎。', '加蒜和调味料拌匀。') });
+const vegetableRows = { 黄瓜: { role: 'main', animal: 'none' }, 蒜: { role: 'seasoning', animal: 'none' }, 调味料: { role: 'seasoning', animal: 'none' } };
+
+test('the judgment fingerprint covers preparation and steps, not only names', () => {
+  const base = cucumber();
+  const shrimp = structuredClone(base); shrimp.ingredients[2].preparation = { zh: '盐、醋、香油调匀，加一勺虾皮' };
+  const pork = structuredClone(base); pork.steps[1].text = { zh: '加蒜、调味料和炒香的肉末拌匀。' };
+  assert.notEqual(dishFingerprint(shrimp), dishFingerprint(base), 'a shrimp in a seasoning\'s preparation changes what the class rests on');
+  assert.notEqual(dishFingerprint(pork), dishFingerprint(base), 'minced pork added only in a step changes it too');
+  const translated = structuredClone(base); translated.title.en = 'Smashed cucumber';
+  assert.equal(dishFingerprint(translated), dishFingerprint(base), 'a display translation does not');
+  assert.equal(fieldFingerprint('黄瓜'), fieldFingerprint('黄瓜'), '06 field fingerprints are unchanged');
+});
+
+test('a vegetable judgment never carries over to a version that adds shrimp or pork; it is re-judged', async t => {
+  const app = await fixture(t);
+  const v1 = await save(app, cucumber());
+  await judge(app, v1, { course: 'side', composition: 'vegetable', standalone: true, containsAnimalIngredients: false, animalBasis: '用料与步骤均无动物配料' }, vegetableRows);
+  const judged = await eligibility(app, await ok(await call(app, 'GET', `/recipes/${v1.id}`)));
+  assert.deepEqual([judged.status, judged.composition, judged.standalone, judged.containsAnimalIngredients, judged.meatSlotEligible], ['valid', 'vegetable', true, false, false]);
+  const current = await ok(await call(app, 'GET', `/recipes/${v1.id}`));
+  const shrimp = await edit(app, current, recipe => { recipe.ingredients[2].preparation = { zh: '盐、醋、香油调匀，加一勺虾皮' }; return recipe; });
+  const stale = await eligibility(app, shrimp);
+  assert.equal(stale.status, 'stale', 'the earlier judgment is not proof for this version');
+  assert.equal(stale.containsAnimalIngredients, null);
+  assert.equal((await eligibility(app, current)).status, 'valid', 'the judged version keeps its judgment');
+  await judge(app, shrimp, { course: 'side', composition: 'mixed', standalone: true, containsAnimalIngredients: true, animalBasis: '调味料的预处理加入虾皮' },
+    { ...vegetableRows, 调味料: { role: 'seasoning', animal: 'flesh' } });
+  const rejudged = await eligibility(app, shrimp);
+  assert.deepEqual([rejudged.status, rejudged.composition, rejudged.containsAnimalIngredients, rejudged.meatSlotEligible], ['valid', 'mixed', true, false]);
+  const fingerprint = await call(app, 'GET', `/recipes/${v1.id}/revisions/${shrimp.version}/eligibility?fingerprint=${'0'.repeat(64)}`);
+  assert.equal((await ok(fingerprint)).status, 'stale', 'a precheck with an older fingerprint is refused');
+});
+
+test('two dishes both labelled meat by a person: seasoning shrimp is not a meat slot, beef as the main is', async t => {
+  const app = await fixture(t);
+  const a = await save(app, { title: { zh: '工程夹具·甲·芥末老虎菜' }, ingredients: [row('青椒'), row('黄瓜'), row('虾皮', { preparation: { zh: '少许，提鲜' } })], steps: steps('拌匀。') });
+  const b = await save(app, { title: { zh: '工程夹具·乙·韭菜土豆拌牛肉' }, ingredients: [row('牛腱'), row('韭菜'), row('土豆')], steps: steps('牛腱卤熟切片，与韭菜土豆拌匀。') });
+  for (const detail of [a, b]) await ok(await call(app, 'PUT', `/recipes/${detail.id}/classification`, { composition: 'meat', note: '师傅原标签' }, { 'x-kb-client': 'web', 'if-match': '"v1"' }));
+  await judge(app, a, { course: 'side', composition: 'mixed', standalone: true, containsAnimalIngredients: true, animalBasis: '只有虾皮且仅提鲜' },
+    { 青椒: { role: 'main', animal: 'none' }, 黄瓜: { role: 'main', animal: 'none' }, 虾皮: { role: 'seasoning', animal: 'flesh' } });
+  await judge(app, b, { course: 'side', composition: 'meat', standalone: true, containsAnimalIngredients: true, animalBasis: '牛腱为主料' },
+    { 牛腱: { role: 'main', animal: 'flesh' }, 韭菜: { role: 'main', animal: 'none' }, 土豆: { role: 'main', animal: 'none' } });
+  const [ea, eb] = [await eligibility(app, await ok(await call(app, 'GET', `/recipes/${a.id}`))), await eligibility(app, await ok(await call(app, 'GET', `/recipes/${b.id}`)))];
+  assert.deepEqual([ea.composition, ea.classification.composition.origin, ea.containsAnimalIngredients, ea.meatSlotEligible], ['meat', 'human', true, false], 'label kept, not a meat slot');
+  assert.deepEqual([eb.composition, eb.containsAnimalIngredients, eb.meatSlotEligible], ['meat', true, true]);
+  // A role nobody could decide leaves the meat slot unknown, never yes.
+  const unclear = await save(app, { title: { zh: '工程夹具·用途不明' }, ingredients: [row('牛肉碎'), row('白菜')], steps: steps('同炒。') });
+  await ok(await call(app, 'PUT', `/recipes/${unclear.id}/classification`, { composition: 'meat' }, { 'x-kb-client': 'web', 'if-match': '"v1"' }));
+  await judge(app, unclear, { course: 'side', composition: 'meat', standalone: true, containsAnimalIngredients: true, animalBasis: '有牛肉碎' },
+    { 牛肉碎: { role: 'unspecified', animal: 'flesh' }, 白菜: { role: 'main', animal: 'none' } });
+  assert.equal((await eligibility(app, await ok(await call(app, 'GET', `/recipes/${unclear.id}`)))).meatSlotEligible, null);
+});
+
+test('a semi-finished skin is not a standalone dish whatever its labels; the catalog carries the same judgment', async t => {
+  const app = await fixture(t);
+  const skin = await save(app, { title: { zh: '工程夹具·麻糍皮（商用蒸制及搅打）' }, ingredients: [row('糯米粉'), row('水')], steps: steps('蒸熟搅打成皮。') });
+  await judge(app, skin, { course: 'other', composition: 'other', standalone: false, containsAnimalIngredients: false, animalBasis: '糯米粉和水' },
+    { 糯米粉: { role: 'main', animal: 'none' }, 水: { role: 'seasoning', animal: 'none' } });
+  const item = (await ok(await call(app, 'GET', '/kitchen/catalog'))).items.find(x => x.recipeId === skin.id);
+  assert.deepEqual([item.eligibility.status, item.eligibility.standalone, item.eligibility.meatSlotEligible], ['valid', false, false]);
+  assert.equal(item.eligibility.basisFingerprint, (await eligibility(app, await ok(await call(app, 'GET', `/recipes/${skin.id}`)))).basisFingerprint);
+  const missing = await save(app, { title: { zh: '工程夹具·未整理' }, ingredients: [row('土豆')], steps: steps('炒。') });
+  assert.deepEqual([(await eligibility(app, missing)).status, (await eligibility(app, missing)).standalone], ['missing', null]);
+});

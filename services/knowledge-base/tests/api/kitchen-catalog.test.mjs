@@ -60,7 +60,19 @@ function beefBatch(detail) {
   ] })]);
 }
 
-test('a saved dish stays 未分类 until a kitchen batch writes a new revision with roles and trusted bindings', async t => {
+const OPERATOR = '工程测试·师傅（非真实）';
+// A chef or admin adopts the previewed proposals (ADR-0013 §6): every non-conflicting group with its digest.
+async function adopt(app, pick = () => true, key = randomUUID()) {
+  const preview = await ok(await call(app, 'GET', '/kitchen/proposals'));
+  const groups = preview.groups.filter(group => !group.conflict && pick(group)).map(({ key: k, digest }) => ({ key: k, digest }));
+  const body = { groups, operator: OPERATOR };
+  const response = await call(app, 'POST', '/kitchen/adoptions', body, { 'x-kb-client': 'web', 'idempotency-key': key });
+  return { preview, body, response, receipt: response.statusCode < 300 ? response.json() : null };
+}
+const statuses = async (app, recipeId) => Object.fromEntries((await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items
+  .find(item => item.subject.recipeId === recipeId).rows.map(r => [r.name.zh, r.ingredient]));
+
+test('a saved dish stays 未分类 until a batch writes its roles; bindings wait for a person to adopt them', async t => {
   const f = await fixture(t);
   const first = await saved(f.app, beefDish());
   assert.ok(first.recipe.ingredients.every(r => r.role === undefined && r.ingredientId === undefined), 'precondition: the original problem');
@@ -73,69 +85,127 @@ test('a saved dish stays 未分类 until a kitchen batch writes a new revision w
   const receipt = await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(first)), 201);
   assert.equal(receipt.items[0].revision.version, 2);
   const current = await ok(await call(f.app, 'GET', `/recipes/${first.id}`));
-  assert.equal(current.version, 2);
   const byName = Object.fromEntries(current.recipe.ingredients.map(r => [r.name.zh, r]));
-  assert.equal(byName['牛里脊'].role, 'main');
-  assert.equal(byName['白胡椒粉'].role, 'seasoning');
-  assert.equal(byName['生姜'].role, 'seasoning');
-  assert.equal(byName['水'].role, undefined, 'unknown stays unspecified');
-  assert.ok(byName['牛里脊'].ingredientId && byName['白胡椒粉'].ingredientId && byName['生姜'].ingredientId);
-  assert.equal(byName['水'].ingredientId, undefined, 'undetermined keeps the row identity');
+  assert.deepEqual(['牛里脊', '白胡椒粉', '生姜', '水'].map(n => byName[n].role), ['main', 'seasoning', 'seasoning', undefined], 'roles need no person');
+  assert.ok(current.recipe.ingredients.every(r => r.ingredientId === undefined), 'a new mapping does not bind before it is adopted');
+  const before = await statuses(f.app, first.id);
+  assert.deepEqual([before['牛里脊'].status, before['牛里脊'].proposal.standardName, before['水'].status], ['proposed', '牛里脊', 'unknown']);
   assert.deepEqual(current.recipe.ingredients.map(r => [r.name, r.amount, r.preparation]), first.recipe.ingredients.map(r => [r.name, r.amount, r.preparation]), 'original words untouched');
-  const original = await ok(await call(f.app, 'GET', `/recipes/${first.id}/revisions/1`));
-  assert.ok(original.recipe.ingredients.every(r => r.role === undefined && r.ingredientId === undefined), 'v1 stays as saved');
-  const pepper = await ok(await call(f.app, 'GET', `/ingredients/${byName['白胡椒粉'].ingredientId}`));
-  assert.deepEqual(pepper.ingredient.name, { zh: '白胡椒粉' });
-  assert.equal(pepper.ingredient.role, undefined, 'role is per dish, never written to the shared record');
-  assert.equal(pepper.ingredient.qty, undefined);
+  assert.ok((await ok(await call(f.app, 'GET', `/recipes/${first.id}/revisions/1`))).recipe.ingredients.every(r => r.role === undefined), 'v1 stays as saved');
+
+  const key = randomUUID();
+  const { preview, body: adoptionBody, receipt: adoption } = await adopt(f.app, () => true, key);
+  assert.deepEqual(preview.groups.map(g => g.standardName).sort(), ['牛里脊', '生姜', '白胡椒粉'].sort());
+  assert.deepEqual(preview.groups.find(g => g.standardName === '白胡椒粉').mergeEffect, { beforeLines: 1, afterLines: 1, standardName: '白胡椒粉' });
+  assert.deepEqual([adoption.operator, adoption.created.length, adoption.revisions[0].version], [OPERATOR, 3, 3]);
+  const bound = await ok(await call(f.app, 'GET', `/recipes/${first.id}`));
+  const ids = Object.fromEntries(bound.recipe.ingredients.map(r => [r.name.zh, r.ingredientId]));
+  assert.ok(ids['牛里脊'] && ids['白胡椒粉'] && ids['生姜'] && ids['水'] === undefined);
+  const pepper = await ok(await call(f.app, 'GET', `/ingredients/${ids['白胡椒粉']}`));
+  assert.deepEqual([pepper.ingredient.name, pepper.ingredient.role, pepper.ingredient.qty], [{ zh: '白胡椒粉' }, undefined, undefined], 'role is per dish, never on the shared record');
 
   const replay = await call(f.app, 'POST', '/kitchen/batches', beefBatch(first));
-  assert.equal(replay.statusCode, 200, replay.body);
-  assert.equal(replay.headers['idempotency-replayed'], 'true');
-  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${first.id}`))).version, 2, 'replay writes nothing');
+  assert.deepEqual([replay.statusCode, replay.headers['idempotency-replayed']], [200, 'true']);
+  const again = await call(f.app, 'POST', '/kitchen/adoptions', adoptionBody, { 'x-kb-client': 'web', 'idempotency-key': key });
+  assert.deepEqual([again.statusCode, again.headers['idempotency-replayed'], again.json().adoptionId], [201, 'true', adoption.adoptionId], 'the same request replays its receipt');
+  assert.equal((await ok(await call(f.app, 'GET', '/kitchen/registry'))).items.length, 3, 'no duplicate records');
+  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${first.id}`))).version, 3);
   const catalog = await ok(await call(f.app, 'GET', '/kitchen/catalog'));
-  assert.deepEqual(catalog.items.map(i => [i.recipeId, i.version, i.course, i.composition]), [[first.id, 2, 'main', 'meat']]);
+  assert.deepEqual(catalog.items.map(i => [i.recipeId, i.version, i.course, i.composition]), [[first.id, 3, 'main', 'meat']]);
   await f.reopen();
   assert.equal((await ok(await call(f.app, 'GET', '/kitchen/catalog'))).items[0].course, 'main');
 });
 
-test('the same identity in two dishes binds one standard ingredient; chicken parts stay apart', async t => {
+test('two dishes with one identity stay apart until adopted, then share one record; chicken parts never merge', async t => {
   const f = await fixture(t);
   const beef = await saved(f.app, beefDish());
   await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(beef)), 201);
   const chicken = await saved(f.app, chickenDish());
   const r = chicken.recipe;
-  const body = batch([recipeItem(chicken, { dish: dish(r, 'main', 'meat'), rows: [
+  const receipt = await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(chicken, { dish: dish(r, 'main', 'meat'), rows: [
     rowResult(r, '鸡胸', 'main', identified('poultry', '鸡', '鸡胸肉', { part: '鸡胸' })),
     rowResult(r, '带骨鸡腿', 'main', identified('poultry', '鸡', '带骨鸡腿', { part: '带骨鸡腿' })),
     rowResult(r, '鸡肉', 'main', identified('poultry', '鸡', '鸡肉', {})),
     rowResult(r, '白胡椒粉', 'seasoning', identified('spice', '白胡椒', '白胡椒粉', { form: '粉' })),
     rowResult(r, '姜丝', 'main', identified('vegetable', '姜', '生姜')),
-  ] })]);
-  const receipt = await ok(await call(f.app, 'POST', '/kitchen/batches', body), 201);
-  const outcome = Object.fromEntries(receipt.items[0].rows.map(x => [r.ingredients.find(y => y.id === x.rowId).name.zh, x]));
-  assert.equal(outcome['鸡肉'].binding, 'part-unknown');
-  const after = await ok(await call(f.app, 'GET', `/recipes/${chicken.id}`));
-  const ids = Object.fromEntries(after.recipe.ingredients.map(x => [x.name.zh, x.ingredientId]));
-  const beefIds = Object.fromEntries((await ok(await call(f.app, 'GET', `/recipes/${beef.id}`))).recipe.ingredients.map(x => [x.name.zh, x]));
-  assert.equal(ids['白胡椒粉'], beefIds['白胡椒粉'].ingredientId, 'shared seasoning is one record');
-  assert.equal(ids['姜丝'], beefIds['生姜'].ingredientId, 'synonym bound to the same ginger');
-  assert.equal(after.recipe.ingredients.find(x => x.name.zh === '姜丝').role, 'main');
-  assert.equal(beefIds['生姜'].role, 'seasoning', 'ginger keeps its own role in each dish');
-  assert.ok(ids['鸡胸'] && ids['带骨鸡腿'] && ids['鸡胸'] !== ids['带骨鸡腿']);
-  assert.equal(ids['鸡肉'], undefined, 'part-unknown chicken keeps its row identity');
-  const ginger = await ok(await call(f.app, 'GET', `/ingredients/${ids['姜丝']}`));
-  assert.deepEqual(ginger.ingredient.aliases, ['姜丝'], 'synonym recorded once');
+  ] })])), 201);
+  assert.equal(receipt.items[0].rows.find(x => x.rowId === r.ingredients[2].id).binding, 'part-unknown');
+  for (const id of [beef.id, chicken.id]) assert.ok((await ok(await call(f.app, 'GET', `/recipes/${id}`))).recipe.ingredients.every(x => !x.ingredientId), 'listed separately before adoption');
+  const groups = Object.fromEntries((await ok(await call(f.app, 'GET', '/kitchen/proposals'))).groups.map(g => [g.standardName, g]));
+  assert.deepEqual([groups['白胡椒粉'].dishes, groups['白胡椒粉'].mergeEffect.beforeLines, groups['白胡椒粉'].mergeEffect.afterLines], [2, 2, 1]);
+  assert.deepEqual(groups['生姜'].rows.map(x => x.name.zh).sort(), ['姜丝', '生姜'].sort());
+  assert.ok(groups['鸡胸肉'] && groups['带骨鸡腿'] && !groups['鸡肉'], 'part-unknown chicken is not even proposed');
+
+  await adopt(f.app);
+  const ids = Object.fromEntries((await ok(await call(f.app, 'GET', `/recipes/${chicken.id}`))).recipe.ingredients.map(x => [x.name.zh, x]));
+  const beefRows = Object.fromEntries((await ok(await call(f.app, 'GET', `/recipes/${beef.id}`))).recipe.ingredients.map(x => [x.name.zh, x]));
+  assert.equal(ids['白胡椒粉'].ingredientId, beefRows['白胡椒粉'].ingredientId, 'shared seasoning is one record');
+  assert.equal(ids['姜丝'].ingredientId, beefRows['生姜'].ingredientId, 'synonym bound to the same ginger');
+  assert.deepEqual([ids['姜丝'].role, beefRows['生姜'].role], ['main', 'seasoning'], 'ginger keeps its own role in each dish');
+  assert.ok(ids['鸡胸'].ingredientId && ids['带骨鸡腿'].ingredientId && ids['鸡胸'].ingredientId !== ids['带骨鸡腿'].ingredientId);
+  assert.equal(ids['鸡肉'].ingredientId, undefined, 'part-unknown chicken keeps its row identity');
+  assert.deepEqual((await ok(await call(f.app, 'GET', `/ingredients/${ids['姜丝'].ingredientId}`))).ingredient.aliases, ['姜丝']);
   const registry = await ok(await call(f.app, 'GET', '/kitchen/registry'));
   assert.equal(registry.items.length, 5);
   assert.ok(registry.items.every(item => item.identity.key === identityKey(item.identity.attributes)));
 
-  // A different identity that claims an existing standard name is a conflict, not a merge.
+  // An adopted rule binds later rows by itself; a different identity claiming its name is a conflict, not a merge.
+  const later = await saved(f.app, { title: { zh: '工程夹具·胡椒汤' }, ingredients: [row('白胡椒粉')], steps: [{ id: randomUUID(), text: { zh: '煮汤' } }] });
+  const reused = await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(later, { rows: [
+    rowResult(later.recipe, '白胡椒粉', 'seasoning', identified('spice', '白胡椒', '白胡椒粉', { form: '粉' })) ] })])), 201);
+  assert.deepEqual([reused.items[0].rows[0].binding, reused.items[0].rows[0].ingredientId], ['bound', ids['白胡椒粉'].ingredientId]);
   const third = await saved(f.app, { title: { zh: '工程夹具·姜粉饮' }, ingredients: [row('姜粉')], steps: [{ id: randomUUID(), text: { zh: '冲饮' } }] });
   const clash = await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(third, { rows: [
     rowResult(third.recipe, '姜粉', 'main', identified('spice', '姜', '生姜', { form: '粉' })) ] })])), 201);
   assert.equal(clash.items[0].rows[0].binding, 'name-conflict');
-  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${third.id}`))).recipe.ingredients[0].ingredientId, undefined);
+  const conflicted = (await statuses(f.app, third.id))['姜粉'];
+  assert.deepEqual([conflicted.status, conflicted.reason, conflicted.proposed, conflicted.conflictWith], ['unknown', 'name-conflict', '生姜', [ids['姜丝'].ingredientId]]);
+});
+
+test('a person unbinding one row keeps it unbound through new cuts and late batches; restoring auto lets the rule bind again', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, beefDish());
+  const b = await saved(f.app, { title: { zh: '工程夹具·胡椒豆腐' }, ingredients: [row('豆腐'), row('白胡椒粉', { amount: text('少许') })], steps: [{ id: randomUUID(), text: { zh: '豆腐煎香撒胡椒。' } }] });
+  const tofuBatch = detail => batch([recipeItem(detail, { rows: [rowResult(detail.recipe, '豆腐', 'main', identified('soy', '豆腐', '豆腐')),
+    rowResult(detail.recipe, '白胡椒粉', 'seasoning', identified('spice', '白胡椒', '白胡椒粉', { form: '粉' }))] })]);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(a)), 201);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', tofuBatch(await ok(await call(f.app, 'GET', `/recipes/${b.id}`)))), 201);
+  await adopt(f.app);
+  const pepperOf = async id => (await ok(await call(f.app, 'GET', `/recipes/${id}`))).recipe.ingredients.find(x => x.name.zh === '白胡椒粉');
+  const pepper = (await pepperOf(a.id)).ingredientId;
+  assert.equal((await pepperOf(b.id)).ingredientId, pepper);
+
+  // 详情 → 对应的标准食材 → 不绑定: a normal save without the binding is this person's decision for this row only.
+  const unbind = async detail => ok(await call(f.app, 'PUT', `/recipes/${b.id}`, (recipe => { delete recipe.ingredients[1].ingredientId; return recipe; })(structuredClone(detail.recipe)),
+    { 'x-kb-client': 'web', 'if-match': `"v${detail.version}"` }));
+  let current = await unbind(await ok(await call(f.app, 'GET', `/recipes/${b.id}`)));
+  assert.deepEqual([(await statuses(f.app, b.id))['白胡椒粉'].status, (await statuses(f.app, b.id))['白胡椒粉'].value, (await statuses(f.app, b.id))['白胡椒粉'].decision], ['human', null, 'unbind']);
+  current = await ok(await call(f.app, 'PUT', `/recipes/${b.id}`, (recipe => { recipe.ingredients[1].preparation = { zh: '现磨' }; return recipe; })(structuredClone(current.recipe)),
+    { 'x-kb-client': 'web', 'if-match': `"v${current.version}"` }));
+  const late = await ok(await call(f.app, 'POST', '/kitchen/batches', tofuBatch(current)), 201);
+  assert.equal(late.items[0].rows[1].binding, 'human', 'a rerun or late result does not bind it back');
+  assert.equal((await pepperOf(b.id)).ingredientId, undefined);
+  assert.equal((await pepperOf(a.id)).ingredientId, pepper, 'the other dish keeps its binding');
+
+  const restore = (headers, version) => call(f.app, 'POST', `/recipes/${b.id}/ingredient-decisions`, { rowId: current.recipe.ingredients[1].id }, { 'if-match': `"v${version}"`, ...headers });
+  assert.equal((await restore({ 'x-kb-client': 'agent' }, current.version)).statusCode, 403, 'only people restore automatic matching');
+  assert.equal((await restore({ 'x-kb-client': 'web' }, current.version - 1)).statusCode, 409);
+  const restored = await ok(await restore({ 'x-kb-client': 'web' }, current.version));
+  assert.deepEqual([restored.version, restored.ingredientId], [current.version + 1, pepper], 'the adopted rule applies again at once');
+  assert.equal((await pepperOf(b.id)).ingredientId, pepper);
+  assert.notEqual((await statuses(f.app, b.id))['白胡椒粉'].status, 'human', 'the row is automatic again');
+
+  // A preview that no longer matches what is proposed cannot be adopted.
+  const c = await saved(f.app, { title: { zh: '工程夹具·蚝油生菜' }, ingredients: [row('生菜'), row('蚝油')], steps: [{ id: randomUUID(), text: { zh: '生菜焯水淋蚝油。' } }] });
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(c, { rows: [rowResult(c.recipe, '生菜', 'main', identified('vegetable', '生菜', '生菜')),
+    rowResult(c.recipe, '蚝油', 'seasoning', identified('sauce', '蚝油', '蚝油'))] })])), 201);
+  const preview = await ok(await call(f.app, 'GET', '/kitchen/proposals'));
+  const saved2 = await ok(await call(f.app, 'GET', `/recipes/${c.id}`));
+  await ok(await call(f.app, 'PUT', `/recipes/${c.id}`, (recipe => { recipe.ingredients[1].preparation = { zh: '少许' }; return recipe; })(structuredClone(saved2.recipe)), { 'x-kb-client': 'web', 'if-match': `"v${saved2.version}"` }));
+  const stale = await call(f.app, 'POST', '/kitchen/adoptions', { groups: preview.groups.map(({ key, digest }) => ({ key, digest })), operator: OPERATOR }, { 'x-kb-client': 'web' });
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.equal(stale.json().error.code, 'PREVIEW_CHANGED');
+  assert.equal((await call(f.app, 'POST', '/kitchen/adoptions', { groups: [], operator: OPERATOR }, { 'x-kb-client': 'agent' })).statusCode, 403, 'AI cannot adopt its own mappings');
 });
 
 test('people keep their values and stale fingerprints are refused', async t => {
@@ -153,7 +223,7 @@ test('people keep their values and stale fingerprints are refused', async t => {
   const rows = Object.fromEntries(receipt.items[0].rows.map(x => [first.recipe.ingredients.find(y => y.id === x.rowId).name.zh, x]));
   assert.equal(rows['生姜'].role, 'stale');
   assert.equal(rows['白胡椒粉'].role, 'kept');
-  assert.equal(receipt.items[0].dish.course, 'protected');
+  assert.equal(receipt.items[0].dish.course, 'stale', 'an answer on an outdated basis is not recorded; the person\'s class stays in force');
   const current = await ok(await call(f.app, 'GET', `/recipes/${first.id}`));
   assert.equal(current.version, second.version + 1);
   const names = Object.fromEntries(current.recipe.ingredients.map(x => [x.name.zh, x]));
@@ -193,6 +263,8 @@ test('a candidate keeps its original document; results apply when it is saved', 
   const unchanged = await ok(await call(f.app, 'GET', `/favorites/candidates/${candidate.id}`));
   assert.deepEqual(unchanged.recipe, candidate.recipe, 'candidate document is the original');
 
+  const adoption = await adopt(f.app);
+  assert.equal(adoption.receipt.applied.length, 2, 'adopted while still a candidate');
   const approved = await ok(await call(f.app, 'POST', `/favorites/candidates/${candidate.id}/review`, { decision: 'approve', reviewer: '工程测试', note: '' }, { 'x-kb-client': 'web' }));
   assert.equal(approved.recipeVersion, 1);
   const current = await ok(await call(f.app, 'GET', `/recipes/${approved.recipeId}`));

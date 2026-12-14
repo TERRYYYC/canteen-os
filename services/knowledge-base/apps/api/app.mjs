@@ -56,6 +56,7 @@ export async function buildApp(input = {}) {
   const standardTechniques = new StandardTechniques(repository);
   const adoption = new RecipeAdoption(repository, standardIngredients, standardTechniques);
   const kitchen = new KitchenCatalog(repository, standardIngredients);
+  repository.afterRecipeWrite = info => kitchen.recordHumanBindings(info);
   const app = Fastify({ logger: input.logger ?? false, trustProxy: false, bodyLimit: 4 * 1024 * 1024, logController: new LogController({ disableRequestLogging: true }) });
   app.decorate('kbConfig', config);
   app.addHook('onClose', async () => { database.db.close(); });
@@ -117,6 +118,17 @@ export async function buildApp(input = {}) {
     app.get('/api/v1/kitchen/batches/:id', async request => kitchen.batch(uuid(request.params.id)));
     app.get('/api/v1/kitchen/catalog', async request => kitchen.catalog(request.query));
     app.get('/api/v1/kitchen/report', async () => kitchen.report());
+    app.get('/api/v1/kitchen/proposals', async request => kitchen.proposals(request.query));
+    app.post('/api/v1/kitchen/adoptions', async (request, reply) => {
+      const result = kitchen.adopt(request.body, writeHeaders(request, false), '/api/v1/kitchen/adoptions');
+      return reply.code(result.status).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
+    });
+    app.post('/api/v1/recipes/:id/ingredient-decisions', async (request, reply) => {
+      const id = uuid(request.params.id);
+      const result = kitchen.restoreAuto(id, request.body, writeHeaders(request, true), `/api/v1/recipes/${id}/ingredient-decisions`);
+      return reply.code(result.status).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
+    });
+    app.get('/api/v1/recipes/:id/revisions/:version/eligibility', async request => kitchen.versionEligibility(uuid(request.params.id), revisionVersion(request.params.version), request.query));
     app.get('/api/v1/recipes/:id/classification', async (request, reply) => {
       const view = kitchen.classification(uuid(request.params.id));
       return reply.header('ETag', `"v${view.version}"`).send(view);

@@ -33,11 +33,28 @@ export function rowFingerprint(recipe, row) {
     preparation: sourceText(row.preparation), rawText: typeof row.rawText === 'string' ? row.rawText.trim() : '' });
 }
 
-/** What a dish class depends on: title, description and the ingredient names in order. */
-export function dishFingerprint(recipe) {
-  return hash({ v: 1, title: sourceText(recipe.title), description: sourceText(recipe.description),
-    rows: (recipe.ingredients ?? []).map(row => sourceText(row.name)) });
+const plain = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+/**
+ * Everything a dish judgment (class, standalone, animal ingredients, meat slot) rests on, for one exact recipe version
+ * (weekly-menu-eligibility c760e06): title, description, each row's name, original words, canteen amount, role,
+ * preparation, raw text and kitchen notes (cut, timing, technique used), and every step. Source text only, so a display
+ * translation never changes it. The judgment does not read standard-ingredient records (each row's animal source is
+ * judged from its own words), so bindings and record revisions are not part of it: adopting a mapping does not void a
+ * judgment. If a judgment ever reads a record, the revision it read must join this basis.
+ */
+export function judgmentBasis(recipe) {
+  return { title: sourceText(recipe.title), description: sourceText(recipe.description),
+    rows: (recipe.ingredients ?? []).map(row => ({ name: sourceText(row.name), original: originalWords(row) || null,
+      qty: row.qty ? { value: row.qty.value ?? null, unit: row.qty.unit } : null,
+      role: row.role && row.role !== 'unspecified' ? row.role : null, preparation: sourceText(row.preparation), rawText: plain(row.rawText),
+      kitchen: row.kitchenPrep ? { note: sourceText(row.kitchenPrep.note), size: plain(row.kitchenPrep.size), timing: row.kitchenPrep.timing ?? null,
+        techniqueId: row.kitchenPrep.techniqueId ?? null } : null })),
+    steps: (recipe.steps ?? []).map(step => ({ text: sourceText(step.text), techniqueId: step.techniqueId ?? null })) };
 }
+
+/** The dish judgment fingerprint (v2). v1 covered only title, description and row names, which Sol showed is not proof. */
+export const dishFingerprint = recipe => hash({ v: 2, basis: judgmentBasis(recipe) });
 
 /** Every translatable source field of a recipe or candidate document, with its locator target and fingerprint. */
 export function translatableFields(recipe) {
