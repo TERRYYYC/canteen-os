@@ -240,3 +240,42 @@ test('a refused batch whose reload also fails keeps everything disabled, then re
   assert.equal(world.posts.length, 1);
   assert.ok(groupsShown(h).every(g => !g.querySelector('input').disabled), 'picking works again once the list is fresh');
 });
+
+// Astra's check of de84701 (catalog-de84701.json): two quick clicks on 重新读取建议 sent two reads, and the older one,
+// arriving last, made an adopted group pickable again (or marked a fresh page as failed). One read at a time, only the
+// latest read may change the page, and reading never writes anything.
+test('re-reading is one read at a time; a late read cannot undo a newer page; reading never writes', async () => {
+  const held = defer();
+  const world = { groups: [ginger, pepper], reads: 0, posts: 0 };
+  const listed = () => json({ groups: world.groups, totals: { groups: world.groups.length, rows: 4, conflicts: 0 } });
+  const handler = (url, init) => {
+    if (url.endsWith('/kitchen/proposals')) {
+      world.reads++;
+      if (world.reads === 2) return json({ error: { code: 'upstream_error', message: 'down' } }, 503);
+      if (world.reads === 3) return held.promise.then(listed);
+      return listed();
+    }
+    if (url.endsWith('/kitchen/adoptions') && init.method === 'POST') {
+      world.posts++;
+      const body = JSON.parse(init.body);
+      world.groups = world.groups.filter(group => !body.groups.some(item => item.key === group.key));
+      return json({ adoptionId: `a${world.posts}`, created: body.groups.map(item => ({ ingredientId: 'i', name: 'x', key: item.key, rows: 1 })), applied: [{}], skipped: [] }, 201);
+    }
+    return json({ items: [], nextCursor: null });
+  };
+  const h = await setup(handler); await h.mount('mappings');
+  pick(h, ginger.key); typeInto(h, '操作者（必填）', '工程测试·师傅');
+  h.click('采纳所选 1 组'); await h.flush();
+  assert.ok(texts(h).some(t => t.includes('建议列表没能重新读取')), 'the refresh after adopting failed');
+  h.click('重新读取建议'); await h.flush();
+  const again = h.all('button').find(b => b.textContent === '重新读取建议');
+  if (again && !again.disabled) { again.click(); await h.flush(); }
+  assert.equal(world.reads, 3, 'a second click waits for the read in flight');
+  held.resolve(); await h.flush();
+  assert.deepEqual(groupsShown(h).map(g => g.getAttribute('data-key')), [pepper.key]);
+  pick(h, pepper.key);
+  h.click('采纳所选 1 组'); await h.flush();
+  assert.equal(world.posts, 2, 'only the two adoptions wrote anything');
+  assert.deepEqual(groupsShown(h).map(g => g.getAttribute('data-key')), [], 'nothing adopted comes back');
+  assert.ok(texts(h).some(t => t.startsWith('已采纳 1 组') && t.includes('剩余建议已重新读取')));
+});
