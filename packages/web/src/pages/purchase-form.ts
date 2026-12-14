@@ -20,6 +20,16 @@ export type PurchaseConflict = ShoppingListView;
 const sameBasis = (a: ShoppingBasis, b: ShoppingBasis): boolean => a.sourceRevision === b.sourceRevision &&
   JSON.stringify(normalizeSelection(a.selection)) === JSON.stringify(normalizeSelection(b.selection));
 const handleBasis = (view: SavedTeamMealsView): ShoppingBasis => ({ sourceRevision: view.sourceRevision, selection: view.projection.selection });
+/**
+ * The list as this page holds it: without the receipts of confirmed references. They belong to the saved list
+ * and the service keeps them itself. A document that carries them back is refused once they are no longer
+ * exactly the saved ones, and after many confirms it is too large to send at all.
+ */
+const held = (source: Source<ShoppingList>): Source<ShoppingList> => {
+  if (!Object.hasOwn(source.content, 'referenceReceipts')) return source;
+  const { referenceReceipts: _kept, ...content } = source.content;
+  return { ...source, content };
+};
 const reviewMetadata = (review: ShoppingReviewView): PurchaseReview => ({ previous: review.previous,
   ...structuredClone({ added: review.result.added, removed: review.result.removed, reviewRequired: review.result.reviewRequired, retained: review.result.retained,
     referencesCleared: review.result.referencesCleared ?? [] }),
@@ -95,7 +105,8 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
     const same = sameBasis(handleBasis(loaded.basis), handleBasis(record!.basis));
     const priorBasis = record!.basis, priorReview = record!.review;
     if (!same) { record!.basis = loaded.basis; record!.review = null; }
-    if (!session.replace(loaded.source.content, loaded.source, state.contextId)) {
+    const source = held(loaded.source);
+    if (!session.replace(source.content, source, state.contextId)) {
       record!.basis = priorBasis; record!.review = priorReview; return false;
     }
     return true;
@@ -124,8 +135,9 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
       }
       const loaded = await vm.loadList(id, { at });
       if (!live() || !loaded) return null;
+      const source = held(loaded.source);
       metadata.set(id, { basis: loaded.basis, review: null });
-      session.open({ kind: 'shopping-list', id }, loaded.source.content, loaded.source);
+      session.open({ kind: 'shopping-list', id }, source.content, source);
       return loaded.basis;
     },
     /** Derive all-check from a genuine C2 saved handle. Saving is a separate explicit action. */
@@ -215,8 +227,9 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
       const remote = await vm.loadList(state.identity.id, { at, force: true });
       if (!live() || !remote) return null;
       // The returned object is presentation only; adoption uses this captured source and real handle.
-      const result = { source: structuredClone(remote.source), basis: remote.basis };
-      comparisons.set(result, { id: state.identity.id, source: structuredClone(remote.source), basis: remote.basis });
+      const source = held(remote.source);
+      const result = { source: structuredClone(source), basis: remote.basis };
+      comparisons.set(result, { id: state.identity.id, source: structuredClone(source), basis: remote.basis });
       return result;
     },
     /** Different-basis keep-local means keep local scope, re-review remote decisions through core. */

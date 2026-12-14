@@ -51,6 +51,20 @@ test('creation must acknowledge exact all-check body before a separate condition
  assert.equal(writes.length,1);assert.equal(writes[0].ifNoneMatch,'*');assert.ok(writes[0].body.items.every(i=>i.decision==='check'&&!Object.hasOwn(i,'bought')));assert.equal(form.canDecide,true);
  assert.equal(form.decide('tomato','buy',true),true);assert.equal(writes.length,1);await form.save();assert.equal(writes[1].ifMatch,'blob-1');assert.equal(item(writes[1].body,'tomato').bought,true);assert.deepEqual(writes[1].body.basis,writes[0].body.basis);
 });
+test('the page holds and saves the list without the receipts of confirmed references: the service keeps them itself',async()=>{
+ const {form,writes,sources}=setup();await created(form);
+ // A reference confirmed meanwhile, saved with its receipt beside the rows; the saved blob is still the one this page holds.
+ const saved=sources.get('team-shop'),reference={revision:1,requestId:'req-seeded-1',quantity:{value:3,unit:'kg'}};
+ saved.content={...saved.content,items:saved.content.items.map(i=>i.ingredientRef==='tomato'?{...i,reference}:i),referenceReceipts:[{requestId:'req-seeded-1',requestDigest:'0'.repeat(64)}]};
+ assert.equal(await form.refreshSaved(),true);
+ const held=form.session.getState();
+ assert.deepEqual([held.dirty,'referenceReceipts' in held.draft,'referenceReceipts' in held.source.content],[false,false,false]);
+ assert.deepEqual(item(held.draft,'tomato').reference,reference,'the reference itself stays on its row');
+ assert.equal(form.decide('tomato','buy',true),true);await form.save();
+ const sent=writes.at(-1).body;
+ assert.equal('referenceReceipts' in sent,false,'the document does not carry the receipts back');
+ assert.deepEqual(item(sent,'tomato').reference,reference,'and the reference on the row is saved as it was');
+});
 test('creation in flight and unknown recovery keep decision barrier; source commit differs from basis',async()=>{
  const {form,writes,mode,calls}=setup();await form.create('team-shop',request());mode('unknown');await form.save();assert.equal(form.canDecide,false);assert.equal(form.decide('salt','available'),false);
  form.detach();await form.load('team-shop');assert.equal(form.session.getState().phase,'outcome-unknown');const n=calls.length;await form.reconcileUnknown();
