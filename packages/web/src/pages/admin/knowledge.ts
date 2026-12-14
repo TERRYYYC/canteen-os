@@ -492,7 +492,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     const saved = draft.detail?.recipe, machine = draft.detail?.translations;
     const hintFor = (current: I18n | undefined, before: I18n | undefined, langs: MachineLangs | undefined): I18n | undefined =>
       current?.zh && current.zh === before?.zh ? machineText(langs) : undefined;
-    const header = h('div', { class: 'kb-header' }, h('div', {}, h('a', { href: href() }, t('← 返回菜谱库', '← Back to library', '← До бібліотеки')), h('h2', {}, label(recipe.title, ctx.lang) || t(compact ? '新建菜谱' : '收藏新做法', 'New recipe', 'Новий рецепт')), h('small', {}, draft.detail ? `v${draft.detail.version}` : t('同名也会独立保存', 'A matching name still creates an independent recipe', 'Однакова назва також створює окремий рецепт'))));
+    const header = h('div', { class: 'kb-header' }, h('div', {}, h('a', { href: href() }, t('← 返回菜谱库', '← Back to library', '← До бібліотеки')), h('h2', {}, label({ ...hintFor(recipe.title, saved?.title, machine?.title), ...recipe.title }, ctx.lang) || t(compact ? '新建菜谱' : '收藏新做法', 'New recipe', 'Новий рецепт')), h('small', {}, draft.detail ? `v${draft.detail.version}` : t('同名也会独立保存', 'A matching name still creates an independent recipe', 'Однакова назва також створює окремий рецепт'))));
     if (compact) editorCover(header);
     const language = draft.entryLanguage;
     const languageBar = language && recipeLanguage(language, t, next => {
