@@ -175,4 +175,16 @@ Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/descr
 
 ### 迁移
 
-不需要新迁移。新字段都在修订文档（JSON）里，旧库打开后不改任何行，`schemaVersion` 仍是 6。
+格式 3 本身不需要新迁移：新字段都在修订文档（JSON）里，旧库打开后不改任何行。2026-12-14 起附译迁移 007 把 `schemaVersion` 升到 7，见下节。
+
+## 英乌附译（ADR-0013 §3，迁移 007）
+
+模块说明见 [菜谱内容的英乌译文](../../../docs/modules/recipe-locales.md)。
+
+- 迁移 007 新增 `content_translation_batches` 和只增不改的 `content_translations`；`schemaVersion` 为 7。备份清单计入这两张表。
+- 读接口：`GET /recipes`（每项可带 `translations.title`）、`GET /recipes/:id`、`GET /recipes/:id/revisions/:v`、`POST/PUT /recipes` 的响应、`GET /favorites/items`（`candidateSummary.translations.title`）、`GET /favorites/candidates/:id` 与审核响应带顶层 `translations`：`{title?, description?: {en?|uk?: {text, origin:'machine'}}, ingredients?: {<行ID>: {name|preparation|amount|kitchenNote|size: …}}, steps?: {<步骤ID>: {text: …}}}`。只列文档本身缺的语言、且源文指纹与当前文字相同的机器译文；修订只借本修订、更早修订和所存自的候选。没有时不带这个键，修订文档与回执原样不变。
+- 搜索：`GET /recipes?q=` 也匹配仍有效的标题和食材名机器译文；`GET /favorites/items?q=` 匹配最新候选的标题译文，带 `scope` 时匹配全部已译字段。大小写按 Unicode 折叠。
+- `GET /translations/inventory?scope=missing|all&revision=<菜谱ID@版本>`（最多 100 个固定版本）：当前可见的最新候选与未归档菜谱当前版的可译字段，含 `source`、`context`、`sourceHash` 与每种语言的 `document | machine | missing | not_needed`。
+- `POST /translations`：需 `X-KB-Client: agent`（否则 403 `AGENT_CLIENT_REQUIRED`）和 `Idempotency-Key`。请求 `{job:{id,batch,generator}, entries:[{subject:{kind,id,version}, target:{kind,id}, field, lang, sourceHash, text}]}`，每批 1–500 条。逐条返回 `written`、`unchanged`、`stale`、`protected`、`not_needed`、`rejected`（附 `reasons`）、`conflict`、`missing_subject`、`missing_target`。同一批次换生成方式 409 `BATCH_GENERATOR_MISMATCH`，已停用批次 409 `BATCH_DISABLED`。
+- `POST /translations/batches/:job/:batch/disable {reason}`：需 agent 客户端；停用后该批译文不再显示、不参与搜索。
+

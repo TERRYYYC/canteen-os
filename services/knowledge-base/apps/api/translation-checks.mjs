@@ -16,16 +16,18 @@ export function numbersIn(text, lang) {
 }
 
 // Lexicalised words that contain a negating character but do not negate (分别 "separately", 不同 "different").
-const ZH_NOT_NEGATION = /分别|区别|特别|告别|个别|识别|类别|级别|性别|差别|辨别|鉴别|是否|能否|可否|与否|不同|不断|不停|不时|不少|不久|不错|不过|不仅|不但|不如|不管|不论|非常|无论/gu;
+// 没过 is mò guò, "to cover with liquid" (水没过肉), not "not yet".
+const ZH_NOT_NEGATION = /分别|区别|特别|告别|个别|识别|类别|级别|性别|差别|辨别|鉴别|是否|能否|可否|与否|不同|不断|不停|不时|不少|不久|不错|不过|不仅|不但|不如|不管|不论|非常|无论|没过/gu;
 const NEGATION = {
   zh: /不|没|沒|无|無|未|别|勿|否|非/u,
-  en: /\b(?:not|no|non|none|nothing|never|neither|nor|without|cannot|unknown|unspecified|unstated|unrecorded|unclear|unnamed|unseasoned|missing|absent)\b|n't\b|\bun[a-z]{3,}|[a-z]{3,}less\b|-free\b/i,
+  // 不到 / 不超过 read naturally as comparisons: "less than 0.5 g", "at most 2".
+  en: /\b(?:not|no|non|none|nothing|never|neither|nor|without|cannot|unknown|unspecified|unstated|unrecorded|unclear|unnamed|unseasoned|missing|absent|less than|fewer than|under|below|short of|at most|up to)\b|n't\b|\bun[a-z]{3,}|[a-z]{3,}less\b|-free\b/i,
   // Short words only as whole words ("ні" must not match "ніжки"); longer stems also as prefixes ("невідомо").
-  uk: new RegExp(`${B}(?:ні|не)${E}|${B}(?:не|без|нема|жодн)\\p{L}`, 'iu'),
+  uk: new RegExp(`${B}(?:ні|не|без|нема|немає|менше|менш|щонайбільше|максимум)${E}|${B}(?:не|без|нема|жодн)\\p{L}`, 'iu'),
 };
 const UNCERTAIN = {
   zh: /约|大约|大概|左右|少许|适量|若干|一点|一些|几|待|似|疑|可能|或|估|未定|不确定|不详|上下|差不多/u,
-  en: /\b(?:about|approx\w*|around|roughly|nearly|almost|some|several|few|little|bit|pinch|splash|dash|handful|taste|needed|pending|tbd|unclear|uncertain|unconfirmed|unsure|maybe|may|might|possibly|probably|likely|seems?|appears?|apparently|looks?|resembl\w*|or|estimated?|unspecified|unknown|unstated|undetermined|unverified|stated|specified|confirmed|measured|quantified|verify|check|either)\b|~/i,
+  en: /\b(?:about|approx\w*|around|roughly|nearly|almost|some|several|few|little|bit|pinch|splash|dash|handful|taste|needed|pending|tbd|unclear|uncertain|unconfirmed|unsure|maybe|may|might|possibly|probably|likely|seems?|appears?|apparently|looks?|resembl\w*|or|estimated?|unspecified|unknown|unstated|undetermined|unverified|stated|specified|measured|quantified|verif\w*|check\w*|confirm\w*|either)\b|~/i,
   uk: new RegExp(`${B}(?:або|чи|десь)${E}|${B}(?:близько|приблизно|майже|трохи|кілька|декілька|небагато|щіпк|дрібк|смак|потреб|можливо|мабуть|ймовірно|схоже|здається|нагаду|вигляда|орієнтовно|невизнач|невідом|неясн|уточн|очікує|перевір|підтвердж|вказ|зазнач|вимір)`, 'iu'),
 };
 // Metric units only: 斤/两 are traditional and 两 also means "two"; the number check still covers them.
