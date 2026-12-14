@@ -217,4 +217,8 @@ test('a late answer fills only the real gaps: a place another job filled after c
   await writeFile(file, JSON.stringify(corrected));
   assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\}`));
   assert.deepEqual([await shown(1, 'uk'), await shown(2, 'uk')], ['Карі суп', 'Карі-суп']);
+  // The report still counts what the batch left to job B after the correction, from the same records it lists.
+  await f.job('report');
+  const later = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));
+  assert.deepEqual([later.filled.length, later.batches.find(b => b.batch === batch).filled], [1, 1]);
 });

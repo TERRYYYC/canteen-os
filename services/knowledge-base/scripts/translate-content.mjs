@@ -288,7 +288,9 @@ async function report(options) {
     .flatMap(name => { const file = join(dir, 'batches', name); return existsSync(file) ? (readJson(file).filled ?? []).map(item => ({ batch, ...item })) : []; })) : [];
   const result = { generatedAt: new Date().toISOString(), job: state?.job ?? null, objects, objectCount: inventory.objectCount, table, missing,
     missingSnapshots: state?.missingSnapshots ?? [], missingRevisions: inventory.missing, filled,
-    batches: state ? Object.entries(state.batches).map(([batch, b]) => ({ batch, units: b.units.length, applied: Boolean(b.appliedAt), counts: b.counts ?? null, rejected: b.rejected ?? 0, filled: b.filled ?? 0 })) : [] };
+    // A batch's filled count comes from the same records as the list, so a later revision does not hide it.
+    batches: state ? Object.entries(state.batches).map(([batch, b]) => ({ batch, units: b.units.length, applied: Boolean(b.appliedAt), counts: b.counts ?? null, rejected: b.rejected ?? 0,
+      filled: filled.filter(item => item.batch === batch).length })) : [] };
   writeJson(join(dir, 'coverage.json'), result);
   const lines = [`# 英乌译文覆盖报告`, '', `作业 ${result.job ?? '—'} · ${result.generatedAt} · 对象 ${inventory.objectCount}（候选 ${objects.candidate}，菜谱 ${objects.recipe}，标准食材 ${objects.ingredient}）`, '',
     '| 分组 | 字段 | 语言 | 总数 | 原有译文 | 机器译文 | 缺译 | 无需翻译 |', '|---|---|---|---:|---:|---:|---:|---:|',
