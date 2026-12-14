@@ -1,6 +1,6 @@
 import {hasKitchenQuantity, type AnyDish, type IngredientSource} from '@canteenos/core';
 import type {Lang} from '../i18n';
-import {displayQuantity, recordedAmountText} from './quantity-text';
+import {displayQuantity, originalAmountText, recordedAmountText} from './quantity-text';
 
 type Component = NonNullable<AnyDish['components']>[number];
 
@@ -12,9 +12,7 @@ export function componentAmounts(dish:AnyDish, component:Component, lang:Lang) {
   ?displayQuantity(component.qty,lang):undefined;
  const originalQty='originalQty' in component ? component.originalQty : undefined;
  const qty=originalQty ?? (!kitchen ? component.qty : undefined);
- const numeric=qty ? displayQuantity(qty,lang) : undefined;
- const same=raw && numeric && raw.replace(/\s/g,'')===numeric.replace(/\s/g,'');
- const original=raw && numeric && !same ? `${raw} (${numeric})` : raw??numeric;
+ const original=originalAmountText(raw,qty,lang);
  return {original,kitchen};
 }
 

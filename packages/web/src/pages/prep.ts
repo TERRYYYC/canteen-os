@@ -20,6 +20,7 @@ import "./prep.css";
 import { renderPublishedMeals } from "./published-meals";
 import { knowledgeCoverState, type KnowledgeCoverState } from "./knowledge-cover-status";
 import type { PublishedAsset } from "../data";
+import { hasKitchenQuantity } from "@canteenos/core";
 
 import type {
   AnyDish,
@@ -47,7 +48,7 @@ import { LANG_TAG, pick, type Lang } from "../i18n";
 import { displayDate } from "../display-date";
 import { hrefOf } from "../router";
 import type { PageCtx } from "../types";
-import { displayQuantity, formatNumber, quantityParts, recordedAmountText } from "./quantity-text";
+import { displayQuantity, formatNumber, kitchenRecipeLabel, originalAmountText, originalQuantity, quantityParts, recordedAmountText } from "./quantity-text";
 export { recordedAmountText };
 
 // ---------------------------------------------------------------------------
@@ -345,6 +346,21 @@ export interface FrozenMealRow {
   readonly meal: AnyMenuPlan["meals"][number];
   readonly dish: AnyDish | undefined;
 }
+
+/** A frozen source can carry a scaled conversion of an old KB original. Match the exact
+ * occurrence, then separate what the kitchen can prepare from what the recipe recorded. */
+export function prepAmounts(projection: TeamMealsProjection, row: FrozenMealRow, componentIndex: number,
+  component: NonNullable<AnyDish["components"]>[number]) {
+  const { dish, meal, menuPlanRef, mealIndex } = row;
+  const source = projection.collection.items.flatMap(item => item.sources.filter(s =>
+    (s.ingredientRef ?? item.ingredientRef) === component.ingredientRef &&
+    s.menuPlanRef === menuPlanRef && s.mealIndex === mealIndex && s.componentIndex === componentIndex &&
+    s.date === meal.date && s.mealType === meal.mealType && s.dishRef === meal.dishRef))[0];
+  const kitchen = dish && hasKitchenQuantity(dish, component) ? component.qty : undefined;
+  const recorded = recordedAmountText(source?.originalAmount ?? ("originalAmount" in component ? component.originalAmount : undefined));
+  return { kitchen, scaled: kitchen ? source?.scaledQty : undefined, original: originalQuantity(component), recorded };
+}
+
 const RAW_COPY = {
   selectedComponents: { zh: "所选材料与调料", en: "Selected ingredients and seasonings", uk: "Вибрані інгредієнти й приправи" },
   imageUnrecorded: { zh: "图片未录", en: "Image not recorded", uk: "Зображення не записано" },
@@ -565,17 +581,17 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       if (options.ingredientRef && component.ingredientRef !== options.ingredientRef) continue;
       if (options.timing && options.timing !== "all" && component.prep?.timing !== options.timing) continue;
       const ingredient = ownRecord(projection.ingredients, component.ingredientRef), prep = component.prep;
-      // Group identity may differ from the concrete frozen snapshot; older sources use the item ref.
-      const source=projection.collection.items.flatMap(item=>item.sources.filter(value=>(value.ingredientRef??item.ingredientRef)===component.ingredientRef&&
-        value.menuPlanRef===menuPlanRef&&value.mealIndex===mealIndex&&value.componentIndex===componentIndex&&
-        value.date===meal.date&&value.mealType===meal.mealType&&value.dishRef===meal.dishRef))[0];
-      const shown=source?.scaledQty;
-      // Original text and a structured quantity are separate records: text alone stays visible but is never converted.
-      const recordedText=recordedAmountText(source?.originalAmount??('originalAmount' in component?component.originalAmount:undefined));
-      const original=recordedText??rawQuantityText(component.qty,lang);
-      const quantityText=shown
-        ? `${word(lang,'本次','This meal','Цей прийом')}: ${rawQuantityText(shown,lang)} · ${word(lang,'原方','Original','Оригінал')}: ${original}`
-        : original;
+      const { kitchen, scaled, original, recorded } = prepAmounts(projection, row, componentIndex, component);
+      const originalLabel = word(lang, "原方", "Original", "Оригінал");
+      const numericOriginal = original?.value !== undefined && (!kitchen || "originalQty" in component);
+      const originalText = numericOriginal ? originalAmountText(recorded, original, lang) : recorded;
+      let quantityText = originalText ?? rawQuantityText(original, lang);
+      if (kitchen && !originalText && !original) {
+        quantityText = `${kitchenRecipeLabel(lang)}: ${rawQuantityText(kitchen, lang)}`;
+      } else if (scaled || numericOriginal || (!kitchen && original?.unit === "to-taste")) {
+        quantityText = `${originalLabel}: ${quantityText}`;
+      }
+      if (scaled) quantityText = `${word(lang,"本次","This meal","Цей прийом")}: ${rawQuantityText(scaled, lang)} · ${quantityText}`;
       const label = h("h4", {}, reference("ingredient", component.ingredientRef, ingredient ? pick(ingredient.name, lang) : t("missingRecord"))), quantity = h("p", { class: "num", "data-original-quantity": "" }, quantityText);
       const card = h("section", { class: "card", "data-component-index": componentIndex });
       const ingredientRecord = h("details", { class: "prep-ingredient-record" }, h("summary", {}, word(lang,"材料与采购资料","Ingredient and purchase record","Дані інгредієнта й закупівлі")));
@@ -584,8 +600,10 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       if('originalPreparation' in component&&component.originalPreparation)card.append(h('p',{'data-original-preparation':''},`${word(lang,'原方预处理','Original preparation','Підготовка')}: ${pick(component.originalPreparation,lang)}`));
       if (ingredient?.image) (cooking ? ingredientRecord : card).append(image(ingredient.image, `data/ingredients/${component.ingredientRef}.json`, "/image"));
       if (!ingredient) card.append(cooking ? attention(word(lang,"食材资料未找到。","Ingredient information is unavailable.","Дані інгредієнта недоступні."), "ingredient", component.ingredientRef) : h("p", { role: "status" }, t("missingRecord")),supportDetails(lang,component.ingredientRef));
-      const amountAsked = cooking && (!component.qty || (component.qty.unit !== "to-taste" && component.qty.value === undefined));
-      if (amountAsked) card.append(attention(recordedText
+      const amountAsked = cooking && kitchen?.value === undefined && (kitchen ?? original)?.unit !== "to-taste";
+      if (amountAsked) card.append(attention(numericOriginal
+        ? word(lang,"原方用量仅供参考，本次用多少问师傅。","The original amount is for reference only. Ask the chef how much this meal needs.","Вихідну кількість наведено для довідки. Запитайте кухаря, скільки потрібно для цього прийому їжі.")
+        : recorded
         ? word(lang,"原方用量已记录，暂不能自动换算或按份数计算；本次用多少问师傅。","The original amount is recorded as text and cannot yet be converted or scaled to servings automatically. Ask the chef how much this meal needs.","Вихідну кількість записано текстом; її поки не можна автоматично перерахувати чи масштабувати за порціями. Запитайте кухаря, скільки потрібно.")
         : word(lang,"用量未录，无法确定这项备料量，问师傅。","Quantity is not recorded; the preparation amount is unknown. Ask the chef.","Кількість не записано; потрібний обсяг підготовки невідомий. Запитайте кухаря."), "dish", meal.dishRef));
       // Not said in the video (D3 §4.3): as on the prep list, minus the amount when the card already asks about it above.

@@ -17,19 +17,21 @@ globalThis.document={body:new Element('body'),createElement:tag=>new Element(tag
 globalThis.MutationObserver=class{observe(){}disconnect(){}};
 const revision='a'.repeat(40),recipeId='00000000-0000-4000-8000-000000000001',canonicalId='00000000-0000-4000-8000-000000000002';
 const freeze=value=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;};
-function fixture() {
+function fixture(extra=[]) {
  const ingredients={
   'canonical-v1':{schemaVersion:'3',name:{zh:'小米辣'},baseUnit:'g',trackStock:false,canonicalIngredientId:canonicalId,canonicalIngredientVersion:1},
   'canonical-v2':{schemaVersion:'3',name:{zh:'小米辣'},baseUnit:'g',trackStock:false,canonicalIngredientId:canonicalId,canonicalIngredientVersion:2},
   'unbound-v2':{schemaVersion:'3',name:{zh:'陈皮'},trackStock:false},
   legacy:{schemaVersion:'2',name:{zh:'旧材料'},baseUnit:'g',trackStock:false},
  };
+ const qtySource={kind:'measured',by:'chef',date:'2026-10-01'};
  const components=[
-  {ingredientRef:'canonical-v1',qty:{value:100,unit:'g'},originalAmount:'原方第一份100克',knowledgeIngredientId:'00000000-0000-4000-8000-000000000011'},
-  {ingredientRef:'canonical-v2',qty:{value:50,unit:'g'},originalAmount:'原方第二份50克',knowledgeIngredientId:'00000000-0000-4000-8000-000000000012'},
-  {ingredientRef:'canonical-v1',qty:{value:25,unit:'g'},originalAmount:'原方同材料第三份25克',knowledgeIngredientId:'00000000-0000-4000-8000-000000000013'},
+  {ingredientRef:'canonical-v1',qty:{value:100,unit:'g'},qtySource,originalAmount:'原方第一份100克',knowledgeIngredientId:'00000000-0000-4000-8000-000000000011'},
+  {ingredientRef:'canonical-v2',qty:{value:50,unit:'g'},qtySource,originalAmount:'原方第二份50克',knowledgeIngredientId:'00000000-0000-4000-8000-000000000012'},
+  {ingredientRef:'canonical-v1',qty:{value:25,unit:'g'},qtySource,originalAmount:'原方同材料第三份25克',knowledgeIngredientId:'00000000-0000-4000-8000-000000000013'},
   {ingredientRef:'unbound-v2',originalAmount:'三块提前泡水；另三块打碎',originalPreparation:{zh:'浸泡与打碎分开留用'},knowledgeIngredientId:'00000000-0000-4000-8000-000000000014',prep:{timing:'morning',size:'厨房补充，原量不变'}},
-  {ingredientRef:'legacy',qty:{value:10,unit:'g'},originalAmount:'旧方10克'},
+  {ingredientRef:'legacy',qty:{value:10,unit:'g'},qtySource,originalAmount:'旧方10克'},
+  ...extra,
  ];
  const inputs={menuPlans:{week:{schemaVersion:'3',meals:[
   {date:'2026-10-05',mealType:'lunch',dishRef:'recipe',plannedServings:20},
@@ -55,6 +57,32 @@ test('canonical snapshots, repeated components and repeated meals retain their o
    const text=cards[index].querySelector('[data-original-quantity]').textContent;
    assert(text.includes(original),`${lang}/${layout}/${mealIndex}/${index}: ${text}`);
    assert(text.includes(`${value} ${{zh:'克',en:'g',uk:'г'}[lang]}`),text);
+  }
+ }
+});
+
+test('frozen conversions and structured originals are references only, even with planned servings',()=>{
+ const projection=fixture([
+  {ingredientRef:'legacy',qty:{value:1000,unit:'g'},originalAmount:'1000 克'},
+  {ingredientRef:'legacy',originalQty:{value:500,unit:'g'},originalAmount:'一斤'},
+  {ingredientRef:'legacy',qty:{value:25,unit:'g'}},
+ ]);
+ const old=projection.collection.items.find(item=>item.ingredientRef==='legacy').sources.find(s=>s.componentIndex===5);
+ assert.deepEqual(old.scaledQty,{value:2000,unit:'g'});
+ for(const [lang,label,unit,ask] of [['zh','原方','克','问师傅'],['en','Original','g','Ask the chef'],['uk','Оригінал','г','Запитайте кухаря']]){
+  for(const layout of ['cooking',undefined]){
+   const cards=render(projection,lang,0,layout).querySelectorAll('[data-component-index]').slice(5);
+   for(const [i,expected] of ['1000 克','500 '+unit,'25 '+unit].entries()){
+    const text=cards[i].querySelector('[data-original-quantity]').textContent;
+    assert.ok(text.includes(label)&&text.includes(expected),text);
+    assert.doesNotMatch(text,/本次|This meal|Цей прийом/);
+    if(layout==='cooking'){
+     const note=cards[i].querySelector('.prep-task-note').textContent;
+     assert.ok(note.includes(ask),note);
+     assert.doesNotMatch(note,/未录|not recorded|не записано|as text|текстом/);
+    }
+   }
+   assert.ok(cards[1].textContent.includes('一斤'));
   }
  }
 });

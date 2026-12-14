@@ -5,7 +5,8 @@
 import type { I18nString, Quantity, TeamMealsProjection } from '@canteenos/core';
 import { h } from '../dom';
 import { LANG_TAG, pick, type Lang } from '../i18n';
-import { rawQuantityText, recordedAmountText, type FrozenMealRow } from './prep';
+import { prepAmounts, rawQuantityText, type FrozenMealRow } from './prep';
+import { kitchenRecipeLabel } from './quantity-text';
 import { word } from './record-display';
 import { PREP_LIST_KINDS, PREP_LIST_SEASONING_KINDS, prepAheadLine, prepAheadOf, servingsUnrecordedLine, unknownLine, unknownsAt, type PageHint } from './recipe-unknowns';
 
@@ -101,7 +102,7 @@ function writeDone(next: Record<string, string>, now: Date, key: string, day: st
   const storage = storageOf();
   if (storage) try { storage.setItem(PREP_DONE_KEY, JSON.stringify(memoryDone)); unsaved.clear(); } catch { /* quota or blocked: this page keeps its own changes until a write succeeds */ }
 }
-/** What a row asks to prepare, in words no language changes: this meal's scaled amount, else the recipe's own. */
+/** Only kitchen demand belongs in a tick key. A reference-only original has no demand. */
 const demandOf = (qty: Quantity | undefined): string => qty ? (qty.value !== undefined ? `${qty.value} ${qty.unit}` : qty.unit) : '';
 
 export interface PrepListOptions {
@@ -165,15 +166,11 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       const role = ('role' in component && component.role) || ingredient?.role;
       const timing = prep?.timing;
       const section: Section = role === 'seasoning' ? 'seasoning' : timing === 'day-before' || timing === 'morning' || timing === 'before-service' ? timing : 'unset';
-      // This meal's amount for the row comes from the published collection (scaled by servings when known).
-      const src = projection.collection.items.flatMap(entry => entry.sources.filter(s => (s.ingredientRef ?? entry.ingredientRef) === component.ingredientRef &&
-        s.menuPlanRef === row.menuPlanRef && s.mealIndex === row.mealIndex && s.componentIndex === componentIndex &&
-        s.date === row.meal.date && s.mealType === row.meal.mealType && s.dishRef === row.meal.dishRef))[0];
-      const scaled = src?.scaledQty, qty = component.qty;
+      const { kitchen, scaled, original: qty, recorded } = prepAmounts(projection, row, componentIndex, component);
       // Ids, positions and the amount to prepare; never names or recipe text. The dish id is a fixed recipe version, so a
       // republished plan with another dish or version does not inherit this mark; the same version republished for other
       // servings changes the amount, so 500 g ready does not pass for 1 kg ready. Languages do not change the key.
-      const key = [o.planId, row.meal.date, row.meal.mealType, row.meal.dishRef, occurrence, componentIndex, component.ingredientRef, demandOf(scaled ?? qty)].join('|');
+      const key = [o.planId, row.meal.date, row.meal.mealType, row.meal.dishRef, occurrence, componentIndex, component.ingredientRef, demandOf(scaled ?? kitchen)].join('|');
       const technique = prep?.techniqueRef ? projection.techniques.find(t => t.id === prep.techniqueRef) : undefined;
       const main = ingredient ? pick(ingredient.name, lang) || w('食材名称未录', 'Ingredient name not recorded', 'Назву інгредієнта не записано') : w('食材资料未找到', 'Ingredient information unavailable', 'Дані інгредієнта недоступні');
       const forText = lang === 'uk' ? `Страва: ${dishMain}` : `${w('用于', 'For', '')} ${dishMain}`;
@@ -217,15 +214,15 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       // quantity and the scaled one: the recipe's 500 g beside this meal's 1 kg is another amount, and words that differ
       // from the recipe's quantity ("1 kg" recorded for 500 g) are a difference for a person to judge, even when they
       // happen to read like this meal's amount. Either way they stay, marked as the original's.
-      const recorded = recordedAmountText(src?.originalAmount ?? ('originalAmount' in component ? component.originalAmount : undefined));
       const squash = (text: string) => text.replace(/\s+/g, '');
       const otherWording = (own: Quantity | undefined): string | undefined =>
         recorded && !(['zh', 'en', 'uk'] as const).some(code => squash(rawQuantityText(own, code)) === squash(recorded)) ? recorded : undefined;
       let amount: string, original = false, wording: string | undefined, wordingOfOriginal = false, unrecorded = false;
-      if (scaled && scaled.unit !== 'to-taste') { amount = rawQuantityText(scaled, lang); wording = otherWording(qty) ?? otherWording(scaled); wordingOfOriginal = true; }
-      else if ((scaled ?? qty)?.unit === 'to-taste') { amount = rawQuantityText({ unit: 'to-taste' }, lang); wording = otherWording({ unit: 'to-taste' }); }
+      if (scaled && scaled.unit !== 'to-taste') { amount = rawQuantityText(scaled, lang); wording = otherWording(qty ?? kitchen) ?? otherWording(scaled); wordingOfOriginal = true; }
+      else if ((scaled ?? qty)?.unit === 'to-taste') { amount = rawQuantityText({ unit: 'to-taste' }, lang); original = !kitchen; wording = otherWording({ unit: 'to-taste' }); }
       else if (qty?.value !== undefined) { amount = rawQuantityText(qty, lang); original = true; wording = otherWording(qty); }
       else if (recorded) { amount = recorded; original = true; }
+      else if (kitchen?.value !== undefined) { amount = rawQuantityText(kitchen, lang); wording = kitchenRecipeLabel(lang); }
       else { amount = rawQuantityText(qty, lang); unrecorded = true; }
       const quantity = h('span', { class: 'prep-list-qty' }, h('b', { class: 'num' }, amount),
         original ? h('small', { class: 'muted' }, w('原方', 'original', 'за рецептом')) : null,

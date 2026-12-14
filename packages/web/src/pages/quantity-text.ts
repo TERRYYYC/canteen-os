@@ -1,5 +1,5 @@
 /** Raw recorded quantities, shared without loading the full source-detail screen. */
-import type {Quantity} from '@canteenos/core';
+import type {AnyDish,Quantity} from '@canteenos/core';
 import {LANG_TAG,type Lang} from '../i18n';
 import {word} from './record-display';
 type Unit=Quantity['unit'];
@@ -7,6 +7,19 @@ type Unit=Quantity['unit'];
 export function recordedAmountText(value: string | undefined): string | undefined {
  const text=value?.trim();
  return text && text!=='未录用量' ? text : undefined;
+}
+/** Format 3 separates the original from the chef's quantity. Older recipes used qty for the original. */
+export function originalQuantity(component: NonNullable<AnyDish['components']>[number]): Quantity | undefined {
+ if ('originalQty' in component && component.originalQty) return component.originalQty;
+ return 'qtySource' in component && component.qtySource ? undefined : component.qty;
+}
+
+export const kitchenRecipeLabel = (lang: Lang) => word(lang,'食堂配方','Kitchen recipe','Рецепт кухні');
+
+export function originalAmountText(raw: string | undefined, qty: Quantity | undefined, lang: Lang): string | undefined {
+ const numeric = qty ? displayQuantity(qty,lang) : undefined;
+ const same = raw && numeric && raw.replace(/\s/g,'')===numeric.replace(/\s/g,'');
+ return raw && numeric && !same ? `${raw} (${numeric})` : raw ?? numeric;
 }
 /** 单位按语言显示：库内存符号，页面按语言换名。规则写在 docs/i18n.md §4。 */
 const UNIT:Record<Unit,Record<Lang,string>>={

@@ -260,6 +260,19 @@ const kbProjection = {
 const kbRun = (lang, rest = '') => run(lang, { rest, data: { ...ctx(lang).data, loadPublishedTeamPlan: async () => ({ planId: 'week', projection: kbProjection, sourceRevision: revision, builtAt: '', issues: [] }) } });
 const rowsOf = async (lang) => { const { el } = await kbRun(lang, kbDish); byClass(el, 'dishes-tab')[0].dispatch('click'); return byClass(el, 'dishes-row').map(r => r.textContent); };
 
+test('the original recipe shows its structured amount with or without a separate kitchen quantity',()=>{
+  const original={ingredientRef:kbi(1),originalQty:{value:500,unit:'g'},originalAmount:'一斤'};
+  const kitchen={qty:{value:30,unit:'g'},qtySource:{kind:'measured',by:'chef',date:'2026-10-01'}};
+  for(const [lang,amount] of [['zh','500 克'],['en','500 g'],['uk','500 г']]){
+    assert.deepEqual(page.originalAmount(original,lang),{amount,wording:'一斤'});
+    assert.deepEqual(page.originalAmount({...original,...kitchen},lang),{amount,wording:'一斤'});
+    assert.equal(page.originalAmount({...kitchen,originalAmount:'一把'},lang).amount,'一把');
+    const onlyKitchen=page.originalAmount(kitchen,lang);
+    assert.ok(onlyKitchen.amount.includes('30 ')&&!onlyKitchen.unrecorded);
+    assert.match(onlyKitchen.amount,/食堂配方|Kitchen recipe|Рецепт кухні/);
+  }
+});
+
 test('recipe-library dish: main ingredients come from the role on the dish row', async () => {
   const card = cards((await kbRun('zh')).el)[0];
   assert.ok(card.textContent.includes('土豆烧肉') && card.textContent.includes('主料: 土豆 · 五花肉 · 洋葱'), card.textContent);

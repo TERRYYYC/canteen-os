@@ -151,6 +151,33 @@ test('quantity: this meal scaled; otherwise the original amount marked as such, 
   assert(!itemOf(run({lang:'uk'}),'Часник').textContent.includes('适量'),'the default to-taste words are not repeated in Chinese');
   assert(run({lang:'en'}).textContent.includes('original'));
 });
+test('KB prep ticks use kitchen demand only, never an old conversion or a structured original',()=>{
+  const b=build(),row=b.rows[2];
+  row.dish.provenance={source:'knowledge'};
+  row.dish.components[0]={ingredientRef:'kbi-cucumber-v1',qty:{value:1000,unit:'g'},originalAmount:'两斤'};
+  row.dish.components[1].qtySource={kind:'measured',by:'chef',date:'2026-10-01'};
+  row.dish.components[2]={ingredientRef:'kbi-chili-v1',originalAmount:'一把',originalQty:{value:35,unit:'g'}};
+  const items=row.dish.components.slice(0,2).map(({ingredientRef,qty},componentIndex)=>({ingredientRef,
+    sources:[{menuPlanRef:'wk',mealIndex:2,componentIndex,...row.meal,scaledQty:{value:qty.value*2,unit:'g'}}]}));
+  const options={projection:freeze({...b.projection,collection:{items,issues:[]}}),rows:[row]};
+  const el=run(options),box=item=>byAttr(item,'data-prep-done')[0];
+  for(const [name,value,words] of [['黄瓜','1 千克','两斤'],['小米辣','35 克','一把']]){
+    const item=itemOf(el,name),quantity=byClass(item,'prep-list-qty')[0];
+    assert.equal(byClass(quantity,'num')[0].textContent,value);
+    assert.ok(quantity.textContent.includes('原方')&&quantity.textContent.includes(words));
+    box(item).click();
+    assert.equal(box(item).getAttribute('data-prep-done').split('|').at(-1),'');
+  }
+  const salt=itemOf(el,'盐');
+  assert.equal(byClass(salt,'num')[0].textContent,'20 克');
+  box(salt).click();
+  assert.deepEqual(Object.keys(JSON.parse(store.get(PREP_DONE_KEY))).map(key=>key.split('|').at(-1)).sort(),['','','20 g']);
+  assert.equal(byClass(run({...options,lang:'uk'}),'done').length,3);
+  const noScale=run({rows:[row]});
+  assert.equal(box(itemOf(noScale,'黄瓜')).checked,true,'the original never supplies a demand key, even without scaledQty');
+  assert.equal(box(itemOf(noScale,'盐')).checked,false,'a different kitchen demand needs a fresh tick');
+  assert.ok(byClass(itemOf(noScale,'蒜'),'prep-list-qty')[0].textContent.includes('原方'));
+});
 test('this meal’s scaled amount keeps a different recorded wording as the original recipe’s words; the same amount in other words is not repeated; to-taste keeps its own words',()=>{
   // Real core: every row with a qty gets a scaledQty once servings are known, and to-taste rows always get {unit:'to-taste'}.
   const b=build(),kb=b.rows[2].dish;

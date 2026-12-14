@@ -446,10 +446,10 @@ async function renderPublishedOnly(el:HTMLElement,ctx:PageCtx,scope:{range:strin
  if(!el.isConnected)return;
  const end=scope.date?new Date(`${scope.date}T12:00:00Z`):null;if(end)end.setUTCDate(end.getUTCDate()+6);
  const selection=plan.projection.selection.filter(s=>scope.range==='all'||scope.range==='day'&&s.date===scope.date||scope.range==='week'&&s.date>=scope.date&&s.date<=end!.toISOString().slice(0,10));
- // Narrow ranges are derived only from this verified public snapshot, with the same core rules.
- // No saved source, current KB record or invented revision enters the calculation.
- const projection=scope.range==='all'?plan.projection:projectTeamMeals(plan.projection,{sourceRevision:plan.sourceRevision,selection});
- const estimate=scope.range==='all'?plan.estimates:estimateShoppingList(plan.projection,selection,plan.builtAt);
+ // Older publications counted original amounts and may use snapshot keys. Derive both sides
+ // with today's canonical grouping, even for the full range, from the same frozen inputs.
+ const projection=projectTeamMeals(plan.projection,{sourceRevision:plan.projection.sourceRevision,selection});
+ const estimate=estimateShoppingList(plan.projection,selection,plan.builtAt);
  const record=plan.projection.menuPlans[plan.planId];
  const name=record?pick(record.name,lang)||planChoiceLabel(publishedPlanChoice(plan.planId,record),lang):t('missing');
  const summary=h('section',{class:'tm-card','data-purchase-readonly-scope':scope.range},h('h3',{},name),h('p',{},t('scope')),
