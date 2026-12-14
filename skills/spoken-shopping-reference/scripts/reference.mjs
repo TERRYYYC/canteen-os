@@ -189,20 +189,50 @@ export function readback(preview, rowCount) {
 
 const validListId = id => /^[a-z][a-z0-9-]*$/.test(id ?? '');
 
+/** A row someone typed into a sheet, as the cook reads it back. */
+const typedText = (label, operation, quantity) => `${label} ${operation === 'clear' ? '清除' : quantity ? `本次参考 ${amount(quantity)}` : '本次参考'}`;
+const typedOfSheet = sheet => (sheet?.items ?? []).filter(row => row.operation !== 'keep').map(row => typedText(row.label, row.operation, row.quantity));
+/** The rows a CSV has typed: the three fill columns of each line, named by the row key at the end of that line. */
+function typedOfCsv(text, sheet) {
+  const rows = new Map(sheet.items.map(item => [rowKey(item), item]));
+  return text.replace(/^\uFEFF/u, '').split('\n').slice(1).filter(line => line.trim()).flatMap(line => {
+    const fill = /,"([^"]*)","([^"]*)","(set|clear)"(?:,"[^"]*"){3}\s*$/i.exec(line), tail = /,"([^"]+)","([^"]*)"\s*$/.exec(line);
+    const item = tail ? rows.get(`${tail[1]}|${tail[2]}`) : undefined;
+    return fill && item ? [typedText(item.label, fill[3].toLowerCase(), fill[1] ? {value: Number(fill[1]), unit: fill[2]} : null)] : [];
+  });
+}
+/** The fields of one CSV line, quoted or not; the operation of a row is the sixth. */
+const csvFields = line => line.match(/(?:"([^"]*)"|([^,]*))(?:,|$)/g)?.map(field => field.replace(/,$/u, '').replace(/^"|"$/g, '')) ?? [];
+const typedCsvRows = text => text.replace(/^\uFEFF/u, '').split('\n').slice(1).filter(line => line.trim()).filter(line => /^(set|clear)$/i.test(csvFields(line)[5] ?? '')).length;
+/**
+ * A file under a name this export would write to is looked at first. A sheet someone has typed into is work: it is
+ * never replaced by a blank one. An empty sheet, or a file that is not a sheet, is written over as asked.
+ */
+function unfilledOrStop(file, listId) {
+  if (!existsSync(file)) return;
+  const text = safeText(file);
+  let sheet; try { sheet = JSON.parse(text); } catch { sheet = undefined; }
+  const typed = isDraftOf(sheet, listId) ? typedOfSheet(sheet).length : file.endsWith('.csv') ? typedCsvRows(text) : 0;
+  expect(!typed, `同名文件 ${file} 已经填过（${typed} 行有改动），导出会用空白表把它盖掉。请换个文件名导出，或先把填过的那份另存。`);
+}
+
 /** 导出带行标识的录入表。只读。 */
 async function template(context, options) {
   const result = await call(context, 'GET', `/shopping-list/${options.list}/reference-template`);
   expect(result.ok === true && result.template?.format === core.REFERENCE_DRAFT_FORMAT && result.template.listId === options.list, '服务给的不是这份清单的录入表。');
   const sheet = result.template;
   const csv = options.out.endsWith('.csv');
-  writeFileSync(options.out, csv ? core.referenceTemplateCsv(sheet) : `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
-  if (csv) {
-    // A CSV carries rows only. Its list, scope and saved state live in the JSON original beside it, the way the acceptance
-    // sample pairs its sheet with its JSON. A file of someone else's under that name is not replaced.
-    const twin = originalPath(options.out);
-    if (existsSync(twin) && !isDraftOf(JSON.parse(safeText(twin)), sheet.listId)) throw new Refused(`同名文件 ${twin} 已存在，而且不是这份清单的录入表原件。请换个文件名导出。`, 4);
-    writeFileSync(twin, `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
+  // Both outputs are looked at before either is written, so a refusal leaves both as they were.
+  // A CSV carries rows only. Its list, scope and saved state live in the JSON original beside it, the way the acceptance
+  // sample pairs its sheet with its JSON. A file of someone else's under that name is not replaced.
+  const twin = csv ? originalPath(options.out) : null;
+  unfilledOrStop(options.out, sheet.listId);
+  if (twin) {
+    expect(!existsSync(twin) || isDraftOf(JSON.parse(safeText(twin)), sheet.listId), `同名文件 ${twin} 已存在，而且不是这份清单的录入表原件。请换个文件名导出。`, 4);
+    unfilledOrStop(twin, sheet.listId);
   }
+  writeFileSync(options.out, csv ? core.referenceTemplateCsv(sheet) : `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
+  if (csv) writeFileSync(twin, `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
   console.log(`已导出 ${options.list} 的录入表：${sheet.items.length} 行，基于已保存的 ${sheet.expectedBlobSha.slice(0, 12)}。`);
   console.log(csv ? '只填「本次参考数值」「单位」「操作」三列：设定写数值、规范单位和 set；清除写 clear，数值和单位留空；其余行保持 keep。'
     : '只改每行的 operation 和 quantity：设定写 set 和 {value, unit}；清除写 clear 且不带 quantity；其余行保持 keep。');
@@ -213,7 +243,7 @@ async function template(context, options) {
 const canonicalJson = value => JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]])) : v);
 /**
  * 录入表导出时的范围必须还是清单现在的范围。清单在那之后扩大或缩小过，同一行现在可能代表别的餐次：不悄悄换过去，
- * 停下来说明前后范围，重新导出。只比基准，不比 blob：同一范围下清单保存过，行按标识还对得上，预览会按现在的清单裁决。
+ * 停下来说明前后范围，重新导出。清单在导出后是否保存过，由 sameCutOrStop 另外比。
  */
 function sameScopeOrStop(cut, saved) {
   const slots = basis => JSON.stringify([...(basis?.selection ?? [])].map(canonicalJson).sort());
@@ -221,6 +251,14 @@ function sameScopeOrStop(cut, saved) {
     `录入表导出后清单的范围变了：导出时是 ${scopeText(cut?.selection ?? [])}，现在是 ${scopeText(saved.selection)}。请重新导出再填。`);
 }
 const isDraftOf = (value, listId) => value?.format === core.REFERENCE_DRAFT_FORMAT && value.listId === listId;
+/**
+ * 录入表只照它导出时的那份清单来判。导出之后清单保存过（blob 变了），哪怕范围没变、每一行都对得上，也不换成最新的清单：
+ * 表里的数是照当时的清单填的，直接裁决会给出一份可确认的预览，悄悄盖掉别人后来存的值。停下来说明前后和填过的行，重新导出再填。
+ */
+function sameCutOrStop(cut, saved, typed) {
+  expect(cut?.expectedBlobSha === saved.expectedBlobSha, `录入表导出后清单保存过：导出时基于已保存的 ${String(cut?.expectedBlobSha).slice(0, 12)}，现在是 ${saved.expectedBlobSha.slice(0, 12)}。`
+    + (typed.length ? `你填过：${typed.join('；')}。` : '') + '请重新导出，在新表里再填一次，然后重新预览。', 4);
+}
 const originalPath = file => file.replace(/\.csv$/i, '.json');
 const safeText = file => readFileSync(file, 'utf8');
 /** A CSV's own list, scope and saved state are in the JSON original it was exported with, beside it under the same name. */
@@ -233,14 +271,15 @@ function originalOf(csv) {
 }
 
 /**
- * 填好的录入表按行标识放回服务端刚导出的模板。读-me 列以服务端为准；行标识或快照对不上的行一律停下并说明，
- * 不按行号或名字猜。录入表导出后清单保存过（blob 变了）不拦，只要每一行都对得上。
+ * 填好的录入表按行标识放回模板。读-me 列以服务端为准；行标识或快照对不上的行一律停下并说明，
+ * 不按行号或名字猜。录入表必须是照清单现在这一版导出的：导出后清单保存过就停下（见 sameCutOrStop）。
  */
 const rowKey = row => `${row?.ingredientRef}|${[...(row?.snapshotRefs ?? [])].sort().join('|')}`;
 export function mergeSheet(fresh, sheet) {
   expect(sheet?.format === core.REFERENCE_DRAFT_FORMAT && sheet.listId === fresh.listId, '录入表不是这份清单的，请从导出的那份开始填。');
   expect(sheet.shoppingListVersion === fresh.shoppingListVersion, '录入表和清单的版本不一致，请重新导出。');
   sameScopeOrStop(sheet.basis, fresh.basis);
+  sameCutOrStop(sheet, fresh, typedOfSheet(sheet));
   const filled = new Map();
   for (const row of sheet.items ?? []) {
     expect(!filled.has(rowKey(row)), `录入表里有一行出现了两次：第 ${row.row} 行 ${row.label}`);
@@ -271,6 +310,8 @@ async function preview(context, options, transcript) {
       const original = originalOf(options.sheet);
       expect(isDraftOf(original, options.list) && original.shoppingListVersion === fresh.shoppingListVersion, 'CSV 的 JSON 原件不是这份清单的录入表，请把导出时一起导出的那份放在旁边，或重新导出。');
       sameScopeOrStop(original.basis, fresh.basis);
+      // The CSV was cut with this original, so it is judged only while the list is still the one both were cut from.
+      sameCutOrStop(original, fresh, typedOfCsv(text, fresh));
       try { sheet = core.mergeReferenceCsv({ ...fresh, basis: original.basis }, text); }
       catch (error) { throw new Refused(`录入表和导出的模板对不上：${error.message}`, 4); }
       // The pair must be one export: every row of the CSV is a row of the original.

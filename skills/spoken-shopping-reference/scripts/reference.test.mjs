@@ -320,13 +320,18 @@ test('a filled sheet is typed by hand: the three columns travel by row identity,
     assert.deepEqual(w.confirms()[0].body.changes[0], {ingredientRef: draft.preview.changes[0].ingredientRef, snapshotRefs: draft.preview.changes[0].snapshotRefs, operation: 'set', quantity: {value: 3, unit: 'kg'}});
     assert.deepEqual(w.stored().items.find(item => item.reference).reference.quantity, {value: 3, unit: 'kg'});
     // A sheet with a row the list does not have, or with one missing, is refused here and nothing is sent.
+    // It is cut from the list as it is saved now: the sheet of before the confirm is an expired one now, and stops as that.
     // Comparing needs the sheet the service cuts now, so one read is made; what matters is that nothing is judged or written.
     const sentBefore = w.seen.filter(entry => entry.method === 'POST').length, writes = w.repo.writeCalls().length;
-    const stray = reordered.replace(lines[lambIndex].split('","')[7], 'kbri-not-in-this-list');
+    const now = scratchFile('now.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', now])).status, 0);
+    const current = readFileSync(now, 'utf8').trimEnd().split('\n');
+    writeFileSync(scratchFile('filled.json'), readFileSync(scratchFile('now.json')));
+    const stray = current.map((line, index) => index === lambIndex ? line.replace(line.split('","')[7], 'kbri-not-in-this-list') : line).join('\n') + '\n';
     writeFileSync(filled, stray);
     const r1 = await w.run(['preview', '--list', LIST, '--sheet', filled, '--out', scratchFile('x.json')]);
     assert.equal(r1.status, 4); assert.match(r1.stderr, /录入表和导出的模板对不上/); assert.equal(w.seen.filter(entry => entry.method === 'POST').length, sentBefore, 'a sheet that does not match is not judged');
-    const dropped = [lines[0], ...lines.slice(1).filter((_, index) => index + 1 !== lambIndex)].join('\n') + '\n';
+    const dropped = [current[0], ...current.slice(1).filter((_, index) => index + 1 !== lambIndex)].join('\n') + '\n';
     writeFileSync(filled, dropped);
     assert.equal((await w.run(['preview', '--list', LIST, '--sheet', filled, '--out', scratchFile('x.json')])).status, 4);
     assert.equal(w.seen.filter(entry => entry.method === 'POST').length, sentBefore);
@@ -342,6 +347,81 @@ test('a filled sheet is typed by hand: the three columns travel by row identity,
     assert.equal(viaJson.status, 0, viaJson.stderr);
     assert.match(viaJson.stdout, /羊腩（备注为带筋整块） · 古法羊腩煲：本次参考 3 千克 → 清除/); assert.doesNotMatch(viaJson.stdout, /伪造|999/);
     assert.equal(JSON.parse(readFileSync(scratchFile('j.json'), 'utf8')).preview.changes[0].origin, 'manual');
+  } finally { await w.close(); }
+});
+
+test('a filled sheet is judged only against the list it was cut from: once the list was saved in between, the sheet stops, says what was typed, and nothing is judged', async () => {
+  const w = await opened();
+  try {
+    const csv = scratchFile('cut.csv'), json = scratchFile('cut-sheet.json');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', csv])).status, 0);
+    assert.equal((await w.run(['template', '--list', LIST, '--out', json])).status, 0);
+    // The same basis, another operator: 4 kg is confirmed while these two sheets lie half filled.
+    const spoken = scratchFile('spoken.json');
+    const heard = await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考四公斤', '--out', spoken]);
+    assert.equal(heard.status, 0, heard.stderr);
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', spoken, '--yes'])).status, 0);
+    const lines = readFileSync(csv, 'utf8').trimEnd().split('\n');
+    const lambIndex = lines.findIndex((line, index) => index > 0 && line.includes(LAMB));
+    writeFileSync(csv, lines.map((line, index) => index === lambIndex ? line.replace('"","","keep"', '"3","kg","set"') : line).join('\n') + '\n');
+    const sheet = JSON.parse(readFileSync(json, 'utf8')), at = sheet.items.findIndex(item => item.label === LAMB);
+    sheet.items[at] = {...sheet.items[at], operation: 'set', quantity: {value: 3, unit: 'kg'}};
+    writeFileSync(json, JSON.stringify(sheet));
+    const judged = w.seen.filter(entry => entry.method === 'POST').length;
+    for (const file of [csv, json]) {
+      const r = await w.run(['preview', '--list', LIST, '--sheet', file, '--out', scratchFile('x.json')]);
+      assert.equal(r.status, 4, r.stdout);
+      assert.match(r.stderr, /录入表导出后清单保存过：导出时基于已保存的 [0-9a-f]{12}，现在是 [0-9a-f]{12}。/);
+      assert.match(r.stderr, /羊腩（备注为带筋整块）[^。\n]*本次参考 3 千克/, 'what the cook typed is named, to fill it into the new sheet');
+      assert.match(r.stderr, /重新导出/);
+    }
+    assert.equal(w.seen.filter(entry => entry.method === 'POST').length, judged, 'an expired sheet is not judged, so nothing offers 4 → 3');
+    // A sheet cut from the list as it is saved now is judged, and reads back the 4 kg that is saved.
+    const fresh = scratchFile('fresh-sheet.json');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', fresh])).status, 0);
+    const cut = JSON.parse(readFileSync(fresh, 'utf8')), row = cut.items.findIndex(item => item.label === LAMB);
+    cut.items[row] = {...cut.items[row], operation: 'set', quantity: {value: 3, unit: 'kg'}};
+    writeFileSync(fresh, JSON.stringify(cut));
+    const now = await w.run(['preview', '--list', LIST, '--sheet', fresh, '--out', scratchFile('y.json')]);
+    assert.equal(now.status, 0, now.stderr);
+    assert.match(now.stdout, /本次参考 4 千克 → 本次参考 3 千克/);
+  } finally { await w.close(); }
+});
+
+test('exporting checks both outputs before it writes one: a filled CSV is never replaced by a blank sheet, whatever lies beside it', async () => {
+  const w = await opened();
+  try {
+    const typed = '原单序号,菜谱,食材,本次参考数值,单位,操作,原方（只读）,清单行标识（只读）,快照（只读）\n1,"a","b","3","kg","set","c","kbi-1","s"\n';
+    // A JSON that is not this list's original beside the output name: nothing is written, not even the new CSV.
+    const csv = scratchFile('mine.csv'), twin = scratchFile('mine.json');
+    writeFileSync(twin, '{"someone":"else"}');
+    const foreign = await w.run(['template', '--list', LIST, '--out', csv]);
+    assert.equal(foreign.status, 4); assert.match(foreign.stderr, /同名文件 .*不是这份清单的录入表原件/);
+    assert.throws(() => readFileSync(csv, 'utf8'), /ENOENT/, 'the CSV is not written when its twin stops the export');
+    assert.deepEqual(JSON.parse(readFileSync(twin, 'utf8')), {someone: 'else'});
+    // A filled CSV under that name: it is left as it was, whoever owns the JSON beside it.
+    writeFileSync(csv, typed);
+    const filledBoth = await w.run(['template', '--list', LIST, '--out', csv]);
+    assert.equal(filledBoth.status, 4);
+    assert.equal(readFileSync(csv, 'utf8'), typed, 'the filled CSV is as it was'); assert.deepEqual(JSON.parse(readFileSync(twin, 'utf8')), {someone: 'else'});
+    // The same when the JSON beside it is this list's original: the typed rows are not replaced either.
+    const first = scratchFile('first.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', first])).status, 0);
+    writeFileSync(csv, typed); writeFileSync(twin, readFileSync(scratchFile('first.json')));
+    const again = await w.run(['template', '--list', LIST, '--out', csv]);
+    assert.equal(again.status, 4); assert.match(again.stderr, /同名文件 .* 已经填过/);
+    assert.equal(readFileSync(csv, 'utf8'), typed);
+    // A JSON sheet that was typed into is not replaced either.
+    const typedJson = scratchFile('export-typed.json'), blank = scratchFile('export-blank.json');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', blank])).status, 0);
+    const sheet = JSON.parse(readFileSync(blank, 'utf8'));
+    sheet.items[sheet.items.findIndex(item => item.label === LAMB)].operation = 'clear';
+    const filled = `${JSON.stringify(sheet)}\n`;
+    writeFileSync(typedJson, filled);
+    assert.equal((await w.run(['template', '--list', LIST, '--out', typedJson])).status, 4);
+    assert.equal(readFileSync(typedJson, 'utf8'), filled);
+    // An empty sheet under the name is exported over, as before.
+    assert.equal((await w.run(['template', '--list', LIST, '--out', blank])).status, 0);
   } finally { await w.close(); }
 });
 
