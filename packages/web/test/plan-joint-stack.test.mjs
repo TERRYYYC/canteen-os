@@ -27,9 +27,12 @@ const {rowFingerprint}=await import(pathToFileURL(join(kb,'apps/api/kitchen-loca
 const dir=await mkdtemp(join(tmpdir(),'plan-add-joint-'));after(()=>rm(dir,{recursive:true,force:true}));
 const entry=join(here,'../src/pages/admin/plan.ts'),bundle=await esbuild.build({stdin:{contents:(await readFile(entry,'utf8'))+`
 export {createTeamMealsApi} from ${JSON.stringify(join(here,'../src/api/team-meals.ts'))};
-export {createKnowledgeApi} from ${JSON.stringify(join(here,'../src/api/knowledge.ts'))};`,
+export {createKnowledgeApi} from ${JSON.stringify(join(here,'../src/api/knowledge.ts'))};
+export {inspectReloadSafety,createPageReloadCoverage} from ${JSON.stringify(join(here,'../src/view-models/reload-safety.ts'))};`,
  resolveDir:dirname(entry),loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
+// 05's real output on 05's synthetic sample, recorded once (see the replay test at the end); read before any test registers.
+const live=await readFile(join(here,'fixtures/weekly-05-live.json'),'utf8').then(JSON.parse,()=>null);
 
 class Element{
  constructor(tag='',text=''){this.tagName=tag.toUpperCase();this.text=text;this.children=[];this.attrs={};this.listeners={};this.style={};this.value='';this.disabled=false;this.validity={badInput:false};this.parentNode=null;this.classList={add:x=>this.setAttribute('class',`${this.attrs.class??''} ${x}`),remove:x=>this.setAttribute('class',(this.attrs.class??'').split(' ').filter(c=>c!==x).join(' '))};}
@@ -91,7 +94,9 @@ async function knowledgeBase(t){
 /** The plan page as `role`, over the real Worker and 05's knowledge base. `lose` drops one answer after the Worker handled it. */
 async function planPage(t,role,k){
  const repo=new FakeRepo();
- repo.commit({'data/techniques.json':'[]',[`data/menu-plans/${PLAN}.json`]:JSON.stringify({schemaVersion:'3',name:{zh:'第 51 周'},dateRange:{start:'2026-12-14',end:'2026-12-20'},meals:[]})});
+ // One dish that lives only in the menu repository (no knowledge source), next to the ones fixed from the knowledge base.
+ repo.commit({'data/techniques.json':'[]','data/dishes/tomato-egg-stir-fry.json':JSON.stringify({schemaVersion:'3',name:{zh:'番茄炒蛋',en:'Tomato and egg'}}),
+  [`data/menu-plans/${PLAN}.json`]:JSON.stringify({schemaVersion:'3',name:{zh:'第 51 周'},dateRange:{start:'2026-12-14',end:'2026-12-20'},meals:[]})});
  // The Mac binding: the local repository enables the purchase account's local-team extension; it is the same fake repository.
  const local=new GitHubClient({repo:REPO,branch:'main',apiBase:API,token:'pat-not-a-real-token',fetch:makeFetch(repo)});
  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:k.fetch,LOCAL_REPOSITORY:local});
@@ -119,8 +124,9 @@ async function planPage(t,role,k){
  t.after(()=>{api.dispose();document.body.replaceChildren();});
  // Until every request the page started has its answer, and the page has drawn it.
  const flush=async()=>{let quiet=0;for(let i=0;i<20000&&quiet<40;i++){await tick();quiet=inflight===0?quiet+1:0;}};
- const mount=async()=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang:'en',planId:PLAN,route:'admin',rest:PLAN,setReloadCoverage(){}},PLAN);await flush();return el;};
- return {repo,env,sent,reads,answers,mount,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
+ const coverage=page.createPageReloadCoverage();
+ const mount=async()=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang:'en',planId:PLAN,route:'admin',rest:PLAN,setReloadCoverage:coverage.beginRender('admin',`plan/${PLAN}`)},PLAN);await flush();return el;};
+ return {repo,env,sent,reads,answers,mount,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},page,json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
   // Another page or account acting on the same Worker.
   worker:(method,path,body,role='chef')=>worker.fetch(new Request(`https://worker.example${path}`,{method,headers:{Authorization:`Bearer ${TOKENS[role]}`,'Content-Type':'application/json','Idempotency-Key':randomUUID()},...(body?{body:JSON.stringify(body)}:{})}),env)};
 }
@@ -327,3 +333,130 @@ for(const role of ['chef','buyer']){
   assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals.map(meal=>meal.dishRef),[keptRef]);
  });
 }
+
+test('chef: with the real Worker, a dish fixed from the knowledge base waits whenever the archive state cannot be read (setting missing, address or timeout invalid, base unreachable) and goes in once it can; a dish from the menu repository is never held',async t=>{
+ const k=await knowledgeBase(t);
+ const r=zh=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'}});
+ const kept=await k.call('POST','/recipes',{title:{zh:'工程夹具·炒土豆丝'},ingredients:[r('土豆'),r('盐')],steps:[{id:randomUUID(),text:{zh:'切丝炒熟。'}}]},{'x-kb-client':'web'});
+ const f=await planPage(t,'chef',k);
+ assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${kept.id}`,{recipeVersion:kept.version})).status,200);
+ const el=await f.mount();
+ const keptRef=dishRefOf(kept.id,kept.version),real=f.env.__knowledgeFetch;
+ input(el,'add-date','2026-12-14');
+ const tryKept=async()=>{const before=rows(el).length;input(el,'add-dish',keptRef,'change');press(addButton(el));await f.flush();return rows(el).length-before;};
+ const adoptionStatus=()=>{const path=`/knowledge/recipes/${kept.id}/revisions/${kept.version}/adoption`;return f.reads.filter(x=>x===path).length;};
+ const cases=[
+  ['setting missing',()=>{delete f.env.KNOWLEDGE_BASE_URL;}],
+  ['address invalid',()=>{f.env.KNOWLEDGE_BASE_URL='http://127.0.0.1:9999';}],
+  ['timeout invalid',()=>{f.env.KNOWLEDGE_BASE_URL='http://127.0.0.1:4390';f.env.KNOWLEDGE_TIMEOUT_MS='5';}],
+  ['base unreachable',()=>{delete f.env.KNOWLEDGE_TIMEOUT_MS;f.env.__knowledgeFetch=async()=>{throw new TypeError('connect ECONNREFUSED 127.0.0.1:4390');};}],
+ ];
+ for(const [label,arrange] of cases){
+  arrange();const reads=adoptionStatus();
+  assert.equal(await tryKept(),0,`${label}: the fixed dish waits`);
+  assert.equal(adoptionStatus(),reads+1,`${label}: its archive state was asked for`);
+  assert.match(notes(el).textContent,/The dish was not added; the plan is unchanged/,label);
+ }
+ // A dish from the menu repository goes in without asking the knowledge base, even now.
+ input(el,'add-dish','tomato-egg-stir-fry','change');press(addButton(el));await f.flush();
+ assert.equal(rows(el).length,1,'the menu repository dish went in');
+ // The base is back: the fixed dish goes in.
+ f.env.__knowledgeFetch=real;
+ assert.equal(await tryKept(),1,'recovered: added');
+ save(el).click();await f.flush();
+ assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals.map(meal=>meal.dishRef),['tomato-egg-stir-fry',keptRef]);
+});
+
+test('chef: a weekly request lost on the way out is settled once Add fixed the same version with another snapshot; the saved plan leaves nothing unknown',async t=>{
+ const k=await knowledgeBase(t);
+ const {shank,made,judged}=await weeklyKitchen(k);
+ const f=await planPage(t,'chef',k),el=await f.mount();
+ await mondayWeek(f,el);
+ f.drop((u,method,init)=>method==='POST'&&u.pathname.endsWith(made.beef.id)&&JSON.parse(init.body).expectedSnapshotHash!==undefined);
+ attr(el,'data-focus','weekly-adopt').click();await f.flush();
+ assert.equal(f.page.inspectReloadSafety().reason,'unknown','the beef’s weekly request is unconfirmed');
+ attr(el,'data-focus','weekly-cancel').click();await f.flush();
+ const ingredient=await k.call('GET',`/ingredients/${shank.id}`);
+ await k.call('PUT',`/ingredients/${shank.id}`,{...ingredient.ingredient,name:{zh:'牛腱子'}},{'x-kb-client':'web','if-match':`"v${ingredient.version}"`});
+ input(el,'add-date','2026-12-14');input(el,'add-dish',`recipe:${made.beef.id}:${judged.beef.version}`,'change');
+ press(addButton(el));await f.flush();
+ assert.equal(rows(el).length,1,'Add fixed the beef with the renamed ingredient and added it');
+ save(el).click();await f.flush();
+ assert.equal(f.json(`data/menu-plans/${PLAN}.json`).meals.length,1);
+ assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','the lost weekly request is settled by the fix Add confirmed');
+});
+
+// 05's real output on 05's own synthetic sample, recorded once from 05's job and the local model
+// (verification/2026-12-14/kitchen/08-weekly/record-05-live.mjs, 05 commit in the record), replayed here through 05's API
+// in order: the base then answers each exact version as it did. 08 reads it through the real Worker, checks every placed
+// version read-only and places the week. Expectations come from the contract's eligibility table applied to 05's recorded
+// answers, never from 08's code; versions, basis fingerprints and snapshots are reported.
+const UUIDS=/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+async function replay(k,ids,from,until){
+ const swap=value=>value==null?value:JSON.parse(JSON.stringify(value).replace(UUIDS,id=>ids.get(id)??id));
+ let judged=0,i=from;
+ for(;i<live.steps.length;i++){
+  const step=live.steps[i];
+  if(step.by==='mark'){if(++judged===until){i++;break;}continue;}
+  const answer=await k.call(step.method,swap(step.path),swap(step.body),step.by==='script'?{'x-kb-client':'web',...step.headers}:{});
+  if(step.by==='script'&&step.method==='POST'&&step.path==='/recipes')ids.set(step.answer.id,answer.id);
+  else if(step.by==='script'&&step.answer?.version!==undefined)assert.equal(answer.version,step.answer.version,`${step.method} ${step.path}: the same version as recorded`);
+ }
+ return {next:i,swap};
+}
+// The contract's table (weekly-menu-eligibility c760e06 §08.2), applied to one recorded answer.
+const fits={
+ meat:e=>e.status==='valid'&&e.standalone===true&&['main','side'].includes(e.course)&&e.meatSlotEligible===true&&e.composition==='meat'&&e.containsAnimalIngredients===true&&!e.conflicts.length,
+ vegetable:e=>e.status==='valid'&&e.standalone===true&&['main','side'].includes(e.course)&&e.composition==='vegetable'&&e.containsAnimalIngredients===false&&!e.conflicts.length,
+ any:e=>e.status==='valid'&&e.standalone===true&&['main','side'].includes(e.course)&&!e.conflicts.length,
+ soup:e=>e.status==='valid'&&e.standalone===true&&e.course==='soup'&&!e.conflicts.length,
+};
+
+test('05’s real output, replayed through 05’s API and read through the real Worker: each placed version is checked read-only, the week follows 05’s answers, and after the derived cucumber versions the planned original still counts',{skip:live?false:'record weekly-05-live.json first'},async t=>{
+ const k=await knowledgeBase(t),ids=new Map();
+ // 1. Up to 05's first judgment of the six dishes: the base answers each exact version as recorded.
+ const first=await replay(k,ids,0,1);
+ const keyOf=new Map(Object.entries(live.recipes).map(([key,id])=>[`recipe:${ids.get(id)}`,key]));
+ for(const [key,recorded] of Object.entries(live.answers)){
+  const now=await k.call('GET',`/recipes/${ids.get(recorded.recipeId)}/revisions/${recorded.version}/eligibility`);
+  assert.deepEqual(now,first.swap(recorded.eligibility),`${key} v${recorded.version}: 05 answers as recorded`);
+  t.diagnostic(`05 ${key} v${recorded.version} ${recorded.eligibility.status} basis ${recorded.eligibility.basisFingerprint} course ${recorded.eligibility.course} composition ${recorded.eligibility.composition} standalone ${recorded.eligibility.standalone} animal ${recorded.eligibility.containsAnimalIngredients} meatSlot ${recorded.eligibility.meatSlotEligible}`);
+ }
+ // 2. The plan page through the real Worker: Monday lunch, three dishes and a soup.
+ const f=await planPage(t,'chef',k),el=await f.mount();
+ await mondayWeek(f,el);
+ const monday=weeklyItems(el).filter(item=>item.slot==='2026-12-14|lunch');
+ const checks=f.answers.filter(a=>a.method==='GET');
+ for(const item of monday.filter(item=>item.source==='suggested')){
+  const key=keyOf.get(item.key),answer=live.answers[key].eligibility;
+  assert.ok(fits[item.role](answer),`${key} takes the ${item.role} place only as 05’s answer allows`);
+  const check=checks.find(a=>a.path.includes(ids.get(live.recipes[key])));
+  assert.equal(check?.status,200,`${key} was checked on the Worker`);
+  t.diagnostic(`placed ${item.role} ${key} v${check.body.recipeVersion} state ${check.body.state} snapshot ${check.body.snapshotHash}`);
+ }
+ for(const [key,recorded] of Object.entries(live.answers)){
+  const roles=monday.filter(item=>keyOf.get(item.key)===key).map(item=>item.role);
+  for(const role of roles)assert.ok(fits[role](recorded.eligibility),`${key} never sits where 05’s answer does not allow (${role})`);
+  if(!fits.any(recorded.eligibility)&&!fits.soup(recorded.eligibility))assert.deepEqual(roles,[],`${key} takes no place`);
+ }
+ for(const gap of walk(el).filter(x=>x.attrs['data-weekly-gap']!==undefined))t.diagnostic(`gap ${gap.attrs['data-weekly-gap']}`);
+ attr(el,'data-focus','weekly-adopt').click();await f.flush();
+ assert.equal(attr(el,'data-weekly','panel'),undefined,'adopted');
+ save(el).click();await f.flush();
+ const planned=f.json(`data/menu-plans/${PLAN}.json`).meals;
+ assert.equal(planned.length,monday.filter(item=>item.source==='suggested').length);
+ for(const meal of planned)t.diagnostic(`saved ${meal.date} ${meal.mealType} ${meal.dishRef} snapshot ${f.json(`data/dishes/${meal.dishRef}.json`).provenance.snapshotHash}`);
+ // 3. The rest of the record: 05 judges the cucumber's derived versions. The planned original still counts as the
+ // vegetable dish, read per exact version through the Worker; no derived version takes the vegetable place.
+ await replay(k,ids,first.next,Infinity);
+ for(const d of live.cucumberDerived)t.diagnostic(`05 cucumber ${d.change}: v${d.derivedVersion} ${d.beforeRejudge.status} -> v${d.judgedVersion} ${d.afterRejudge.status} ${d.afterRejudge.composition} animal ${d.afterRejudge.containsAnimalIngredients}; original v${live.answers.cucumber.version} ${d.originalStillValid.status}`);
+ const cucumberPlanned=planned.some(meal=>meal.dishRef===dishRefOf(ids.get(live.recipes.cucumber),live.answers.cucumber.version));
+ const again=await f.mount();
+ await mondayWeek(f,again);
+ const now=weeklyItems(again).filter(item=>item.slot==='2026-12-14|lunch'&&item.key===`recipe:${ids.get(live.recipes.cucumber)}`);
+ if(cucumberPlanned&&fits.vegetable(live.cucumberDerived.at(-1).originalStillValid)){
+  assert.deepEqual(now.map(item=>[item.source,item.role]),[['existing','vegetable']],'the planned original still counts');
+  assert.ok(f.reads.some(path=>path===`/knowledge/recipes/${ids.get(live.recipes.cucumber)}/revisions/${live.answers.cucumber.version}/eligibility`),'read per exact version through the Worker');
+ }
+ assert.ok(!weeklyItems(again).some(item=>item.source==='suggested'&&item.key===`recipe:${ids.get(live.recipes.cucumber)}`&&item.role==='vegetable'),'no derived cucumber version takes the vegetable place');
+});

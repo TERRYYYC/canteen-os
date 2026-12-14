@@ -168,11 +168,11 @@ test('05’s knowledge base: 08 follows 05’s cursors, reads every eligibility 
  assert.deepEqual(await readVersionJudgment(request,v1.id,99),{withheld:'missing'},'a version 05 does not have is never judged');
 });
 
-// Sol's second review of 08 (P1-2): 05's basis fingerprint leaves out row ids, while its meat-slot verdict reads the
-// animal evidence by row id, so swapping two existing rows' ids hands the seasoning shrimp's evidence to the pepper.
-// 05 binds that evidence to the version's actual rows; until 08 merges that 05 commit this joint check stays a todo.
+// Sol's second review of 08 (P1-2): 05's basis fingerprint left out row ids while its meat-slot verdict read the animal
+// evidence by row id, so swapping two existing rows' ids handed the seasoning shrimp's evidence to the pepper. 05 binds
+// the evidence to the rows it was made on (01968b2, merged with 8497df9): the swapped version is stale until judged again.
 test('05’s knowledge base: a person labels a side meat; pepper is the main, shrimp only seasons it; a new version that only swaps the two rows’ ids is not a meat dish before it is judged again, and beef as the main still is',
- {todo:'needs 05 to bind animal evidence to row identity (Sol, 2nd review of 08, P1-2); remove once 08 merges that 05 commit'},async t=>{
+ async t=>{
  const dataDir=await mkdtemp(join(tmpdir(),'kb-weekly-swap-'));
  const app=await buildApp({dataDir});
  t.after(async()=>{await app.close();await rm(dataDir,{recursive:true,force:true});});

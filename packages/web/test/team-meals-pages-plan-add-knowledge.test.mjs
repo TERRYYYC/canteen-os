@@ -522,10 +522,55 @@ test('where the knowledge base exists but cannot be read now, a fixed dish waits
  }finally{f.cleanup();}
 });
 
-test('a Worker without a knowledge base has no archive state to give: a dish fixed earlier goes in as before',async()=>{
- const f=await setup({kbRead:u=>u.pathname.endsWith('/adoption')?Response.json({ok:false,errors:[{path:'',code:'not_configured',message:'worker 还没配 KNOWLEDGE_BASE_URL'}]},{status:503}):undefined});try{
+test('a Worker whose knowledge base is not set up (missing or invalid settings) cannot say a recipe is not archived: a fixed dish waits, a plain dish goes in',async()=>{
+ for(const code of ['KNOWLEDGE_NOT_CONFIGURED','not_configured']){
+  const f=await setup({kbRead:u=>u.pathname.endsWith('/adoption')?Response.json({error:{code,message:'菜谱知识库尚未连接，请联系管理员'}},{status:503}):undefined});try{
+   const el=await f.mount();
+   input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+   assert.equal(rows(el).length,3,`${code}: the fixed dish waits`);
+   assert.match(notes(el).textContent,/The dish was not added; the plan is unchanged/);
+   input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+   assert.equal(rows(el).length,4,`${code}: a dish from the menu repository goes in`);
+  }finally{f.cleanup();}
+ }
+});
+
+test('the list read after a superseded candidate fails: the refusal stays, nothing claims a newer version, and reading again selects it',async()=>{
+ const NEWER='99999999-9999-4999-8999-999999999999';let superseded=false,listDown=true;
+ const f=await setup({
+  // As the Mac purchase view gets it: the refusal carries no details.
+  review:()=>{superseded=true;return Response.json({error:{code:'CANDIDATE_SUPERSEDED',message:'这条做法已有新版本，请重新选择后再保存。'}},{status:409});},
+  kbRead:u=>{
+   if(!superseded||u.pathname!=='/knowledge/favorites/items')return undefined;
+   if(listDown)return Response.json({error:{code:'upstream_error',message:'down'}},{status:502});
+   return Response.json({items:[{id:'item-1',candidateSummary:{candidateId:NEWER,title:{en:'Tomato and egg soup (newer)'},status:'needs_review',digest:'f'.repeat(64)}}],nextCursor:null});
+  }});try{
   const el=await f.mount();
-  input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
-  assert.equal(rows(el).length,4);
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  press(addButton(el));await f.flush();
+  assert.equal(focus(el,'add-dish').value,`candidate:${CANDIDATE}`,'the choice stays where it was');
+  assert.equal(walk(el).find(x=>x.attrs['data-plan-add-renewed']!==undefined),undefined,'no claim of a newer version');
+  assert.match(notes(el).textContent,/这条做法已有新版本/,'the refusal stays');
+  const again=walk(el).find(x=>x.attrs['data-plan-add-reread']!==undefined);
+  assert.ok(again,'a way to read the lists again');
+  listDown=false;again.click();await f.flush();
+  assert.equal(focus(el,'add-dish').value,`candidate:${NEWER}`,'read again: the newer candidate is selected in place');
+  assert.ok(walk(el).find(x=>x.attrs['data-plan-add-renewed']!==undefined));
+  assert.equal(f.kbWrites.length,1,'no save meanwhile');
  }finally{f.cleanup();}
+});
+
+test('a digest mismatch keeps the same candidate only when the list read now shows its digest changed',async()=>{
+ for(const changed of [true,false]){
+  let refused=false;
+  const f=await setup({
+   review:()=>{refused=true;return Response.json({error:{code:'CANDIDATE_DIGEST_MISMATCH',message:'候选已更新，请重新选择',details:{currentDigest:'c'.repeat(64)}}},{status:409});},
+   kbRead:u=>refused&&u.pathname==='/knowledge/favorites/items'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:CANDIDATE,title:{en:'Tomato and egg soup'},status:'needs_review',digest:changed?'c'.repeat(64):'0'.repeat(64)}}],nextCursor:null}):
+    !refused&&u.pathname==='/knowledge/favorites/items'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:CANDIDATE,title:{en:'Tomato and egg soup'},status:'needs_review',digest:'0'.repeat(64)}}],nextCursor:null}):undefined});try{
+   const el=await f.mount();
+   input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+   press(addButton(el));await f.flush();
+   assert.equal(!!walk(el).find(x=>x.attrs['data-plan-add-renewed']!==undefined),changed,changed?'its digest changed: renewed in place':'nothing changed in the list: no claim of a newer version');
+  }finally{f.cleanup();}
+ }
 });

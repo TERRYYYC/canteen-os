@@ -1,0 +1,2430 @@
+{
+ "recordVersion": "1",
+ "purpose": "05 real output (05 job + local model) on 05's synthetic sample, recorded for 08's joint acceptance; replay it through 05's API in order, mapping recipe ids",
+ "source": {
+  "worktree": "08-weekly-suggestions",
+  "head": "e63cd17b422104142e8890ee1aaa3040cafa36b5",
+  "commit05": "8497df9623ab032defba4036860049762ffe4f4f",
+  "kb05Matches": true,
+  "job": "services/knowledge-base/scripts/kitchen-classify.mjs",
+  "generator": "claude CLI default",
+  "recordedAt": "2026-12-14T05:37:30.888Z",
+  "runs": [
+   {
+    "label": "base",
+    "report": [
+     "05:36:00 collected 6 subjects with gaps into 1 batches",
+     "  \"batches\": 1,",
+     "  \"costUSD\": {",
+     "05:36:54 batch 1: generated in 53s, $0.18",
+     "05:36:54 batch 1/1: 6 dishes, {\"role:applied\":31,\"binding:proposed\":30,\"binding:undetermined\":1}",
+     "05:36:54 done: failed batches 0, generator cost $0.18, open dishes 6"
+    ]
+   },
+   {
+    "label": "只改「白醋」行的预处理，加入虾皮",
+    "report": [
+     "05:36:54 collected 1 subjects with gaps into 1 batches",
+     "  \"batches\": 1,",
+     "  \"costUSD\": {",
+     "05:37:08 batch 1: generated in 14s, $0.04",
+     "05:37:08 batch 1/1: 1 dishes, {\"role:kept\":6,\"binding:proposed\":6}",
+     "05:37:08 done: failed batches 0, generator cost $0.04, open dishes 6"
+    ]
+   },
+   {
+    "label": "只改第 2 步，加入肉末",
+    "report": [
+     "05:37:08 collected 1 subjects with gaps into 1 batches",
+     "  \"batches\": 1,",
+     "  \"costUSD\": {",
+     "05:37:17 batch 1: generated in 9s, $0.03",
+     "05:37:17 batch 1/1: 1 dishes, {\"role:kept\":6,\"binding:proposed\":6}",
+     "05:37:17 done: failed batches 0, generator cost $0.03, open dishes 6"
+    ]
+   },
+   {
+    "label": "单独新增一行猪肉末",
+    "report": [
+     "05:37:17 collected 1 subjects with gaps into 1 batches",
+     "  \"batches\": 1,",
+     "  \"costUSD\": {",
+     "05:37:30 batch 1: generated in 13s, $0.04",
+     "05:37:30 batch 1/1: 1 dishes, {\"role:kept\":6,\"binding:proposed\":7,\"role:applied\":1}",
+     "05:37:30 done: failed batches 0, generator cost $0.04, open dishes 6"
+    ]
+   }
+  ]
+ },
+ "recipes": {
+  "skin": "4bd035de-6f7e-4769-9bfd-caf4788f6b99",
+  "cucumber": "bba3d411-a283-4783-b85f-43ee9207253d",
+  "shrimpSide": "285a86b0-3d24-456a-b187-a8f062f39595",
+  "unclearSoup": "035aab9a-76b9-49a4-b375-0859110a5d8a",
+  "jia": "12212745-a207-4ed9-ad81-2c9197b893cf",
+  "yi": "d8111792-cd9a-4a2e-a589-201edb25f662"
+ },
+ "steps": [
+  {
+   "by": "script",
+   "method": "POST",
+   "path": "/recipes",
+   "body": {
+    "title": {
+     "zh": "合成样例·麻糍皮（商用蒸制及搅打）"
+    },
+    "ingredients": [
+     {
+      "id": "54766286-5142-44b7-ad48-1aec8d6248fe",
+      "name": {
+       "zh": "糯米粉"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "07dab7cd-5800-49f0-886c-fa7d81d30887",
+      "name": {
+       "zh": "白糖"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "380f3bb0-ba5d-4eb2-b8d4-e4dfa2e71773",
+      "name": {
+       "zh": "玉米淀粉"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "eaaedf83-627e-4842-a1c3-2d3e1630e8da",
+      "name": {
+       "zh": "水"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     }
+    ],
+    "steps": [
+     {
+      "id": "4552a21d-64af-4431-beea-aab6d4b5b655",
+      "text": {
+       "zh": "糯米粉、白糖、玉米淀粉加水调匀。"
+      }
+     },
+     {
+      "id": "87d7d768-6be3-4911-999a-6106c2369bd0",
+      "text": {
+       "zh": "蒸熟后趁热搅打成团，作为糯米糍的皮备用。"
+      }
+     }
+    ]
+   },
+   "headers": {},
+   "answer": {
+    "id": "4bd035de-6f7e-4769-9bfd-caf4788f6b99",
+    "version": 1
+   }
+  },
+  {
+   "by": "script",
+   "method": "POST",
+   "path": "/recipes",
+   "body": {
+    "title": {
+     "zh": "合成样例·凉拌黄瓜"
+    },
+    "ingredients": [
+     {
+      "id": "227be30f-810e-47f5-8568-cd6354ec72fd",
+      "name": {
+       "zh": "黄瓜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "拍碎切段"
+      }
+     },
+     {
+      "id": "62339f90-926e-4268-8f75-79e4bd413dce",
+      "name": {
+       "zh": "蒜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "拍碎"
+      }
+     },
+     {
+      "id": "0c534dca-190c-4822-8624-4f9485ddd239",
+      "name": {
+       "zh": "盐"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "4a833521-b752-471d-9c89-eab46d2a261b",
+      "name": {
+       "zh": "白醋"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "68e8203f-2f91-4524-b7ed-728a0a53fa63",
+      "name": {
+       "zh": "香油"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "19f7f073-893f-4274-8ff2-a2520f911321",
+      "name": {
+       "zh": "白糖"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     }
+    ],
+    "steps": [
+     {
+      "id": "18213022-284c-4368-9a54-1cb9ed001eed",
+      "text": {
+       "zh": "黄瓜拍碎切段。"
+      }
+     },
+     {
+      "id": "25c2921a-c7fb-4987-b771-821bb5fcee5f",
+      "text": {
+       "zh": "加入蒜、盐、白醋、香油和白糖拌匀即可。"
+      }
+     }
+    ]
+   },
+   "headers": {},
+   "answer": {
+    "id": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 1
+   }
+  },
+  {
+   "by": "script",
+   "method": "POST",
+   "path": "/recipes",
+   "body": {
+    "title": {
+     "zh": "合成样例·虾皮拌菠菜"
+    },
+    "ingredients": [
+     {
+      "id": "55d70d81-a63f-4a27-bbbd-6d7862bc9af0",
+      "name": {
+       "zh": "菠菜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "焯水切段"
+      }
+     },
+     {
+      "id": "ab65c64e-9eb3-495d-a08a-727aa9ac7b62",
+      "name": {
+       "zh": "虾皮"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "083d5a73-cb9f-448b-9d1e-75b92b8a4d1e",
+      "name": {
+       "zh": "蒜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "切末"
+      }
+     },
+     {
+      "id": "0e0c1f92-3bed-4afc-9b69-230b663bf360",
+      "name": {
+       "zh": "香油"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "9dffa4af-3553-4e04-ac75-ac2e57ba2850",
+      "name": {
+       "zh": "盐"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     }
+    ],
+    "steps": [
+     {
+      "id": "da3a8a3d-ef72-4ee9-ad30-b9337d8deb6a",
+      "text": {
+       "zh": "菠菜焯水过凉切段。"
+      }
+     },
+     {
+      "id": "ef368e2d-d55d-4670-ad01-bf386267d984",
+      "text": {
+       "zh": "加入虾皮、蒜末、香油和盐拌匀。"
+      }
+     }
+    ]
+   },
+   "headers": {},
+   "answer": {
+    "id": "285a86b0-3d24-456a-b187-a8f062f39595",
+    "version": 1
+   }
+  },
+  {
+   "by": "script",
+   "method": "POST",
+   "path": "/recipes",
+   "body": {
+    "title": {
+     "zh": "合成样例·清汤萝卜"
+    },
+    "ingredients": [
+     {
+      "id": "12b19dc0-bd1e-4ecd-aa53-bfcd56dfd8f4",
+      "name": {
+       "zh": "白萝卜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "切片"
+      }
+     },
+     {
+      "id": "c2ef5ba7-d7af-4a38-ad8c-be11a9007e93",
+      "name": {
+       "zh": "高汤（成分未说明）"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "15019088-a5db-4b93-b59c-bc6c11ea5e80",
+      "name": {
+       "zh": "盐"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "b0c318e0-7be9-430f-becc-d26c7c1d7b9e",
+      "name": {
+       "zh": "葱"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "切花"
+      }
+     }
+    ],
+    "steps": [
+     {
+      "id": "4a34d62f-efef-4d48-aab9-e33d10878fcb",
+      "text": {
+       "zh": "高汤烧开下萝卜片。"
+      }
+     },
+     {
+      "id": "f56b0f19-8d7a-4fe5-92aa-1d1cc8fda0d6",
+      "text": {
+       "zh": "煮软后加盐，撒葱花出锅。"
+      }
+     }
+    ]
+   },
+   "headers": {},
+   "answer": {
+    "id": "035aab9a-76b9-49a4-b375-0859110a5d8a",
+    "version": 1
+   }
+  },
+  {
+   "by": "script",
+   "method": "POST",
+   "path": "/recipes",
+   "body": {
+    "title": {
+     "zh": "合成样例·甲·芥末老虎菜"
+    },
+    "ingredients": [
+     {
+      "id": "525db220-a3cf-487d-ae8f-bda13232efa5",
+      "name": {
+       "zh": "青椒"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "切丝"
+      }
+     },
+     {
+      "id": "f97982fb-5a65-47bf-8fdf-c601eeb64e41",
+      "name": {
+       "zh": "黄瓜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "切丝"
+      }
+     },
+     {
+      "id": "ef3f9e74-b123-48c4-9c73-9e3875797215",
+      "name": {
+       "zh": "香菜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "切段"
+      }
+     },
+     {
+      "id": "9fa90cf1-8340-4fb1-b53b-859be45237be",
+      "name": {
+       "zh": "虾皮"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "少许，提鲜"
+      }
+     },
+     {
+      "id": "1f798beb-38b8-452b-962d-f79154011de1",
+      "name": {
+       "zh": "芥末"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "ddfe4a06-eb21-4d52-aaac-6461efc62ee9",
+      "name": {
+       "zh": "生抽"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "38f05ce4-571b-41d9-97be-47dc6ab2d70a",
+      "name": {
+       "zh": "醋"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     }
+    ],
+    "steps": [
+     {
+      "id": "f6fa3130-dada-47b1-9203-3dd164710575",
+      "text": {
+       "zh": "青椒、黄瓜、香菜切好装盘。"
+      }
+     },
+     {
+      "id": "73ac8f62-13b5-4750-abd6-f31701a2a5d0",
+      "text": {
+       "zh": "芥末、生抽、醋调汁，淋上后撒少许虾皮提鲜。"
+      }
+     }
+    ]
+   },
+   "headers": {},
+   "answer": {
+    "id": "12212745-a207-4ed9-ad81-2c9197b893cf",
+    "version": 1
+   }
+  },
+  {
+   "by": "script",
+   "method": "POST",
+   "path": "/recipes",
+   "body": {
+    "title": {
+     "zh": "合成样例·乙·韭菜土豆丝拌牛肉"
+    },
+    "ingredients": [
+     {
+      "id": "ab1eb13e-9784-48dc-b340-2fdf9e6c5763",
+      "name": {
+       "zh": "牛腱"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "卤熟切片"
+      }
+     },
+     {
+      "id": "a1ee5fd9-8976-4adb-954b-5a53b64885c2",
+      "name": {
+       "zh": "土豆"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "切丝焯熟"
+      }
+     },
+     {
+      "id": "1a5c50eb-ff3a-49db-8110-841e65038a95",
+      "name": {
+       "zh": "韭菜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "切段"
+      }
+     },
+     {
+      "id": "4ab963d7-06fb-4beb-bc98-f3b6c31d44c0",
+      "name": {
+       "zh": "辣椒油"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     },
+     {
+      "id": "feeb5d8e-185b-4623-ab27-f4ebff62ce0a",
+      "name": {
+       "zh": "盐"
+      },
+      "amount": {
+       "kind": "unknown"
+      }
+     }
+    ],
+    "steps": [
+     {
+      "id": "b6e182ca-8478-4125-a956-7da52b482f89",
+      "text": {
+       "zh": "牛腱卤熟切片，作为主料。"
+      }
+     },
+     {
+      "id": "e492bd95-cf4c-4d7f-aba6-e59394feba0c",
+      "text": {
+       "zh": "土豆丝焯熟，与韭菜、牛肉片和辣椒油、盐拌匀。"
+      }
+     }
+    ]
+   },
+   "headers": {},
+   "answer": {
+    "id": "d8111792-cd9a-4a2e-a589-201edb25f662",
+    "version": 1
+   }
+  },
+  {
+   "by": "script",
+   "method": "PUT",
+   "path": "/recipes/4bd035de-6f7e-4769-9bfd-caf4788f6b99/classification",
+   "body": {
+    "course": "side",
+    "composition": "vegetable",
+    "note": "合成样例：师傅原标签"
+   },
+   "headers": {
+    "If-Match": "\"v1\""
+   },
+   "answer": {
+    "version": 1
+   }
+  },
+  {
+   "by": "script",
+   "method": "PUT",
+   "path": "/recipes/12212745-a207-4ed9-ad81-2c9197b893cf/classification",
+   "body": {
+    "composition": "meat",
+    "note": "合成样例：师傅原标签"
+   },
+   "headers": {
+    "If-Match": "\"v1\""
+   },
+   "answer": {
+    "version": 1
+   }
+  },
+  {
+   "by": "script",
+   "method": "PUT",
+   "path": "/recipes/d8111792-cd9a-4a2e-a589-201edb25f662/classification",
+   "body": {
+    "composition": "meat",
+    "note": "合成样例：师傅原标签"
+   },
+   "headers": {
+    "If-Match": "\"v1\""
+   },
+   "answer": {
+    "version": 1
+   }
+  },
+  {
+   "by": "job",
+   "method": "POST",
+   "path": "/kitchen/batches",
+   "body": {
+    "batchVersion": "1",
+    "generator": {
+     "name": "kitchen-classify",
+     "version": "1",
+     "model": "claude-opus-5-5",
+     "instructions": "6d8c8861c5dfb35b533eca24192b5ffeb59827b36c88e817eb4ee98616c6d7cd"
+    },
+    "items": [
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "035aab9a-76b9-49a4-b375-0859110a5d8a",
+       "version": 1
+      },
+      "dish": {
+       "fingerprint": "d966304c8c2a63819fa6106f944939c503d68a41853c869b5777eb9dd23f1aed",
+       "course": "soup",
+       "composition": "vegetable",
+       "basis": "菜名「清汤萝卜」，高汤烧开下萝卜片，成菜以汤为主且主料为萝卜",
+       "standalone": true,
+       "containsAnimalIngredients": null,
+       "animalBasis": "r2「高汤（成分未说明）」无法确认是否为动物汤料"
+      },
+      "rows": [
+       {
+        "rowId": "12b19dc0-bd1e-4ecd-aa53-bfcd56dfd8f4",
+        "fingerprint": "0debda147410639dd607f0339a2aec8b7da1e7da3e1408ea8d7f84e071832d85",
+        "role": "main",
+        "roleBasis": "白萝卜切片下汤煮软，是成菜可吃的主料",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "白萝卜",
+         "standardName": {
+          "zh": "白萝卜"
+         },
+         "basis": "行名直接写「白萝卜」，切片为切法不计形态"
+        }
+       },
+       {
+        "rowId": "c2ef5ba7-d7af-4a38-ad8c-be11a9007e93",
+        "fingerprint": "572b4792000dae27e302681f91bc80ddf70ac63d903049315a68a8ec5f832a18",
+        "role": "seasoning",
+        "roleBasis": "高汤作汤底，用于烧开煮萝卜，属辅助汤料",
+        "animal": null,
+        "identity": {
+         "status": "undetermined",
+         "reason": "行名标注「成分未说明」，无法确认是何种高汤"
+        }
+       },
+       {
+        "rowId": "15019088-a5db-4b93-b59c-bc6c11ea5e80",
+        "fingerprint": "6d523d3a0bbe2e2efe07cefec02309c6ae205d66c5559423f65dc500990451f6",
+        "role": "seasoning",
+        "roleBasis": "步骤「煮软后加盐」为调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "salt",
+         "base": "盐",
+         "standardName": {
+          "zh": "盐"
+         },
+         "basis": "行名为「盐」，矿物类调味料"
+        }
+       },
+       {
+        "rowId": "b0c318e0-7be9-430f-becc-d26c7c1d7b9e",
+        "fingerprint": "a4acfb1430d482477369741febbc957ca27a42e6b785488ca98e9abe73a871b0",
+        "role": "main",
+        "roleBasis": "切花后「撒葱花出锅」，成菜可见可吃，非仅爆香",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "葱",
+         "standardName": {
+          "zh": "葱"
+         },
+         "basis": "行名「葱」，切花为切法不作形态"
+        }
+       }
+      ]
+     },
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "12212745-a207-4ed9-ad81-2c9197b893cf",
+       "version": 1
+      },
+      "dish": {
+       "fingerprint": "05a002b6e383653c15392060b2f60d6ed64a65365e38fe387d48e5781f8dabd5",
+       "course": "side",
+       "composition": "mixed",
+       "basis": "凉拌青椒黄瓜香菜为主体，另加少许虾皮，属少量荤料配大量素菜",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "animalBasis": "r4「虾皮」并在步骤中「撒少许虾皮提鲜」"
+      },
+      "rows": [
+       {
+        "rowId": "525db220-a3cf-487d-ae8f-bda13232efa5",
+        "fingerprint": "06484246b0fcc1a0f31efddc0145f65f628c36e488816d7d798ea8f7686d925c",
+        "role": "main",
+        "roleBasis": "青椒切丝装盘，是凉菜主料之一",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "青椒",
+         "standardName": {
+          "zh": "青椒"
+         },
+         "basis": "行名「青椒」，切丝为切法"
+        }
+       },
+       {
+        "rowId": "f97982fb-5a65-47bf-8fdf-c601eeb64e41",
+        "fingerprint": "297fc5c61557903e63679ae8f6f809c065822e5e7ba60022db16949df4d46c2a",
+        "role": "main",
+        "roleBasis": "黄瓜切丝装盘，成菜可见可吃",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "黄瓜",
+         "standardName": {
+          "zh": "黄瓜"
+         },
+         "basis": "行名「黄瓜」，切丝为切法"
+        }
+       },
+       {
+        "rowId": "ef3f9e74-b123-48c4-9c73-9e3875797215",
+        "fingerprint": "702d8c84ece8b9ff87e58c234fdbb5466a9d19d652c6567bf8228b3548f1d8a1",
+        "role": "main",
+        "roleBasis": "香菜切段与青椒黄瓜同装盘，为老虎菜主料",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "herb",
+         "base": "香菜",
+         "standardName": {
+          "zh": "香菜"
+         },
+         "basis": "行名「香菜」，作香草类蔬料"
+        }
+       },
+       {
+        "rowId": "9fa90cf1-8340-4fb1-b53b-859be45237be",
+        "fingerprint": "a8f6bbbb690a3d933392e93d881bbdc74719c6edf40104053d886b86b1a0170c",
+        "role": "seasoning",
+        "roleBasis": "备注「少许，提鲜」，步骤仅撒少许提鲜",
+        "animal": "flesh",
+        "identity": {
+         "status": "identified",
+         "category": "seafood",
+         "base": "虾皮",
+         "standardName": {
+          "zh": "虾皮"
+         },
+         "basis": "行名「虾皮」，为干制小虾水产品"
+        }
+       },
+       {
+        "rowId": "1f798beb-38b8-452b-962d-f79154011de1",
+        "fingerprint": "6fd2b701a39d51b8e4468b873680e045d812580c41e9616f2828f433549e02d2",
+        "role": "seasoning",
+        "roleBasis": "步骤「芥末、生抽、醋调汁」用于调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "spice",
+         "base": "芥末",
+         "standardName": {
+          "zh": "芥末"
+         },
+         "basis": "行名「芥末」，原文未说明是粉是膏，故不填形态"
+        }
+       },
+       {
+        "rowId": "ddfe4a06-eb21-4d52-aaac-6461efc62ee9",
+        "fingerprint": "ea9d8a3ea4f79fcacee21b7f44c90cbe5a50c787da2e7751ae0f58858dae4c6d",
+        "role": "seasoning",
+        "roleBasis": "与芥末、醋一起调汁淋菜",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sauce",
+         "base": "生抽",
+         "standardName": {
+          "zh": "生抽"
+         },
+         "basis": "行名「生抽」，属酱油类调味品"
+        }
+       },
+       {
+        "rowId": "38f05ce4-571b-41d9-97be-47dc6ab2d70a",
+        "fingerprint": "4c0d129c696734d91ddff02678cdbce17b5acbf8038b7c1d3f8c90ebc55698f9",
+        "role": "seasoning",
+        "roleBasis": "参与调汁，起酸味调味作用",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sauce",
+         "base": "醋",
+         "standardName": {
+          "zh": "醋"
+         },
+         "basis": "行名仅写「醋」，未点明品种"
+        }
+       }
+      ]
+     },
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "285a86b0-3d24-456a-b187-a8f062f39595",
+       "version": 1
+      },
+      "dish": {
+       "fingerprint": "d47021181b9940e3c834d049a68a38e0eb5a0404d90d8f9cd1c2dfd4e929686c",
+       "course": "side",
+       "composition": "mixed",
+       "basis": "菜名「虾皮拌菠菜」，菠菜为主体并配虾皮，属荤素同拌的凉菜",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "animalBasis": "r2「虾皮」在步骤中与菠菜拌匀，为动物性配料"
+      },
+      "rows": [
+       {
+        "rowId": "55d70d81-a63f-4a27-bbbd-6d7862bc9af0",
+        "fingerprint": "33f2ddad0b8b7622eb1683f55ceda2b910d3f1fb66ed314eaa93e9fa806bdb25",
+        "role": "main",
+        "roleBasis": "菠菜焯水过凉切段，是拌菜主料",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "菠菜",
+         "standardName": {
+          "zh": "菠菜"
+         },
+         "basis": "行名「菠菜」，焯水切段为做法与切法"
+        }
+       },
+       {
+        "rowId": "ab65c64e-9eb3-495d-a08a-727aa9ac7b62",
+        "fingerprint": "e4f23777ad7480580a290cd23402ecf7f84c6d983586784565483271a7d0ce4e",
+        "role": "main",
+        "roleBasis": "菜名点名虾皮，步骤中与菠菜拌匀，成菜可见可吃",
+        "animal": "flesh",
+        "identity": {
+         "status": "identified",
+         "category": "seafood",
+         "base": "虾皮",
+         "standardName": {
+          "zh": "虾皮"
+         },
+         "basis": "与s2r4同为「虾皮」，干制小虾水产品"
+        }
+       },
+       {
+        "rowId": "083d5a73-cb9f-448b-9d1e-75b92b8a4d1e",
+        "fingerprint": "b232190eb66748a4dc7178eaf1613e7f0a13c87fa3b37756f0ed204128310453",
+        "role": "seasoning",
+        "roleBasis": "蒜切末用于拌味提香，非成菜主体",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "蒜",
+         "standardName": {
+          "zh": "蒜"
+         },
+         "basis": "行名「蒜」，切末为切法不作形态"
+        }
+       },
+       {
+        "rowId": "0e0c1f92-3bed-4afc-9b69-230b663bf360",
+        "fingerprint": "a69720b4a09ce19b8791d162192051948fbee26fdb9b107c1f04cb9c674ca8fb",
+        "role": "seasoning",
+        "roleBasis": "香油作调味油脂淋拌",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "oil",
+         "base": "香油",
+         "standardName": {
+          "zh": "香油"
+         },
+         "basis": "行名「香油」，为芝麻香油类食用油"
+        }
+       },
+       {
+        "rowId": "9dffa4af-3553-4e04-ac75-ac2e57ba2850",
+        "fingerprint": "180ba16a8cbc902697d7881043f8275185655034a4c5943e91f03323670d2928",
+        "role": "seasoning",
+        "roleBasis": "步骤中与虾皮蒜末同拌，作咸味调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "salt",
+         "base": "盐",
+         "standardName": {
+          "zh": "盐"
+         },
+         "basis": "行名为「盐」，矿物类调味料"
+        }
+       }
+      ]
+     },
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "4bd035de-6f7e-4769-9bfd-caf4788f6b99",
+       "version": 1
+      },
+      "dish": {
+       "fingerprint": "0858508a72d4dd6f860d7b2ff0997997eadd03835987c63833919a674110a00b",
+       "course": "other",
+       "composition": "other",
+       "basis": "成品为「糯米糍的皮备用」，属半成品坯皮，不适用荤素划分",
+       "standalone": false,
+       "containsAnimalIngredients": false,
+       "animalBasis": "四行均为糯米粉、白糖、玉米淀粉和水，步骤只有调匀蒸熟搅打，无动物配料"
+      },
+      "rows": [
+       {
+        "rowId": "54766286-5142-44b7-ad48-1aec8d6248fe",
+        "fingerprint": "0927b8777078f304989981356a64d09feff8382a0b8053e0602f42ea62e8d883",
+        "role": "main",
+        "roleBasis": "糯米粉是皮坯主体，蒸熟搅打成团",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "grain",
+         "base": "糯米",
+         "form": "粉",
+         "standardName": {
+          "zh": "糯米粉"
+         },
+         "basis": "行名「糯米粉」，本体糯米、采购形态为粉"
+        }
+       },
+       {
+        "rowId": "07dab7cd-5800-49f0-886c-fa7d81d30887",
+        "fingerprint": "56e0dc898a1baa500330f6594ec716f8638ffc6b7f9f74d7cce3f77f1d74c62f",
+        "role": "seasoning",
+        "roleBasis": "白糖与粉料调匀，起甜味调味作用",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sugar",
+         "base": "白糖",
+         "standardName": {
+          "zh": "白糖"
+         },
+         "basis": "行名「白糖」，属糖类"
+        }
+       },
+       {
+        "rowId": "380f3bb0-ba5d-4eb2-b8d4-e4dfa2e71773",
+        "fingerprint": "04f1478f481b5068bfed302dff507516894e926b1811ccf5249d741c970acde9",
+        "role": "main",
+        "roleBasis": "玉米淀粉与糯米粉同调成皮坯，构成成品主体",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "starch",
+         "base": "玉米淀粉",
+         "standardName": {
+          "zh": "玉米淀粉"
+         },
+         "basis": "行名「玉米淀粉」，淀粉类"
+        }
+       },
+       {
+        "rowId": "eaaedf83-627e-4842-a1c3-2d3e1630e8da",
+        "fingerprint": "0f77e9ab73594b4b8fe47d59941b554876878086000d72ca6e11d2d657aa763d",
+        "role": "seasoning",
+        "roleBasis": "水用于「加水调匀」，为辅助液体",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "water",
+         "base": "水",
+         "standardName": {
+          "zh": "水"
+         },
+         "basis": "行名「水」"
+        }
+       }
+      ]
+     },
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+       "version": 1
+      },
+      "dish": {
+       "fingerprint": "e26969a75ff4e54e4889af1ffe9904a232d33b2ec303905945ffaeca14c7f2f0",
+       "course": "side",
+       "composition": "vegetable",
+       "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜",
+       "standalone": true,
+       "containsAnimalIngredients": false,
+       "animalBasis": "六行均为黄瓜、蒜及盐糖醋油等植物矿物调料，步骤仅拍碎拌匀，无动物配料"
+      },
+      "rows": [
+       {
+        "rowId": "227be30f-810e-47f5-8568-cd6354ec72fd",
+        "fingerprint": "d884729c3797e802137f3ad7ebde0c123ecf61b7495932ba2416eefe48c5da44",
+        "role": "main",
+        "roleBasis": "黄瓜拍碎切段，是本菜唯一主料",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "黄瓜",
+         "standardName": {
+          "zh": "黄瓜"
+         },
+         "basis": "行名「黄瓜」，拍碎切段为切法"
+        }
+       },
+       {
+        "rowId": "62339f90-926e-4268-8f75-79e4bd413dce",
+        "fingerprint": "016422899ba0016112ecfdceeec323c397b5ed9e3ad91c09481e4f386c0f4796",
+        "role": "seasoning",
+        "roleBasis": "蒜拍碎用于拌味提香，非成菜主体",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "蒜",
+         "standardName": {
+          "zh": "蒜"
+         },
+         "basis": "与s3r3同为「蒜」，拍碎为处理方式"
+        }
+       },
+       {
+        "rowId": "0c534dca-190c-4822-8624-4f9485ddd239",
+        "fingerprint": "0ca7d484c7d9d4cd68600c6d869dd334f2b4d8f2e4a4a5f26e35a7f95aa7490a",
+        "role": "seasoning",
+        "roleBasis": "与醋糖同拌，作咸味调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "salt",
+         "base": "盐",
+         "standardName": {
+          "zh": "盐"
+         },
+         "basis": "行名为「盐」，矿物类调味料"
+        }
+       },
+       {
+        "rowId": "4a833521-b752-471d-9c89-eab46d2a261b",
+        "fingerprint": "c367ff4e69003e9daa048401d94ec660c3a77b9c462956aeeb85b0b8ce78353e",
+        "role": "seasoning",
+        "roleBasis": "白醋拌入调酸味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sauce",
+         "base": "白醋",
+         "standardName": {
+          "zh": "白醋"
+         },
+         "basis": "行名「白醋」，与仅写「醋」者区分"
+        }
+       },
+       {
+        "rowId": "68e8203f-2f91-4524-b7ed-728a0a53fa63",
+        "fingerprint": "909d7d35c78a350b160c0dea2d275418b8c3efa7376665fc9d37604969d05fe9",
+        "role": "seasoning",
+        "roleBasis": "香油作调味油脂拌入",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "oil",
+         "base": "香油",
+         "standardName": {
+          "zh": "香油"
+         },
+         "basis": "与s3r4同为「香油」，芝麻香油类食用油"
+        }
+       },
+       {
+        "rowId": "19f7f073-893f-4274-8ff2-a2520f911321",
+        "fingerprint": "f7a5e3044d95d0267abd994be982d7f08d7ceac812e743257121c298fd9c3028",
+        "role": "seasoning",
+        "roleBasis": "白糖拌入调味提鲜",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sugar",
+         "base": "白糖",
+         "standardName": {
+          "zh": "白糖"
+         },
+         "basis": "与s4r2同为「白糖」，糖类"
+        }
+       }
+      ]
+     },
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "d8111792-cd9a-4a2e-a589-201edb25f662",
+       "version": 1
+      },
+      "dish": {
+       "fingerprint": "f9e6bbe69c896bbd5ec38fbd50180a94b5f28a43a60cbd22b19f81f76a216e22",
+       "course": "main",
+       "composition": "mixed",
+       "basis": "菜名含牛肉，牛腱片为主料并与土豆丝、韭菜大量素料同拌，荤素皆为主体",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "animalBasis": "r1「牛腱」卤熟切片作主料，为动物性原料"
+      },
+      "rows": [
+       {
+        "rowId": "ab1eb13e-9784-48dc-b340-2fdf9e6c5763",
+        "fingerprint": "9f30dfb09cfe3c4d694173f129132e2754d03dab70a30798ec91902c028fff8a",
+        "role": "main",
+        "roleBasis": "步骤明言「牛腱卤熟切片，作为主料」",
+        "animal": "flesh",
+        "identity": {
+         "status": "identified",
+         "category": "meat",
+         "base": "牛肉",
+         "part": "牛腱",
+         "standardName": {
+          "zh": "牛腱"
+         },
+         "basis": "行名「牛腱」已明确为牛肉的腱子部位"
+        }
+       },
+       {
+        "rowId": "a1ee5fd9-8976-4adb-954b-5a53b64885c2",
+        "fingerprint": "0f572773bd0a5fccca5448a0a9a186a906862240648cc2b1f1cb5ade1ac472e7",
+        "role": "main",
+        "roleBasis": "土豆切丝焯熟后与牛肉片拌匀，成菜可见可吃",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "土豆",
+         "standardName": {
+          "zh": "土豆"
+         },
+         "basis": "行名「土豆」，切丝焯熟为切法与做法"
+        }
+       },
+       {
+        "rowId": "1a5c50eb-ff3a-49db-8110-841e65038a95",
+        "fingerprint": "04be1247f4d92794ba4e789a5ed85349fb1da24ef9d2a023a7a4a391e6d6c6fd",
+        "role": "main",
+        "roleBasis": "韭菜切段与土豆丝、牛肉片同拌，为主体素料",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "韭菜",
+         "standardName": {
+          "zh": "韭菜"
+         },
+         "basis": "行名「韭菜」，切段为切法"
+        }
+       },
+       {
+        "rowId": "4ab963d7-06fb-4beb-bc98-f3b6c31d44c0",
+        "fingerprint": "6304a37b27dfee7ea37bf940f29616657156a9884c95e3bf4aa4552e6a8bc5fc",
+        "role": "seasoning",
+        "roleBasis": "辣椒油用于拌匀调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "oil",
+         "base": "辣椒油",
+         "standardName": {
+          "zh": "辣椒油"
+         },
+         "basis": "行名「辣椒油」，属调味油脂"
+        }
+       },
+       {
+        "rowId": "feeb5d8e-185b-4623-ab27-f4ebff62ce0a",
+        "fingerprint": "1b21c02b4b1612b4dea62dbd8f14addb82967bd298c9be81d06780ab37e2efb4",
+        "role": "seasoning",
+        "roleBasis": "与辣椒油同拌，作咸味调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "salt",
+         "base": "盐",
+         "standardName": {
+          "zh": "盐"
+         },
+         "basis": "行名为「盐」，矿物类调味料"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "by": "mark",
+   "judged": "base"
+  },
+  {
+   "by": "script",
+   "method": "PUT",
+   "path": "/recipes/bba3d411-a283-4783-b85f-43ee9207253d",
+   "body": {
+    "title": {
+     "zh": "合成样例·凉拌黄瓜"
+    },
+    "ingredients": [
+     {
+      "id": "227be30f-810e-47f5-8568-cd6354ec72fd",
+      "name": {
+       "zh": "黄瓜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "拍碎切段"
+      },
+      "role": "main"
+     },
+     {
+      "id": "62339f90-926e-4268-8f75-79e4bd413dce",
+      "name": {
+       "zh": "蒜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "拍碎"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "0c534dca-190c-4822-8624-4f9485ddd239",
+      "name": {
+       "zh": "盐"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "4a833521-b752-471d-9c89-eab46d2a261b",
+      "name": {
+       "zh": "白醋"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning",
+      "preparation": {
+       "zh": "加入一勺虾皮同拌"
+      }
+     },
+     {
+      "id": "68e8203f-2f91-4524-b7ed-728a0a53fa63",
+      "name": {
+       "zh": "香油"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "19f7f073-893f-4274-8ff2-a2520f911321",
+      "name": {
+       "zh": "白糖"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     }
+    ],
+    "steps": [
+     {
+      "id": "18213022-284c-4368-9a54-1cb9ed001eed",
+      "text": {
+       "zh": "黄瓜拍碎切段。"
+      }
+     },
+     {
+      "id": "25c2921a-c7fb-4987-b771-821bb5fcee5f",
+      "text": {
+       "zh": "加入蒜、盐、白醋、香油和白糖拌匀即可。"
+      }
+     }
+    ],
+    "tags": [],
+    "sources": [],
+    "assets": []
+   },
+   "headers": {
+    "If-Match": "\"v2\""
+   },
+   "answer": {
+    "id": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 3
+   }
+  },
+  {
+   "by": "job",
+   "method": "POST",
+   "path": "/kitchen/batches",
+   "body": {
+    "batchVersion": "1",
+    "generator": {
+     "name": "kitchen-classify",
+     "version": "1",
+     "model": "claude-opus-5-5",
+     "instructions": "6d8c8861c5dfb35b533eca24192b5ffeb59827b36c88e817eb4ee98616c6d7cd"
+    },
+    "items": [
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+       "version": 3
+      },
+      "dish": {
+       "fingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
+       "course": "side",
+       "composition": "mixed",
+       "basis": "「凉拌黄瓜」为凉菜，以黄瓜为主体；白醋行预处理「加入一勺虾皮同拌」，属少量水产配大量蔬菜",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "animalBasis": "白醋行预处理写「加入一勺虾皮同拌」，虾皮属水产，故含动物配料"
+      },
+      "rows": [
+       {
+        "rowId": "227be30f-810e-47f5-8568-cd6354ec72fd",
+        "fingerprint": "d884729c3797e802137f3ad7ebde0c123ecf61b7495932ba2416eefe48c5da44",
+        "role": "main",
+        "roleBasis": "黄瓜「拍碎切段」，是本凉菜的主体，成菜可见可吃",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "黄瓜",
+         "standardName": {
+          "zh": "黄瓜"
+         },
+         "basis": "行名「黄瓜」，鲜蔬菜，「拍碎切段」是切法不是形态"
+        }
+       },
+       {
+        "rowId": "62339f90-926e-4268-8f75-79e4bd413dce",
+        "fingerprint": "016422899ba0016112ecfdceeec323c397b5ed9e3ad91c09481e4f386c0f4796",
+        "role": "seasoning",
+        "roleBasis": "蒜「拍碎」后与盐醋同拌，用于提味，属调味辅助",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "大蒜",
+         "standardName": {
+          "zh": "大蒜"
+         },
+         "basis": "行名「蒜」，即大蒜，「拍碎」是切法"
+        }
+       },
+       {
+        "rowId": "0c534dca-190c-4822-8624-4f9485ddd239",
+        "fingerprint": "0ca7d484c7d9d4cd68600c6d869dd334f2b4d8f2e4a4a5f26e35a7f95aa7490a",
+        "role": "seasoning",
+        "roleBasis": "盐用于调味，步骤写「加入蒜、盐…拌匀」",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "salt",
+         "base": "食盐",
+         "standardName": {
+          "zh": "食盐"
+         },
+         "basis": "行名「盐」，即食盐"
+        }
+       },
+       {
+        "rowId": "4a833521-b752-471d-9c89-eab46d2a261b",
+        "fingerprint": "41056904806b0ffa333ead63f0f35a0c1293725dde2abc4df3012d6ab48dd61b",
+        "role": "seasoning",
+        "roleBasis": "白醋用于调味拌匀，属调味辅助",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sauce",
+         "base": "白醋",
+         "standardName": {
+          "zh": "白醋"
+         },
+         "basis": "行名「白醋」，本行食材为醋；预处理所加虾皮另属动物配料"
+        }
+       },
+       {
+        "rowId": "68e8203f-2f91-4524-b7ed-728a0a53fa63",
+        "fingerprint": "909d7d35c78a350b160c0dea2d275418b8c3efa7376665fc9d37604969d05fe9",
+        "role": "seasoning",
+        "roleBasis": "香油用于拌制增香，属油脂调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "oil",
+         "base": "芝麻油",
+         "standardName": {
+          "zh": "香油"
+         },
+         "basis": "行名「香油」，即芝麻油，采购常用名为香油"
+        }
+       },
+       {
+        "rowId": "19f7f073-893f-4274-8ff2-a2520f911321",
+        "fingerprint": "f7a5e3044d95d0267abd994be982d7f08d7ceac812e743257121c298fd9c3028",
+        "role": "seasoning",
+        "roleBasis": "白糖用于调味，步骤写「…香油和白糖拌匀」",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sugar",
+         "base": "白砂糖",
+         "standardName": {
+          "zh": "白糖"
+         },
+         "basis": "行名「白糖」，即白砂糖"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "by": "mark",
+   "judged": "只改「白醋」行的预处理，加入虾皮"
+  },
+  {
+   "by": "script",
+   "method": "PUT",
+   "path": "/recipes/bba3d411-a283-4783-b85f-43ee9207253d",
+   "body": {
+    "title": {
+     "zh": "合成样例·凉拌黄瓜"
+    },
+    "ingredients": [
+     {
+      "id": "227be30f-810e-47f5-8568-cd6354ec72fd",
+      "name": {
+       "zh": "黄瓜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "拍碎切段"
+      },
+      "role": "main"
+     },
+     {
+      "id": "62339f90-926e-4268-8f75-79e4bd413dce",
+      "name": {
+       "zh": "蒜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "拍碎"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "0c534dca-190c-4822-8624-4f9485ddd239",
+      "name": {
+       "zh": "盐"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "4a833521-b752-471d-9c89-eab46d2a261b",
+      "name": {
+       "zh": "白醋"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "68e8203f-2f91-4524-b7ed-728a0a53fa63",
+      "name": {
+       "zh": "香油"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "19f7f073-893f-4274-8ff2-a2520f911321",
+      "name": {
+       "zh": "白糖"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     }
+    ],
+    "steps": [
+     {
+      "id": "18213022-284c-4368-9a54-1cb9ed001eed",
+      "text": {
+       "zh": "黄瓜拍碎切段。"
+      }
+     },
+     {
+      "id": "25c2921a-c7fb-4987-b771-821bb5fcee5f",
+      "text": {
+       "zh": "加入蒜、盐、白醋、香油、白糖和炒香的肉末拌匀即可。"
+      }
+     }
+    ],
+    "tags": [],
+    "sources": [],
+    "assets": []
+   },
+   "headers": {
+    "If-Match": "\"v3\""
+   },
+   "answer": {
+    "id": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 4
+   }
+  },
+  {
+   "by": "job",
+   "method": "POST",
+   "path": "/kitchen/batches",
+   "body": {
+    "batchVersion": "1",
+    "generator": {
+     "name": "kitchen-classify",
+     "version": "1",
+     "model": "claude-opus-5-5",
+     "instructions": "6d8c8861c5dfb35b533eca24192b5ffeb59827b36c88e817eb4ee98616c6d7cd"
+    },
+    "items": [
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+       "version": 4
+      },
+      "dish": {
+       "fingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
+       "course": "side",
+       "composition": "mixed",
+       "basis": "凉拌黄瓜为凉菜，以黄瓜为主体，步骤中又加入「炒香的肉末」，属少量肉末配大量素菜",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "animalBasis": "步骤「加入蒜、盐、白醋、香油、白糖和炒香的肉末拌匀」中加入了肉末"
+      },
+      "rows": [
+       {
+        "rowId": "227be30f-810e-47f5-8568-cd6354ec72fd",
+        "fingerprint": "d884729c3797e802137f3ad7ebde0c123ecf61b7495932ba2416eefe48c5da44",
+        "role": "main",
+        "roleBasis": "黄瓜「拍碎切段」，是凉拌黄瓜的主体，成菜可见可吃",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "黄瓜",
+         "standardName": {
+          "zh": "黄瓜"
+         },
+         "basis": "行名「黄瓜」，鲜蔬菜，切段为切法不计形态"
+        }
+       },
+       {
+        "rowId": "62339f90-926e-4268-8f75-79e4bd413dce",
+        "fingerprint": "016422899ba0016112ecfdceeec323c397b5ed9e3ad91c09481e4f386c0f4796",
+        "role": "seasoning",
+        "roleBasis": "蒜「拍碎」拌入凉菜，用于调味提香",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "蒜",
+         "standardName": {
+          "zh": "大蒜"
+         },
+         "basis": "行名「蒜」，即大蒜，拍碎为切法不计形态"
+        }
+       },
+       {
+        "rowId": "0c534dca-190c-4822-8624-4f9485ddd239",
+        "fingerprint": "0ca7d484c7d9d4cd68600c6d869dd334f2b4d8f2e4a4a5f26e35a7f95aa7490a",
+        "role": "seasoning",
+        "roleBasis": "盐为调味料",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "salt",
+         "base": "盐",
+         "standardName": {
+          "zh": "食盐"
+         },
+         "basis": "行名「盐」"
+        }
+       },
+       {
+        "rowId": "4a833521-b752-471d-9c89-eab46d2a261b",
+        "fingerprint": "c367ff4e69003e9daa048401d94ec660c3a77b9c462956aeeb85b0b8ce78353e",
+        "role": "seasoning",
+        "roleBasis": "白醋用于拌制调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sauce",
+         "base": "白醋",
+         "standardName": {
+          "zh": "白醋"
+         },
+         "basis": "行名「白醋」"
+        }
+       },
+       {
+        "rowId": "68e8203f-2f91-4524-b7ed-728a0a53fa63",
+        "fingerprint": "909d7d35c78a350b160c0dea2d275418b8c3efa7376665fc9d37604969d05fe9",
+        "role": "seasoning",
+        "roleBasis": "香油为调味用油脂",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "oil",
+         "base": "香油",
+         "standardName": {
+          "zh": "香油"
+         },
+         "basis": "行名「香油」，即芝麻油"
+        }
+       },
+       {
+        "rowId": "19f7f073-893f-4274-8ff2-a2520f911321",
+        "fingerprint": "f7a5e3044d95d0267abd994be982d7f08d7ceac812e743257121c298fd9c3028",
+        "role": "seasoning",
+        "roleBasis": "白糖用于调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sugar",
+         "base": "白糖",
+         "standardName": {
+          "zh": "白砂糖"
+         },
+         "basis": "行名「白糖」"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "by": "mark",
+   "judged": "只改第 2 步，加入肉末"
+  },
+  {
+   "by": "script",
+   "method": "PUT",
+   "path": "/recipes/bba3d411-a283-4783-b85f-43ee9207253d",
+   "body": {
+    "title": {
+     "zh": "合成样例·凉拌黄瓜"
+    },
+    "ingredients": [
+     {
+      "id": "227be30f-810e-47f5-8568-cd6354ec72fd",
+      "name": {
+       "zh": "黄瓜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "拍碎切段"
+      },
+      "role": "main"
+     },
+     {
+      "id": "62339f90-926e-4268-8f75-79e4bd413dce",
+      "name": {
+       "zh": "蒜"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "拍碎"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "0c534dca-190c-4822-8624-4f9485ddd239",
+      "name": {
+       "zh": "盐"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "4a833521-b752-471d-9c89-eab46d2a261b",
+      "name": {
+       "zh": "白醋"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "68e8203f-2f91-4524-b7ed-728a0a53fa63",
+      "name": {
+       "zh": "香油"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "19f7f073-893f-4274-8ff2-a2520f911321",
+      "name": {
+       "zh": "白糖"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "role": "seasoning"
+     },
+     {
+      "id": "0131c41d-9edd-44c1-bd2f-e675751ef105",
+      "name": {
+       "zh": "猪肉末"
+      },
+      "amount": {
+       "kind": "unknown"
+      },
+      "preparation": {
+       "zh": "炒香"
+      }
+     }
+    ],
+    "steps": [
+     {
+      "id": "18213022-284c-4368-9a54-1cb9ed001eed",
+      "text": {
+       "zh": "黄瓜拍碎切段。"
+      }
+     },
+     {
+      "id": "25c2921a-c7fb-4987-b771-821bb5fcee5f",
+      "text": {
+       "zh": "加入蒜、盐、白醋、香油和白糖拌匀即可。"
+      }
+     }
+    ],
+    "tags": [],
+    "sources": [],
+    "assets": []
+   },
+   "headers": {
+    "If-Match": "\"v4\""
+   },
+   "answer": {
+    "id": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 5
+   }
+  },
+  {
+   "by": "job",
+   "method": "POST",
+   "path": "/kitchen/batches",
+   "body": {
+    "batchVersion": "1",
+    "generator": {
+     "name": "kitchen-classify",
+     "version": "1",
+     "model": "claude-opus-5-5",
+     "instructions": "6d8c8861c5dfb35b533eca24192b5ffeb59827b36c88e817eb4ee98616c6d7cd"
+    },
+    "items": [
+     {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+       "version": 5
+      },
+      "dish": {
+       "fingerprint": "c2a4e2b76d52d061ac83509d1d6de5b7a13bba2583b44c0a8d0fcf4e8877341b",
+       "course": "side",
+       "composition": "mixed",
+       "basis": "「凉拌黄瓜」为凉菜，用料以黄瓜为主体，另有一行「猪肉末」炒香，属少量肉末配大量素菜",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "animalBasis": "用料行「猪肉末」为猪肉，预处理「炒香」，属动物配料；步骤虽未写到但用料中列出"
+      },
+      "rows": [
+       {
+        "rowId": "227be30f-810e-47f5-8568-cd6354ec72fd",
+        "fingerprint": "d884729c3797e802137f3ad7ebde0c123ecf61b7495932ba2416eefe48c5da44",
+        "role": "main",
+        "roleBasis": "黄瓜「拍碎切段」，为凉拌菜主体，成菜可见可食",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "黄瓜",
+         "standardName": {
+          "zh": "黄瓜"
+         },
+         "basis": "行名「黄瓜」，「拍碎切段」为切法不计形态"
+        }
+       },
+       {
+        "rowId": "62339f90-926e-4268-8f75-79e4bd413dce",
+        "fingerprint": "016422899ba0016112ecfdceeec323c397b5ed9e3ad91c09481e4f386c0f4796",
+        "role": "seasoning",
+        "roleBasis": "蒜「拍碎」后与盐醋等一同拌匀，用于调味增香",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "vegetable",
+         "base": "大蒜",
+         "standardName": {
+          "zh": "大蒜"
+         },
+         "basis": "行名「蒜」，「拍碎」为处理方式，采购为大蒜"
+        }
+       },
+       {
+        "rowId": "0c534dca-190c-4822-8624-4f9485ddd239",
+        "fingerprint": "0ca7d484c7d9d4cd68600c6d869dd334f2b4d8f2e4a4a5f26e35a7f95aa7490a",
+        "role": "seasoning",
+        "roleBasis": "步骤「加入…盐…拌匀」，用于调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "salt",
+         "base": "盐",
+         "standardName": {
+          "zh": "食盐"
+         },
+         "basis": "行名「盐」"
+        }
+       },
+       {
+        "rowId": "4a833521-b752-471d-9c89-eab46d2a261b",
+        "fingerprint": "c367ff4e69003e9daa048401d94ec660c3a77b9c462956aeeb85b0b8ce78353e",
+        "role": "seasoning",
+        "roleBasis": "步骤「加入…白醋…拌匀」，用于调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sauce",
+         "base": "白醋",
+         "standardName": {
+          "zh": "白醋"
+         },
+         "basis": "行名「白醋」"
+        }
+       },
+       {
+        "rowId": "68e8203f-2f91-4524-b7ed-728a0a53fa63",
+        "fingerprint": "909d7d35c78a350b160c0dea2d275418b8c3efa7376665fc9d37604969d05fe9",
+        "role": "seasoning",
+        "roleBasis": "步骤「加入…香油…拌匀」，作调味油脂",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "oil",
+         "base": "香油",
+         "standardName": {
+          "zh": "香油"
+         },
+         "basis": "行名「香油」，即芝麻油"
+        }
+       },
+       {
+        "rowId": "19f7f073-893f-4274-8ff2-a2520f911321",
+        "fingerprint": "f7a5e3044d95d0267abd994be982d7f08d7ceac812e743257121c298fd9c3028",
+        "role": "seasoning",
+        "roleBasis": "步骤「加入…白糖…拌匀」，用于调味",
+        "animal": "none",
+        "identity": {
+         "status": "identified",
+         "category": "sugar",
+         "base": "白糖",
+         "standardName": {
+          "zh": "白砂糖"
+         },
+         "basis": "行名「白糖」"
+        }
+       },
+       {
+        "rowId": "0131c41d-9edd-44c1-bd2f-e675751ef105",
+        "fingerprint": "1f17e1d8c7ff62ea5028c8004e98d9f1b7c2b751948623c491c31b9f30fd16b6",
+        "role": "main",
+        "roleBasis": "「猪肉末」预处理「炒香」，作为可食用的肉料出现在菜中",
+        "animal": "flesh",
+        "identity": {
+         "status": "identified",
+         "category": "meat",
+         "base": "猪肉",
+         "part": "肉馅",
+         "standardName": {
+          "zh": "猪肉馅"
+         },
+         "basis": "行名「猪肉末」，肉末对应零售规格肉馅，本体为猪肉"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "by": "mark",
+   "judged": "单独新增一行猪肉末"
+  }
+ ],
+ "answers": {
+  "skin": {
+   "recipeId": "4bd035de-6f7e-4769-9bfd-caf4788f6b99",
+   "version": 2,
+   "eligibility": {
+    "recipeId": "4bd035de-6f7e-4769-9bfd-caf4788f6b99",
+    "version": 2,
+    "basisFingerprint": "6609160564766488ddf34dbd24b82830375917d6fce78ecaedfe21e43a5b8c74",
+    "status": "valid",
+    "standalone": false,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false,
+    "animalBasis": "四行均为糯米粉、白糖、玉米淀粉和水，步骤只有调匀蒸熟搅打，无动物配料",
+    "conflicts": [],
+    "course": "side",
+    "composition": "vegetable",
+    "classification": {
+     "fingerprint": "6609160564766488ddf34dbd24b82830375917d6fce78ecaedfe21e43a5b8c74",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "human"
+     },
+     "composition": {
+      "value": "vegetable",
+      "status": "classified",
+      "origin": "human"
+     }
+    }
+   }
+  },
+  "cucumber": {
+   "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+   "version": 2,
+   "eligibility": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 2,
+    "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false,
+    "animalBasis": "六行均为黄瓜、蒜及盐糖醋油等植物矿物调料，步骤仅拍碎拌匀，无动物配料",
+    "conflicts": [],
+    "course": "side",
+    "composition": "vegetable",
+    "classification": {
+     "fingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜"
+     },
+     "composition": {
+      "value": "vegetable",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜"
+     }
+    }
+   }
+  },
+  "shrimpSide": {
+   "recipeId": "285a86b0-3d24-456a-b187-a8f062f39595",
+   "version": 2,
+   "eligibility": {
+    "recipeId": "285a86b0-3d24-456a-b187-a8f062f39595",
+    "version": 2,
+    "basisFingerprint": "8fda896d72de328b05999d0e2e3dc30923e720a3c399daedd11c978afb7bdf86",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false,
+    "animalBasis": "r2「虾皮」在步骤中与菠菜拌匀，为动物性配料",
+    "conflicts": [],
+    "course": "side",
+    "composition": "mixed",
+    "classification": {
+     "fingerprint": "8fda896d72de328b05999d0e2e3dc30923e720a3c399daedd11c978afb7bdf86",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「虾皮拌菠菜」，菠菜为主体并配虾皮，属荤素同拌的凉菜"
+     },
+     "composition": {
+      "value": "mixed",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「虾皮拌菠菜」，菠菜为主体并配虾皮，属荤素同拌的凉菜"
+     }
+    }
+   }
+  },
+  "unclearSoup": {
+   "recipeId": "035aab9a-76b9-49a4-b375-0859110a5d8a",
+   "version": 2,
+   "eligibility": {
+    "recipeId": "035aab9a-76b9-49a4-b375-0859110a5d8a",
+    "version": 2,
+    "basisFingerprint": "621c846e395bd6e94764e5807d5fe6ca4129d11b5d7c09b8c0fc8042dfac293c",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": null,
+    "meatSlotEligible": null,
+    "animalBasis": "r2「高汤（成分未说明）」无法确认是否为动物汤料",
+    "conflicts": [],
+    "course": "soup",
+    "composition": "vegetable",
+    "classification": {
+     "fingerprint": "621c846e395bd6e94764e5807d5fe6ca4129d11b5d7c09b8c0fc8042dfac293c",
+     "course": {
+      "value": "soup",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「清汤萝卜」，高汤烧开下萝卜片，成菜以汤为主且主料为萝卜"
+     },
+     "composition": {
+      "value": "vegetable",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「清汤萝卜」，高汤烧开下萝卜片，成菜以汤为主且主料为萝卜"
+     }
+    }
+   }
+  },
+  "jia": {
+   "recipeId": "12212745-a207-4ed9-ad81-2c9197b893cf",
+   "version": 2,
+   "eligibility": {
+    "recipeId": "12212745-a207-4ed9-ad81-2c9197b893cf",
+    "version": 2,
+    "basisFingerprint": "3a6f41f1b4ebf015fdd2c7bedce44a1211b45234083417e9d320a2d405eda11d",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false,
+    "animalBasis": "r4「虾皮」并在步骤中「撒少许虾皮提鲜」",
+    "conflicts": [],
+    "course": "side",
+    "composition": "meat",
+    "classification": {
+     "fingerprint": "3a6f41f1b4ebf015fdd2c7bedce44a1211b45234083417e9d320a2d405eda11d",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "凉拌青椒黄瓜香菜为主体，另加少许虾皮，属少量荤料配大量素菜"
+     },
+     "composition": {
+      "value": "meat",
+      "status": "classified",
+      "origin": "human"
+     }
+    }
+   }
+  },
+  "yi": {
+   "recipeId": "d8111792-cd9a-4a2e-a589-201edb25f662",
+   "version": 2,
+   "eligibility": {
+    "recipeId": "d8111792-cd9a-4a2e-a589-201edb25f662",
+    "version": 2,
+    "basisFingerprint": "6d4b31fda9eca6ed3a0818db26148afe5e2e812eff0ba65c47ff1abeb158025e",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true,
+    "animalBasis": "r1「牛腱」卤熟切片作主料，为动物性原料",
+    "conflicts": [],
+    "course": "main",
+    "composition": "meat",
+    "classification": {
+     "fingerprint": "6d4b31fda9eca6ed3a0818db26148afe5e2e812eff0ba65c47ff1abeb158025e",
+     "course": {
+      "value": "main",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名含牛肉，牛腱片为主料并与土豆丝、韭菜大量素料同拌，荤素皆为主体"
+     },
+     "composition": {
+      "value": "meat",
+      "status": "classified",
+      "origin": "human"
+     }
+    }
+   }
+  }
+ },
+ "cucumberDerived": [
+  {
+   "change": "只改「白醋」行的预处理，加入虾皮",
+   "derivedVersion": 3,
+   "beforeRejudge": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 3,
+    "basisFingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
+    "status": "stale",
+    "standalone": null,
+    "containsAnimalIngredients": null,
+    "meatSlotEligible": null,
+    "conflicts": [],
+    "course": null,
+    "composition": null,
+    "classification": {
+     "fingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
+     "course": {
+      "value": null,
+      "status": "stale",
+      "origin": null
+     },
+     "composition": {
+      "value": null,
+      "status": "stale",
+      "origin": null
+     }
+    }
+   },
+   "judgedVersion": 3,
+   "afterRejudge": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 3,
+    "basisFingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false,
+    "animalBasis": "白醋行预处理写「加入一勺虾皮同拌」，虾皮属水产，故含动物配料",
+    "conflicts": [],
+    "course": "side",
+    "composition": "mixed",
+    "classification": {
+     "fingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "「凉拌黄瓜」为凉菜，以黄瓜为主体；白醋行预处理「加入一勺虾皮同拌」，属少量水产配大量蔬菜"
+     },
+     "composition": {
+      "value": "mixed",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "「凉拌黄瓜」为凉菜，以黄瓜为主体；白醋行预处理「加入一勺虾皮同拌」，属少量水产配大量蔬菜"
+     }
+    }
+   },
+   "originalStillValid": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 2,
+    "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false,
+    "animalBasis": "六行均为黄瓜、蒜及盐糖醋油等植物矿物调料，步骤仅拍碎拌匀，无动物配料",
+    "conflicts": [],
+    "course": "side",
+    "composition": "vegetable",
+    "classification": {
+     "fingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜"
+     },
+     "composition": {
+      "value": "vegetable",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜"
+     }
+    }
+   }
+  },
+  {
+   "change": "只改第 2 步，加入肉末",
+   "derivedVersion": 4,
+   "beforeRejudge": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 4,
+    "basisFingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
+    "status": "stale",
+    "standalone": null,
+    "containsAnimalIngredients": null,
+    "meatSlotEligible": null,
+    "conflicts": [],
+    "course": null,
+    "composition": null,
+    "classification": {
+     "fingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
+     "course": {
+      "value": null,
+      "status": "stale",
+      "origin": null
+     },
+     "composition": {
+      "value": null,
+      "status": "stale",
+      "origin": null
+     }
+    }
+   },
+   "judgedVersion": 4,
+   "afterRejudge": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 4,
+    "basisFingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false,
+    "animalBasis": "步骤「加入蒜、盐、白醋、香油、白糖和炒香的肉末拌匀」中加入了肉末",
+    "conflicts": [],
+    "course": "side",
+    "composition": "mixed",
+    "classification": {
+     "fingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "凉拌黄瓜为凉菜，以黄瓜为主体，步骤中又加入「炒香的肉末」，属少量肉末配大量素菜"
+     },
+     "composition": {
+      "value": "mixed",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "凉拌黄瓜为凉菜，以黄瓜为主体，步骤中又加入「炒香的肉末」，属少量肉末配大量素菜"
+     }
+    }
+   },
+   "originalStillValid": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 2,
+    "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false,
+    "animalBasis": "六行均为黄瓜、蒜及盐糖醋油等植物矿物调料，步骤仅拍碎拌匀，无动物配料",
+    "conflicts": [],
+    "course": "side",
+    "composition": "vegetable",
+    "classification": {
+     "fingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜"
+     },
+     "composition": {
+      "value": "vegetable",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜"
+     }
+    }
+   }
+  },
+  {
+   "change": "单独新增一行猪肉末",
+   "derivedVersion": 5,
+   "beforeRejudge": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 5,
+    "basisFingerprint": "c2a4e2b76d52d061ac83509d1d6de5b7a13bba2583b44c0a8d0fcf4e8877341b",
+    "status": "stale",
+    "standalone": null,
+    "containsAnimalIngredients": null,
+    "meatSlotEligible": null,
+    "conflicts": [],
+    "course": null,
+    "composition": null,
+    "classification": {
+     "fingerprint": "c2a4e2b76d52d061ac83509d1d6de5b7a13bba2583b44c0a8d0fcf4e8877341b",
+     "course": {
+      "value": null,
+      "status": "stale",
+      "origin": null
+     },
+     "composition": {
+      "value": null,
+      "status": "stale",
+      "origin": null
+     }
+    }
+   },
+   "judgedVersion": 6,
+   "afterRejudge": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 6,
+    "basisFingerprint": "98a5992a88e77d5e002811b42a48a058f29aa8cabf1930757599a0d455c71798",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false,
+    "animalBasis": "用料行「猪肉末」为猪肉，预处理「炒香」，属动物配料；步骤虽未写到但用料中列出",
+    "conflicts": [],
+    "course": "side",
+    "composition": "mixed",
+    "classification": {
+     "fingerprint": "98a5992a88e77d5e002811b42a48a058f29aa8cabf1930757599a0d455c71798",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "「凉拌黄瓜」为凉菜，用料以黄瓜为主体，另有一行「猪肉末」炒香，属少量肉末配大量素菜"
+     },
+     "composition": {
+      "value": "mixed",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "「凉拌黄瓜」为凉菜，用料以黄瓜为主体，另有一行「猪肉末」炒香，属少量肉末配大量素菜"
+     }
+    }
+   },
+   "originalStillValid": {
+    "recipeId": "bba3d411-a283-4783-b85f-43ee9207253d",
+    "version": 2,
+    "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
+    "status": "valid",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false,
+    "animalBasis": "六行均为黄瓜、蒜及盐糖醋油等植物矿物调料，步骤仅拍碎拌匀，无动物配料",
+    "conflicts": [],
+    "course": "side",
+    "composition": "vegetable",
+    "classification": {
+     "fingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
+     "course": {
+      "value": "side",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜"
+     },
+     "composition": {
+      "value": "vegetable",
+      "status": "classified",
+      "origin": "ai",
+      "basis": "菜名「凉拌黄瓜」，仅黄瓜为主料，全素凉菜"
+     }
+    }
+   }
+  }
+ ]
+}

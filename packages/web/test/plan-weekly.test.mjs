@@ -908,3 +908,22 @@ test('a weekly request left unconfirmed is settled once the Worker fixed the sam
   assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','no unknown operation is left behind');
  }finally{f.cleanup();}
 });
+
+test('a weekly request left unconfirmed is settled by Add’s confirmed fix of the same version too, with another snapshot or the same one',async()=>{
+ for(const deps of ['1','0']){
+  let drop=true;
+  const f=await setup({recipes:structuredClone([SOUP]),meals:[],materialize:async write=>{if(drop&&write.body.expectedSnapshotHash!==undefined){drop=false;throw new TypeError('Failed to fetch');}return undefined;}});try{
+   const el=await f.mount('en');
+   await openWeekly(f,el);await generate(f,el);
+   focus(el,'weekly-adopt').click();await f.flush();
+   assert.equal(f.page.inspectReloadSafety().reason,'unknown','the weekly request is unconfirmed');
+   focus(el,'weekly-cancel').click();await f.flush();
+   // deps 1: a standard ingredient changed, so Add fixes another snapshot; deps 0: Add fixes the very snapshot.
+   f.setDeps(deps);
+   await addForm(f,el,`recipe:${SOUP.id}:${SOUP.version}`);
+   assert.equal(walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,1,'Add put the dish in the plan');
+   save(el).click();await f.flush();
+   assert.notEqual(f.page.inspectReloadSafety().reason,'unknown',`deps ${deps}: the weekly request is settled by Add’s fix`);
+  }finally{f.cleanup();}
+ }
+});
