@@ -3,7 +3,7 @@ import './plan.css';
 import { weekStartOfPlanId, datedPlanIdOfDate, type MealType, type AnyMenuPlan } from '@canteenos/core';
 import { getTeamMealsApi, type TeamMealsApi, type TeamCatalog } from '../../api/team-meals';
 import { ApiError, type Source } from '../../api/types';
-import { createAttempt, getKnowledgeApi, KnowledgeError, type Attempt, type I18n, type Materialization, type createKnowledgeApi } from '../../api/knowledge';
+import { createAttempt, getKnowledgeApi, KnowledgeError, type Attempt, type I18n, type Materialization, type MaterializationCheck, type createKnowledgeApi } from '../../api/knowledge';
 import { apiMessage, contractErrorText } from '../../admin/kit';
 import { bindDraftStore } from '../../admin/store';
 import { h, replace } from '../../dom';
@@ -47,7 +47,7 @@ const placePending=(view:View)=>view.addDate!==view.addBaseline[0]||view.addMeal
 const addPending=(view:View)=>placePending(view)||view.addDish!==view.addBaseline[2];
 /** #202: besides catalog dishes, Add offers saved recipes and inbox candidates and fixes them on the way in with existing calls. */
 type KnowledgeClient=Pick<ReturnType<typeof createKnowledgeApi>,'request'|'send'|'materializationAttempt'>;
-interface Choice { value:string; id:string; title:I18n; version?:number }
+interface Choice { value:string; id:string; title:I18n; version?:number; digest?:string }
 interface Choices { auth:number; recipes:Choice[]; candidates:Choice[]; truncated:boolean }
 /**
  * One knowledge write per choice. An unconfirmed one keeps its request and key, so another click verifies it instead of writing again.
@@ -303,9 +303,18 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         draft:()=>owner.session.getState().draft??null,
         catalog:()=>catalog,
         request:path=>knowledge!().request(path),
-        fix:fixVersion,
+        fix:fixExact,
+        check:async(id,version)=>{
+          const {data}=await knowledge!().request<MaterializationCheck>(`/materializations/recipes/${id}/versions/${version}`);
+          if(data?.check!==true||data.recipeId!==id||data.recipeVersion!==version||!['fixed','repair','new'].includes(data.state)||typeof data.dishRef!=='string'||!/^kb[a-z0-9-]+$/.test(data.dishRef)||typeof data.snapshotHash!=='string'||!/^[0-9a-f]{64}$/.test(data.snapshotHash))
+            throw new KnowledgeError('Check result does not match the request',0,'invalid_source');
+          return {state:data.state,dishRef:data.dishRef,snapshotHash:data.snapshotHash};
+        },
         reloadCatalog:async()=>{await reloadCatalog(true);return catalog;},
-        addRows:rows=>{const ok=owner.addRows(rows,owner.session.getState().contextId);if(ok)touch(view);return ok;},
+        draftRevision:()=>{const state=owner.session.getState();return {contextId:state.contextId,generation:state.generation};},
+        // Rows go in only on the very draft revision the adoption started from; any edit since keeps the plan as it is.
+        addRows:(rows,at)=>{const state=owner.session.getState();if(state.contextId!==at.contextId||state.generation!==at.generation)return false;
+          const ok=owner.addRows(rows,at.contextId);if(ok)touch(view);return ok;},
         begin:()=>{const handle=auxiliary.get(view)!,ticket=handle.beginOperation('read');view.reads++;touch(view);
           return failed=>{view.reads--;touch(view);handle.settleOperation(ticket,failed?'failed':'completed');};},
         claim:()=>{const state=fixing.get(view)??{busy:false,fixes:new Map<string,Fix>()};fixing.set(view,state);if(state.busy)return false;state.busy=true;touch(view);return true;},
@@ -316,17 +325,15 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         close:added=>{view.weeklyOpen=false;view.weekly=undefined;if(added)view.weeklyNotice=added;repaint();},
       };
     }
-    /** One exact version fixed as a menu dish: the same call, key reuse and read-back as Add. */
-    async function fixVersion(id:string,version:number):Promise<string>{
+    /**
+     * One exact version through the Worker every time, already fixed or not: the same call and key reuse as Add. A
+     * version fixed before is checked against what it was fixed with; the answer carries the snapshot to compare.
+     */
+    async function fixExact(id:string,version:number):Promise<{dishRef:string;snapshotHash:string}>{
       const state=fixing.get(view)??{busy:false,fixes:new Map<string,Fix>()};fixing.set(view,state);
-      const key=recipeChoice(id,version),known=state.fixes.get(key)?.fixed;
-      if(known)return known;
-      const client=knowledge!();
-      const {dishRef}=await send<Materialization>(state,key,()=>client.materializationAttempt(id,version),
-        data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef),
-        ()=>fixedVersion(id,version));
-      state.fixes.set(key,{unknown:false,fixed:dishRef});
-      return dishRef;
+      const data=await send<Materialization>(state,recipeChoice(id,version),()=>knowledge!().materializationAttempt(id,version),
+        data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef)&&typeof data.snapshotHash==='string'&&/^[0-9a-f]{64}$/.test(data.snapshotHash));
+      return {dishRef:data.dishRef,snapshotHash:data.snapshotHash!};
     }
     function selectDate(date:string):void {
       // Choosing a dish first leaves the default day movable. Keep an explicitly entered Add date.
@@ -584,11 +591,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       };
       try{
         const [recipes,inbox]=await Promise.all([all<{id:string;title?:I18n;version:number}>('/recipes',{}),
-          all<{candidateSummary?:{candidateId:string;title?:I18n;status:string}|null}>('/favorites/items',{state:'needs_review'})]);
+          all<{candidateSummary?:{candidateId:string;title?:I18n;status:string;digest?:unknown}|null}>('/favorites/items',{state:'needs_review'})]);
         if(key!==api.sessionKey())return;
         choices={auth:key,truncated:recipes.truncated||inbox.truncated,
           recipes:recipes.items.flatMap(recipe=>UUID.test(recipe.id)&&Number.isSafeInteger(recipe.version)&&recipe.version>0?[{value:recipeChoice(recipe.id,recipe.version),id:recipe.id,title:recipe.title??{},version:recipe.version}]:[]),
-          candidates:inbox.items.flatMap(({candidateSummary:candidate})=>candidate?.status==='needs_review'&&UUID.test(candidate.candidateId)?[{value:`candidate:${candidate.candidateId}`,id:candidate.candidateId,title:candidate.title??{}}]:[])};
+          // The digest of the candidate version the cook sees is sent with the save, so a newer candidate is refused, not saved.
+          candidates:inbox.items.flatMap(({candidateSummary:candidate})=>candidate?.status==='needs_review'&&UUID.test(candidate.candidateId)?[{value:`candidate:${candidate.candidateId}`,id:candidate.candidateId,title:candidate.title??{},
+            ...(typeof candidate.digest==='string'&&/^[0-9a-f]{64}$/.test(candidate.digest)?{digest:candidate.digest}:{})}]:[])};
         choicesError=undefined;
       }catch(error){failed=true;if(key===api.sessionKey())choicesError=error;}
       finally{choicesLoading=false;view.reads--;touch(view);handle.settleOperation(ticket,failed?'failed':'completed');repaint();}
@@ -605,7 +614,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       try{
         const candidate=/^candidate:([0-9a-f-]{36})$/.exec(key);
         if(candidate){
-          const saved=await send<{status?:string;recipeId?:string;recipeVersion?:number;effectiveRecipeVersion?:unknown}>(state,key,()=>createAttempt(`/favorites/candidates/${candidate[1]}/review`,'POST',{decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE}),
+          const digest=(choices?.auth===api.sessionKey()?choices:undefined)?.candidates.find(item=>item.value===key)?.digest;
+          const saved=await send<{status?:string;recipeId?:string;recipeVersion?:number;effectiveRecipeVersion?:unknown}>(state,key,()=>createAttempt(`/favorites/candidates/${candidate[1]}/review`,'POST',{decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE,...(digest?{digest}:{})}),
             data=>data.status==='approved'&&typeof data.recipeId==='string'&&UUID.test(data.recipeId)&&Number.isSafeInteger(data.recipeVersion)&&data.recipeVersion!>0&&
               (data.effectiveRecipeVersion===undefined||(typeof data.effectiveRecipeVersion==='number'&&Number.isSafeInteger(data.effectiveRecipeVersion)&&data.effectiveRecipeVersion>=data.recipeVersion!)));
           // It is a saved recipe from here on: a refusal or a retry continues with the recipe and never saves it twice.
@@ -621,9 +631,10 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         // A confirmed fix waits here until the catalog shows it: another click only reads the catalog again.
         let dishRef=state.fixes.get(key)?.fixed;
         if(!dishRef){
+          // The Worker checks a version fixed before against what it was fixed with and answers 200 only when it is
+          // the same; any refusal stands, including a conflict after a lost answer.
           ({dishRef}=await send<Materialization>(state,key,()=>client.materializationAttempt(id,version),
-            data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef),
-            ()=>fixedVersion(id,version)));
+            data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef)));
           changed=true;state.fixes.set(key,{unknown:false,fixed:dishRef});
         }
         if(!current())return;
@@ -640,17 +651,11 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         repaint();
       }
     }
-    /** The repository read back: the exact recipe version fixed as a dish, never a guess from a refusal. */
-    async function fixedVersion(id:string,version:number):Promise<Materialization|undefined>{
-      const latest=await owner.loadLatestCatalog();
-      const dishRef=Object.keys(latest.dishes).find(ref=>{const source=latest.dishes[ref]!.provenance;return source?.source==='knowledge'&&source.recipeId===id&&source.recipeVersion===version;});
-      return dishRef?{dishRef,recipeId:id,recipeVersion:version,commit:latest.commit,unchanged:true}:undefined;
-    }
-    async function send<T>(state:Fixing,key:string,attempt:()=>Attempt,valid:(data:T)=>boolean,readBack?:()=>Promise<T|undefined>):Promise<T>{
+    async function send<T>(state:Fixing,key:string,attempt:()=>Attempt,valid:(data:T)=>boolean):Promise<T>{
       const handle=auxiliary.get(view)!;
       let fix=state.fixes.get(key);
       if(!fix?.attempt){fix={attempt:attempt(),ticket:handle.beginOperation('write'),unknown:false};state.fixes.set(key,fix);}
-      const unconfirmed=fix.unknown;fix.error=undefined;
+      fix.error=undefined;
       try{
         const {data}=await knowledge!().send<T>(fix.attempt!);
         if(!valid(data))throw new KnowledgeError('Knowledge result does not match the request',0,'invalid_source');
@@ -659,14 +664,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       }catch(error){
         fix.error=error;
         const known=error instanceof KnowledgeError?error:undefined;
+        // An unconfirmed result keeps its request and key: the next press repeats it, and a write that landed is
+        // answered as unchanged. A refusal is the answer; a version being present elsewhere never turns it into success.
         if(known&&(known.uncertain||known.code==='session_changed')){fix.unknown=true;handle.markUnknown(fix.ticket!);throw error;}
-        // The endpoint need not replay a success by key: a refusal of an unconfirmed try, or a conflict with a written
-        // snapshot, may follow a write that landed. Read the repository back before dropping anything.
-        if(readBack&&(unconfirmed||known?.code==='conflict')){
-          let found:T|undefined;
-          try{found=await readBack();}catch{fix.unknown=true;handle.markUnknown(fix.ticket!);throw error;}
-          if(found!==undefined){handle.settleOperation(fix.ticket!,'completed');state.fixes.delete(key);return found;}
-        }
         handle.settleOperation(fix.ticket!,'failed');fix.attempt=undefined;fix.ticket=undefined;fix.unknown=false;
         throw error;
       }

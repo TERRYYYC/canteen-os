@@ -10,6 +10,8 @@ import { commitImmutableFiles } from '../write.js';
 import { completeKnowledgeImageRights } from '@canteenos/core';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A JSON answer is only read field by field once it is an object; anything else is an incomplete answer. */
+const record=(value:unknown):Record<string,unknown>|null=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 const KB_URL=/^http:\/\/127\.0\.0\.1:(?:4390|4391|4392)\/?$/;
 
 async function readKnowledge(ctx:Ctx,path:string):Promise<unknown>{
@@ -60,8 +62,8 @@ export async function handleKnowledgeMaterialization(ctx:Ctx){
   const body=ctx.body as Record<string,unknown>;
   // reviewer / note are still accepted from older pages and ignored: approval is not part of freezing (ADR-0011).
   if(Object.keys(body).some(key=>!['recipeVersion','reviewer','note'].includes(key)))throw fail('bad_json');
-  const candidate=await readKnowledge(ctx,`/favorites/candidates/${candidateId}`) as {id:string;recipeId?:string;recipeVersion?:number;effectiveRecipeVersion?:unknown};
-  if(candidate.id!==candidateId)throw fail('invalid_source');
+  const candidate=record(await readKnowledge(ctx,`/favorites/candidates/${candidateId}`)) as {id?:unknown;recipeId?:string;recipeVersion?:number;effectiveRecipeVersion?:unknown}|null;
+  if(!candidate||candidate.id!==candidateId)throw fail('invalid_source');
   // A candidate is usable once it has been saved as a recipe; its source review state is not checked.
   if(!UUID.test(candidate.recipeId??'')||!Number.isSafeInteger(candidate.recipeVersion))throw fail('not_found',{message:'这条候选还没有存成菜谱'});
   // The save keeps the source version and, in the same transaction, the organized one to use. A version the caller
@@ -72,6 +74,17 @@ export async function handleKnowledgeMaterialization(ctx:Ctx){
   const version=body.recipeVersion??effective??candidate.recipeVersion;
   if(!Number.isSafeInteger(version)||typeof version!=='number'||version<1||version>1000000)throw fail('bad_json');
   return materializeSavedRecipe(ctx,candidate.recipeId!,version,candidateId);
+}
+
+/**
+ * Read-only check of one exact version: the same reads, dependency pinning or restoring, image checks, file
+ * comparison and pre-write checks as fixing it, without writing. The weekly preview uses it to show only versions
+ * that can be fixed and to remember the snapshot each would be fixed with.
+ */
+export async function handleRecipeMaterializationCheck(ctx:Ctx){
+  const recipeId=ctx.params.id??'',version=Number(ctx.params.version);
+  if(!UUID.test(recipeId)||ctx.url.search||!/^[1-9][0-9]{0,6}$/.test(ctx.params.version??''))throw fail('bad_id');
+  return materializeSavedRecipe(ctx,recipeId,version,undefined,true);
 }
 
 export async function handleRecipeMaterialization(ctx:Ctx){
@@ -86,12 +99,16 @@ export async function handleRecipeMaterialization(ctx:Ctx){
 /** Which version is current and whether the recipe is archived; any approval record in the reply is ignored (ADR-0011). */
 type RecipeState = {recipeId:string;recipeVersion:number;current:{version:number;archived:boolean}};
 async function readRecipeState(ctx:Ctx,recipeId:string,version:number):Promise<RecipeState>{
-  const value=await readKnowledge(ctx,`/recipes/${recipeId}/revisions/${version}/adoption`) as RecipeState;
-  if(value.recipeId!==recipeId||value.recipeVersion!==version||!value.current||!Number.isSafeInteger(value.current.version)||value.current.version<version||typeof value.current.archived!=='boolean')throw fail('invalid_source');
+  const value=record(await readKnowledge(ctx,`/recipes/${recipeId}/revisions/${version}/adoption`)) as RecipeState|null;
+  if(!value||value.recipeId!==recipeId||value.recipeVersion!==version||!value.current||!Number.isSafeInteger(value.current.version)||value.current.version<version||typeof value.current.archived!=='boolean')throw fail('invalid_source');
   return value;
 }
 const ARCHIVED='已归档的菜谱不能排进菜单';
-const UNVERIFIABLE='这一版菜谱已经排进过菜单，但核实不了当时用的食材或技法，不能再次固定；要用新的食材资料，请另存菜谱新版本';
+/** A version fixed before whose first dependencies or files cannot be shown to be the original (08). */
+const unverifiable=()=>refusal('fixed_snapshot_unverifiable',[{path:'',words:{
+  zh:'这一版菜谱已经排进过菜单，但核实不了当时用的食材或技法，不能再次固定；要用新的食材资料，请另存菜谱新版本',
+  en:'This recipe version is already on a menu, but the ingredients or techniques it was fixed with cannot be verified, so it cannot be fixed again; save a new recipe version to use new ingredient data',
+  uk:'Ця версія рецепта вже є в меню, але продукти чи техніки, з якими її додано, не вдається перевірити, тож повторно додати її не можна; щоб використати нові дані продуктів, збережіть нову версію рецепта'}}]);
 const INCOMPLETE='这一版菜谱资料不完整，不能固定到菜单';
 const RULES_UNREADABLE='师傅规则表格式不对，不能核对按规则填的值';
 
@@ -163,9 +180,9 @@ async function readDependencies(ctx:Ctx,detail:Detail):Promise<PinnedDependencie
   const {ingredientIds,techniqueIds}=dependencyIds(detail);
   if(ingredientIds.length+techniqueIds.length>200||[...ingredientIds,...techniqueIds].some(id=>!UUID.test(id)))throw fail('invalid_source',{message:'菜谱引用的食材或技法不完整，不能固定到菜单'});
   const pinned=async (kind:'ingredients'|'techniques',id:string)=>{
-    const current=await readKnowledge(ctx,`/${kind}/${id}`) as {id?:string;version?:number};
+    const current=(record(await readKnowledge(ctx,`/${kind}/${id}`))??{}) as {id?:string;version?:number};
     if(current.id!==id||!Number.isSafeInteger(current.version)||current.version!<1)throw fail('invalid_source',{message:'菜谱引用的食材或技法不完整，不能固定到菜单'});
-    const revision=await readKnowledge(ctx,`/${kind}/${id}/revisions/${current.version}`) as {id?:string;version?:number;ingredient?:Record<string,unknown>;technique?:KnowledgeTechnique;createdAt?:string};
+    const revision=(record(await readKnowledge(ctx,`/${kind}/${id}/revisions/${current.version}`))??{}) as {id?:string;version?:number;ingredient?:Record<string,unknown>;technique?:KnowledgeTechnique;createdAt?:string};
     if(revision.id!==id||revision.version!==current.version)throw fail('invalid_source',{message:'菜谱引用的食材或技法不完整，不能固定到菜单'});
     return revision;
   };
@@ -191,15 +208,18 @@ async function frozenDish(gh:Repository,recipeId:string,version:number):Promise<
   const head=await gh.getHeadSha();
   const file=await gh.getFile(`data/dishes/kb-${recipeId.replaceAll('-','')}-v${version}.json`,head);
   if(!file)return null;
-  let dish:Frozen['dish'];
-  try{dish=JSON.parse(file.text);}catch{throw fail('conflict',{message:UNVERIFIABLE});}
-  const source=(dish as {provenance?:{source?:unknown;recipeId?:unknown;recipeVersion?:unknown;snapshotHash?:unknown}}).provenance;
-  if(!validateEntity('dish',dish).valid||source?.source!=='knowledge'||source.recipeId!==recipeId||source.recipeVersion!==version||typeof source.snapshotHash!=='string'||!/^[0-9a-f]{64}$/.test(source.snapshotHash))
-    throw fail('conflict',{message:UNVERIFIABLE});
+  let parsed:unknown;
+  try{parsed=JSON.parse(file.text);}catch{throw unverifiable();}
+  // Shape first: a dish that is not an object cannot be compared, so it cannot be shown to be the original.
+  const dish=record(parsed) as Frozen['dish']|null;
+  if(!dish||!validateEntity('dish',dish).valid)throw unverifiable();
+  const source=record((dish as {provenance?:unknown}).provenance) as {source?:unknown;recipeId?:unknown;recipeVersion?:unknown;snapshotHash?:unknown}|null;
+  if(source?.source!=='knowledge'||source.recipeId!==recipeId||source.recipeVersion!==version||typeof source.snapshotHash!=='string'||!/^[0-9a-f]{64}$/.test(source.snapshotHash))
+    throw unverifiable();
   const list=await gh.getFile('data/techniques.json',head);
   let techniques:unknown;
-  try{techniques=list?JSON.parse(list.text):[];}catch{throw fail('conflict',{message:UNVERIFIABLE});}
-  if(!Array.isArray(techniques))throw fail('conflict',{message:UNVERIFIABLE});
+  try{techniques=list?JSON.parse(list.text):[];}catch{throw unverifiable();}
+  if(!Array.isArray(techniques))throw unverifiable();
   return {dish,techniques};
 }
 
@@ -217,39 +237,39 @@ async function restoreDependencies(ctx:Ctx,detail:Detail,{dish,techniques}:Froze
   for(const component of components){
     const id=component.canonicalIngredientId,version=component.canonicalIngredientVersion;
     if(id===undefined)continue;
-    if(typeof id!=='string'||!UUID.test(id)||typeof version!=='number'||!Number.isSafeInteger(version)||version<1||(versions.has(id)&&versions.get(id)!==version))throw fail('conflict',{message:UNVERIFIABLE});
+    if(typeof id!=='string'||!UUID.test(id)||typeof version!=='number'||!Number.isSafeInteger(version)||version<1||(versions.has(id)&&versions.get(id)!==version))throw unverifiable();
     versions.set(id,version);
   }
-  if(JSON.stringify([...versions.keys()].sort())!==JSON.stringify(ingredientIds))throw fail('conflict',{message:UNVERIFIABLE});
+  if(JSON.stringify([...versions.keys()].sort())!==JSON.stringify(ingredientIds))throw unverifiable();
   const ingredients:PinnedDependencies['ingredients']=[];
   for(const id of ingredientIds){
     const version=versions.get(id)!;
-    let revision:{id?:string;version?:number;ingredient?:Record<string,unknown>;createdAt?:string};
-    try{revision=await readKnowledge(ctx,`/ingredients/${id}/revisions/${version}`) as typeof revision;}
-    catch(error){if(error instanceof HttpError&&error.status===404)throw fail('conflict',{message:UNVERIFIABLE});throw error;}
-    if(revision.id!==id||revision.version!==version||!revision.ingredient||typeof revision.ingredient!=='object')throw fail('conflict',{message:UNVERIFIABLE});
+    let revision:{id?:string;version?:number;ingredient?:Record<string,unknown>;createdAt?:string}|null;
+    try{revision=record(await readKnowledge(ctx,`/ingredients/${id}/revisions/${version}`));}
+    catch(error){if(error instanceof HttpError&&error.status===404)throw unverifiable();throw error;}
+    if(!revision||revision.id!==id||revision.version!==version||!revision.ingredient||typeof revision.ingredient!=='object')throw unverifiable();
     ingredients.push({id,version,ingredient:revision.ingredient,...(typeof revision.createdAt==='string'?{createdAt:revision.createdAt}:{})});
   }
   const refs=new Set([...components.map(component=>component.prep?.techniqueRef),...steps.map(step=>step.techniqueRef)].filter((ref):ref is string=>typeof ref==='string'));
-  if([...refs].some(ref=>!techniqueIds.some(id=>ref.startsWith(`kbt-${id.replaceAll('-','')}-`))))throw fail('conflict',{message:UNVERIFIABLE});
+  if([...refs].some(ref=>!techniqueIds.some(id=>ref.startsWith(`kbt-${id.replaceAll('-','')}-`))))throw unverifiable();
   const restored:PinnedDependencies['techniques']=[];
   for(const id of techniqueIds){
     const prefix=`kbt-${id.replaceAll('-','')}-`,mine=[...refs].filter(ref=>ref.startsWith(prefix));
     const entry=mine.length===1?techniques.find(item=>(item as {id?:unknown})?.id===mine[0]) as ({id:string}&KnowledgeTechnique)|undefined:undefined;
-    if(!entry)throw fail('conflict',{message:UNVERIFIABLE});
+    if(!entry)throw unverifiable();
     const {id:_ref,...technique}=entry;
     const hash=await contractHash(technique);
-    if(`${prefix}${hash.slice(0,12)}`!==entry.id)throw fail('conflict',{message:UNVERIFIABLE});
+    if(`${prefix}${hash.slice(0,12)}`!==entry.id)throw unverifiable();
     restored.push({id,hash,technique:technique as KnowledgeTechnique});
   }
   return {ingredients,techniques:restored};
 }
 
-async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,candidateId?:string){
+async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,candidateId?:string,dryRun=false){
   // Archive is checked just before writing, so a revision frozen before it was archived still replays as unchanged.
   await readRecipeState(ctx,recipeId,version);
-  const detail=await readKnowledge(ctx,`/recipes/${recipeId}/revisions/${version}`) as Detail;
-  if(detail.id!==recipeId||detail.version!==version)throw fail('invalid_source');
+  const detail=record(await readKnowledge(ctx,`/recipes/${recipeId}/revisions/${version}`)) as Detail|null;
+  if(!detail||detail.id!==recipeId||detail.version!==version||!record(detail.recipe))throw fail('invalid_source');
   const gh=githubClient(ctx);
   // A version frozen before is checked against what it was frozen with; it is never rebuilt from today's ingredients.
   // Only a new recipe revision takes a renamed ingredient or a new technique.
@@ -278,9 +298,9 @@ async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,can
     const checked=validateEntity(kind,JSON.parse(file.text));
     if(!checked.valid)throw validationFailure(checked.errors);
   }
-  if(frozen&&materialized.snapshotHash!==frozen.dish.provenance.snapshotHash)throw fail('conflict',{message:UNVERIFIABLE});
+  if(frozen&&materialized.snapshotHash!==frozen.dish.provenance.snapshotHash)throw unverifiable();
   const outcome=await commitImmutableFiles(gh,[...materialized.files.map(file=>({path:file.path,bytes:new TextEncoder().encode(file.text)})),...materialized.imageFiles],
-    {subject:`data(knowledge): 固定菜谱 ${materialized.dishRef}`,role:ctx.role,endpoint:ctx.endpointConcrete,techniques:materialized.techniques,beforeWrite:async head=>{
+    {subject:`data(knowledge): 固定菜谱 ${materialized.dishRef}`,role:ctx.role,endpoint:ctx.endpointConcrete,techniques:materialized.techniques,dryRun,beforeWrite:async head=>{
       // Recheck just before the write: a recipe archived in the meantime is never frozen.
       if((await readRecipeState(ctx,recipeId,version)).current.archived)throw fail('review_required',{message:ARCHIVED});
       // ADR-0012 §1: a legacy revision whose servings say 1 has qty taken from the original recipe, with no source.
@@ -294,6 +314,9 @@ async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,can
       if(materialized.conflictingUnknowns.length)throw refusal('recipe_unknowns_conflicting',materialized.conflictingUnknowns.map(conflict=>({path:conflict.path,words:conflictWords(conflict)})));
       if(materialized.ruleReferences.length)checkRuleReferences(await readChefRules(gh,head),materialized.ruleReferences);
     }});
+  // fixed: complete and identical; repair: a frozen version with parts that can be restored; new: never fixed.
+  if(dryRun)return {ok:true,check:true,state:outcome.unchanged?'fixed':frozen?'repair':'new',dishRef:materialized.dishRef,recipeId,recipeVersion:detail.version,
+    snapshotHash:materialized.snapshotHash,unresolvedCount:materialized.unresolvedCount,commit:outcome.commit};
   return {ok:true,dishRef:materialized.dishRef,recipeId,recipeVersion:detail.version,
     ...(candidateId?{candidateId}:{}),snapshotHash:materialized.snapshotHash,unresolvedCount:materialized.unresolvedCount,
     commit:outcome.commit,unchanged:outcome.unchanged};

@@ -36,23 +36,31 @@ const CANDIDATE='3c1f5b2e-7d4a-4e8b-9f60-1a2b3c4d5e6f';
  * one, like 生姜 → 鲜姜. A recipe revision exists up to the current one. `missingHistory` models a KB that can no
  * longer return an older ingredient revision.
  */
-function knowledgeBase(seen,{missingHistory=false,candidate={}}={}){
+function knowledgeBase(seen,{missingHistory=false,candidate={},nullHistory=false,nulls={},unknownsAt}={}){
   const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
   const revisions=new Map(dependencies.ingredients.map(d=>[d.id,new Map([[d.version,{ingredient:d.ingredient,createdAt:d.createdAt}]])]));
   const current=new Map(dependencies.ingredients.map(d=>[d.id,d.version]));
-  let recipeCurrent=1;
+  let recipeCurrent=1,archived=false;
   const fetch=async url=>{
     const path=new URL(String(url)).pathname;seen.push(path);
     const adoption=/\/recipes\/[0-9a-f-]{36}\/revisions\/(\d+)\/adoption$/.exec(path);
-    if(adoption)return json({recipeId:detail.id,recipeVersion:Number(adoption[1]),current:{version:recipeCurrent,archived:false},kitchenApproval:null});
+    if(adoption)return json(nulls.adoption?null:{recipeId:detail.id,recipeVersion:Number(adoption[1]),current:{version:recipeCurrent,archived},kitchenApproval:null});
     const revision=/\/recipes\/[0-9a-f-]{36}\/revisions\/(\d+)$/.exec(path);
-    if(revision)return Number(revision[1])<=recipeCurrent?json({...structuredClone(detail),version:Number(revision[1])}):json({error:{code:'REVISION_NOT_FOUND'}},404);
-    if(path.endsWith(`/favorites/candidates/${CANDIDATE}`))return json({id:CANDIDATE,status:'approved',recipeId:detail.id,recipeVersion:1,...candidate});
+    if(revision){
+      const v=Number(revision[1]);if(v>recipeCurrent)return json({error:{code:'REVISION_NOT_FOUND'}},404);
+      const own={...structuredClone(detail),version:v};
+      // A version with a "not said in the video" item that is not sorted yet cannot be fixed (ADR-0012 §11).
+      if(v===unknownsAt)own.recipe.unknowns=[{text:'火候没说清'}];
+      return json(own);
+    }
+    if(path.endsWith(`/favorites/candidates/${CANDIDATE}`))return json(nulls.candidate?null:{id:CANDIDATE,status:'approved',recipeId:detail.id,recipeVersion:1,...candidate});
     const dep=/\/api\/v1\/(ingredients|techniques)\/([0-9a-f-]{36})(?:\/revisions\/(\d+))?$/.exec(path);
     if(dep){
       const [,kind,id,asked]=dep;
       if(kind==='ingredients'){
         const version=asked?Number(asked):current.get(id),found=revisions.get(id)?.get(version);
+        if(!asked&&nulls.ingredient)return json(null);
+        if(nullHistory&&version!==current.get(id))return json(null);
         if(!found||(missingHistory&&version!==current.get(id)))return json({error:{code:'INGREDIENT_REVISION_NOT_FOUND'}},404);
         return json({id,version,ingredient:found.ingredient,createdAt:found.createdAt});
       }
@@ -62,7 +70,7 @@ function knowledgeBase(seen,{missingHistory=false,candidate={}}={}){
   };
   return {fetch,
     rename(){const d=dependencies.ingredients[0],next=current.get(d.id)+1;revisions.get(d.id).set(next,{ingredient:{...d.ingredient,name:{zh:'小米辣（改名）'}},createdAt:'2026-12-14T00:00:00.000Z'});current.set(d.id,next);return next;},
-    saveRecipeVersion(){return ++recipeCurrent;}};
+    saveRecipeVersion(){return ++recipeCurrent;},archive(value=true){archived=value;}};
 }
 
 test('a chef freezes a saved revision with no stored approval; a buyer cannot; the frozen files are never rewritten',async()=>{
@@ -162,4 +170,85 @@ test('the candidate route fixes the organized version saved with the receipt; a 
     assert.equal(refused.status,422,`${JSON.stringify(bad)} ${JSON.stringify(refused.body)}`);
     assert.equal(f.repo.head,head);assert(!f.seen.some(path=>path.includes('/revisions/')),'no revision read');
   }
+});
+
+test('a frozen dish or a historical revision that is not an object is refused as unverifiable on both routes, never a server error',async()=>{
+  for(const broken of ['dish','history']){
+    const repo=new FakeRepo();repo.commit({'data/techniques.json':'[]'});
+    const seen=[],kb=knowledgeBase(seen,{nullHistory:broken==='history'});
+    const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:kb.fetch});
+    const route=`/knowledge-materializations/recipes/${detail.id}`;
+    const first=await call(worker,env,'POST',route,{headers:bearer('chef'),body:{recipeVersion:1}});
+    assert.equal(first.status,200,JSON.stringify(first.body));
+    if(broken==='dish'){
+      const files=Object.fromEntries([...repo.trees.get(repo.commits.get(repo.head).tree).keys()].map(p=>[p,repo.fileText(p)]));
+      repo.commit({...files,[`data/dishes/${first.body.dishRef}.json`]:'null'});
+    }else kb.rename();
+    const head=repo.head,writes=repo.writeCalls().length;
+    for(const [path,body] of [[route,{recipeVersion:1}],[`/knowledge-materializations/${CANDIDATE}`,{}]]){
+      const again=await call(worker,env,'POST',path,{headers:bearer('chef'),body});
+      assert.equal(again.status,409,`${broken} ${path} ${JSON.stringify(again.body)}`);
+    }
+    const checked=await call(worker,env,'GET',`/knowledge-materializations/recipes/${detail.id}/versions/1`,{headers:bearer('chef')});
+    assert.equal(checked.status,409,`${broken} check ${JSON.stringify(checked.body)}`);
+    assert.equal(repo.head,head);assert.equal(repo.writeCalls().length,writes);
+  }
+});
+
+test('answers from the knowledge base that are not objects are refused as incomplete, never a server error',async()=>{
+  for(const key of ['adoption','candidate','ingredient']){
+    const repo=new FakeRepo();repo.commit({'data/techniques.json':'[]'});
+    const kb=knowledgeBase([],{nulls:{[key]:true}});
+    const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:kb.fetch});
+    const path=key==='candidate'?`/knowledge-materializations/${CANDIDATE}`:`/knowledge-materializations/recipes/${detail.id}`;
+    const response=await call(worker,env,'POST',path,{headers:bearer('chef'),body:key==='candidate'?{}:{recipeVersion:1}});
+    assert.equal(response.status,422,`${key} ${JSON.stringify(response.body)}`);
+    assert.equal(repo.writeCalls().length,0);
+  }
+});
+
+test('the read-only check runs the same verdict as fixing and never writes: new, fixed, renamed, refused, archived, repair',async()=>{
+  const repo=new FakeRepo();repo.commit({'data/techniques.json':'[]'});
+  const seen=[],kb=knowledgeBase(seen,{unknownsAt:3});
+  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:kb.fetch});
+  const check=(v,role='chef')=>call(worker,env,'GET',`/knowledge-materializations/recipes/${detail.id}/versions/${v}`,{headers:bearer(role)});
+  const fix=v=>call(worker,env,'POST',`/knowledge-materializations/recipes/${detail.id}`,{headers:bearer('chef'),body:{recipeVersion:v}});
+  assert.equal((await check(1,'buyer')).status,403);
+  const head0=repo.head;
+  const fresh=await check(1);
+  assert.equal(fresh.status,200,JSON.stringify(fresh.body));
+  assert.equal(fresh.body.state,'new');assert.match(fresh.body.snapshotHash,/^[0-9a-f]{64}$/);
+  assert.equal(repo.head,head0);assert.equal(repo.writeCalls().length,0,'checking writes nothing');
+  // Fixing gives the hash the check announced; checking again finds it fixed.
+  const fixed=await fix(1);
+  assert.equal(fixed.body.snapshotHash,fresh.body.snapshotHash);
+  const writes=repo.writeCalls().length,head1=repo.head;
+  const again=await check(1);
+  assert.deepEqual([again.body.state,again.body.snapshotHash,again.body.dishRef],['fixed',fresh.body.snapshotHash,fixed.body.dishRef]);
+  // After the ingredient is renamed the fixed version still checks out with its first revisions.
+  kb.rename();
+  const renamed=await check(1);
+  assert.deepEqual([renamed.status,renamed.body.state,renamed.body.snapshotHash],[200,'fixed',fresh.body.snapshotHash]);
+  // A new version is checked against today's ingredient: a different basis than v1.
+  kb.saveRecipeVersion();
+  const v2=await check(2);
+  assert.equal(v2.body.state,'new');assert.notEqual(v2.body.snapshotHash,fresh.body.snapshotHash);
+  // A version with an unsorted "not said" item is refused by the check exactly as fixing refuses it.
+  kb.saveRecipeVersion();
+  const refused=await check(3);
+  assert.equal(refused.status,422);assert.equal(refused.body.errors[0].code,'recipe_unknowns_unclassified');
+  assert.equal((await fix(3)).status,422);
+  // Archived: a new version is refused, the complete fixed one still checks out, a missing part cannot be repaired.
+  kb.archive();
+  assert.equal((await check(2)).status,409);
+  assert.equal((await check(1)).body.state,'fixed');
+  const files=Object.fromEntries([...repo.trees.get(repo.commits.get(repo.head).tree).keys()].map(p=>[p,repo.fileText(p)]));
+  const ingredientFile=Object.keys(files).find(p=>p.startsWith('data/ingredients/kbi-'));
+  delete files[ingredientFile];repo.commit(files);
+  assert.equal((await check(1)).status,409);
+  kb.archive(false);
+  const repair=await check(1);
+  assert.deepEqual([repair.status,repair.body.state,repair.body.snapshotHash],[200,'repair',fresh.body.snapshotHash]);
+  assert.equal(repo.writeCalls().length,writes,'no check wrote anything');
+  assert.notEqual(head1,undefined);
 });

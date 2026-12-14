@@ -53,18 +53,24 @@ const MEAT05=R('合成荤菜 05');
 let serial=0;
 
 /** A controlled week: plan week-2026-51 (or another id), one fixed knowledge dish on Monday, a paged recipe list. */
-async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2026-12-20'},meals,recipes=fixture.recipes,materialize,pageSize=15,incomplete=false}={}){
+async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2026-12-20'},meals,recipes=fixture.recipes,materialize,check,pageSize=15,incomplete=false}={}){
  globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:`#/admin/plan/${planId}`};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
  // Seeds come from crypto.getRandomValues: make them a known sequence.
  let seedTick=0;Object.defineProperty(globalThis.crypto,'getRandomValues',{value:a=>{seedTick++;for(let i=0;i<a.length;i++)a[i]=(seedTick*37+i*11)&255;return a;},configurable:true,writable:true});
  let page=await import(`${pathToFileURL(file)}?case=${++serial}`);const teamWrites=[],kbWrites=[],kbReads=[];
- const fixedDish=(id,version,name)=>({schemaVersion:'3',name,components:[],provenance:{source:'knowledge',recipeId:id,recipeVersion:version,snapshotHash:'h'.repeat(64)}});
+ // A snapshot is fixed by the recipe version and the ingredient and technique revisions it pins: `deps` stands for those.
+ let deps='0';
+ const snap=(id,version)=>`${id.replaceAll('-','')}${String(version).padStart(16,'0')}${deps.padStart(16,'0')}`;
+ const fixedDish=(id,version,name,hash=snap(id,version))=>({schemaVersion:'3',name,components:[],provenance:{source:'knowledge',recipeId:id,recipeVersion:version,snapshotHash:hash}});
  const head={commit:A,dishes:{[dishRefOf(MEAT05.id,1)]:fixedDish(MEAT05.id,1,MEAT05.title),'tomato-egg-stir-fry':{schemaVersion:'3',name:{zh:'番茄炒蛋',en:'Tomato and egg'},components:[]}}};
  let saved={content:{schemaVersion:'3',name:{zh:'本周'},dateRange,meals:meals??[{date:dateRange.start,mealType:'lunch',dishRef:dishRefOf(MEAT05.id,1)}]},commit:A,blobSha:'before'};
  let commits=0;const nextCommit=()=>(++commits).toString(16).padStart(40,'c');
- const fix=(id,version)=>{const r=recipes.find(x=>x.id===id);const dishRef=dishRefOf(id,version);head.commit=nextCommit();head.dishes[dishRef]=fixedDish(id,version,r?.title??{en:id});return {dishRef,recipeId:id,recipeVersion:version,commit:head.commit,unchanged:false};};
+ // The Worker's rule: a version fixed before is answered unchanged with its original snapshot; a new one is fixed now.
+ const fix=(id,version)=>{const r=recipes.find(x=>x.id===id),dishRef=dishRefOf(id,version),known=head.dishes[dishRef];
+  if(known)return {dishRef,recipeId:id,recipeVersion:version,commit:head.commit,unchanged:true,snapshotHash:known.provenance.snapshotHash};
+  head.commit=nextCommit();head.dishes[dishRef]=fixedDish(id,version,r?.title??{en:id});return {dishRef,recipeId:id,recipeVersion:version,commit:head.commit,unchanged:false,snapshotHash:snap(id,version)};};
  const teamFetch=async(url,init)=>{const u=new URL(url);
   if(init.method==='POST'){const body=JSON.parse(init.body);teamWrites.push({path:u.pathname,body});const commit=nextCommit();saved={content:body,commit,blobSha:`after-${commit}`};head.commit=commit;return Response.json({ok:true,commit,blobSha:saved.blobSha,unchanged:false,warnings:[]});}
   if(u.pathname==='/catalog')return Response.json({commit:u.searchParams.get('revision')??head.commit,dishes:{...head.dishes},ingredients:{},techniques:[],suppliers:[],translations:{machine:0,human:0,stale:0}});
@@ -76,12 +82,19 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
    const page=list=>{const start=Number(u.searchParams.get('cursor')?.slice(1)??0);return {list:list.slice(start,start+pageSize),nextCursor:start+pageSize<list.length?`p${start+pageSize}`:null};};
    if(u.pathname==='/knowledge/recipes'){const {list,nextCursor}=page(recipes);return Response.json({items:list.map(r=>({id:r.id,title:r.title,tags:[],version:r.version,updatedAt:'2026-12-13T00:00:00.000Z'})),nextCursor});}
    if(u.pathname==='/knowledge/kitchen/catalog'){const {list,nextCursor}=page([...recipes].sort((a,b)=>a.id<b.id?-1:1));return Response.json({items:list.map(r=>catalogItem(r,{incomplete})),nextCursor});}
+   const checked=/^\/knowledge-materializations\/recipes\/([0-9a-f-]{36})\/versions\/(\d+)$/.exec(u.pathname);
+   if(checked){
+    const id=checked[1],version=Number(checked[2]);
+    if(check){const response=await check(id,version);if(response)return response;}
+    const dishRef=dishRefOf(id,version),known=head.dishes[dishRef];
+    return Response.json({ok:true,check:true,state:known?'fixed':'new',dishRef,recipeId:id,recipeVersion:version,snapshotHash:known?known.provenance.snapshotHash:snap(id,version),commit:head.commit});
+   }
    if(u.pathname==='/knowledge/favorites/items')return Response.json({items:[{id:'item-1',candidateSummary:{candidateId:'44444444-4444-4444-8444-444444444444',title:{zh:'候选汤',en:'Candidate soup'},status:'needs_review'}}],nextCursor:null});
    return Response.json({error:{code:'not_found',message:'no'}},{status:404});
   }
   const write={path:u.pathname,key:new Headers(init.headers).get('Idempotency-Key'),body:JSON.parse(init.body)};kbWrites.push(write);
   const fixed=/^\/knowledge-materializations\/recipes\/([0-9a-f-]{36})$/.exec(u.pathname);
-  if(fixed){if(materialize){const response=await materialize(write,{fix});if(response)return response;}return Response.json(fix(fixed[1],write.body.recipeVersion));}
+  if(fixed){if(materialize){const response=await materialize(write,{fix,snap});if(response)return response;}return Response.json(fix(fixed[1],write.body.recipeVersion));}
   return Response.json({error:{code:'not_found',message:'no'}},{status:404});};
  let api,kb,render;
  const instance=()=>{
@@ -91,8 +104,10 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
  };
  instance();
  const mount=async(lang='en')=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang,planId,route:'admin',rest:planId,setReloadCoverage(){}},planId);await flush();return el;};
- const flush=async()=>{for(let i=0;i<12;i++)await tick();};
- return {head,teamWrites,kbWrites,kbReads,mount,flush,saved:()=>saved,
+ // Until the panel has finished checking and adopting (each check and fix is its own request).
+ const busy=()=>walk(document.body).some(x=>x.attrs['data-weekly-verifying']!==undefined||x.attrs['aria-busy']==='true');
+ const flush=async()=>{for(let i=0;i<12;i++)await tick();for(let i=0;i<2000&&busy();i++)await tick();for(let i=0;i<6;i++)await tick();};
+ return {head,teamWrites,kbWrites,kbReads,mount,flush,saved:()=>saved,snap,setDeps(value){deps=value;},fixedDish,
   // Reopening is a fresh page load: a new module instance, API and renderer over the same saved state.
   async reopen(){api.dispose();document.body.replaceChildren();page=await import(`${pathToFileURL(file)}?case=${++serial}`);instance();},
   recipes,cleanup(){api.dispose();document.body.replaceChildren();delete globalThis.crypto.getRandomValues;}};
@@ -112,7 +127,7 @@ test('the plan page offers weekly suggestions: Monday to Friday lunch, three dis
   const before=f.kbReads.length;
   await generate(f,el);
   // Every page of saved recipes was read for the suggestion; candidates are never offered.
-  assert.deepEqual(f.kbReads.slice(before).map(r=>[r.split('?')[0],new URL(`https://x${r}`).searchParams.get('cursor'),new URL(`https://x${r}`).searchParams.get('limit')]),
+  assert.deepEqual(f.kbReads.slice(before).filter(r=>r.startsWith('/knowledge/kitchen/catalog')).map(r=>[r.split('?')[0],new URL(`https://x${r}`).searchParams.get('cursor'),new URL(`https://x${r}`).searchParams.get('limit')]),
    [['/knowledge/kitchen/catalog',null,'100'],['/knowledge/kitchen/catalog','p15','100'],['/knowledge/kitchen/catalog','p30','100']]);
   const list=items(el);
   assert.equal(list.length,20,'Monday keeps its fixed dish and four meals of four are suggested, plus three on Monday');
@@ -125,6 +140,9 @@ test('the plan page offers weekly suggestions: Monday to Friday lunch, three dis
   assert.equal(by(el,'data-weekly-excluded','unsuitable').attrs['data-weekly-count'],'4');
   assert.deepEqual(f.teamWrites,[],'preview never writes the plan');
   assert.deepEqual(f.kbWrites,[],'preview never fixes or saves recipes');
+  // Every placed version was checked read-only, once.
+  const checks=f.kbReads.filter(r=>r.startsWith('/knowledge-materializations/'));
+  assert.equal(checks.length,19);assert.equal(new Set(checks).size,19);
   assert.equal(save(el).disabled,true,'preview leaves the draft unchanged');
  }finally{f.cleanup();}
 });
@@ -187,13 +205,37 @@ test('adopt fixes each new version once, fills the draft in one change, then sav
  }finally{f.cleanup();}
 });
 
-test('a version that cannot be fixed leaves the plan unchanged; replacing it swaps only that dish',async()=>{
+const REFUSAL={errors:[{code:'recipe_unknowns_unclassified',path:'/unknowns/0',message:'unsorted',messages:{zh:'这一版有还没分类的「视频里没说清」条目，分完类再排进菜单',en:'This version has unsorted unclear items; sort them before putting it on a menu',uk:'У цій версії є несортовані неясні пункти'}}]};
+const UNVERIFIABLE={ok:false,errors:[{code:'fixed_snapshot_unverifiable',path:'',message:'这一版菜谱已经排进过菜单，但核实不了当时用的食材或技法，不能再次固定',
+ messages:{zh:'这一版菜谱已经排进过菜单，但核实不了当时用的食材或技法，不能再次固定',en:'This recipe version is already on a menu, but the ingredients or techniques it was fixed with cannot be verified',uk:'Ця версія рецепта вже є в меню, але продукти чи техніки не вдається перевірити'}}]};
+
+test('a version the read-only check refuses never shows in the week; it is listed with the Worker’s words and the rest adopts',async()=>{
  const blocked=R('合成素菜 03').id;
- const f=await setup({materialize:async write=>/\/recipes\/([0-9a-f-]{36})$/.exec(write.path)[1]===blocked?Response.json({errors:[{code:'recipe_unknowns_unclassified',path:'/unknowns/0',message:'unsorted',messages:{zh:'这一版有还没分类的「视频里没说清」条目，分完类再排进菜单',en:'This version has unsorted unclear items; sort them before putting it on a menu',uk:'У цій версії є несортовані неясні пункти'}}]},{status:422}):undefined});
+ const f=await setup({check:id=>id===blocked?Response.json(REFUSAL,{status:422}):undefined});
  try{
   const el=await f.mount('en');
   await openWeekly(f,el);
-  // Replay a seed that places the blocked recipe.
+  let seed=0;
+  // Whatever the draw, the refused version never stays in it.
+  do{const input=focus(el,'weekly-seed-input');input.value=`s${++seed}`;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();}
+  while(!f.kbReads.some(r=>r.includes(`/recipes/${blocked}/versions/1`))&&seed<60);
+  assert.ok(f.kbReads.some(r=>r.includes(`/recipes/${blocked}/versions/1`)),'the version was placed and checked');
+  assert.ok(!suggested(el).some(item=>item.key===recipeKey(blocked)));
+  assert.match(by(el,'data-weekly-excluded','unfixable').textContent,/unsorted unclear items/);
+  assert.equal(suggested(el).length,19);
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.equal(panel(el),undefined);
+  assert.ok(!f.kbWrites.some(w=>w.path.endsWith(blocked)),'a refused version is never sent to be fixed');
+  assert.equal(save(el).disabled,false);
+ }finally{f.cleanup();}
+});
+
+test('an explicit 409 at adoption keeps the draft; only that version is replaced, and the versions fixed meanwhile are verified again without being written twice',async()=>{
+ const blocked=R('合成素菜 03').id;
+ const f=await setup({materialize:async write=>write.path.endsWith(blocked)?Response.json(UNVERIFIABLE,{status:409}):undefined});
+ try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);
   let seed=0,first;
   do{const input=focus(el,'weekly-seed-input');input.value=`s${++seed}`;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();first=suggested(el);}
   while(!first.some(item=>item.key===recipeKey(blocked))&&seed<60);
@@ -201,17 +243,16 @@ test('a version that cannot be fixed leaves the plan unchanged; replacing it swa
   focus(el,'weekly-adopt').click();await f.flush();
   assert.ok(panel(el),'the panel stays open');
   assert.equal(save(el).disabled,true,'the draft is unchanged');
-  assert.match(by(el,'data-weekly-result').textContent,/unsorted unclear items/);
+  assert.match(by(el,'data-weekly-result').textContent,/cannot be verified/);
   focus(el,'weekly-replace-failed').click();await f.flush();
   const second=suggested(el);
   assert.ok(!second.some(item=>item.key===recipeKey(blocked)));
-  const changed=second.filter((item,i)=>item.key!==first[i].key);
-  assert.equal(changed.length,1,'only the blocked dish is drawn again');
-  const writes=f.kbWrites.length;
+  assert.equal(second.filter((item,i)=>item.key!==first[i].key).length,1,'only the refused dish is drawn again');
+  const fixedBefore=Object.keys(f.head.dishes).length;
   focus(el,'weekly-adopt').click();await f.flush();
   assert.equal(panel(el),undefined);
-  // Versions fixed by the first try are in the catalog now: only the replacement is fixed.
-  assert.equal(f.kbWrites.length-writes,1);
+  // Every version goes through the Worker again; only the replacement is newly fixed.
+  assert.equal(Object.keys(f.head.dishes).length-fixedBefore,1);
   assert.equal(save(el).disabled,false);
  }finally{f.cleanup();}
 });
@@ -323,10 +364,10 @@ test('a redraw during adoption (another language) leaves the draft alone; adopti
   const writes=f.kbWrites.length;
   focus(el,'weekly-adopt').click();await f.flush();
   assert.equal(panel(el),undefined);
-  // Every version was fixed once in total: the held one was confirmed by the first press, the rest by the second.
-  assert.equal(f.kbWrites.length,total);
+  // Every version was fixed once in total: the held one landed with the first press and was only verified again.
+  assert.equal(Object.keys(f.head.dishes).length,2+total,'two dishes of the setup plus each chosen version once');
   assert.equal(new Set(f.kbWrites.map(w=>w.path)).size,total);
-  assert.ok(writes>=1);
+  assert.equal(f.kbWrites.length,total+writes,'the second press sends every version, the landed one answered unchanged');
   save(el).click();await f.flush();
   assert.equal(f.teamWrites.at(-1).body.meals.length,1+total);
  }finally{f.cleanup();}
@@ -380,5 +421,136 @@ test('05’s catalog without the eligibility fields places nothing: course and c
   assert.deepEqual([...new Set(all(judged,'data-weekly-reason').map(x=>x.attrs['data-weekly-reason']))].sort(),['incomplete','missing']);
   assert.equal(focus(el,'weekly-adopt').disabled,true);
   assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
+test('a first fix pinned with other ingredient revisions than the preview checked is not adopted; the version is checked again and then adopts',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  // After the preview a standard ingredient is renamed: fixing now pins its new revision, another snapshot.
+  f.setDeps('1');
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.equal(save(el).disabled,true,'the draft is unchanged');
+  assert.ok(all(el,'data-weekly-change').length>0&&all(el,'data-weekly-change').every(x=>x.attrs['data-weekly-change']==='basis'));
+  // The versions were checked again: now they are fixed with the new snapshot, and adopting verifies exactly that.
+  const writes=f.kbWrites.length;
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.equal(panel(el),undefined);
+  assert.equal(f.kbWrites.length-writes,19,'every version verified by the Worker again, none written anew');
+  assert.equal(save(el).disabled,false);
+ }finally{f.cleanup();}
+});
+
+test('a version fixed before the preview still goes through the Worker at adoption; a snapshot that differs from the check stops it',async()=>{
+ const target=R('合成汤 02');
+ const f=await setup({materialize:async(write,{snap})=>write.path.endsWith(target.id)?Response.json({dishRef:dishRefOf(target.id,1),recipeId:target.id,recipeVersion:1,commit:'c'.repeat(40),unchanged:true,snapshotHash:'9'.repeat(64)}):undefined});
+ try{
+  f.head.dishes[dishRefOf(target.id,1)]=f.fixedDish(target.id,1,target.title);
+  const el=await f.mount('en');
+  await openWeekly(f,el);
+  let seed=0;
+  do{const input=focus(el,'weekly-seed-input');input.value=`t${++seed}`;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();}
+  while(!suggested(el).some(item=>item.key===recipeKey(target.id))&&seed<60);
+  assert.ok(suggested(el).some(item=>item.key===recipeKey(target.id)));
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.ok(f.kbWrites.some(w=>w.path.endsWith(target.id)),'a fixed version is verified, not taken from the catalog');
+  assert.equal(save(el).disabled,true);
+  assert.deepEqual(all(el,'data-weekly-change').map(x=>x.attrs['data-weekly-change']),['basis']);
+ }finally{f.cleanup();}
+});
+
+test('a fix that landed but whose answer was lost is confirmed by the same request on the next press, then adopts',async()=>{
+ let lost=true;
+ const f=await setup({materialize:async(write,{fix})=>{if(!lost)return undefined;lost=false;fix(/\/recipes\/([0-9a-f-]{36})$/.exec(write.path)[1],write.body.recipeVersion);return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}});
+ try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.match(by(el,'data-weekly-result').textContent,/result not confirmed yet/);
+  assert.equal(save(el).disabled,true);
+  const firstKey=f.kbWrites[0].key;
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.equal(panel(el),undefined);
+  assert.equal(f.kbWrites.filter(w=>w.key===firstKey).length,2,'the lost request was repeated with its key');
+  assert.equal(save(el).disabled,false);
+ }finally{f.cleanup();}
+});
+
+test('a planned row re-judged after the preview changes the week: adoption stops before any fix and the gap is recomputed',async()=>{
+ const recipes=structuredClone(fixture.recipes);
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.equal(items(el).find(item=>item.key===recipeKey(MEAT05.id)).role,'meat');
+  // The planned meat dish is corrected on the same version: it no longer holds Monday's meat place.
+  const meat=f.recipes.find(r=>r.id===MEAT05.id);meat.judgment={...meat.judgment,meatSlotEligible:false,fingerprint:'b'.repeat(64)};
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.deepEqual(f.kbWrites,[],'nothing is fixed');
+  assert.equal(save(el).disabled,true);
+  assert.ok(by(el,'data-weekly-change-existing'),'the change names the planned dish');
+  assert.notEqual(items(el).find(item=>item.key===recipeKey(MEAT05.id)).role,'meat');
+ }finally{f.cleanup();}
+});
+
+test('an edit of the draft while a fix is pending (servings) keeps the plan as it is: nothing is appended',async()=>{
+ let open;const gate=new Promise(resolve=>{open=resolve;});let held=false;
+ const f=await setup({materialize:async()=>{if(!held){held=true;await gate;}return undefined;}});
+ try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  focus(el,'weekly-adopt').click();await f.flush();
+  const servings=focus(el,'servings-0');servings.value='3';servings.dispatch('input');await f.flush();
+  open();await f.flush();
+  assert.ok(by(el,'data-weekly-stale'),'the draft moved on while fixing');
+  assert.equal(walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,1,'only the planned row; nothing appended');
+  assert.ok(panel(el));
+ }finally{f.cleanup();}
+});
+
+test('a locked soup whose library moved to v2 is held: adoption never sends v2 until the cook locks v2',async()=>{
+ const soups=fixture.recipes.filter(r=>r.judgment?.course==='soup');
+ const recipes=structuredClone(fixture.recipes.filter(r=>r.judgment?.course!=='soup').concat(soups.slice(0,1)));
+ const soup=recipes.find(r=>r.judgment?.course==='soup');
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  const locked=suggested(el).find(item=>item.key===recipeKey(soup.id));
+  by(el,'data-weekly-lock',locked.key).click();await f.flush();
+  soup.version=2;soup.judgment={...soup.judgment};
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.deepEqual(f.kbWrites,[]);
+  assert.ok(by(el,'data-weekly-conflict','lock-version'));
+  assert.ok(!items(el).some(item=>item.key===recipeKey(soup.id)),'neither version takes a place while the lock stands');
+  // Adopting this redrawn week sends nothing for the soup.
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.ok(!f.kbWrites.some(w=>w.path.endsWith(soup.id)));
+ }finally{f.cleanup();}
+ // The cook chooses the new version explicitly: then v2 is placed, checked and fixed.
+ const g=await setup({recipes:structuredClone(recipes.map(r=>r.id===soup.id?{...r,version:1}:r))});try{
+  const el=await g.mount('en');
+  await openWeekly(g,el);await generate(g,el);
+  by(el,'data-weekly-lock',recipeKey(soup.id)).click();await g.flush();
+  g.recipes.find(r=>r.id===soup.id).version=2;
+  focus(el,'weekly-adopt').click();await g.flush();
+  by(el,'data-weekly-relock',recipeKey(soup.id)).click();await g.flush();
+  assert.equal(items(el).find(item=>item.key===recipeKey(soup.id)).source,'locked');
+  focus(el,'weekly-adopt').click();await g.flush();
+  assert.deepEqual(g.kbWrites.filter(w=>w.path.endsWith(soup.id)).map(w=>w.body),[{recipeVersion:2}]);
+ }finally{g.cleanup();}
+});
+
+test('a version the Worker refused does not shut out a newer version of the same dish',async()=>{
+ const soups=fixture.recipes.filter(r=>r.judgment?.course==='soup');
+ const recipes=structuredClone(fixture.recipes.filter(r=>r.judgment?.course!=='soup').concat(soups.slice(0,1)));
+ const soup=recipes.find(r=>r.judgment?.course==='soup');
+ const f=await setup({recipes,check:(id,version)=>id===soup.id&&version===1?Response.json(REFUSAL,{status:422}):undefined});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.ok(!suggested(el).some(item=>item.key===recipeKey(soup.id)),'v1 cannot be fixed');
+  // The chef sorts the unclear items and saves v2; a new suggestion uses it.
+  soup.version=2;
+  await generate(f,el);
+  assert.equal(suggested(el).find(item=>item.key===recipeKey(soup.id))?.role,'soup');
  }finally{f.cleanup();}
 });

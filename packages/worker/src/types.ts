@@ -33,7 +33,8 @@ export type ErrorCode =
   | "rule_reference_invalid"
   | "recipe_unknowns_unclassified"
   | "recipe_unknowns_misplaced"
-  | "recipe_unknowns_conflicting";
+  | "recipe_unknowns_conflicting"
+  | "fixed_snapshot_unverifiable";
 
 export interface FieldError {
   /** JSON Pointer；非字段级错误为 ""。 */

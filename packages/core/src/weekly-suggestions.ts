@@ -109,6 +109,8 @@ export type WeeklyConflict =
   | { kind: "lock-repeat"; pin: WeeklyPin; rows: WeeklyPlanRow[] }
   | { kind: "lock-duplicate"; pin: WeeklyPin; first: WeeklyPin }
   | { kind: "lock-version"; pin: WeeklyPin; current: number }
+  /** The same version was judged again after the lock (a different basis fingerprint). */
+  | { kind: "lock-judgment"; pin: WeeklyPin }
   | { kind: "lock-unavailable"; pin: WeeklyPin; reason: WeeklyExclusion | "gone" | "excluded" }
   | { kind: "lock-no-room"; pin: WeeklyPin };
 export interface WeeklyGap extends WeeklySlot { role: WeeklyRole }
@@ -293,15 +295,19 @@ export function suggestWeeklyMenu(input: WeeklyInput): WeeklyResult {
     if (rows) return report({ kind: "lock-repeat", pin: entry, rows });
     const candidate = byKey.get(entry.key);
     if (!candidate) return report({ kind: "lock-unavailable", pin: entry, reason: "gone" });
-    if (candidate.version !== entry.version) return report({ kind: "lock-version", pin: entry, current: candidate.version });
+    // A lock holds its dish until the chef unlocks it or locks the new version: while it conflicts, the same dish is
+    // not drawn into this or another place in any version. A kept pick that no longer matches is simply dropped.
+    const hold = (conflict: WeeklyConflict) => { if (source === "locked") { usable.delete(entry.key); conflicts.push(conflict); } };
+    if (candidate.version !== entry.version) return hold({ kind: "lock-version", pin: entry, current: candidate.version });
     const reason = exclusionOf(candidate);
     if (reason) return report({ kind: "lock-unavailable", pin: entry, reason });
     if (excluded.has(entry.key)) return report({ kind: "lock-unavailable", pin: entry, reason: "excluded" });
+    if (entry.fingerprint !== undefined && entry.fingerprint !== candidate.judgment!.fingerprint) return hold({ kind: "lock-judgment", pin: entry });
     const roles = rolesOf(candidate.judgment);
     const free = placesOf[slot]!.filter(place => !place.item);
     const place = (entry.role && roles.includes(entry.role) ? free.find(p => p.role === entry.role) : undefined)
       ?? roles.map(role => free.find(p => p.role === role)).find(Boolean);
-    if (!place) return report({ kind: "lock-no-room", pin: entry });
+    if (!place) return hold({ kind: "lock-no-room", pin: entry });
     place.item = { role: place.role, source, key: entry.key, candidate };
     pinned.set(entry.key, entry);
     usable.delete(entry.key);
@@ -387,18 +393,45 @@ export function weeklyAdoption(result: WeeklyResult): WeeklyAdoptionRow[] {
       ? [{ date: slot.date, mealType: slot.mealType, key: item.key, recipeId: item.candidate.recipeId, version: item.candidate.version, role: item.role, judgment: item.candidate.judgment }]
       : []));
 }
+/** What one meal place shows: the dish, the version and the judgment that put it there. */
+const placeOf = (item: WeeklyItem) => {
+  const version = item.candidate?.version ?? item.row?.version;
+  const judgment = item.candidate?.judgment ?? item.row?.judgment;
+  return { existing: item.source === "existing", role: item.role, key: item.key, version, judgment };
+};
+export type WeeklyChangeReason = "gone" | "version" | "judgment" | "place" | "gaps";
 /**
- * Before adopting: every row must still be the same version with the same judgment, and still fit its place.
- * Returns the rows that changed; adopting goes ahead only when the list is empty.
+ * Differences between the week a cook looked at and the same week computed again from fresh data: every dish in every
+ * meal, rows already planned included, with its version and judgment, and the gaps. Adopting goes ahead only when
+ * there are none.
  */
-export function changedSincePreview(rows: readonly WeeklyAdoptionRow[], fresh: readonly WeeklyCandidate[]): { row: WeeklyAdoptionRow; reason: "gone" | "version" | "judgment" | "place" }[] {
-  const byKey = new Map(fresh.map(candidate => [candidate.key, candidate]));
-  return rows.flatMap(row => {
-    const now = byKey.get(row.key);
-    const reason = !now ? "gone" as const
-      : now.version !== row.version ? "version" as const
-      : exclusionOf(now) || !sameJudgment(now.judgment, row.judgment) ? "judgment" as const
-      : !rolesOf(now.judgment).includes(row.role) ? "place" as const : null;
-    return reason ? [{ row, reason }] : [];
-  });
+export function weekChanges(before: WeeklyResult, after: WeeklyResult, fresh?: readonly WeeklyCandidate[]): { date: string; mealType: MealType; key: string; existing: boolean; reason: WeeklyChangeReason }[] {
+  // A dish that left the week is explained by what the library says about it now, when that is given.
+  const now = new Map((fresh ?? []).map(candidate => [candidate.key, candidate]));
+  const whyGone = (was: ReturnType<typeof placeOf>): WeeklyChangeReason => {
+    const latest = now.get(was.key);
+    if (!fresh) return "gone";
+    if (!latest) return "gone";
+    if (latest.version !== was.version) return "version";
+    return sameJudgmentOrNone(latest.judgment, was.judgment) ? "place" : "judgment";
+  };
+  const changes: { date: string; mealType: MealType; key: string; existing: boolean; reason: WeeklyChangeReason }[] = [];
+  const afterSlots = new Map(after.slots.map(slot => [slotKey(slot), slot]));
+  for (const slot of before.slots) {
+    const now = afterSlots.get(slotKey(slot));
+    for (const item of slot.items) {
+      const was = placeOf(item), same = now?.items.find(other => other.key === item.key);
+      const is = same ? placeOf(same) : undefined;
+      const anywhere = after.slots.flatMap(s => s.items).find(other => other.key === item.key);
+      const reason: WeeklyChangeReason | null = !is
+        ? (anywhere && placeOf(anywhere).version !== was.version ? "version" : anywhere ? "place" : whyGone(was))
+        : is.version !== was.version ? "version"
+        : !sameJudgmentOrNone(is.judgment, was.judgment) ? "judgment"
+        : is.role !== was.role ? "place" : null;
+      if (reason) changes.push({ date: slot.date, mealType: slot.mealType, key: item.key, existing: was.existing, reason });
+    }
+    if (!changes.length && JSON.stringify(slot.gaps) !== JSON.stringify(now?.gaps ?? null)) changes.push({ date: slot.date, mealType: slot.mealType, key: "", existing: false, reason: "gaps" });
+  }
+  return changes;
 }
+const sameJudgmentOrNone = (a: DishJudgment | undefined, b: DishJudgment | undefined) => (!a && !b) || sameJudgment(a, b);

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { suggestWeeklyMenu, weeklyAdoption, changedSincePreview, stableDishKey, plannedDish, recipeKey, rolesOf, exclusionOf, validateWeeklyTemplate } from "../dist/index.js";
+import { suggestWeeklyMenu, weeklyAdoption, weekChanges, stableDishKey, plannedDish, recipeKey, rolesOf, exclusionOf, validateWeeklyTemplate } from "../dist/index.js";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/weekly-synthetic.json", import.meta.url), "utf8"));
 const candidate = r => ({ key: recipeKey(r.id), recipeId: r.id, version: r.version, title: r.title, ...(r.judgment ? { judgment: { version: r.version, ...r.judgment } } : {}) });
@@ -220,14 +220,29 @@ test("locks stay put across seeds; a lock that would repeat a planned dish is re
   assert.equal(keysOf(result).filter(key => key === soup.key).length, 1);
 });
 
-test("a lock on an older version is not moved to the newer one: the conflict is reported and the place drawn again", () => {
-  const veg = byTitle("合成素菜 02");
-  const newer = { ...veg, version: 2, judgment: { ...veg.judgment, version: 2 } };
-  const lock = { date: "2026-12-14", mealType: "lunch", key: veg.key, version: 1, role: "vegetable" };
-  const result = run({ candidates: POOL.map(c => (c.key === veg.key ? newer : c)), locks: [lock] });
-  assert.deepEqual(result.conflicts.map(c => [c.kind, c.current]), [["lock-version", 2]]);
-  assert.ok(!result.slots[0].items.some(item => item.key === veg.key && item.source === "locked"));
-  assertWellFormed(result, THREE);
+test("a conflicting lock holds its dish out of the week until the chef decides; a kept pick that no longer matches is only dropped", () => {
+  // Each case has exactly one dish that fits, so without the hold the matching would surely place it.
+  const only = { dishes: 1, soups: 0, meat: 0, vegetable: 1 };
+  const cucumber = dish("凉拌黄瓜"), pin = { date: "2026-12-14", mealType: "lunch", key: cucumber.key, version: 1, fingerprint: cucumber.judgment.fingerprint, role: "vegetable" };
+  const newer = { ...cucumber, version: 2, judgment: { ...cucumber.judgment, version: 2 } };
+  const version = one([newer], { template: only, locks: [pin] });
+  assert.deepEqual([version.conflicts.map(c => [c.kind, c.current]), version.counts.filled, version.slots[0].gaps], [[["lock-version", 2]], 0, ["vegetable"]]);
+  const rejudged = { ...cucumber, judgment: { ...cucumber.judgment, fingerprint: "c".repeat(64) } };
+  const judgment = one([rejudged], { template: only, locks: [pin] });
+  assert.deepEqual([judgment.conflicts.map(c => c.kind), judgment.counts.filled], [["lock-judgment"], 0]);
+  // No room on Monday (a judged soup is planned there): the locked soup is not moved to Tuesday.
+  const soup = dish("番茄蛋汤", { course: "soup", composition: "mixed", containsAnimalIngredients: true }), planned = dish("已排的汤", { course: "soup" });
+  const room = suggestWeeklyMenu({ slots: week("2026-12-14", 2), template: { dishes: 1, soups: 1, meat: 0, vegetable: 0 }, candidates: [soup], seed: "s",
+    plan: [planRow("2026-12-14", "lunch", dishRefOf(planned.recipeId, 1), 0, planned.judgment)],
+    locks: [{ date: "2026-12-14", mealType: "lunch", key: soup.key, version: 1, fingerprint: soup.judgment.fingerprint, role: "soup" }] });
+  assert.deepEqual(room.conflicts.map(c => c.kind), ["lock-no-room"]);
+  assert.ok(!keysOf(room).includes(soup.key));
+  assert.deepEqual(room.slots[1].gaps, ["any", "soup"]);
+  // The same changes on kept picks drop them quietly; the dish comes back under what it is now.
+  const kept = one([rejudged], { template: only, keep: [pin] });
+  assert.deepEqual([kept.conflicts, roleOf(kept, cucumber.key), kept.slots[0].items[0].source], [[], "vegetable", "suggested"]);
+  const keptOld = one([newer], { template: only, keep: [pin] });
+  assert.deepEqual([keptOld.conflicts, keptOld.slots[0].items[0].candidate.version], [[], 2]);
 });
 
 test("locks that cannot stay are reported with the reason: unjudged, unsuitable, turned down, gone, duplicate, no room", () => {
@@ -308,21 +323,28 @@ test("a week across the new year: ISO week 2026-53 runs from 28 December to 1 Ja
   assert.deepEqual(short.gaps, [{ date: "2027-01-01", mealType: "lunch", role: "soup" }]);
 });
 
-test("adoption lists new rows with version, place and judgment; a changed judgment of the same version blocks it", () => {
+test("adoption lists new rows with version, place and judgment; recomputing the week shows any change, rows already planned included", () => {
   const meat = byTitle("合成荤菜 05");
-  const result = run({ plan: [planRow("2026-12-14", "lunch", dishRefOf(meat.recipeId, 1), 0, meat.judgment)] });
-  const rows = weeklyAdoption(result);
+  const plan = [planRow("2026-12-14", "lunch", dishRefOf(meat.recipeId, 1), 0, meat.judgment)];
+  const before = run({ plan });
+  const rows = weeklyAdoption(before);
   assert.equal(rows.length, 19);
   assert.ok(!rows.some(row => row.key === meat.key));
   assert.ok(rows.every(row => row.judgment.version === row.version && row.version === POOL.find(c => c.key === row.key).version));
-  assert.deepEqual(changedSincePreview(rows, POOL), []);
+  const keep = before.slots.flatMap(slot => slot.items.filter(item => item.source !== "existing").map(item => pinOf(slot, item)));
+  const again = (candidates, plan2 = plan) => run({ candidates, plan: plan2, keep, seed: before.seed });
+  assert.deepEqual(weekChanges(before, again(POOL)), [], "nothing changed: the same week");
+  // A suggested meat dish's verdict turns to no on the same version (a person's correction).
   const meatRow = rows.find(row => row.role === "meat");
-  // After the preview the same version's verdict turns from yes to no (for instance a person's correction).
   const corrected = POOL.map(c => (c.key === meatRow.key ? { ...c, judgment: { ...c.judgment, meatSlotEligible: false, fingerprint: "f".repeat(64) } } : c));
-  assert.deepEqual(changedSincePreview(rows, corrected).map(c => [c.row.key, c.reason]), [[meatRow.key, "judgment"]]);
+  assert.deepEqual(weekChanges(before, again(corrected), corrected).filter(c => c.key === meatRow.key).map(c => [c.reason, c.existing]), [["judgment", false]]);
+  // The planned meat dish is re-judged: it no longer holds Monday's meat place, so the week differs.
+  const plannedChanged = [planRow("2026-12-14", "lunch", dishRefOf(meat.recipeId, 1), 0, { ...meat.judgment, meatSlotEligible: false, fingerprint: "d".repeat(64) })];
+  assert.deepEqual(weekChanges(before, again(POOL, plannedChanged)).find(c => c.existing), { date: "2026-12-14", mealType: "lunch", key: meat.key, existing: true, reason: "judgment" });
   const bumped = POOL.map(c => (c.key === meatRow.key ? { ...c, version: c.version + 1, judgment: { ...c.judgment, version: c.version + 1 } } : c));
-  assert.deepEqual(changedSincePreview(rows, bumped).map(c => c.reason), ["version"]);
-  assert.deepEqual(changedSincePreview(rows, POOL.filter(c => c.key !== meatRow.key)).map(c => c.reason), ["gone"]);
+  assert.deepEqual(weekChanges(before, again(bumped), bumped).filter(c => c.key === meatRow.key).map(c => c.reason), ["version"]);
+  const removed = POOL.filter(c => c.key !== meatRow.key);
+  assert.deepEqual(weekChanges(before, again(removed), removed).filter(c => c.key === meatRow.key).map(c => c.reason), ["gone"]);
 });
 
 test("identity, roles and template rules", () => {

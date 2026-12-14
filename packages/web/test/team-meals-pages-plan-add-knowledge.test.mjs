@@ -261,38 +261,37 @@ test('R1: a fix that ends after leaving the plan updates the plan page opened si
  }finally{f.cleanup();}
 });
 
-test('R2: an unconfirmed fix answered on retry by a conflict is read back from the repository instead of dropped',async()=>{
+test('R2: an unconfirmed fix is confirmed by repeating the same request: a write that landed is answered unchanged and added once',async()=>{
  let calls=0;
  const f=await setup({materialize:(write,{fix})=>{
-  // The first try lands but its answer is lost; the snapshot then changes, so the same request is refused as a conflict.
+  // The first try lands but its answer is lost; the Worker answers the same request again as unchanged (08).
   if(++calls===1){fix(SAVED,2);return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}
-  return Response.json(CONFLICT,{status:409});}});try{
+  return Response.json({...fix(SAVED,2),unchanged:true});}});try{
   const el=await f.mount();
   input(el,'add-dish',`recipe:${SAVED}:2`,'change');press(addButton(el));await f.flush();
   assert.match(notes(el).textContent,/The result is not confirmed yet/);assert.equal(rows(el).length,3);
   press(addButton(el));await f.flush();
   assert.equal(f.kbWrites.length,2);assert.equal(f.kbWrites[1].key,f.kbWrites[0].key,'the same request first');
-  assert.equal(rows(el).length,4,'the exact fixed version is found and added');
-  assert.equal(rows(el).at(-1).textContent.includes('Recipe 2222'),true);
+  assert.equal(rows(el).length,4,'the confirmed version is added');
   assert.notEqual(f.page.inspectReloadSafety().reason,'unknown');
   press(addButton(el));await f.flush();
   assert.equal(f.kbWrites.length,2,'never a new key for a version already fixed');
  }finally{f.cleanup();}
 });
 
-test('R2: while the repository cannot be read back the fix stays unconfirmed; when it shows nothing was fixed, the refusal stands',async()=>{
- let calls=0,listDown=false;
- const f=await setup({materialize:()=>++calls===1?Response.json({error:{code:'upstream_error',message:'lost'}},{status:502}):Response.json(CONFLICT,{status:409}),
-  teamRead:u=>listDown&&latestCatalog(u)?Response.json({ok:false,errors:[{path:'',code:'upstream_error',message:'down'}]},{status:502}):undefined});try{
+test('R2: a refusal after an unconfirmed fix stands, even when the version shows up in the dish list; presence is never taken as success',async()=>{
+ let calls=0;
+ const f=await setup({materialize:(write,{fix})=>{
+  // The first try lands but its answer is lost; the Worker then cannot verify it against its first dependencies.
+  if(++calls===1){fix(SAVED,2);return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}
+  return Response.json(CONFLICT,{status:409});}});try{
   const el=await f.mount();
   input(el,'add-dish',`recipe:${SAVED}:2`,'change');press(addButton(el));await f.flush();
-  listDown=true;press(addButton(el));await f.flush();
-  assert.match(notes(el).textContent,/The result is not confirmed yet/,'a refusal that could not be checked keeps the record');
-  assert.equal(f.page.inspectReloadSafety().reason,'unknown');
-  listDown=false;press(addButton(el));await f.flush();
-  assert.deepEqual(f.kbWrites.map(w=>w.key),[f.kbWrites[0].key,f.kbWrites[0].key,f.kbWrites[0].key],'every check reuses the original request');
-  assert.match(cls(addForm(el),'tm-plan-add-result')[0].textContent,/The dish was not added; the plan is unchanged\./,'read back: not fixed, so the refusal is shown');
-  assert.equal(rows(el).length,3);assert.notEqual(f.page.inspectReloadSafety().reason,'unknown');
+  press(addButton(el));await f.flush();
+  assert.deepEqual(f.kbWrites.map(w=>w.key),[f.kbWrites[0].key,f.kbWrites[0].key],'the check reuses the original request');
+  assert.match(cls(addForm(el),'tm-plan-add-result')[0].textContent,/The dish was not added; the plan is unchanged\./);
+  assert.equal(rows(el).length,3,'the dish is in the list but not verified, so it is not added');
+  assert.notEqual(f.page.inspectReloadSafety().reason,'unknown');
  }finally{f.cleanup();}
 });
 
@@ -390,4 +389,33 @@ test('08: a receipt whose organized version is not a valid version fixes nothing
    assert.match(notes(el).textContent,/not confirmed yet/);
   }finally{f.cleanup();}
  }
+});
+
+test('08: the candidate digest the cook saw goes with the save; a lost answer is repeated with the same key and still fixes the organized v2; a changed candidate is refused and nothing is added',async()=>{
+ const DIGEST='d'.repeat(64),receipt={id:CANDIDATE,status:'approved',recipeId:NEW,recipeVersion:1,effectiveRecipeVersion:2,reviewer:REVIEWER};
+ const summary=u=>u.pathname==='/knowledge/favorites/items'&&u.searchParams.get('state')==='needs_review'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:CANDIDATE,title:{en:'Tomato and egg soup'},status:'needs_review',digest:DIGEST}}],nextCursor:null}):undefined;
+ // The save answer is lost once; the knowledge base answers the same key with the original receipt, though v3 exists by now.
+ let first=true;
+ const f=await setup({kbRead:summary,review:()=>{if(first){first=false;return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}return Response.json(receipt);}});
+ try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');press(addButton(el));await f.flush();
+  assert.deepEqual(f.kbWrites[0].body,{decision:'approve',reviewer:REVIEWER,note:NOTE,digest:DIGEST});
+  assert.match(notes(el).textContent,/The result is not confirmed yet/);
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites[1].key,f.kbWrites[0].key,'the save is repeated with its key, not sent again');
+  assert.deepEqual(f.kbWrites.slice(2).map(w=>[w.path,w.body]),[[`/knowledge-materializations/recipes/${NEW}`,{recipeVersion:2}]]);
+  assert.equal(rows(el).length,4);
+  save(el).click();await f.flush();
+  assert.equal(f.writes.at(-1).body.meals.at(-1).dishRef,dishRefOf(NEW,2));
+ }finally{f.cleanup();}
+ // The candidate changed after the list was read: the first save is refused and nothing is fixed or added.
+ const g=await setup({kbRead:summary,review:()=>Response.json({error:{code:'CANDIDATE_CHANGED',message:'候选已更新，请重新选择'}},{status:409})});
+ try{
+  const el=await g.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');press(addButton(el));await g.flush();
+  assert.deepEqual(g.kbWrites.map(w=>w.path),[`/knowledge/favorites/candidates/${CANDIDATE}/review`]);
+  assert.equal(rows(el).length,3);
+  assert.match(cls(addForm(el),'tm-plan-add-result')[0].textContent,/候选已更新|not added/);
+ }finally{g.cleanup();}
 });

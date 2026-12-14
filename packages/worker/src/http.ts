@@ -119,6 +119,7 @@ const MESSAGES: Record<ErrorCode, string> = {
   recipe_unknowns_unclassified: "这一版有还没分类的「视频里没说清」条目，分完类再排进菜单",
   recipe_unknowns_misplaced: "「视频里没说清」的条目指向这一版里没有的步骤或材料，改好存成新版本再排进菜单",
   recipe_unknowns_conflicting: "同一处有几件要提前做的事，请在知识库里把它们分别指到要做的那样材料上，再存成新版本",
+  fixed_snapshot_unverifiable: "这一版菜谱已经排进过菜单，但核实不了当时用的食材或技法，不能再次固定",
 };
 
 const STATUS: Record<ErrorCode, number> = {
@@ -145,6 +146,7 @@ const STATUS: Record<ErrorCode, number> = {
   recipe_unknowns_unclassified: 422,
   recipe_unknowns_misplaced: 422,
   recipe_unknowns_conflicting: 422,
+  fixed_snapshot_unverifiable: 409,
 };
 
 export function fail(

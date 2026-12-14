@@ -77,6 +77,8 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   ])) as Record<string, readonly Role[]>,
   "POST /knowledge-materializations/recipes/:id": ["chef", "admin"],
   "POST /knowledge-materializations/:id": ["chef", "admin"],
+  // The read-only check of a fix: whoever may fix may check.
+  "GET /knowledge-materializations/recipes/:id/versions/:version": ["chef", "admin"],
   "POST /plan/:planId": ["chef", "admin"],
   "POST /ingredient/:id": ["chef", "admin"],
   "POST /dish/:id/draft": ["chef", "admin"],
@@ -102,6 +104,7 @@ const LOCAL_TEAM = new Set([
   "POST /ingredient/:id", "POST /dish/:id/draft", "POST /dish/:id",
   "POST /image/:kind/:id", "POST /translate",
   "POST /knowledge-materializations/recipes/:id", "POST /knowledge-materializations/:id",
+  "GET /knowledge-materializations/recipes/:id/versions/:version",
   "GET /knowledge/recipes", "GET /knowledge/recipes/:id", "GET /knowledge/recipes/:id/revisions",
   "GET /knowledge/recipes/:id/revisions/:version", "GET /knowledge/recipes/:id/revisions/:version/adoption",
   "POST /knowledge/recipes", "PUT /knowledge/recipes/:id",

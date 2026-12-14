@@ -100,8 +100,8 @@ export async function commitSingleFile(
 export async function commitImmutableFiles(
   gh: Repository,
   files: { path: string; bytes: Uint8Array }[],
-  { subject, role, endpoint, techniques=[], beforeWrite }: { subject: string; role: Role; endpoint: string; techniques?:Technique[]; beforeWrite?:(head:string)=>Promise<void> },
-): Promise<{ commit: string; unchanged: boolean }> {
+  { subject, role, endpoint, techniques=[], beforeWrite, dryRun=false }: { subject: string; role: Role; endpoint: string; techniques?:Technique[]; beforeWrite?:(head:string)=>Promise<void>; dryRun?: boolean },
+): Promise<{ commit: string; unchanged: boolean; missing?: number }> {
   if(!files.length)throw fail('invalid_source');
   const unique=new Map<string,{path:string;bytes:Uint8Array;sha:string}>();
   for(const file of files){
@@ -134,6 +134,8 @@ export async function commitImmutableFiles(
     // Complete identical history can replay. Every new/repair write, including a CAS retry, needs current eligibility,
     // judged against the same head the write is based on.
     await beforeWrite?.(head);
+    // A dry run stops here: the same comparison and the same pre-write checks, nothing written.
+    if(dryRun)return {commit:head,unchanged:false,missing:missing.length};
     const entries=[];
     for(const file of missing){
       entries.push({path:file.path,mode:'100644',type:'blob',sha:await gh.createBlob(bytesToBase64(file.bytes),'base64')});
