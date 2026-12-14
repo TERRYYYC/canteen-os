@@ -28,20 +28,24 @@ after(() => rmSync(scratch, {recursive: true, force: true}));
 /**
  * A kitchen-shaped repository: two knowledge recipes for one lunch, so rows carry real snapshot keys.
  * With `dinner` the first dish is also that day's dinner: every row of it is one row standing for two meals.
+ * With `ginger` ([original of the first dish, original of the second]) both ginger rows are bound to one standard
+ * identity, which is how a saved list groups them: one row with two places.
  */
 const hex = id => id.replaceAll('-', '');
 const R1 = '11111111-1111-4111-8111-111111111111', R2 = '22222222-2222-4222-8222-222222222222';
+const GINGER = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
 const LIST = 'shop-2026-12-14-skill0001';
 const LAMB = '羊腩（备注为带筋整块）', RADISH = '萝卜', PATH = `data/shopping-lists/${LIST}.json`, BASE = `/shopping-list/${LIST}`;
 const SELECTION = [{menuPlanRef: 'menu-week-fixture', date: '2026-12-14', mealType: 'lunch'}];
 let serial = 0;
 const rowId = () => { const n = (++serial).toString(16).padStart(8, '0'); return `${n}-0000-4000-8000-${n.padStart(12, '0')}`; };
-function kitchen(repo, { dinner = false } = {}) {
+function kitchen(repo, { dinner = false, ginger = null } = {}) {
   const files = {'data/techniques.json': '[]'}, dishes = {}, ingredients = {};
   const recipe = (id, name, rows) => {
     const components = rows.map(([zh, originalAmount]) => {
       const row = rowId(), ref = `kbi-${hex(id)}-v1-${hex(row)}`;
-      ingredients[ref] = {schemaVersion: '3', name: {zh}, trackStock: false};
+      ingredients[ref] = {schemaVersion: '3', name: {zh}, trackStock: false,
+        ...(ginger && zh === '姜' ? {canonicalIngredientId: GINGER, canonicalIngredientVersion: 1} : {})};
       files[`data/ingredients/${ref}.json`] = JSON.stringify(ingredients[ref]);
       return {ingredientRef: ref, knowledgeIngredientId: row,
         ...(originalAmount ? {originalAmount, qty: {value: 1, unit: 'g'}, qtySource: {kind: 'specified', by: 'chef', date: '2026-12-01'}} : {})};
@@ -52,8 +56,8 @@ function kitchen(repo, { dinner = false } = {}) {
     files[`data/dishes/${dishRef}.json`] = JSON.stringify(dishes[dishRef]);
     return dishRef;
   };
-  const first = recipe(R1, '古法羊腩煲', [['冬菇（厨师称香菇）', '100克'], ['蒜（备注为青蒜）', undefined], [LAMB, '4斤'], [RADISH, '750克'], ['姜', '姜片若干']]);
-  const second = recipe(R2, '土豆咖喱鸡', [['鸡腿肉', '按原片配比'], ['姜', '姜片若干'], ['蒜', '蒜末若干']]);
+  const first = recipe(R1, '古法羊腩煲', [['冬菇（厨师称香菇）', '100克'], ['蒜（备注为青蒜）', undefined], [LAMB, '4斤'], [RADISH, '750克'], ['姜', ginger ? ginger[0] : '姜片若干']]);
+  const second = recipe(R2, '土豆咖喱鸡', [['鸡腿肉', '按原片配比'], ['姜', ginger ? ginger[1] : '姜片若干'], ['蒜', '蒜末若干']]);
   const plan = 'menu-week-fixture';
   const meals = [{date: '2026-12-14', mealType: 'lunch', dishRef: first}, {date: '2026-12-14', mealType: 'lunch', dishRef: second}];
   if (dinner) meals.push({date: '2026-12-14', mealType: 'dinner', dishRef: first});
@@ -65,8 +69,8 @@ function kitchen(repo, { dinner = false } = {}) {
 const freePort = () => new Promise(resolve => { const probe = createNetServer(); probe.listen(0, '127.0.0.1', () => { const {port} = probe.address(); probe.close(() => resolve(port)); }); });
 
 /** One saved list behind the real Worker over real HTTP, and the command line aimed at it. */
-async function opened({ dinner = false } = {}) {
-  const repo = new FakeRepo(), kitchenFiles = kitchen(repo, { dinner }), {env} = makeEnv(repo);
+async function opened({ dinner = false, ginger = null } = {}) {
+  const repo = new FakeRepo(), kitchenFiles = kitchen(repo, { dinner, ginger }), {env} = makeEnv(repo);
   env.ALLOWED_ORIGIN = 'http://127.0.0.1:1';
   const list = core.createShoppingList(LIST, kitchenFiles.basis, kitchenFiles.inputs, '2');
   const created = await call(worker, env, 'POST', BASE, {headers: {...bearer('buyer'), 'If-None-Match': '*'}, body: list});
@@ -678,5 +682,55 @@ test('exporting never replaces a sheet someone has begun, not even one filled ce
     writeFileSync(twin, half);
     const guarded = await w.run(['template', '--list', LIST, '--out', twin]);
     assert.equal(guarded.status, 4); assert.match(guarded.stderr, /已经填过（1 行有改动）/); assert.equal(readFileSync(twin, 'utf8'), half);
+  } finally { await w.close(); }
+});
+
+test('a row two dishes share shows every original in both exports: which dish said nothing and which said an amount; a reference typed or spoken for it changes that and nothing else', async () => {
+  // The first dish never recorded an amount for ginger, the second says 90 克. Both places must be seen, in that order and in the other.
+  const w = await opened({ginger: [undefined, '90克']}), writes = w.repo.writeCalls().length;
+  try {
+    const json = scratchFile('orig.json'), csv = scratchFile('orig.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', json])).status, 0);
+    assert.equal((await w.run(['template', '--list', LIST, '--out', csv])).status, 0);
+    const sheet = JSON.parse(readFileSync(json, 'utf8')), ginger = rowOf(sheet, '姜');
+    const both = '12 月 14 日午餐 古法羊腩煲：未录；12 月 14 日午餐 土豆咖喱鸡：90克';
+    assert.deepEqual([ginger.dish, ginger.snapshotRefs.length, ginger.original], ['古法羊腩煲、土豆咖喱鸡', 2, both]);
+    const lines = readFileSync(csv, 'utf8').trimEnd().split('\n'), source = lines[ginger.row].split('","')[9].slice(0, -1);
+    assert.equal(lines[ginger.row], `"${ginger.row}","古法羊腩煲、土豆咖喱鸡","姜","","","keep","${both}","${ginger.ingredientRef}","${ginger.snapshotRefs.join('|')}","${source}"`);
+    // Type 3 kg on that row: the confirm carries the row key, its two snapshots and the amount, nothing of the originals.
+    const typed = scratchFile('orig-typed.csv');
+    writeFileSync(typed, lines.map((line, index) => index === ginger.row ? line.replace('"","","keep"', '"3","kg","set"') : line).join('\n') + '\n');
+    writeFileSync(scratchFile('orig-typed.json'), readFileSync(json));
+    const out = scratchFile('orig-preview.json');
+    const p = await w.run(['preview', '--list', LIST, '--sheet', typed, '--out', out]);
+    assert.equal(p.status, 0, p.stderr);
+    assert.match(p.stdout, /姜 · 古法羊腩煲、土豆咖喱鸡：空白 → 本次参考 3 千克/);
+    assert.equal(w.repo.writeCalls().length, writes, 'the exports and the preview wrote nothing');
+    const before = w.stored(), plain = before.items.find(item => item.ingredientRef === ginger.ingredientRef);
+    const r = await w.run(['confirm', '--list', LIST, '--preview', out, '--yes']);
+    assert.equal(r.status, 0, r.stderr);
+    const {reference, ...rest} = w.stored().items.find(item => item.ingredientRef === ginger.ingredientRef);
+    assert.deepEqual([reference.revision, reference.quantity, w.confirms()[0].body.changes.length], [1, {value: 3, unit: 'kg'}, 1]);
+    assert.deepEqual(w.confirms()[0].body.changes[0], {ingredientRef: ginger.ingredientRef, snapshotRefs: [...ginger.snapshotRefs].sort(), operation: 'set', quantity: {value: 3, unit: 'kg'}});
+    assert.deepEqual(rest, plain, 'the row itself, its decision and its snapshots, is as it was');
+    const afterTyped = w.repo.writeCalls().length;
+    assert.ok(afterTyped > writes, 'the typed confirm wrote');
+    w.stored().items.forEach((item, index) => { if (item.ingredientRef !== ginger.ingredientRef) assert.deepEqual(item, before.items[index]); });
+    // Said for the same row: 4 kg by voice saves on top of it, and reopening still reads both places.
+    const said = scratchFile('orig-said.json');
+    assert.equal((await w.run(['preview', '--list', LIST, '--transcript', '姜参考四公斤', '--out', said])).status, 0);
+    assert.match(readbackOf(said), /姜 · 古法羊腩煲、土豆咖喱鸡：本次参考 3 千克 → 本次参考 4 千克/);
+    assert.equal(w.repo.writeCalls().length, afterTyped, 'the spoken preview wrote nothing');
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', said, '--yes'])).status, 0);
+    const afterSpoken = w.repo.writeCalls().length;
+    assert.equal(afterSpoken - afterTyped, afterTyped - writes, 'the spoken confirm wrote what the typed one did');
+    const show = await w.run(['show', '--list', LIST]);
+    assert.equal(show.status, 0, show.stderr);
+    assert.match(show.stdout, new RegExp(`第 ${ginger.row} 行 姜 · 古法羊腩煲、土豆咖喱鸡：本次参考 4 千克（第 2 次写入）`));
+    const again = scratchFile('orig-again.json');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', again])).status, 0);
+    const reopened = rowOf(JSON.parse(readFileSync(again, 'utf8')), '姜');
+    assert.deepEqual([reopened.original, reopened.operation, reopened.quantity], [both, 'keep', null], 'the reference is not typed back into a fresh sheet');
+    assert.equal(w.repo.writeCalls().length, afterSpoken, 'reading back wrote nothing');
   } finally { await w.close(); }
 });
