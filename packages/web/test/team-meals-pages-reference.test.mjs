@@ -61,7 +61,7 @@ function referenceService({catalog=()=>inputs(A)}={}){
 }
 
 /** A page whose three reference routes are served by the real core functions; `served` is what it was asked. */
-const withReference=async options=>{
+const withReference=async (options={})=>{
  // The service sees the same catalog as the page, a `patch` included.
  const catalog=()=>{const data=inputs(A);options.patch?.(data,A);return data;};
  const service=referenceService({catalog}),w=await setup({...options,serve:service.serve});
@@ -404,4 +404,69 @@ test('a new basis never carries a reference over: the page names the row and sav
  assert.equal(w.writes[0].content.items.some(item=>item.reference!==undefined),false,'the saved list carries no reference');
  assert.ok(node(el,'data-references-cleared','true'),'the note stays with this list until it is reopened');
  w.cleanup();
+});
+
+/** The calls of the page that read the sheet of the saved list. */
+const sheetReads=w=>w.calls.filter(c=>c.path.endsWith('/reference-template')).length;
+const referencePanel=el=>node(el,'data-panel','reference');
+const rowsToChoose=el=>node(el,'data-reference-input','row').children.length>1;
+
+test('opening the panel reads the sheet once, and a panel rebuilt while open reads nothing more',async()=>{
+ const w=await withReference(),el=await w.mount();
+ try{
+  const first=referencePanel(el);assert.ok(first,'the panel');assert.equal(first.open,false,'closed until the cook opens it');
+  // The cook opens the panel; the browser answers the change with a toggle event.
+  first.open=true;await flush();
+  assert.equal(sheetReads(w),1,'the sheet is read once for the opening');
+  const settled=referencePanel(el);assert.notEqual(settled,first,'the read painted the page again');assert.equal(settled.open,true,'with the panel open');
+  // Built open and attached, that panel gets a toggle of the browser's own. It must not start another read.
+  await flush();await flush();
+  assert.equal(referencePanel(el),settled,'the panel is not built over and over');
+  assert.equal(sheetReads(w),1,'the sheet is not read again');
+  assert.equal(action(el,'preview').disabled,false,'the panel is idle, not busy');
+  assert.ok(rowsToChoose(el),'the rows of the list are there to choose from');
+ }finally{w.cleanup();}
+});
+
+test('a refused sheet is not asked for again until the cook opens the panel afresh',async()=>{
+ const catalog=()=>inputs(A),service=referenceService({catalog}),real=service.serve;let refusals=1;
+ const w=await setup({serve:args=>refusals&&args.url.pathname.endsWith('/reference-template')?(refusals--,args.failure(503,'unavailable')):real(args)});
+ w.served=service.served;
+ const el=await w.mount();
+ try{
+  const first=referencePanel(el);first.open=true;await flush();
+  assert.equal(sheetReads(w),1,'asked once');
+  await flush();
+  assert.equal(sheetReads(w),1,'the page does not ask over and over by itself');
+  assert.equal(action(el,'preview').disabled,false,'the panel is idle, not busy');
+  assert.equal(rowsToChoose(el),false,'no rows arrived with a refusal');
+  // The cook closes the panel and opens it again: that is the cook's own asking, and it is answered this time.
+  const built=referencePanel(el);built.open=false;await flush();
+  built.open=true;await flush();
+  assert.equal(sheetReads(w),2,'opening it afresh asks again');
+  assert.ok(rowsToChoose(el),'the rows arrive with the second answer');
+  await flush();assert.equal(sheetReads(w),2,'and that is all');
+ }finally{w.cleanup();}
+});
+
+test('the typed form stays open while the cook fills a row, and a missing unit opens it',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
+ const el=await w.mount(),form=()=>node(el,'data-panel','reference-manual'),values=()=>['row','value','unit'].map(name=>node(el,'data-reference-input',name).value);
+ try{
+  assert.equal(form().open,false,'closed until the cook opens it');
+  form().open=true;await flush();
+  // Every change paints the page again: the form must come back the way the cook left it.
+  await typed(el,'row',tomato.ingredientRef,'change');
+  assert.equal(form().open,true,'still open after choosing the row');
+  await typed(el,'value','2500');await typed(el,'unit','g','change');
+  assert.equal(form().open,true,'still open after typing the amount and the unit');
+  assert.deepEqual(values(),[tomato.ingredientRef,'2500','g']);
+  form().open=false;await flush();
+  assert.equal(form().open,false,'and it stays closed when the cook closes it');
+  // A missing unit offers the typed row, prefilled from what was said: the form opens on it.
+  await typed(el,'transcript','番茄 3');await preview(el);
+  await click(el,action(el,'type-instead',tomato.ingredientRef),'type instead');
+  assert.equal(form().open,true,'open on the prefilled row');
+  assert.deepEqual(values(),[tomato.ingredientRef,'3','']);
+ }finally{w.cleanup();}
 });

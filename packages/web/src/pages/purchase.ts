@@ -28,7 +28,7 @@ import {word,supportDetails} from './record-display';
 import {displayDate,displayDateRange} from '../display-date';
 
 interface Scope {revision:string;planIds:string;plans:Record<string,AnyMenuPlan>;options:ShoppingSelection[];selected:ShoppingSelection[]}
-interface View {listId:string;planIds:string;scope:Scope|null;baseline:{listId:string;planIds:string;scope:string};generation:number;inputGeneration:number;active:number;createdId?:string;completed?:boolean;listeners:Set<()=>void>;reload:AuxiliaryEditHandle;panels:Set<string>;reference:ReferencePanelState}
+interface View {listId:string;planIds:string;scope:Scope|null;baseline:{listId:string;planIds:string;scope:string};generation:number;inputGeneration:number;active:number;createdId?:string;completed?:boolean;listeners:Set<()=>void>;reload:AuxiliaryEditHandle;panels:Set<string>;reference:ReferencePanelState;referenceSheetAsked:string|undefined}
 export interface PurchaseAuxiliaryState {readonly ownerId:string;readonly identity:{readonly kind:'shopping-list';readonly id:string};readonly generation:number;readonly dirty:boolean;readonly phase:'idle'}
 const scopeKey=(scope:Scope|null)=>scope?JSON.stringify([scope.revision,normalizeSelection(scope.selected)]):'';
 const rawPending=(view:View)=>view.listId!==view.baseline.listId||view.planIds!==view.baseline.planIds||scopeKey(view.scope)!==view.baseline.scope;
@@ -49,7 +49,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
  const notify=(view:View)=>{for(const paint of view.listeners)paint();};
  function createView(key:string,listId:string,planIds:string):View {
   // Open disclosures are presentation state of this list view only; another list or auth gets a new view.
-  const value={listId,planIds,scope:null,baseline:{listId,planIds,scope:''},generation:++generation,inputGeneration:0,active:0,listeners:new Set<()=>void>(),panels:new Set<string>(),reference:createReferencePanelState()};
+  const value={listId,planIds,scope:null,baseline:{listId,planIds,scope:''},generation:++generation,inputGeneration:0,active:0,listeners:new Set<()=>void>(),panels:new Set<string>(),reference:createReferencePanelState(),referenceSheetAsked:undefined};
   const reload=registerAuxiliaryEdits({ownerId:`purchase-buffer/${key}`,identity:{kind:'shopping-list',id:key},boundary:api,operationTracking:'tickets',read:()=>({generation:value.generation,dirty:rawPending(view)||referencePending(view.reference),phase:'idle'})});
   const view=Object.assign(value,{reload});return view;
  }
@@ -300,6 +300,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     // New words end the preview they no longer match, unless a confirm of it is still unanswered.
     onTranscript:text=>{reference.transcript=text;if(!unknownOutcome(reference.error))Object.assign(reference,{preview:null,requestId:null,saved:null,error:null});retype();},
     onManual:patch=>{Object.assign(reference.manual,patch);reference.invalid=false;retype();},
+    onManualOpen:open=>{reference.manualOpen=open;},
     onTypedInvalid:()=>{reference.invalid=true;retype();},
     // A typed row joins the draft and is judged at once, together with the words.
     onFill:(ingredientRef,fill)=>{if(fill)reference.fills.set(ingredientRef,fill);else reference.fills.delete(ingredientRef);reference.invalid=false;void run(previewReference,'read',false,'reference');},
@@ -309,7 +310,19 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     onRetry:()=>void run(confirmReference,'c1',false,'reference'),
    }));
    // Opening the panel is the first thing that reads about references: the typed row needs the list's rows to choose from.
-   node.addEventListener('toggle',()=>{if(node.isConnected&&live()&&!view.active)void run(referenceSheetNow,'read',false,'reference');});
+   // A panel rebuilt while it is open gets a toggle of the browser's own once it is attached, and a read paints the page
+   // again. So one saved state of the list is read once, however often the page is painted. Only the cook's own opening
+   // asks anew, which is also the way back after a refusal.
+   let byTheBrowser=node.open;
+   const sheetWanted=()=>reference.template?.expectedBlobSha!==form.session.getState().source?.blobSha;
+   node.addEventListener('toggle',()=>{
+    const cook=!byTheBrowser;byTheBrowser=false;
+    if(cook)view.referenceSheetAsked=undefined;
+    const blob=form.session.getState().source?.blobSha;
+    if(!node.open||!node.isConnected||!live()||view.active||!sheetWanted()||view.referenceSheetAsked===blob)return;
+    view.referenceSheetAsked=blob;
+    void run(referenceSheetNow,'read',false,'reference');
+   });
    return node;
   }
   function listReference(id:string){return h('p',{class:'tm-list-reference'},w('清单编号','List number','Номер списку'),' · ',h('code',{},id));}

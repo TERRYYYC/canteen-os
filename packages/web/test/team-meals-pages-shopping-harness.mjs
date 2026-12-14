@@ -15,11 +15,19 @@ const dir=await mkdtemp(join(tmpdir(),'purchase-fixed-basis-'));after(()=>rm(dir
 const bundle=await esbuild.build({stdin:{contents:`export * from './src/pages/purchase';export * from './src/api/team-meals';export {renderCandidates,shoppingText} from './src/pages/purchase-list';export {createShoppingList,projectTeamMeals,estimateShoppingList} from '@canteenos/core';`,resolveDir:join(here,'..')},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
 
+// As in browsers, adding or removing a details element's open attribute queues one toggle event as a task of its own,
+// delivered only if the element is still attached. A panel built open and then attached gets that event too.
+const toggles=[];let toggling=false;
+const queueToggle=el=>{if(el.tagName!=='DETAILS')return;toggles.push(el);if(toggling)return;toggling=true;
+ setImmediate(()=>{toggling=false;for(const el of toggles.splice(0))if(el.isConnected)el.dispatch('toggle');});};
+
 export class Element{
  constructor(tag='',text=''){this.tagName=tag.toUpperCase();this.text=text;this.children=[];this.attrs={};this.listeners={};this.style={};this.value='';this.disabled=false;this.hidden=false;this.parentNode=null;this.classList={add:x=>this.setAttribute('class',`${this.attrs.class??''} ${x}`.trim())};}
- setAttribute(k,v){this.attrs[k]=String(v);if(k==='value')this.value=String(v);if(k==='disabled')this.disabled=true;if(k==='checked')this.checked=true;}getAttribute(k){return this.attrs[k]??null;}removeAttribute(k){delete this.attrs[k];}
+ setAttribute(k,v){const opens=k==='open'&&!this.open;this.attrs[k]=String(v);if(k==='value')this.value=String(v);if(k==='disabled')this.disabled=true;if(k==='checked')this.checked=true;if(opens)queueToggle(this);}getAttribute(k){return this.attrs[k]??null;}
+ removeAttribute(k){const closes=k==='open'&&this.open;delete this.attrs[k];if(closes)queueToggle(this);}
  // As in browsers, details.open reflects the open attribute.
- get open(){return Object.hasOwn(this.attrs,'open');}set open(v){if(v)this.attrs.open='';else delete this.attrs.open;}
+ get open(){return Object.hasOwn(this.attrs,'open');}
+ set open(v){if(v===this.open)return;if(v)this.attrs.open='';else delete this.attrs.open;queueToggle(this);}
  get dataset(){return Object.fromEntries(Object.entries(this.attrs).filter(([k])=>k.startsWith('data-')).map(([k,v])=>[k.slice(5),v]));}
  appendChild(c){c.parentNode=this;this.children.push(c);return c;}append(...cs){cs.forEach(c=>this.appendChild(c));}prepend(...cs){cs.forEach(c=>c.parentNode=this);this.children.unshift(...cs);}
  replaceChildren(...cs){this.children.forEach(c=>c.parentNode=null);this.children=[];this.text='';this.append(...cs);}remove(){if(this.parentNode)this.parentNode.children=this.parentNode.children.filter(c=>c!==this);this.parentNode=null;}

@@ -92,6 +92,8 @@ export interface ReferencePanelState{
  /** Typed rows of this draft, by list row. */
  fills:Map<string,ReferenceFill>;
  manual:ReferenceManual;
+ /** Whether the cook has the typed form open. Every paint rebuilds the form this way. */
+ manualOpen:boolean;
  /** The sheet the service last cut for this draft. */
  template:ReferenceTemplate|null;
  preview:ShoppingReferencePreviewResult|null;
@@ -103,7 +105,7 @@ export interface ReferencePanelState{
  error:unknown;
  saved:{count:number;replayed:boolean}|null;
 }
-export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),manual:{row:'',value:'',unit:'',operation:'set'},template:null,preview:null,requestId:null,invalid:false,error:null,saved:null});
+export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),manual:{row:'',value:'',unit:'',operation:'set'},template:null,preview:null,requestId:null,invalid:false,error:null,saved:null,manualOpen:false});
 /** An unconfirmed draft that a whole-page update would lose. */
 export const referencePending=(state:ReferencePanelState):boolean=>state.transcript.trim()!==''||state.fills.size>0||state.preview!==null;
 /** The confirm was sent and no answer arrived: only the same request may be sent again. Every other refusal is the service's own. */
@@ -146,6 +148,8 @@ export interface ReferencePanelOptions{
  saved:boolean;
  onTranscript(text:string):void;onManual(patch:Partial<ReferenceManual>):void;
  onPreview():void;onConfirm():void;onCancel():void;onRetry():void;
+ /** The cook opened or closed the typed form. It is only recorded: the form is rebuilt open on the next paint. */
+ onManualOpen(open:boolean):void;
  /** The typed row as it stands cannot join the draft. */
  onTypedInvalid():void;
  /** A typed row joins the draft; null takes it out again. */
@@ -197,10 +201,15 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
   if(fill)options.onFill(state.manual.row,fill);else options.onTypedInvalid();
  },'fill');
  add.disabled=busy||!template;
- const form=h('details',{class:'tm-reference-manual','data-panel':'reference-manual'},h('summary',{},t('manual')),
+ // Every change in the form paints the page again, so the form is built as the cook left it: open or closed.
+ const form=h('details',{class:'tm-reference-manual','data-panel':'reference-manual',open:state.manualOpen},h('summary',{},t('manual')),
   h('div',{class:'tm-reference-manual-grid'},
    h('label',{class:'tm-field'},h('span',{},t('whichRow')),row),h('label',{class:'tm-field'},h('span',{},t('value')),value),
    h('label',{class:'tm-field'},h('span',{},t('unit')),unit),h('label',{class:'tm-field'},h('span',{},t('what')),operation)),add);
+ // A panel rebuilt open gets a toggle of the browser's own: only record, never start a read from here.
+ form.addEventListener('toggle',()=>{if(form.isConnected)options.onManualOpen(form.open);});
+ // The click that will toggle it records the cook's intent at once: a paint in between must not close it again.
+ form.querySelector('summary')!.addEventListener('click',()=>options.onManualOpen(!form.open));
  if(state.invalid)form.append(h('p',{class:'tm-error',role:'alert','data-reference-error':'true'},t('manualInvalid')));
  box.append(form);
  if(state.fills.size){
@@ -243,7 +252,7 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  const fixes:HTMLElement[]=[];
  const button=(label:string,run:()=>void,name:string)=>{const node=action(label,run);node.setAttribute('data-reference-action',name);node.setAttribute('data-ref',change.ingredientRef);node.disabled=busy;return node;};
  // Without a canonical amount the row opens in the typed form, prefilled from what was said: a clove is not grams.
- const prefillRow=(row:string)=>options.onManual({row,value:change.amount===undefined?'':String(change.amount),unit:'',operation:change.operation});
+ const prefillRow=(row:string)=>{options.onManualOpen(true);options.onManual({row,value:change.amount===undefined?'':String(change.amount),unit:'',operation:change.operation});};
  const prefill=()=>prefillRow(change.ingredientRef);
  if(change.status==='needs-input'&&change.amount!==undefined)fixes.push(button(t('typeInstead'),prefill,'type-instead'));
  // Spoken for one meal of a merged row: taking it for the whole row is the cook's confirmation. It joins the draft as
