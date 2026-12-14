@@ -135,3 +135,13 @@ test('a decision waits for other unsaved edits and an unsaved choice is marked a
   choose(choosers(h)[0], ''); await h.flush();
   assert.equal(badges(h)[0], '未绑定（未保存）');
 });
+
+test('without access to row states (a purchase account), the editor offers no binding decisions', async () => {
+  const { world, handler } = kitchen();
+  const h = await setup((url, init) => url.endsWith('/classification') ? json({ error: { code: 'FORBIDDEN', message: 'forbidden' } }, 403) : handler(url, init));
+  await h.mount();
+  const values = choosers(h).flatMap(chooser => chooser.querySelectorAll('option').map(option => option.getAttribute('value')));
+  assert.equal(values.includes('__unbind__') || values.includes('__auto__'), false, 'no 明确不绑定 or 恢复自动匹配 it could not record');
+  assert.equal(badges(h)[0], '已绑定：生姜', 'the row still shows what it is bound to');
+  assert.equal(world.decisions.length, 0);
+});
