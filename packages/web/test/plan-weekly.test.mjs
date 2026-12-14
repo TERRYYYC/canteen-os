@@ -84,8 +84,9 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
  // A fix naming the snapshot it was shown is refused before writing when it would fix anything else (null here).
  const fix=(id,version,expected)=>{const r=recipes.find(x=>x.id===id),dishRef=dishRefOf(id,version),known=head.dishes[dishRef];
   if(expected!==undefined&&(known?known.provenance.snapshotHash:snap(id,version))!==expected)return null;
-  if(known)return {dishRef,recipeId:id,recipeVersion:version,commit:head.commit,unchanged:true,snapshotHash:known.provenance.snapshotHash};
-  head.commit=nextCommit();head.dishes[dishRef]=fixedDish(id,version,r?.title??{en:id});return {dishRef,recipeId:id,recipeVersion:version,commit:head.commit,unchanged:false,snapshotHash:snap(id,version)};};
+  // A version fixed before replays even when the recipe is archived (full history); the answer says it is archived.
+  if(known)return {dishRef,recipeId:id,recipeVersion:version,commit:head.commit,unchanged:true,snapshotHash:known.provenance.snapshotHash,archived:!!r?.archived};
+  head.commit=nextCommit();head.dishes[dishRef]=fixedDish(id,version,r?.title??{en:id});return {dishRef,recipeId:id,recipeVersion:version,commit:head.commit,unchanged:false,snapshotHash:snap(id,version),archived:false};};
  const teamFetch=async(url,init)=>{const u=new URL(url);
   if(init.method==='POST'){const body=JSON.parse(init.body);teamWrites.push({path:u.pathname,body});const commit=nextCommit();saved={content:body,commit,blobSha:`after-${commit}`};head.commit=commit;return Response.json({ok:true,commit,blobSha:saved.blobSha,unchanged:false,warnings:[]});}
   if(teamRead){const response=await teamRead(u);if(response)return response;}
@@ -102,8 +103,8 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
    if(checked){
     const id=checked[1],version=Number(checked[2]);
     if(check){const response=await check(id,version);if(response)return response;}
-    const dishRef=dishRefOf(id,version),known=head.dishes[dishRef];
-    return Response.json({ok:true,check:true,state:known?'fixed':'new',dishRef,recipeId:id,recipeVersion:version,snapshotHash:known?known.provenance.snapshotHash:snap(id,version),commit:head.commit});
+    const dishRef=dishRefOf(id,version),known=head.dishes[dishRef],archived=!!recipes.find(x=>x.id===id)?.archived;
+    return Response.json({ok:true,check:true,state:known?'fixed':'new',dishRef,recipeId:id,recipeVersion:version,snapshotHash:known?known.provenance.snapshotHash:snap(id,version),commit:head.commit,archived});
    }
    const exact=/^\/knowledge\/recipes\/([0-9a-f-]{36})\/revisions\/(\d+)\/eligibility$/.exec(u.pathname);
    if(exact){
@@ -769,5 +770,91 @@ test('a meal that already holds the same dish twice, one with its own servings, 
   assert.deepEqual(all(el,'data-weekly-change'),[],'no change is reported for an unchanged draft');
   assert.equal(panel(el),undefined,'adopted');
   assert.equal(save(el).disabled,false);
+ }finally{f.cleanup();}
+});
+
+// Sol's third review of 7f94377: a fix keeps the identity of the operation that sent it; planned dishes that count are
+// checked again when adopting; an archived recipe only replays its history and never goes into a new plan.
+const addForm=async(f,el,choice,date='2026-12-14')=>{const d=focus(el,'add-date');d.value=date;d.dispatch('input');await f.flush();
+ const dish=focus(el,'add-dish');dish.value=choice;dish.dispatch('change');await f.flush();
+ walk(el).find(x=>(x.attrs.class??'').split(' ').includes('tm-add-form')).dispatch('submit');await f.flush();};
+const SOUP=fixture.recipes.find(r=>r.judgment?.course==='soup');
+
+test('a fix Add left unconfirmed is not reused by the weekly adoption: the weekly request names this preview’s snapshot, and a changed snapshot writes nothing',async()=>{
+ let drop=true;
+ const f=await setup({recipes:structuredClone([SOUP]),meals:[],materialize:async write=>{if(drop&&write.body.expectedSnapshotHash===undefined){drop=false;throw new TypeError('Failed to fetch');}return undefined;}});try{
+  const el=await f.mount('en');
+  // Add picks the saved soup v1; its request never reaches the Worker, so its result is unknown.
+  await addForm(f,el,`recipe:${SOUP.id}:${SOUP.version}`);
+  const added=f.kbWrites.at(-1);
+  assert.deepEqual(added.body,{recipeVersion:SOUP.version});
+  await openWeekly(f,el);await generate(f,el);
+  assert.equal(suggested(el).length,1);
+  // After the preview the standard ingredient changes: this version would now be fixed with another snapshot.
+  f.setDeps('1');
+  focus(el,'weekly-adopt').click();await f.flush();
+  const weekly=f.kbWrites.filter(w=>w.path.endsWith(SOUP.id)).at(-1);
+  assert.match(weekly.body.expectedSnapshotHash??'',/^[0-9a-f]{64}$/,'the weekly request names the snapshot of this preview');
+  assert.notEqual(weekly.key,added.key,'its own request and key, not the one Add left');
+  assert.equal(f.head.dishes[dishRefOf(SOUP.id,SOUP.version)],undefined,'refused before writing');
+  assert.equal(save(el).disabled,true,'the draft is unchanged');
+ }finally{f.cleanup();}
+});
+
+test('a weekly fix left unconfirmed is not reused by Add: Add sends its own request and adds the dish',async()=>{
+ let drop=true;
+ const f=await setup({recipes:structuredClone([SOUP]),meals:[],materialize:async write=>{if(drop&&write.body.expectedSnapshotHash!==undefined){drop=false;throw new TypeError('Failed to fetch');}return undefined;}});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  focus(el,'weekly-adopt').click();await f.flush();
+  const weekly=f.kbWrites.filter(w=>w.path.endsWith(SOUP.id)).at(-1);
+  assert.ok(weekly.body.expectedSnapshotHash,'the weekly request named its snapshot');
+  assert.equal(save(el).disabled,true,'unconfirmed: nothing adopted');
+  await addForm(f,el,`recipe:${SOUP.id}:${SOUP.version}`);
+  const added=f.kbWrites.at(-1);
+  assert.deepEqual(added.body,{recipeVersion:SOUP.version},'Add sends its own request');
+  assert.notEqual(added.key,weekly.key);
+  assert.equal(walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,1,'Add put the dish in the plan');
+ }finally{f.cleanup();}
+});
+
+test('at adoption a planned dish that fills a place is checked again: when its snapshot no longer verifies nothing is fixed, its place is redrawn, and the cook adopts after looking',async()=>{
+ let refuse=false;
+ const f=await setup({check:(id,version)=>refuse&&id===MEAT05.id&&version===1?Response.json(UNVERIFIABLE,{status:409}):undefined});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.equal(items(monday(el)).find(item=>item.key===recipeKey(MEAT05.id)).role,'meat');
+  // After the preview its first dependencies can no longer be verified; 05's judgment of the version is unchanged.
+  refuse=true;
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.deepEqual(f.kbWrites,[],'nothing fixed');
+  assert.equal(save(el).disabled,true,'the draft is unchanged');
+  assert.deepEqual(items(monday(el)).filter(item=>item.key===recipeKey(MEAT05.id)).map(item=>[item.source,item.role]),[['existing','extra']],'kept, no longer counted');
+  assert.ok(by(el,'data-weekly-change-existing'),'the change names the planned dish');
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.equal(panel(el),undefined,'after looking, the redrawn week adopts');
+ }finally{f.cleanup();}
+});
+
+test('right before the rows go in, the planned dishes that fill places are checked once more: one that stopped verifying keeps the draft as it is',async()=>{
+ let calls=0;
+ // The third check of Monday's planned dish is the one right before the rows go in (preview, before fixing, before adding).
+ const f=await setup({check:(id,version)=>id===MEAT05.id&&version===1&&++calls>=3?Response.json(UNVERIFIABLE,{status:409}):undefined});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.ok(calls>=3,'checked in the preview, before fixing and before adding');
+  assert.equal(save(el).disabled,true,'nothing went into the draft');
+  assert.ok(by(el,'data-weekly-change-existing'));
+ }finally{f.cleanup();}
+});
+
+test('an archived recipe on the plan replays its fixed history but does not count toward a place',async()=>{
+ const recipes=structuredClone(fixture.recipes);recipes.find(r=>r.id===MEAT05.id).archived=true;
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.deepEqual(items(monday(el)).filter(item=>item.key===recipeKey(MEAT05.id)).map(item=>[item.source,item.role]),[['existing','extra']]);
+  assert.match(by(monday(el),'data-weekly-unverified').textContent,/archived/);
  }finally{f.cleanup();}
 });

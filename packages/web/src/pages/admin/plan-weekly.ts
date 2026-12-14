@@ -22,9 +22,13 @@ import {pick,type Lang} from '../../i18n';
 import {displayDate} from '../../display-date';
 import {action,text} from '../team-ui';
 import {readKitchenCatalog,readVersionJudgment,type VersionJudgment} from './weekly-catalog';
+import {archivedRecipe} from './plan-refusals';
 
-/** What fixing one exact version would do: already fixed (verified), restorable parts missing, or never fixed. */
-export interface FixBasis {state:'fixed'|'repair'|'new';dishRef:string;snapshotHash:string}
+/**
+ * What fixing one exact version would do: already fixed (verified), restorable parts missing, or never fixed. `archived`:
+ * the recipe is archived now, so the version only replays its history and goes into no new plan.
+ */
+export interface FixBasis {state:'fixed'|'repair'|'new';dishRef:string;snapshotHash:string;archived?:boolean}
 /** The draft as one edit session saw it. Any edit, servings included, moves the generation. */
 export interface DraftRevision {contextId:number;generation:number}
 /** What the plan page lends the panel. Fixing, catalog reads and draft edits stay the page's own. */
@@ -39,7 +43,7 @@ export interface WeeklyHost {
    * Fixes one exact version through the Worker, only with the snapshot checked: anything else is refused before it is
    * written (`snapshot_changed`). A version fixed before is verified against its first dependencies.
    */
-  fix(recipeId:string,version:number,expectedSnapshotHash:string):Promise<{dishRef:string;snapshotHash:string}>;
+  fix(recipeId:string,version:number,expectedSnapshotHash:string):Promise<{dishRef:string;snapshotHash:string;archived?:boolean}>;
   /** The team catalog read now; null when this read failed, never the catalog shown before. */
   reloadCatalog():Promise<TeamCatalog|null>;
   draftRevision():DraftRevision;
@@ -132,6 +136,37 @@ function checkable(result:WeeklyResult|undefined):Checkable[] {
   }
   return [...out.values()];
 }
+/**
+ * Whether a checked version may count: a new one unless its recipe is archived; a planned one only when it is fixed,
+ * not archived, and the menu holds the very snapshot the Worker verifies for it. The reason is kept with the version.
+ */
+function blockedBy(host:WeeklyHost,entry:Checkable,basis:FixBasis):unknown {
+  if(basis.archived)return archivedRecipe();
+  if(entry.dishRef===undefined)return undefined;
+  const menu=(host.catalog()?.dishes[entry.dishRef]?.provenance as {snapshotHash?:string}|undefined)?.snapshotHash;
+  return basis.state!=='fixed'||basis.snapshotHash!==menu?MISMATCH:undefined;
+}
+/**
+ * Adopting: the planned versions that fill a place are checked again read-only, against the catalog the page holds now.
+ * Ones that no longer hold are kept on the plan and stop counting; an answer that did not arrive stops the adoption.
+ */
+async function recheckPlanned(host:WeeklyHost,state:WeeklyState,result:WeeklyResult|undefined):Promise<{blocked:string[];error?:unknown}> {
+  const blocked:string[]=[];
+  for(const entry of checkable(result).filter(item=>item.dishRef!==undefined)){
+    const finish=host.begin();let failed=false;
+    try{
+      const basis=await host.check(entry.recipeId,entry.version);
+      state.checks.set(entry.id,basis);
+      const reason=blockedBy(host,entry,basis);
+      if(reason!==undefined){state.unfixable.set(entry.id,reason);blocked.push(entry.id);}
+    }catch(error){
+      failed=true;
+      if(uncertain(error)||!(error instanceof KnowledgeError))return {blocked,error};
+      state.unfixable.set(entry.id,error);blocked.push(entry.id);
+    }finally{finish(failed);}
+  }
+  return {blocked};
+}
 const uncertain=(error:unknown)=>error instanceof KnowledgeError&&(error.uncertain||error.code==='session_changed');
 
 const RECIPE=recipeKey('');
@@ -208,16 +243,14 @@ async function verify(host:WeeklyHost,state:WeeklyState):Promise<void> {
       if(!pending.length)return;
       state.verifying={done:0,total:pending.length};host.repaint();
       let refused=false;
-      for(const {id,recipeId,version,dishRef} of pending){
+      for(const entry of pending){
+        const {id,recipeId,version}=entry;
         const finish=host.begin();let failed=false;
         try{
           const basis=await host.check(recipeId,version);
           state.checks.set(id,basis);
-          // A planned dish counts only when the menu holds the very snapshot the Worker verifies for its version.
-          if(dishRef!==undefined){
-            const menu=(host.catalog()?.dishes[dishRef]?.provenance as {snapshotHash?:string}|undefined)?.snapshotHash;
-            if(basis.state!=='fixed'||basis.snapshotHash!==menu){state.unfixable.set(id,MISMATCH);refused=true;}
-          }
+          const reason=blockedBy(host,entry,basis);
+          if(reason!==undefined){state.unfixable.set(id,reason);refused=true;}
         }
         catch(error){
           failed=true;
@@ -272,11 +305,18 @@ async function adopt(host:WeeklyHost,state:WeeklyState):Promise<void> {
     if(!host.live()){state.interrupted=true;return false;}
     const now=host.draftRevision();
     if(now.contextId!==at.contextId||now.generation!==at.generation){state.pool=fresh.pool;state.versions=fresh.versions;state.keep=pinsOf(state.result);refresh(host,state);state.stale=true;return false;}
-    const keep=pinsOf(result),again=resultFor(host,state,fresh.pool,keep,fresh.versions);
+    const keep=pinsOf(result);
+    let again=resultFor(host,state,fresh.pool,keep,fresh.versions);
+    // The planned dishes that fill places are verified again now, not taken from the preview's checks.
+    const planned=await recheckPlanned(host,state,again);
+    if(!host.live()){state.interrupted=true;return false;}
+    if(planned.error){state.checkError=planned.error;return false;}
+    if(planned.blocked.length)again=resultFor(host,state,fresh.pool,keep,fresh.versions);
     const changes=again?weekChanges(result,again,fresh.pool):[];
     if(again&&!changes.length)return true;
     state.pool=fresh.pool;state.versions=fresh.versions;state.keep=keep;state.result=again;state.basis=fingerprint(host.draft());void verify(host,state);
-    state.changed=changes.map(change=>({key:change.key,title:titleOf(change.key),reason:change.reason,existing:change.existing}));
+    const lost=new Set(planned.blocked.map(id=>id.slice(0,id.lastIndexOf('@'))));
+    state.changed=changes.map(change=>({key:change.key,title:titleOf(change.key),reason:change.existing&&lost.has(change.key)?'basis' as const:change.reason,existing:change.existing}));
     return false;
   };
   const refs=new Map<string,string>(),failures:Failure[]=[],moved:typeof rows=[];
@@ -287,8 +327,9 @@ async function adopt(host:WeeklyHost,state:WeeklyState):Promise<void> {
       const want=expected.get(idOf(row.key,row.version))!;
       try{
         const got=await host.fix(row.recipeId,row.version,want.snapshotHash);
-        // The version goes on the menu exactly as the preview checked it, or not at all.
-        if(got.dishRef!==want.dishRef||got.snapshotHash!==want.snapshotHash)moved.push(row);else refs.set(row.key,got.dishRef);
+        // The version goes on the menu exactly as the preview checked it, or not at all; an archived recipe never.
+        if(got.archived)failures.push({key:row.key,version:row.version,title:titleOf(row.key),error:archivedRecipe()});
+        else if(got.dishRef!==want.dishRef||got.snapshotHash!==want.snapshotHash)moved.push(row);else refs.set(row.key,got.dishRef);
       }catch(error){
         // Refused before writing: what it would be fixed with changed since the check. Look again; nothing was written.
         if(error instanceof KnowledgeError&&error.code==='snapshot_changed')moved.push(row);
@@ -510,9 +551,9 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
         `${plain} planned ${plain===1?'dish has':'dishes have'} no usable judgment of the version planned; kept, but not counted in a place.`,
         `Тут страв без придатної оцінки запланованої версії: ${plain}; залишаються, але місце не займають.`)):null,
       blocked.length?h('div',{class:'tm-plan-note','data-weekly-unverified':String(blocked.length)},
-        h('small',{},L(`本餐有 ${blocked.length} 道已排菜的固定快照核实不了，保留但不计入菜位：`,
-          `${blocked.length} planned ${blocked.length===1?'dish has a':'dishes have'} fixed snapshot that cannot be verified; kept, but not counted in a place:`,
-          `Тут страв, чий зафіксований знімок не вдається перевірити: ${blocked.length}; залишаються, але місце не займають:`)),
+        h('small',{},L(`本餐有 ${blocked.length} 道已排菜没通过固定快照核验，保留但不计入菜位：`,
+          `${blocked.length} planned ${blocked.length===1?'dish did':'dishes did'} not pass the fixed-snapshot check; kept, but not counted in a place:`,
+          `Тут страв, що не пройшли перевірку зафіксованого знімка: ${blocked.length}; залишаються, але місце не займають:`)),
         h('ul',{},...blocked.map(item=>h('li',{},`${itemName(item)} v${item.row!.version} · ${why(item)}`)))):null,
     ];
   }

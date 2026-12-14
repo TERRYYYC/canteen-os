@@ -12,6 +12,7 @@ import type { PageCtx } from '../../types';
 import { adminHref } from '../admin';
 import { text, action, field, status, onDetached } from '../team-ui';
 import { createPlanForm, toSavePlan, planHints } from './plan-form';
+import {archivedRecipe} from './plan-refusals';
 import { displayDate } from '../../display-date';
 import {hrefOf} from '../../router';
 import {planHref} from '../../plan-selection';
@@ -41,13 +42,15 @@ function selectedRow(list:AnyMenuPlan['meals'],index:number):SelectedRow {
   const position=list.slice(0,index).filter(row=>sameSlot(row,{date,mealType})).length;
   return {date,mealType,position};
 }
-interface View { preview?:boolean; weeklyOpen?:boolean; weekly?:WeeklyState; weeklyNotice?:number; editing?:number; addExpanded?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
+interface View { /** Add's choice was replaced by the newer version of the same inbox candidate after a refused save. */
+  addRenewed?:{from:string;to:string}; preview?:boolean; weeklyOpen?:boolean; weekly?:WeeklyState; weeklyNotice?:number; editing?:number; addExpanded?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
 export interface PlanAuxiliaryState { readonly ownerId:string; readonly identity:{readonly kind:'plan';readonly id:string}; readonly generation:number; readonly dirty:boolean; readonly phase:'idle'|'busy' }
 const placePending=(view:View)=>view.addDate!==view.addBaseline[0]||view.addMeal!==view.addBaseline[1];
 const addPending=(view:View)=>placePending(view)||view.addDish!==view.addBaseline[2];
 /** #202: besides catalog dishes, Add offers saved recipes and inbox candidates and fixes them on the way in with existing calls. */
 type KnowledgeClient=Pick<ReturnType<typeof createKnowledgeApi>,'request'|'send'|'materializationAttempt'>;
-interface Choice { value:string; id:string; title:I18n; version?:number; digest?:string }
+/** `source` names the inbox source a candidate belongs to (item id, or the Douyin link the Mac purchase view keeps). */
+interface Choice { value:string; id:string; title:I18n; version?:number; digest?:string; source?:string }
 interface Choices { auth:number; recipes:Choice[]; candidates:Choice[]; truncated:boolean }
 /**
  * One knowledge write per choice. An unconfirmed one keeps its request and key, so another click verifies it instead of writing again.
@@ -308,7 +311,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           const {data}=await knowledge!().request<MaterializationCheck>(`/materializations/recipes/${id}/versions/${version}`);
           if(data?.check!==true||data.recipeId!==id||data.recipeVersion!==version||!['fixed','repair','new'].includes(data.state)||typeof data.dishRef!=='string'||!/^kb[a-z0-9-]+$/.test(data.dishRef)||typeof data.snapshotHash!=='string'||!/^[0-9a-f]{64}$/.test(data.snapshotHash))
             throw new KnowledgeError('Check result does not match the request',0,'invalid_source');
-          return {state:data.state,dishRef:data.dishRef,snapshotHash:data.snapshotHash};
+          return {state:data.state,dishRef:data.dishRef,snapshotHash:data.snapshotHash,archived:data.archived===true};
         },
         // Only a successful read of the latest catalog: a failed one gives null, never the catalog shown before.
         reloadCatalog:async()=>(await reloadCatalog(true))??null,
@@ -331,11 +334,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
      * request names the snapshot the preview checked, so the Worker writes nothing else; a version fixed before is
      * checked against what it was fixed with. An unconfirmed earlier request is repeated as it was sent.
      */
-    async function fixExact(id:string,version:number,expectedSnapshotHash:string):Promise<{dishRef:string;snapshotHash:string}>{
+    async function fixExact(id:string,version:number,expectedSnapshotHash:string):Promise<{dishRef:string;snapshotHash:string;archived:boolean}>{
       const state=fixing.get(view)??{busy:false,fixes:new Map<string,Fix>()};fixing.set(view,state);
-      const data=await send<Materialization>(state,recipeChoice(id,version),()=>knowledge!().materializationAttempt(id,version,expectedSnapshotHash),
+      // Its own retry identity: this operation, this version and this snapshot. An unconfirmed Add request is never
+      // sent in its place, and Add never sends this one; the same weekly request keeps its key.
+      const data=await send<Materialization>(state,`weekly:${recipeChoice(id,version)}:${expectedSnapshotHash}`,()=>knowledge!().materializationAttempt(id,version,expectedSnapshotHash),
         data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef)&&typeof data.snapshotHash==='string'&&/^[0-9a-f]{64}$/.test(data.snapshotHash));
-      return {dishRef:data.dishRef,snapshotHash:data.snapshotHash!};
+      return {dishRef:data.dishRef,snapshotHash:data.snapshotHash!,archived:data.archived===true};
     }
     function selectDate(date:string):void {
       // Choosing a dish first leaves the default day movable. Keep an explicitly entered Add date.
@@ -498,6 +503,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const current=()=>isLive()&&owner.session.getState().contextId===parts.contextId;
       const update=()=>{
         if(!current())return;
+        if(dish.value!==view.addDish)view.addRenewed=undefined;
         view.addDate=date.value;view.addMeal=meal.value as MealType;view.addDish=dish.value;touch(view);paint();
       };
       date.addEventListener('input',update);meal.addEventListener('change',update);dish.addEventListener('change',update);
@@ -555,6 +561,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const choice=view.addDish,fix=fixing.get(view)?.fixes.get(choice),live=choices?.auth===api.sessionKey()?choices:undefined;
       return [
         addPending(view)?h('p',{class:'tm-plan-note','data-plan-raw-pending':'true'},`${view.addDate||tr('date')} · ${tr(view.addMeal)} — `,lang==='zh'?'添加栏的选择尚未加入计划；点击“加一道菜”后才会应用。':lang==='en'?'The Add choices have not been added to the plan. Use “Add a dish” to apply them.':'Вибір для додавання ще не внесено в план. Натисніть «Додати страву», щоб застосувати його.'):null,
+        !busy&&view.addRenewed?.to===choice?h('p',{class:'tm-plan-note',role:'status','data-plan-add-renewed':''},L('你选的那条做法在保存前有了新版本，现已换成新版本。看过后再点“加一道菜”。',
+          'The recipe you chose got a newer version before it was saved; the newer version is selected now. Look at it, then use Add a dish.',
+          'Рецепт, який ви вибрали, отримав новішу версію ще до збереження; тепер вибрано новішу. Перегляньте її, тоді натисніть «Додати страву».')):null,
         busy?h('p',{class:'tm-plan-note',role:'status'},L('正在排进菜单，请稍候……','Putting it on a menu…','Додаємо в меню…'))
           :fix?.error?fixNotice(choice,fix)
           :fix?.fixed?h('p',{class:'tm-plan-note',role:'status'},L('这一版已排进菜单，还没加进计划。点“加一道菜”会再读一次菜品目录，然后加进计划。','This version is on a menu now but not in the plan yet. Add a dish reads the dish list again, then adds it.','Цю версію вже додано в меню, але ще не в план. «Додати страву» ще раз прочитає список страв і додасть її.'))
@@ -593,13 +602,14 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       };
       try{
         const [recipes,inbox]=await Promise.all([all<{id:string;title?:I18n;version:number}>('/recipes',{}),
-          all<{candidateSummary?:{candidateId:string;title?:I18n;status:string;digest?:unknown}|null}>('/favorites/items',{state:'needs_review'})]);
+          all<{id?:unknown;douyinUrl?:unknown;candidateSummary?:{candidateId:string;title?:I18n;status:string;digest?:unknown}|null}>('/favorites/items',{state:'needs_review'})]);
         if(key!==api.sessionKey())return;
         choices={auth:key,truncated:recipes.truncated||inbox.truncated,
           recipes:recipes.items.flatMap(recipe=>UUID.test(recipe.id)&&Number.isSafeInteger(recipe.version)&&recipe.version>0?[{value:recipeChoice(recipe.id,recipe.version),id:recipe.id,title:recipe.title??{},version:recipe.version}]:[]),
           // The digest of the candidate version the cook sees is sent with the save, so a newer candidate is refused, not saved.
-          candidates:inbox.items.flatMap(({candidateSummary:candidate})=>candidate?.status==='needs_review'&&UUID.test(candidate.candidateId)?[{value:`candidate:${candidate.candidateId}`,id:candidate.candidateId,title:candidate.title??{},
-            ...(typeof candidate.digest==='string'&&/^[0-9a-f]{64}$/.test(candidate.digest)?{digest:candidate.digest}:{})}]:[])};
+          candidates:inbox.items.flatMap(({id:item,douyinUrl,candidateSummary:candidate})=>candidate?.status==='needs_review'&&UUID.test(candidate.candidateId)?[{value:`candidate:${candidate.candidateId}`,id:candidate.candidateId,title:candidate.title??{},
+            ...(typeof candidate.digest==='string'&&/^[0-9a-f]{64}$/.test(candidate.digest)?{digest:candidate.digest}:{}),
+            ...(typeof item==='string'?{source:`item:${item}`}:typeof douyinUrl==='string'?{source:`url:${douyinUrl}`}:{})}]:[])};
         choicesError=undefined;
       }catch(error){failed=true;if(key===api.sessionKey())choicesError=error;}
       finally{choicesLoading=false;view.reads--;touch(view);handle.settleOperation(ticket,failed?'failed':'completed');repaint();}
@@ -610,7 +620,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const client=knowledge(),state=fixing.get(view)??{busy:false,fixes:new Map<string,Fix>()};
       if(state.busy)return;
       fixing.set(view,state);state.busy=true;touch(view);paint();
-      let key=choice,changed=false;
+      let key=choice,changed=false,renewed:{id?:string;source?:string}|undefined;
       // Only the page that was clicked reads the catalog or adds; a page opened since is repainted and adds with its own click.
       const current=()=>isLive()&&owner.session.getState().contextId===captured;
       try{
@@ -635,8 +645,11 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         if(!dishRef){
           // The Worker checks a version fixed before against what it was fixed with and answers 200 only when it is
           // the same; any refusal stands, including a conflict after a lost answer.
-          ({dishRef}=await send<Materialization>(state,key,()=>client.materializationAttempt(id,version),
-            data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef)));
+          const fixed=await send<Materialization>(state,key,()=>client.materializationAttempt(id,version),
+            data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef));
+          // An archived recipe replays its fixed history, but that is no ground to put it in a new plan.
+          if(fixed.archived===true){state.fixes.set(key,{unknown:false,error:archivedRecipe()});changed=true;return;}
+          dishRef=fixed.dishRef;
           changed=true;state.fixes.set(key,{unknown:false,fixed:dishRef});
         }
         if(!current())return;
@@ -646,10 +659,26 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         state.fixes.delete(key);
         if(view.addDish===key){view.addDish=dishRef;touch(view);}
         if(owner.add(date,meal,dishRef,captured)){view.addBaseline=[date,meal,dishRef];touch(view);}
-      }catch{/* send() keeps the error with its choice; the Add form shows it. */}
+      }catch(error){
+        // send() keeps the error with its choice; the Add form shows it. A candidate that changed before its first
+        // save is refused: the lists are read again so the newer version can be chosen in place.
+        if(error instanceof KnowledgeError&&(error.code==='CANDIDATE_SUPERSEDED'||error.code==='CANDIDATE_DIGEST_MISMATCH')){
+          // The refusal names the newer candidate when the view shows details; otherwise it is found by its source.
+          const id=(error.details as {currentCandidateId?:unknown}|undefined)?.currentCandidateId;
+          renewed={...(typeof id==='string'&&UUID.test(id)?{id}:{}),
+            source:(choices?.auth===api.sessionKey()?choices:undefined)?.candidates.find(item=>item.value===choice)?.source};
+        }
+      }
       finally{
         state.busy=false;touch(view);
-        if(changed)void loadChoices();
+        if(changed||renewed)void loadChoices().then(()=>{
+          const live=choices?.auth===api.sessionKey()?choices:undefined;
+          if(!renewed||!live||view.addDish!==choice)return;
+          const target=renewed.id?`candidate:${renewed.id}`
+            :live.candidates.find(item=>renewed!.source!==undefined&&item.source===renewed!.source&&item.value!==choice)?.value
+              ??(live.candidates.some(item=>item.value===choice)?choice:undefined);
+          if(target&&live.candidates.some(item=>item.value===target)){view.addDish=target;view.addRenewed={from:choice,to:target};touch(view);repaint();}
+        });
         repaint();
       }
     }

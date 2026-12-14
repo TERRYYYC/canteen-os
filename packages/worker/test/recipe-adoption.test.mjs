@@ -337,6 +337,10 @@ test('the read-only check runs the same verdict as fixing and never writes: new,
   kb.archive();
   assert.equal((await check(2)).status,409);
   assert.equal((await check(1)).body.state,'fixed');
+  // The full history still replays on both the check and the fix, and the answer says the recipe is archived.
+  assert.equal((await check(1)).body.archived,true);
+  const archivedReplay=await fix(1);
+  assert.deepEqual([archivedReplay.status,archivedReplay.body.unchanged,archivedReplay.body.archived],[200,true,true]);
   const files=Object.fromEntries([...repo.trees.get(repo.commits.get(repo.head).tree).keys()].map(p=>[p,repo.fileText(p)]));
   const ingredientFile=Object.keys(files).find(p=>p.startsWith('data/ingredients/kbi-'));
   delete files[ingredientFile];repo.commit(files);

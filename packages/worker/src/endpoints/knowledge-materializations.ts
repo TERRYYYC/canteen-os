@@ -276,7 +276,8 @@ async function restoreDependencies(ctx:Ctx,detail:Detail,{dish,techniques}:Froze
 
 async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,candidateId?:string,dryRun=false,expectedSnapshotHash?:string){
   // Archive is checked just before writing, so a revision frozen before it was archived still replays as unchanged.
-  await readRecipeState(ctx,recipeId,version);
+  // The answer says whether the recipe is archived: a replay of its history is no ground to put it in a new plan.
+  const {current}=await readRecipeState(ctx,recipeId,version);
   const detail=record(await readKnowledge(ctx,`/recipes/${recipeId}/revisions/${version}`)) as Detail|null;
   if(!detail||detail.id!==recipeId||detail.version!==version||!record(detail.recipe))throw fail('invalid_source');
   // Shapes first: every list read below holds objects, and an image address is text, or the version is incomplete.
@@ -329,8 +330,8 @@ async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,can
     }});
   // fixed: complete and identical; repair: a frozen version with parts that can be restored; new: never fixed.
   if(dryRun)return {ok:true,check:true,state:outcome.unchanged?'fixed':frozen?'repair':'new',dishRef:materialized.dishRef,recipeId,recipeVersion:detail.version,
-    snapshotHash:materialized.snapshotHash,unresolvedCount:materialized.unresolvedCount,commit:outcome.commit};
+    snapshotHash:materialized.snapshotHash,unresolvedCount:materialized.unresolvedCount,commit:outcome.commit,archived:current.archived};
   return {ok:true,dishRef:materialized.dishRef,recipeId,recipeVersion:detail.version,
     ...(candidateId?{candidateId}:{}),snapshotHash:materialized.snapshotHash,unresolvedCount:materialized.unresolvedCount,
-    commit:outcome.commit,unchanged:outcome.unchanged};
+    commit:outcome.commit,unchanged:outcome.unchanged,archived:current.archived};
 }

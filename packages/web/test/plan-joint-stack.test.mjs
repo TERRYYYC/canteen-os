@@ -95,12 +95,14 @@ async function planPage(t,role,k){
  // The Mac binding: the local repository enables the purchase account's local-team extension; it is the same fake repository.
  const local=new GitHubClient({repo:REPO,branch:'main',apiBase:API,token:'pat-not-a-real-token',fetch:makeFetch(repo)});
  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:k.fetch,LOCAL_REPOSITORY:local});
- const sent=[],reads=[],answers=[];let lose=null,inflight=0;
+ const sent=[],reads=[],answers=[];let lose=null,drop=null,inflight=0;
  const transport=async(url,init={})=>{
   inflight++;try{
    const u=new URL(String(url)),method=init.method??'GET';
    if(method!=='GET')sent.push({path:u.pathname,key:new Headers(init.headers).get('Idempotency-Key'),body:init.body?JSON.parse(init.body):undefined});
    else reads.push(u.pathname+u.search);
+   // Lost on the way out: the Worker never sees it.
+   if(drop?.(u,method,init)){drop=null;throw new TypeError('Failed to fetch');}
    const response=await worker.fetch(new Request(`https://worker.example${u.pathname}${u.search}`,{method,headers:init.headers,...(init.body==null?{}:{body:init.body})}),env);
    if(u.pathname.startsWith('/knowledge-materializations/'))answers.push({method,path:u.pathname,status:response.status,body:await response.clone().json().catch(()=>null)});
    if(lose?.(u,method)){lose=null;throw new TypeError('Failed to fetch');}
@@ -118,7 +120,9 @@ async function planPage(t,role,k){
  // Until every request the page started has its answer, and the page has drawn it.
  const flush=async()=>{let quiet=0;for(let i=0;i<20000&&quiet<40;i++){await tick();quiet=inflight===0?quiet+1:0;}};
  const mount=async()=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang:'en',planId:PLAN,route:'admin',rest:PLAN,setReloadCoverage(){}},PLAN);await flush();return el;};
- return {repo,env,sent,reads,answers,mount,flush,lose(fn){lose=fn;},json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null};
+ return {repo,env,sent,reads,answers,mount,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
+  // Another page or account acting on the same Worker.
+  worker:(method,path,body,role='chef')=>worker.fetch(new Request(`https://worker.example${path}`,{method,headers:{Authorization:`Bearer ${TOKENS[role]}`,'Content-Type':'application/json','Idempotency-Key':randomUUID()},...(body?{body:JSON.stringify(body)}:{})}),env)};
 }
 
 for(const role of ['chef','buyer']){
@@ -176,6 +180,9 @@ for(const role of ['chef','buyer']){
   assert.ok(notes(el).textContent.length>0,'the refusal is shown beside Add');
   t.diagnostic(`${role} refused: ${notes(el).textContent}`);
   assert.notEqual((await k.call('GET',`/favorites/candidates/${candidate.id}`)).status,'approved','05 did not save it');
+  const newer=(await k.call('GET','/favorites/items')).items.find(x=>x.id===item.id).candidateSummary.candidateId;
+  assert.notEqual(newer,candidate.id);
+  assert.equal(focus(el,'add-dish').value,`candidate:${newer}`,'the list was read again and the newer candidate is selected in place');
   assert.equal(f.repo.fileText(`data/menu-plans/${PLAN}.json`)!==undefined,true);
   assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals,[]);
  });
@@ -185,9 +192,11 @@ const attr=(el,name,value)=>walk(el).find(x=>value===undefined?x.attrs[name]!==u
 const weeklyItems=el=>walk(el).filter(x=>x.attrs['data-weekly-key']!==undefined).map(x=>{let n=x;while(n&&n.attrs?.['data-weekly-slot']===undefined)n=n.parentNode;
  return {key:x.attrs['data-weekly-key'],role:x.attrs['data-weekly-item'],source:x.attrs['data-weekly-source'],slot:n?.attrs?.['data-weekly-slot']};});
 
-test('chef: the weekly preview checks each placed version on the Worker; a standard ingredient renamed before adopting is refused before anything is written; checked again, the week adopts and saves',async t=>{
- const k=await knowledgeBase(t);
- // A standard ingredient bound to the beef row: the beef's fixed snapshot depends on its revision.
+/**
+ * Four dishes judged through 05's batches as 05's engineering tests send them (tests/api/kitchen-eligibility.test.mjs);
+ * the beef row is bound to a standard ingredient, so the beef's fixed snapshot depends on that ingredient's revision.
+ */
+async function weeklyKitchen(k){
  const shank=await k.call('POST','/ingredients',{name:{zh:'牛腱'}},{'x-kb-client':'web'});
  const r=(zh,extra={})=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'},...extra}),step=zh=>({id:randomUUID(),text:{zh}});
  const saveRecipe=recipe=>k.call('POST','/recipes',recipe,{'x-kb-client':'web'});
@@ -204,11 +213,21 @@ test('chef: the weekly preview checks each placed version on the Worker; a stand
   spinach:await k.judge(made.spinach,{course:'side',composition:'mixed',standalone:true,containsAnimalIngredients:true,animalBasis:'虾皮'},{菠菜:none,虾皮:{role:'seasoning',animal:'flesh'}}),
   soup:await k.judge(made.soup,{course:'soup',composition:'mixed',standalone:true,containsAnimalIngredients:true,animalBasis:'鸡蛋'},{番茄:none,鸡蛋:{role:'main',animal:'other'}}),
  };
- const f=await planPage(t,'chef',k),el=await f.mount();
+ return {shank,made,judged};
+}
+/** The weekly panel for Monday lunch only, generated. */
+async function mondayWeek(f,el){
  attr(el,'data-focus','weekly-open').click();await f.flush();
  for(const day of ['2026-12-15','2026-12-16','2026-12-17','2026-12-18'])attr(el,'data-weekly-day',day).click();
  await f.flush();
  attr(el,'data-focus','weekly-generate').click();await f.flush();
+}
+
+test('chef: the weekly preview checks each placed version on the Worker; a standard ingredient renamed before adopting is refused before anything is written; checked again, the week adopts and saves',async t=>{
+ const k=await knowledgeBase(t);
+ const {shank,made,judged}=await weeklyKitchen(k);
+ const f=await planPage(t,'chef',k),el=await f.mount();
+ await mondayWeek(f,el);
  const key=name=>`recipe:${made[name].id}`,monday=weeklyItems(el).filter(item=>item.slot==='2026-12-14|lunch');
  assert.deepEqual(Object.fromEntries(monday.map(item=>[item.key,item.role])),{[key('beef')]:'meat',[key('cucumber')]:'vegetable',[key('spinach')]:'any',[key('soup')]:'soup'});
  const checks=f.answers.filter(a=>a.method==='GET');
@@ -240,4 +259,45 @@ test('chef: the weekly preview checks each placed version on the Worker; a stand
  save(el).click();await f.flush();
  assert.equal(f.json(`data/menu-plans/${PLAN}.json`).meals.length,4);
  t.diagnostic(`beef fixed ${beefRef} snapshot ${beef.provenance.snapshotHash}`);
+});
+
+test('chef: Add leaves a fix unconfirmed before the Worker saw it; the weekly adoption sends its own request with this preview’s snapshot, so a renamed ingredient writes nothing',async t=>{
+ const k=await knowledgeBase(t);
+ const {shank,made,judged}=await weeklyKitchen(k);
+ const f=await planPage(t,'chef',k),el=await f.mount();
+ // Add picks the saved beef; its request is lost on the way out.
+ f.drop((u,method)=>method==='POST'&&u.pathname.endsWith(made.beef.id));
+ input(el,'add-date','2026-12-14');input(el,'add-dish',`recipe:${made.beef.id}:${judged.beef.version}`,'change');
+ press(addButton(el));await f.flush();
+ const added=f.sent.at(-1);
+ assert.deepEqual(added.body,{recipeVersion:judged.beef.version});
+ assert.match(notes(el).textContent,/not confirmed/);
+ await mondayWeek(f,el);
+ const shown=f.answers.find(a=>a.method==='GET'&&a.path.includes(made.beef.id)).body.snapshotHash;
+ const ingredient=await k.call('GET',`/ingredients/${shank.id}`);
+ await k.call('PUT',`/ingredients/${shank.id}`,{...ingredient.ingredient,name:{zh:'牛腱子'}},{'x-kb-client':'web','if-match':`"v${ingredient.version}"`});
+ attr(el,'data-focus','weekly-adopt').click();await f.flush();
+ const weekly=f.sent.filter(w=>w.path.endsWith(made.beef.id)).at(-1);
+ assert.equal(weekly.body.expectedSnapshotHash,shown,'the weekly request names this preview’s snapshot');
+ assert.notEqual(weekly.key,added.key,'its own request and key');
+ assert.equal(f.answers.filter(a=>a.method==='POST'&&a.path.endsWith(made.beef.id)).at(-1).status,409);
+ assert.equal(f.has(`data/dishes/${dishRefOf(made.beef.id,judged.beef.version)}.json`),false,'nothing written for the beef');
+ assert.equal(rows(el).length,0);
+});
+
+test('chef: Add on a saved version that another page fixed and then archived replays the history on the Worker but adds nothing',async t=>{
+ const k=await knowledgeBase(t);
+ const {made,judged}=await weeklyKitchen(k);
+ const f=await planPage(t,'chef',k),el=await f.mount();
+ const choice=`recipe:${made.cucumber.id}:${judged.cucumber.version}`;
+ input(el,'add-date','2026-12-14');input(el,'add-dish',choice,'change');
+ // Meanwhile another page fixes that version, and the recipe is archived.
+ const fixed=await f.worker('POST',`/knowledge-materializations/recipes/${made.cucumber.id}`,{recipeVersion:judged.cucumber.version});
+ assert.equal(fixed.status,200);
+ await k.call('POST',`/recipes/${made.cucumber.id}/archive`,{},{'x-kb-client':'web','if-match':`"v${judged.cucumber.version}"`});
+ press(addButton(el));await f.flush();
+ const replay=f.answers.filter(a=>a.method==='POST').at(-1);
+ assert.deepEqual([replay.status,replay.body.unchanged,replay.body.archived],[200,true,true],'the Worker replays the full history and says it is archived');
+ assert.equal(rows(el).length,0,'nothing added');
+ assert.match(notes(el).textContent,/archived/);
 });

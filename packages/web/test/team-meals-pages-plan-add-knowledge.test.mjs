@@ -419,3 +419,35 @@ test('08: the candidate digest the cook saw goes with the save; a lost answer is
   assert.match(cls(addForm(el),'tm-plan-add-result')[0].textContent,/候选已更新|not added/);
  }finally{g.cleanup();}
 });
+
+// Sol's reviews of 08 (d5354a6 supplement, 7f94377): an archived recipe only replays its history and never goes into a
+// new plan; a candidate superseded before its first save is refused, and the newer one is offered in place.
+test('a saved version fixed and archived elsewhere after the page listed it replays as history, but is not added to the plan',async()=>{
+ const f=await setup({materialize:()=>Response.json({dishRef:dishRefOf(SAVED,2),recipeId:SAVED,recipeVersion:2,commit:C,unchanged:true,snapshotHash:'a'.repeat(64),archived:true})});try{
+  const el=await f.mount();
+  // Another page fixed v2 and the recipe was then archived: the catalog already lists the fixed dish.
+  f.head.dishes[dishRefOf(SAVED,2)]={schemaVersion:'3',name:{en:'Tomato and egg'},components:[],provenance:{source:'knowledge',recipeId:SAVED,recipeVersion:2,snapshotHash:'a'.repeat(64)}};
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'the Worker answered with the replay');
+  assert.equal(rows(el).length,3,'nothing added');
+  assert.match(notes(el).textContent,/archived/);
+  assert.match(notes(el).textContent,/The dish was not added; the plan is unchanged/);
+ }finally{f.cleanup();}
+});
+
+test('a candidate superseded before its first save: the refusal stands, the list is read again and the newer candidate is selected in place',async()=>{
+ const NEWER='66666666-6666-4666-8666-666666666666';let superseded=false;
+ const f=await setup({
+  review:()=>{superseded=true;return Response.json({error:{code:'CANDIDATE_SUPERSEDED',message:'这条做法已有新版本，请重新选择后再保存。',details:{currentCandidateId:NEWER,currentDigest:'d'.repeat(64)}}},{status:409});},
+  kbRead:u=>superseded&&u.pathname==='/knowledge/favorites/items'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:NEWER,title:{en:'Tomato and egg soup (newer)',zh:'番茄蛋汤（新版）'},status:'needs_review',digest:'d'.repeat(64)}}],nextCursor:null}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'only the refused save; nothing fixed');
+  assert.equal(rows(el).length,3);
+  assert.ok(groups(el).some(([,values])=>values.includes(`candidate:${NEWER}`)),'the list was read again');
+  assert.equal(focus(el,'add-dish').value,`candidate:${NEWER}`,'the newer candidate is selected in place');
+  assert.match(notes(el).textContent,/newer version/);
+ }finally{f.cleanup();}
+});
