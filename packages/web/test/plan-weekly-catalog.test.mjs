@@ -1,4 +1,4 @@
-// 05 → 08 on 05's exact commit 849f083 (merged into this branch). Nothing is relabelled in 08.
+// 05 → 08 on 05's exact commit 510c615 (merged into this branch). Nothing is relabelled in 08.
 // 1. 05's real model output: eligibility-samples.json is 05's record of GET /knowledge/recipes/:id/revisions/:version/
 //    eligibility for synthetic recipes the local model judged through 05's job (make-eligibility-samples.mjs). 08's reader
 //    takes each answer as it stands, and as the catalog item 05 builds from the same judgment (part 2 checks that rule on
@@ -37,7 +37,7 @@ const rolesOf=(result,key)=>result.slots.flatMap(slot=>slot.items.filter(item=>i
 const values=j=>({version:j.version,course:j.course,composition:j.composition,standalone:j.standalone,containsAnimalIngredients:j.containsAnimalIngredients,meatSlotEligible:j.meatSlotEligible});
 
 test('05’s model output, read per exact version and from the catalog item: every valid answer is 08’s judgment as 05 gave it, a stale one is no judgment',async()=>{
- assert.equal(samples.sampleVersion,'1');
+ assert.equal(samples.sampleVersion,'2');
  assert.match(samples.generator.job,/kitchen-classify/,'answers from 05’s job, not written by hand');
  for(const [name,c] of Object.entries(C)){
   const e=c.eligibility,want={version:c.version,course:e.course,composition:e.composition,standalone:e.standalone,containsAnimalIngredients:e.containsAnimalIngredients,meatSlotEligible:e.meatSlotEligible};
@@ -53,17 +53,23 @@ test('05’s model output, read per exact version and from the catalog item: eve
   assert.deepEqual(await readVersionJudgment(answering(d.beforeRejudge),d.beforeRejudge.recipeId,d.derivedVersion),{withheld:'stale'},d.change);
   assert.equal(candidateOf(itemOf(d.beforeRejudge,C.cucumber.title)).withheld,'stale');
  }
+ // 丙 with only two rows' ids swapped: the new version waits for its own judgment; judged again, and the judged version
+ // still, each is 08's judgment of its own version.
+ const s=samples.rowSwap;
+ assert.deepEqual(await readVersionJudgment(answering(s.beforeRejudge),s.beforeRejudge.recipeId,s.swappedVersion),{withheld:'stale'},s.change);
+ for(const e of [s.afterRejudge,s.judgedStillValid])
+  assert.deepEqual(values((await readVersionJudgment(answering(e),e.recipeId,e.version)).judgment),{version:e.version,course:e.course,composition:e.composition,standalone:e.standalone,containsAnimalIngredients:e.containsAnimalIngredients,meatSlotEligible:e.meatSlotEligible},`丙 v${e.version}`);
 });
 
-test('one lunch from 05’s six judged dishes: beef as the main takes the meat place, the cucumber the vegetable place, the unclear stock the soup; seasoning shrimp only a free place; the semi-finished skin none',()=>{
+test('one lunch from 05’s seven judged dishes: beef as the main takes the meat place, the cucumber the vegetable place, the unclear stock the soup; seasoning shrimp only a free place, even labelled meat by a person; the semi-finished skin none',()=>{
  const pool=Object.keys(C).map(candidate),key=name=>candidate(name).key;
  for(const seed of ['joint-849f083','second','third','fourth','fifth']){
   const r=suggestWeeklyMenu({slots:lunch,template,candidates:pool,plan:[],seed});
   assert.deepEqual(rolesOf(r,key('yi')),['meat'],'乙: beef shank as the main');
   assert.deepEqual(rolesOf(r,key('cucumber')),['vegetable'],'凉拌黄瓜: vegetable, no animal ingredients');
   assert.deepEqual(rolesOf(r,key('unclearSoup')),['soup'],'清汤萝卜: a soup, whatever its stock');
-  for(const name of ['jia','shrimpSide'])assert.ok(rolesOf(r,key(name)).every(role=>role==='any'),`${name}: never a meat or vegetable place`);
-  assert.equal(rolesOf(r,key('jia')).length+rolesOf(r,key('shrimpSide')).length,1,'one of them takes the free place');
+  for(const name of ['jia','shrimpSide','bing'])assert.ok(rolesOf(r,key(name)).every(role=>role==='any'),`${name}: never a meat or vegetable place`);
+  assert.equal(['jia','shrimpSide','bing'].map(name=>rolesOf(r,key(name)).length).reduce((a,b)=>a+b),1,'one of them takes the free place');
   assert.deepEqual(r.exclusions.map(e=>[e.candidate.key,e.reason]),[[key('skin'),'not-standalone']],'麻糍皮');
   assert.deepEqual([r.counts.filled,r.gaps.length],[4,0]);
  }
@@ -73,7 +79,7 @@ test('seasoning shrimp is not a meat dish: without the beef, the meat place stay
  const pool=Object.keys(C).map(candidate);
  const r=suggestWeeklyMenu({slots:lunch,template,candidates:pool,plan:[],exclude:[candidate('yi').key],seed:'joint-849f083'});
  assert.deepEqual(r.gaps.map(gap=>gap.role),['meat']);
- assert.ok(rolesOf(r,candidate('jia').key).every(role=>role==='any'),'甲 labelled meat by a person, shrimp only to season');
+ for(const name of ['jia','bing'])assert.ok(rolesOf(r,candidate(name).key).every(role=>role==='any'),`${name} labelled meat by a person, shrimp only to season`);
 });
 
 test('the cucumber with shrimp added in a preparation, minced meat added in a step, or a new pork row: 05’s answers keep each derived version out of the vegetable place; a row planned at the judged original still fills it; a lock on the original holds',async()=>{

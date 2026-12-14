@@ -1,6 +1,6 @@
 // 05 → 08 on real code end to end: the production plan page (plan.ts, with the weekly panel it loads) talks to the real
 // Worker (packages/worker/dist, menu repository faked as in the Worker tests), which talks to 05's real knowledge base at
-// 849f083 (merged here). Checked: what the page sent, what the Worker fixed and what the plan saved.
+// 510c615 (merged here). Checked: what the page sent, what the Worker fixed and what the plan saved.
 // Adding a dish from the inbox: sources, candidates and their classification go through 05's own favorites and batch
 // flows (services/knowledge-base/tests/api/kitchen-transfer.test.mjs), for the chef and for the Mac purchase account
 // allowed to transfer (the Worker's local-team extension). v1 is saved and v2 classified in the same transaction; the
@@ -32,8 +32,8 @@ export {inspectReloadSafety,createPageReloadCoverage} from ${JSON.stringify(join
 export {render as renderImport} from ${JSON.stringify(join(here,'../src/pages/admin/import.ts'))};`,
  resolveDir:dirname(entry),loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
-// 05's real output on 05's synthetic sample, recorded once (see the replay test at the end); read before any test registers.
-const live=await readFile(join(here,'fixtures/weekly-05-live.json'),'utf8').then(JSON.parse,()=>null);
+// 05's official replay record (05's job and the local model on 05's synthetic recipes); read before any test registers.
+const samples=JSON.parse(await readFile(join(kb,'tests/fixtures/kitchen-catalog/eligibility-samples.json'),'utf8'));
 
 class Element{
  constructor(tag='',text=''){this.tagName=tag.toUpperCase();this.text=text;this.children=[];this.attrs={};this.listeners={};this.style={};this.value='';this.disabled=false;this.validity={badInput:false};this.parentNode=null;this.classList={add:x=>this.setAttribute('class',`${this.attrs.class??''} ${x}`),remove:x=>this.setAttribute('class',(this.attrs.class??'').split(' ').filter(c=>c!==x).join(' '))};}
@@ -397,23 +397,33 @@ test('chef: a weekly request lost on the way out is settled once Add fixed the s
  assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','the lost weekly request is settled by the fix Add confirmed');
 });
 
-// 05's real output on 05's own synthetic sample, recorded once from 05's job and the local model
-// (verification/2026-12-14/kitchen/08-weekly/record-05-live.mjs, 05 commit in the record), replayed here through 05's API
-// in order: the base then answers each exact version as it did. 08 reads it through the real Worker, checks every placed
-// version read-only and places the week. Expectations come from the contract's eligibility table applied to 05's recorded
-// answers, never from 08's code; versions, basis fingerprints and snapshots are reported.
-const UUIDS=/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
-async function replay(k,ids,from,until){
- const swap=value=>value==null?value:JSON.parse(JSON.stringify(value).replace(UUIDS,id=>ids.get(id)??id));
- let judged=0,i=from;
- for(;i<live.steps.length;i++){
-  const step=live.steps[i];
-  if(step.by==='mark'){if(++judged===until){i++;break;}continue;}
-  const answer=await k.call(step.method,swap(step.path),swap(step.body),step.by==='script'?{'x-kb-client':'web',...step.headers}:{});
-  if(step.by==='script'&&step.method==='POST'&&step.path==='/recipes')ids.set(step.answer.id,answer.id);
-  else if(step.by==='script'&&step.answer?.version!==undefined)assert.equal(answer.version,step.answer.version,`${step.method} ${step.path}: the same version as recorded`);
- }
- return {next:i,swap};
+// 05's official replay record (services/knowledge-base/tests/fixtures/kitchen-catalog/eligibility-samples.json, sample
+// version 2, from 05's 3c5c868 and 8ad0cc0): 05's job and the local model on 05's synthetic recipes. Replayed without a
+// model exactly as the record's note and make-eligibility-samples.mjs --replay do it: the documents as created (row and
+// step ids kept), a person's labels with If-Match on the version made, then each run's recorded items, one batch each,
+// with this base's recipe ids; edits are the recorded documents. 08 reads every exact version through the real Worker,
+// checks every placed version read-only and places the week. Expectations come from the contract's eligibility table
+// applied to 05's recorded answers, never from 08's code; versions, basis fingerprints and snapshots are reported.
+function replay05(k){
+ const ids=new Map(),entries=[...Object.values(samples.cases).flatMap(c=>c.replay.batches),...samples.rowSwap.rejudgeBatches,...samples.cucumberDerived.flatMap(d=>d.replay.batches)];
+ const id=key=>ids.get(samples.cases[key].recipeId);
+ let runs=0;
+ return {id,
+  /** 05's answer as recorded, with this base's recipe id. */
+  recorded:answer=>({...answer,recipeId:ids.get(answer.recipeId)}),
+  read:(key,version)=>k.call('GET',`/recipes/${id(key)}/revisions/${version}/eligibility`),
+  async cases(){
+   const made={};
+   for(const [key,c] of Object.entries(samples.cases)){made[key]=await k.call('POST','/recipes',c.replay.created,{'x-kb-client':'web'});ids.set(c.recipeId,made[key].id);}
+   for(const [key,c] of Object.entries(samples.cases))if(c.replay.labels)await k.call('PUT',`/recipes/${made[key].id}/classification`,c.replay.labels,{'x-kb-client':'web','if-match':`"v${made[key].version}"`});
+  },
+  async edit(key,document){const now=await k.call('GET',`/recipes/${id(key)}`);return k.call('PUT',`/recipes/${id(key)}`,document,{'x-kb-client':'web','if-match':`"v${now.version}"`});},
+  /** The next run's recorded items, as the job sent them; `vary` changes an item before it is sent (the regression below). */
+  async judge(vary=item=>item){
+   runs++;
+   for(const {generator,item} of entries.filter(e=>e.run===runs))
+    await k.call('POST','/kitchen/batches',{batchVersion:'1',generator,items:[vary({...item,subject:{...item.subject,recipeId:ids.get(item.subject.recipeId)}})]},{'x-kb-client':'agent'});
+  }};
 }
 // The contract's table (weekly-menu-eligibility c760e06 §08.2), applied to one recorded answer.
 const fits={
@@ -422,16 +432,16 @@ const fits={
  any:e=>e.status==='valid'&&e.standalone===true&&['main','side'].includes(e.course)&&!e.conflicts.length,
  soup:e=>e.status==='valid'&&e.standalone===true&&e.course==='soup'&&!e.conflicts.length,
 };
+const brief=e=>`${e.status} basis ${e.basisFingerprint} course ${e.course} (${e.classification?.course?.origin??'-'}) composition ${e.composition} (${e.classification?.composition?.origin??'-'}) standalone ${e.standalone} animal ${e.containsAnimalIngredients} meatSlot ${e.meatSlotEligible}`;
 
-test('05’s real output, replayed through 05’s API and read through the real Worker: each placed version is checked read-only, the week follows 05’s answers, and after the derived cucumber versions the planned original still counts',{skip:live?false:'record weekly-05-live.json first'},async t=>{
- const k=await knowledgeBase(t),ids=new Map();
- // 1. Up to 05's first judgment of the six dishes: the base answers each exact version as recorded.
- const first=await replay(k,ids,0,1);
- const keyOf=new Map(Object.entries(live.recipes).map(([key,id])=>[`recipe:${ids.get(id)}`,key]));
- for(const [key,recorded] of Object.entries(live.answers)){
-  const now=await k.call('GET',`/recipes/${ids.get(recorded.recipeId)}/revisions/${recorded.version}/eligibility`);
-  assert.deepEqual(now,first.swap(recorded.eligibility),`${key} v${recorded.version}: 05 answers as recorded`);
-  t.diagnostic(`05 ${key} v${recorded.version} ${recorded.eligibility.status} basis ${recorded.eligibility.basisFingerprint} course ${recorded.eligibility.course} composition ${recorded.eligibility.composition} standalone ${recorded.eligibility.standalone} animal ${recorded.eligibility.containsAnimalIngredients} meatSlot ${recorded.eligibility.meatSlotEligible}`);
+test('05’s official replay record, read through the real Worker: each placed version is checked read-only, the week follows 05’s answers, and after 丙’s row swap and the derived cucumber versions every planned version still counts by its own judgment',async t=>{
+ const k=await knowledgeBase(t),r=replay05(k),swap=samples.rowSwap;
+ // 1. The seven dishes, a person's labels and 05's first judgment: the base answers each exact version as recorded.
+ await r.cases();await r.judge();
+ const keyOf=new Map(Object.keys(samples.cases).map(key=>[`recipe:${r.id(key)}`,key]));
+ for(const [key,c] of Object.entries(samples.cases)){
+  assert.deepEqual(await r.read(key,c.version),r.recorded(c.eligibility),`${key} v${c.version}: 05 answers as recorded`);
+  t.diagnostic(`05 ${key} v${c.version} ${brief(c.eligibility)}`);
  }
  // 2. The plan page through the real Worker: Monday lunch, three dishes and a soup.
  const f=await planPage(t,'chef',k),el=await f.mount();
@@ -439,16 +449,16 @@ test('05’s real output, replayed through 05’s API and read through the real 
  const monday=weeklyItems(el).filter(item=>item.slot==='2026-12-14|lunch');
  const checks=f.answers.filter(a=>a.method==='GET');
  for(const item of monday.filter(item=>item.source==='suggested')){
-  const key=keyOf.get(item.key),answer=live.answers[key].eligibility;
-  assert.ok(fits[item.role](answer),`${key} takes the ${item.role} place only as 05’s answer allows`);
-  const check=checks.find(a=>a.path.includes(ids.get(live.recipes[key])));
+  const key=keyOf.get(item.key);
+  assert.ok(fits[item.role](samples.cases[key].eligibility),`${key} takes the ${item.role} place only as 05’s answer allows`);
+  const check=checks.find(a=>a.path.includes(r.id(key)));
   assert.equal(check?.status,200,`${key} was checked on the Worker`);
   t.diagnostic(`placed ${item.role} ${key} v${check.body.recipeVersion} state ${check.body.state} snapshot ${check.body.snapshotHash}`);
  }
- for(const [key,recorded] of Object.entries(live.answers)){
+ for(const [key,c] of Object.entries(samples.cases)){
   const roles=monday.filter(item=>keyOf.get(item.key)===key).map(item=>item.role);
-  for(const role of roles)assert.ok(fits[role](recorded.eligibility),`${key} never sits where 05’s answer does not allow (${role})`);
-  if(!fits.any(recorded.eligibility)&&!fits.soup(recorded.eligibility))assert.deepEqual(roles,[],`${key} takes no place`);
+  for(const role of roles)assert.ok(fits[role](c.eligibility),`${key} never sits where 05’s answer does not allow (${role})`);
+  if(!fits.any(c.eligibility)&&!fits.soup(c.eligibility))assert.deepEqual(roles,[],`${key} takes no place`);
  }
  for(const gap of walk(el).filter(x=>x.attrs['data-weekly-gap']!==undefined))t.diagnostic(`gap ${gap.attrs['data-weekly-gap']}`);
  attr(el,'data-focus','weekly-adopt').click();await f.flush();
@@ -457,19 +467,85 @@ test('05’s real output, replayed through 05’s API and read through the real 
  const planned=f.json(`data/menu-plans/${PLAN}.json`).meals;
  assert.equal(planned.length,monday.filter(item=>item.source==='suggested').length);
  for(const meal of planned)t.diagnostic(`saved ${meal.date} ${meal.mealType} ${meal.dishRef} snapshot ${f.json(`data/dishes/${meal.dishRef}.json`).provenance.snapshotHash}`);
- // 3. The rest of the record: 05 judges the cucumber's derived versions. The planned original still counts as the
- // vegetable dish, read per exact version through the Worker; no derived version takes the vegetable place.
- await replay(k,ids,first.next,Infinity);
- for(const d of live.cucumberDerived)t.diagnostic(`05 cucumber ${d.change}: v${d.derivedVersion} ${d.beforeRejudge.status} -> v${d.judgedVersion} ${d.afterRejudge.status} ${d.afterRejudge.composition} animal ${d.afterRejudge.containsAnimalIngredients}; original v${live.answers.cucumber.version} ${d.originalStillValid.status}`);
- const cucumberPlanned=planned.some(meal=>meal.dishRef===dishRefOf(ids.get(live.recipes.cucumber),live.answers.cucumber.version));
+ // 3. The rest of the record, in 05's order. 丙: only two rows' ids are swapped, so the new version waits for its own
+ // judgment while the judged one keeps its own. The cucumber's derived versions: the original keeps its vegetable judgment.
+ await r.edit('bing',swap.swappedDocument);
+ assert.deepEqual(await r.read('bing',swap.swappedVersion),r.recorded(swap.beforeRejudge),'丙 swapped: waits for its own judgment');
+ await r.judge();
+ assert.deepEqual(await r.read('bing',swap.rejudgedVersion),r.recorded(swap.afterRejudge),'丙 swapped: judged as recorded');
+ assert.deepEqual(await r.read('bing',swap.judgedVersion),r.recorded(swap.judgedStillValid),'丙 judged version keeps its own');
+ t.diagnostic(`05 bing ${swap.change}: v${swap.swappedVersion} ${swap.beforeRejudge.status} -> v${swap.rejudgedVersion} ${brief(swap.afterRejudge)}; judged v${swap.judgedVersion} ${brief(swap.judgedStillValid)}`);
+ const original=samples.cases.cucumber.version;
+ for(const d of samples.cucumberDerived){
+  await r.edit('cucumber',d.replay.derivedDocument);
+  assert.deepEqual(await r.read('cucumber',d.derivedVersion),r.recorded(d.beforeRejudge),`${d.change}: waits for its own judgment`);
+  await r.judge();
+  assert.deepEqual(await r.read('cucumber',d.judgedVersion),r.recorded(d.afterRejudge),`${d.change}: judged as recorded`);
+  assert.deepEqual(await r.read('cucumber',original),r.recorded(d.originalStillValid),`${d.change}: the original keeps its own`);
+  t.diagnostic(`05 cucumber ${d.change}: v${d.derivedVersion} ${d.beforeRejudge.status} -> v${d.judgedVersion} ${brief(d.afterRejudge)}; original v${original} ${brief(d.originalStillValid)}`);
+ }
+ // 4. Generated again: every planned version counts by its own judgment; the versions 05 moved on from are read per exact
+ // version through the Worker. No derived cucumber version takes the vegetable place.
  const again=await f.mount();
  await mondayWeek(f,again);
- const now=weeklyItems(again).filter(item=>item.slot==='2026-12-14|lunch'&&item.key===`recipe:${ids.get(live.recipes.cucumber)}`);
- if(cucumberPlanned&&fits.vegetable(live.cucumberDerived.at(-1).originalStillValid)){
-  assert.deepEqual(now.map(item=>[item.source,item.role]),[['existing','vegetable']],'the planned original still counts');
-  assert.ok(f.reads.some(path=>path===`/knowledge/recipes/${ids.get(live.recipes.cucumber)}/revisions/${live.answers.cucumber.version}/eligibility`),'read per exact version through the Worker');
+ const now=weeklyItems(again).filter(item=>item.slot==='2026-12-14|lunch');
+ const own={...Object.fromEntries(Object.entries(samples.cases).map(([key,c])=>[key,c.eligibility])),bing:swap.judgedStillValid,cucumber:samples.cucumberDerived.at(-1).originalStillValid};
+ for(const meal of planned){
+  const key=Object.keys(samples.cases).find(key=>meal.dishRef===dishRefOf(r.id(key),samples.cases[key].version));
+  const counted=now.filter(item=>item.source==='existing'&&keyOf.get(item.key)===key).map(item=>item.role);
+  assert.equal(counted.length,1,`${key} is still planned`);
+  assert.ok(fits[counted[0]](own[key]),`${key} v${samples.cases[key].version} still counts by its own judgment (${counted[0]})`);
+  if(key==='bing'||key==='cucumber')assert.ok(f.reads.includes(`/knowledge/recipes/${r.id(key)}/revisions/${samples.cases[key].version}/eligibility`),`${key}: read per exact version through the Worker`);
+  t.diagnostic(`planned ${key} v${samples.cases[key].version} counts as ${counted[0]}`);
  }
- assert.ok(!weeklyItems(again).some(item=>item.source==='suggested'&&item.key===`recipe:${ids.get(live.recipes.cucumber)}`&&item.role==='vegetable'),'no derived cucumber version takes the vegetable place');
+ assert.equal(attr(again,'data-weekly-uncounted'),undefined,'every planned version counts');
+ assert.ok(!now.some(item=>item.source==='suggested'&&keyOf.get(item.key)==='cucumber'&&item.role==='vegetable'),'no derived cucumber version takes the vegetable place');
+});
+
+// Sol's sixth review of 2c9e8a6, item 3: 丙 judged a side dish, its two rows' ids swapped, and the new version judged a
+// soup. The judged version keeps its own AI course and eligibility and the person's composition label; in the week, the
+// planned old version takes the place its own judgment allows and never the soup place, while the new version is offered
+// as the soup. The rejudge is 05's recorded item with only the course changed, as 05's own test of 8ad0cc0 does
+// (services/knowledge-base/tests/api/kitchen-eligibility.test.mjs).
+test('05’s official record with 丙’s swapped version judged a soup: the planned old version keeps its own course, eligibility and the person’s label and takes its own place in the week, never the soup place; the new version is offered as the soup',async t=>{
+ const k=await knowledgeBase(t),r=replay05(k),swap=samples.rowSwap;
+ await r.cases();await r.judge();
+ const name=key=>Object.keys(samples.cases).find(c=>`recipe:${r.id(c)}`===key)??key;
+ // The chef has 丙 v2 planned for Monday lunch, fixed on the Worker.
+ const f=await planPage(t,'chef',k);
+ assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${r.id('bing')}`,{recipeVersion:swap.judgedVersion})).status,200);
+ const oldRef=dishRefOf(r.id('bing'),swap.judgedVersion);
+ let el=await f.mount();
+ input(el,'add-date','2026-12-14');input(el,'add-dish',oldRef,'change');press(addButton(el));await f.flush();
+ save(el).click();await f.flush();
+ assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals,[{date:'2026-12-14',mealType:'lunch',dishRef:oldRef}]);
+ // Two rows' ids swapped, then the recorded rejudge with the course changed to soup.
+ await r.edit('bing',swap.swappedDocument);
+ await r.judge(item=>({...item,dish:{...item.dish,course:'soup'}}));
+ const oldNow=await r.read('bing',swap.judgedVersion),newNow=await r.read('bing',swap.rejudgedVersion);
+ t.diagnostic(`05 bing old v${swap.judgedVersion} ${brief(oldNow)}`);
+ t.diagnostic(`05 bing new v${swap.rejudgedVersion} ${brief(newNow)}`);
+ // Week 51 generated: 丙 v2 is read per exact version through the Worker and counts in its own place.
+ el=await f.mount();
+ await mondayWeek(f,el);
+ const monday=weeklyItems(el).filter(item=>item.slot==='2026-12-14|lunch');
+ t.diagnostic(`week 51 Monday lunch: ${monday.map(item=>`${item.source} ${item.role} ${name(item.key)}`).join('; ')}`);
+ assert.deepEqual(monday.filter(item=>name(item.key)==='bing').map(item=>[item.source,item.role]),[['existing','any']],'丙 v2 counts in the open place by its own judgment, not as the soup');
+ assert.ok(f.reads.includes(`/knowledge/recipes/${r.id('bing')}/revisions/${swap.judgedVersion}/eligibility`),'read per exact version through the Worker');
+ assert.deepEqual(monday.filter(item=>item.role==='soup').map(item=>[item.source,name(item.key)]),[['suggested','unclearSoup']],'the soup place goes to 05’s soup');
+ assert.equal(attr(el,'data-weekly-uncounted'),undefined,'丙 v2 counts');
+ // 05's answers behind it: the judged version exactly as recorded; the new version is the soup, with the person's label.
+ assert.deepEqual(oldNow,r.recorded(swap.judgedStillValid),'the judged version keeps its own AI course and eligibility and the person’s composition label');
+ assert.deepEqual([newNow.status,newNow.course,newNow.classification.course.origin,newNow.composition,newNow.classification.composition.origin,newNow.meatSlotEligible],
+  ['valid','soup','ai','meat','human',false],'the new version is a soup by its own judgment; the person’s label stays');
+ // Week 52, without 丙 planned: the current version is offered only as the soup it was judged to be, checked at that version.
+ const next=await f.mount('week-2026-52');
+ attr(next,'data-focus','weekly-open').click();await f.flush();
+ attr(next,'data-focus','weekly-generate').click();await f.flush();
+ const offered=weeklyItems(next).filter(item=>name(item.key)==='bing');
+ t.diagnostic(`week 52: 丙 ${offered.map(item=>`${item.source} ${item.role} ${item.slot}`).join('; ')}`);
+ assert.deepEqual(offered.map(item=>[item.source,item.role]),[['suggested','soup']],'the new version is offered as the soup');
+ assert.ok(f.answers.some(a=>a.method==='GET'&&a.path===`/knowledge-materializations/recipes/${r.id('bing')}/versions/${swap.rejudgedVersion}`),'checked read-only at the new version');
 });
 
 // Sol's sixth review of 2c9e8a6: every new reference to a dish fixed from the knowledge base meets at the save, so an
