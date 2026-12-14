@@ -141,7 +141,7 @@ export function prepareFavorites(body) {
 }
 
 export class FavoritesRepository {
-  constructor(db, recipes) { this.db = db; this.recipes = recipes; }
+  constructor(db, recipes, kitchen) { this.db = db; this.recipes = recipes; this.kitchen = kitchen; }
   one(sql, ...args) { return this.db.prepare(sql).get(...args); }
   all(sql, ...args) { return this.db.prepare(sql).all(...args); }
   run(sql, ...args) { return this.db.prepare(sql).run(...args); }
@@ -329,6 +329,8 @@ export class FavoritesRepository {
       this.run("UPDATE favorite_candidates SET status='approved',reviewer=?,review_note=?,recipe_id=?,recipe_version=?,reviewed_at=? WHERE id=?",
         body.reviewer,body.note,saved.body.id,saved.body.version,now,id);
       this.run("UPDATE favorite_source_items SET state='approved',updated_at=? WHERE id=?",now,item.id);
+      // ADR-0013 §2.3: still-valid AI roles, bindings and dish class follow the candidate into its next recipe revision.
+      this.kitchen?.applyOnTransfer({ candidateId:id,digest:candidate.digest,sourceItemId:item.id,recipeId:saved.body.id });
       return this.candidate(id);
     });
   }
@@ -375,23 +377,30 @@ export class FavoritesRepository {
     if (q) {
       const fields = ['zh','en','uk'].map(lang => `json_extract(c.document,'$.recipe.title.${lang}')`);
       if (query.scope === 'source') fields.push('i.card_alt','i.display_text','i.author','i.content_id');
-      const matches = fields.map(field => `instr(lower(${field}),lower(?))>0`);
+      const matches = fields.map(field => `instr(kb_fold(${field}),?)>0`);
       // Only the latest candidate's recipe text. Never search reviewer fields, evidence URLs or older versions.
       if (query.scope) matches.push(`EXISTS (
         SELECT 1 FROM json_tree(c.document,'$.recipe') AS term
         WHERE term.type='text'
           ${query.scope === 'recipe' ? "AND term.fullkey NOT LIKE '$.recipe.unknowns[%'" : ''}
           AND (term.key IN ('zh','en','uk','text','raw','rawText'))
-          AND instr(lower(term.value),lower(?))>0
+          AND instr(kb_fold(term.value),?)>0
       )`);
-      // Machine translations of the latest candidate: its title, or with a scope any translated field (ADR-0013 §3).
-      // Candidate documents never change, so a translation written for this digest is still valid.
+      // Machine translations of the latest candidate as its pages show them (ADR-0013 §3): its title, or with a scope any
+      // translated field; per field and language only the row a reader picks (newest, then id). A candidate never
+      // changes and a translation is refused where it has its own text, so a stored fingerprint still matches.
       const translated = `EXISTS (SELECT 1 FROM content_translations ct JOIN content_translation_batches cb
         ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
         WHERE ct.subject_kind='candidate' AND ct.subject_id=c.id AND ct.subject_version=c.digest
-          ${query.scope ? '' : "AND ct.field='title'"} AND instr(kb_fold(ct.text), ?) > 0)`;
+          ${query.scope ? '' : "AND ct.field='title'"} AND instr(kb_fold(ct.text), ?) > 0
+          AND NOT EXISTS (SELECT 1 FROM content_translations b JOIN content_translation_batches bb
+            ON bb.job_id=b.job_id AND bb.batch_id=b.batch_id AND bb.disabled_at IS NULL
+            WHERE b.subject_kind='candidate' AND b.subject_id=ct.subject_id AND b.subject_version=ct.subject_version
+              AND b.target_kind=ct.target_kind AND b.target_id=ct.target_id AND b.field=ct.field AND b.lang=ct.lang
+              AND b.source_hash=ct.source_hash AND (b.created_at > ct.created_at OR (b.created_at = ct.created_at AND b.id > ct.id))))`;
       where.push('(' + [...matches, translated].join(' OR ') + ')');
-      args.push(...matches.map(() => q), q.normalize('NFKC').toLowerCase());
+      const folded = q.normalize('NFKC').toLowerCase();
+      args.push(...matches.map(() => folded), folded);
     }
     // Keep old no-search cursors valid; a search term is part of the filter only when present.
     const filter = hash({ folder,state,...(q ? { q } : {}),...(query.scope ? {scope:query.scope} : {}) });

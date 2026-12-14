@@ -15,6 +15,8 @@ updated: 2026-10-19
 > - 导入器和收藏审核带上这些字段。
 >
 > 还没完成的验收有两项：真实资料（#184、#172）和远端部署。
+>
+> 食材用途、标准食材绑定、菜类和 AI 归类批次（ADR-0013，迁移 `007`）见 [厨房目录](KITCHEN-CATALOG.md)。
 
 # M1 API合同（开发前冻结）
 
@@ -175,16 +177,17 @@ Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/descr
 
 ### 迁移
 
-格式 3 本身不需要新迁移：新字段都在修订文档（JSON）里，旧库打开后不改任何行。2026-12-14 起附译迁移 007 把 `schemaVersion` 升到 7，见下节。
+格式 3 本身不需要新迁移：新字段都在修订文档（JSON）里，旧库打开后不改任何行。厨房目录迁移 007（05）把 `schemaVersion` 升到 7，附译迁移 008 升到 8，见下节。
 
-## 英乌附译（ADR-0013 §3，迁移 007）
+## 英乌附译（ADR-0013 §3、§6，迁移 008）
 
-模块说明见 [菜谱内容的英乌译文](../../../docs/modules/recipe-locales.md)。
+模块说明见 [菜谱内容的英乌译文](../../../docs/modules/recipe-locales.md)。定位沿用 05 的共享定位器 `apps/api/kitchen-locator.mjs`：对象为菜谱修订、候选（ID + 摘要）或标准食材修订；目标为整道菜、食材行、步骤或标准食材记录本身；字段为 `title` `description` `name` `preparation` `original` `rawText` `kitchenPrep.note` `kitchenPrep.size` `text`；指纹为 `fieldFingerprint(源文)`。
 
-- 迁移 007 新增 `content_translation_batches` 和只增不改的 `content_translations`；`schemaVersion` 为 7。备份清单计入这两张表。
-- 读接口：`GET /recipes`（每项可带 `translations.title`）、`GET /recipes/:id`、`GET /recipes/:id/revisions/:v`、`POST/PUT /recipes` 的响应、`GET /favorites/items`（`candidateSummary.translations.title`）、`GET /favorites/candidates/:id` 与审核响应带顶层 `translations`：`{title?, description?: {en?|uk?: {text, origin:'machine'}}, ingredients?: {<行ID>: {name|preparation|amount|kitchenNote|size: …}}, steps?: {<步骤ID>: {text: …}}}`。只列文档本身缺的语言、且源文指纹与当前文字相同的机器译文；修订只借本修订、更早修订和所存自的候选。没有时不带这个键，修订文档与回执原样不变。
-- 搜索：`GET /recipes?q=` 也匹配仍有效的标题和食材名机器译文；`GET /favorites/items?q=` 匹配最新候选的标题译文，带 `scope` 时匹配全部已译字段。大小写按 Unicode 折叠。
-- `GET /translations/inventory?scope=missing|all&revision=<菜谱ID@版本>`（最多 100 个固定版本）：当前可见的最新候选与未归档菜谱当前版的可译字段，含 `source`、`context`、`sourceHash` 与每种语言的 `document | machine | missing | not_needed`。
-- `POST /translations`：需 `X-KB-Client: agent`（否则 403 `AGENT_CLIENT_REQUIRED`）和 `Idempotency-Key`。请求 `{job:{id,batch,generator}, entries:[{subject:{kind,id,version}, target:{kind,id}, field, lang, sourceHash, text}]}`，每批 1–500 条。逐条返回 `written`、`unchanged`、`stale`、`protected`、`not_needed`、`rejected`（附 `reasons`）、`conflict`、`missing_subject`、`missing_target`。同一批次换生成方式 409 `BATCH_GENERATOR_MISMATCH`，已停用批次 409 `BATCH_DISABLED`。
-- `POST /translations/batches/:job/:batch/disable {reason}`：需 agent 客户端；停用后该批译文不再显示、不参与搜索。
+- 迁移 008 新增 `content_translation_batches` 和只增不改的 `content_translations`，接在 05 的 007 之后，`schemaVersion` 为 8。备份清单计入这两张表。
+- 附译只在显式请求时返回：读接口加 `translations=1`（其他值 400）。Worker 只在页面的显示类读取上替调用方加；固定器读取不带，所以附译不进入快照哈希。`POST/PUT /recipes`、候选审核等写入响应不带附译，回执逐字节原样重放。
+- 带 `translations=1` 的读接口：`GET /recipes`（每项 `translations.title`）、`GET /recipes/:id`、`GET /recipes/:id/revisions/:v`、`GET /favorites/items`（`candidateSummary.translations.title`）、`GET /favorites/candidates/:id`、`GET /ingredients/:id`、`GET /ingredients/:id/revisions/:v`。形状 `{title?, description?: {en?|uk?: {text, origin:'machine'}}, ingredients?: {<行ID>: {<字段>: …}}, steps?: {<步骤ID>: {text: …}}, record?: {name: …}}`，`record` 只出现在标准食材上。只列文档本身缺的语言、且指纹与当前源文相同的机器译文。修订只借本修订、同一谱系更早的修订和所存自的候选，从不借更新的版本；行内名称以外的字段从其他修订借用时，还要求那一版该行的名称源文相同。同一落点有多条时取最近的修订，再取最新、再取 ID。没有时不带这个键。
+- 搜索：`GET /recipes?q=` 匹配标题和食材名的各语言原文，以及页面实际显示的那条机器译文（文档缺该语言、指纹仍相同、按上面的优先级选出）。人工值会遮住机器词，以最新更正为准。`GET /favorites/items?q=` 匹配最新候选的标题译文，带 `scope` 时匹配全部已译字段。各语言都按 Unicode 折叠大小写。
+- `GET /translations/inventory?scope=missing|all&revision=<菜谱ID@版本>&ingredient=<标准食材ID@版本>`（每种最多 200 个）：当前可见的最新候选、未归档菜谱的当前版、标准食材的当前版，加上点名的历史版本（`pinned: true`）。历史版本按确切修订读取，不从当前版补。每个字段含 `target`、`field`、`source`、`context`（行名）、`sourceHash` 和每种语言的 `document | machine | missing | not_needed`。
+- `POST /translations`：需 `X-KB-Client: agent`（否则 403 `AGENT_CLIENT_REQUIRED`）和 `Idempotency-Key`。请求 `{job:{id,batch,generator}, entries:[{subject:{kind:'candidate'|'recipe'|'ingredient',id,version}, target:{kind:'dish'|'ingredient'|'step'|'record',id}, field, lang, sourceHash, text}]}`，每批 1–500 条；标准食材只接受 `record` 目标的 `name`。逐条返回 `written`、`unchanged`、`stale`、`protected`、`not_needed`、`rejected`（附 `reasons`）、`conflict`、`missing_subject`、`missing_target`。同一批次换生成方式返回 409 `BATCH_GENERATOR_MISMATCH`，已停用批次返回 409 `BATCH_DISABLED`。
+- `POST /translations/batches/:job/:batch/disable {reason}`：需 agent 客户端。停用后该批译文不再显示、不参与搜索，行仍保留备查。本机作业把英、乌写成 `<批次>.en`、`<批次>.uk` 两个批次，可以分别撤回。
 

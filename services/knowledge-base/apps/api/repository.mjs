@@ -53,21 +53,32 @@ export class Repository {
     const where = ['r.archived_at IS NULL'];
     const params = [];
     if (q) {
-      const needle = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
-      // A machine translation of the current title or an ingredient name also matches, borrowed only from this
-      // recipe's own or older revisions and the candidate it was saved from, and only while its source still matches.
-      where.push(`(EXISTS (SELECT 1 FROM json_each(r.title) t WHERE t.value LIKE ? ESCAPE '\\') OR EXISTS
-        (SELECT 1 FROM recipe_ingredients ri, json_each(ri.name) n WHERE ri.recipe_id=r.id AND n.value LIKE ? ESCAPE '\\') OR EXISTS
+      // Every language of the saved title or an ingredient name, folded in JavaScript so Ukrainian capitals match too;
+      // and a machine translation exactly as the page shows it (ADR-0013 §3): only for a language the saved text lacks,
+      // only the row a reader would pick (nearest revision, then newest, then id) whose source still matches, borrowed
+      // from this recipe's own or older revisions and the candidates it was saved from.
+      const lineage = a => `((${a}.subject_kind='recipe' AND ${a}.subject_id=r.id AND CAST(${a}.subject_version AS INTEGER) <= r.version)
+        OR (${a}.subject_kind='candidate' AND EXISTS (SELECT 1 FROM favorite_candidates fc WHERE fc.id=${a}.subject_id
+          AND fc.digest=${a}.subject_version AND fc.recipe_id=r.id AND fc.status='approved' AND fc.recipe_version<=r.version)))`;
+      const rank = a => `(CASE ${a}.subject_kind WHEN 'recipe' THEN r.version - CAST(${a}.subject_version AS INTEGER) ELSE r.version END)`;
+      where.push(`(EXISTS (SELECT 1 FROM json_each(r.title) t WHERE instr(kb_fold(t.value), ?) > 0) OR EXISTS
+        (SELECT 1 FROM recipe_ingredients ri, json_each(ri.name) n WHERE ri.recipe_id=r.id AND instr(kb_fold(n.value), ?) > 0) OR EXISTS
         (SELECT 1 FROM content_translations ct JOIN content_translation_batches cb
           ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
-          WHERE instr(kb_fold(ct.text), ?) > 0
-            AND ((ct.subject_kind='recipe' AND ct.subject_id=r.id AND CAST(ct.subject_version AS INTEGER) <= r.version)
-              OR (ct.subject_kind='candidate' AND EXISTS (SELECT 1 FROM favorite_candidates fc WHERE fc.id=ct.subject_id
-                AND fc.digest=ct.subject_version AND fc.recipe_id=r.id AND fc.status='approved' AND fc.recipe_version<=r.version)))
-            AND ((ct.target_kind='recipe' AND ct.field='title' AND ct.source_hash=kb_fingerprint('title', json_extract(r.title,'$.zh'), ''))
+          WHERE instr(kb_fold(ct.text), ?) > 0 AND ${lineage('ct')}
+            AND ((ct.target_kind='dish' AND ct.field='title' AND ct.source_hash=kb_fingerprint(r.title)
+                AND trim(coalesce(json_extract(r.title, '$.' || ct.lang), ''))='')
               OR (ct.target_kind='ingredient' AND ct.field='name' AND EXISTS (SELECT 1 FROM recipe_ingredients tri
-                WHERE tri.recipe_id=r.id AND tri.id=ct.target_id AND ct.source_hash=kb_fingerprint('name', json_extract(tri.name,'$.zh'), ''))))))`);
-      params.push(needle, needle, q.normalize('NFKC').toLowerCase());
+                WHERE tri.recipe_id=r.id AND tri.id=ct.target_id AND ct.source_hash=kb_fingerprint(tri.name)
+                  AND trim(coalesce(json_extract(tri.name, '$.' || ct.lang), ''))='')))
+            AND NOT EXISTS (SELECT 1 FROM content_translations b JOIN content_translation_batches bb
+              ON bb.job_id=b.job_id AND bb.batch_id=b.batch_id AND bb.disabled_at IS NULL
+              WHERE b.target_kind=ct.target_kind AND b.target_id=ct.target_id AND b.field=ct.field AND b.lang=ct.lang
+                AND b.source_hash=ct.source_hash AND ${lineage('b')}
+                AND (${rank('b')} < ${rank('ct')} OR (${rank('b')} = ${rank('ct')}
+                  AND (b.created_at > ct.created_at OR (b.created_at = ct.created_at AND b.id > ct.id)))))))`);
+      const folded = q.normalize('NFKC').toLowerCase();
+      params.push(folded, folded, folded);
     }
     if (tag) { where.push('EXISTS (SELECT 1 FROM json_each(r.tags) t WHERE t.value=?)'); params.push(tag); }
     if (after) { where.push('(r.updated_at<? OR (r.updated_at=? AND r.id<?))'); params.push(after.time, after.time, after.id); }

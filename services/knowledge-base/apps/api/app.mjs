@@ -10,6 +10,7 @@ import { Repository } from './repository.mjs';
 import { StandardIngredients, ingredientBody } from './standard-ingredients.mjs';
 import { StandardTechniques, techniqueBody } from './standard-techniques.mjs';
 import { RecipeAdoption } from './recipe-adoption.mjs';
+import { KitchenCatalog } from './kitchen-catalog.mjs';
 import { FavoritesRepository, prepareFavorites } from './favorites.mjs';
 import { ContentTranslations } from './content-translations.mjs';
 import { fail, handleError } from './errors.mjs';
@@ -55,6 +56,7 @@ export async function buildApp(input = {}) {
   const standardIngredients = new StandardIngredients(repository);
   const standardTechniques = new StandardTechniques(repository);
   const adoption = new RecipeAdoption(repository, standardIngredients, standardTechniques);
+  const kitchen = new KitchenCatalog(repository, standardIngredients);
   const app = Fastify({ logger: input.logger ?? false, trustProxy: false, bodyLimit: 4 * 1024 * 1024, logController: new LogController({ disableRequestLogging: true }) });
   app.decorate('kbConfig', config);
   app.addHook('onClose', async () => { database.db.close(); });
@@ -72,14 +74,22 @@ export async function buildApp(input = {}) {
       fail(403, 'CLIENT_HEADER_REQUIRED', '写入请求需要有效客户端标记。');
     }
   });
-  const favorites = new FavoritesRepository(database.db, repository);
-  const translations = new ContentTranslations(database.db);
+  const favorites = new FavoritesRepository(database.db, repository, kitchen);
+  const translations = new ContentTranslations(database.db, standardIngredients);
   // ADR-0013 §3: machine translations travel beside the document, never inside it, so an editor that saves the
-  // document back cannot turn them into a person's translation.
-  // The key is present only when there is something to show, so responses for untranslated revisions stay byte-identical.
+  // document back cannot turn them into a person's translation. The sidecar is opt-in (`translations=1`), asked for
+  // only by the Worker for pages: whatever freezes or hashes a document (the Worker's fixer) reads without it, and
+  // write responses never carry it, so a replayed receipt stays byte-identical (ADR-0013 §6).
+  const optIn = query => {
+    const value = query?.translations;
+    if (value === undefined) return false;
+    if (value !== '1') fail(400, 'INVALID_QUERY', '附译参数只能是 translations=1。');
+    return true;
+  };
+  const plain = query => { if (!query || typeof query !== 'object') return query; const { translations: _sidecar, ...rest } = query; return rest; };
+  // The key is present only when there is something to show.
   const attach = (value, sidecar) => Object.keys(sidecar).length ? { ...value, translations: sidecar } : value;
-  const withTranslations = detail => attach(detail, translations.forRevision(detail));
-  const candidateWithTranslations = candidate => attach(candidate, translations.forCandidate(candidate));
+  const withTranslations = (request, detail) => optIn(request.query) ? attach(detail, translations.forRevision(detail)) : detail;
   const agentOnly = request => { if (request.headers['x-kb-client'] !== 'agent') fail(403, 'AGENT_CLIENT_REQUIRED', '机器译文只能由本机整理作业写入。'); };
   try {
     await app.register(multipart, { limits: { fileSize: MAX_IMAGE_BYTES, files: 1, fields: 0, parts: 1 } });
@@ -96,7 +106,9 @@ export async function buildApp(input = {}) {
     app.get('/api/v1/favorites/imports', async () => favorites.batches());
     app.get('/api/v1/favorites/imports/:id', async request => favorites.batch(uuid(request.params.id)));
     app.get('/api/v1/favorites/items', async request => {
-      const page = favorites.items(request.query);
+      const wanted = optIn(request.query);
+      const page = favorites.items(plain(request.query));
+      if (!wanted) return page;
       const titles = translations.titles(page.items.filter(item => item.candidateSummary).map(item =>
         ({ kind: 'candidate', id: item.candidateSummary.candidateId, title: item.candidateSummary.title })));
       return { ...page, items: page.items.map(item => item.candidateSummary && titles.has(item.candidateSummary.candidateId)
@@ -113,15 +125,39 @@ export async function buildApp(input = {}) {
       const result = favorites.propose(uuid(request.params.id),request.body);
       return reply.code(result.replayed ? 200 : 201).send(result.candidate);
     });
-    app.get('/api/v1/favorites/candidates/:id', async request => candidateWithTranslations(favorites.candidate(uuid(request.params.id))));
+    app.get('/api/v1/favorites/candidates/:id', async request => {
+      const candidate = favorites.candidate(uuid(request.params.id));
+      return optIn(request.query) ? attach(candidate, translations.forCandidate(candidate)) : candidate;
+    });
     app.post('/api/v1/favorites/candidates/:id/illustrations', async (request, reply) => {
       const result=favorites.illustrate(uuid(request.params.id),request.body);
       return reply.code(result.replayed ? 200 : 201).send(result.illustration);
     });
-    app.post('/api/v1/favorites/candidates/:id/review', async request => candidateWithTranslations(favorites.review(uuid(request.params.id),request.body)));
+    app.post('/api/v1/favorites/candidates/:id/review', async request => favorites.review(uuid(request.params.id),request.body));
     app.post('/api/v1/favorites/items/:id/classify', async request => favorites.classify(uuid(request.params.id),request.body));
+    // Kitchen catalog (ADR-0013 §2): shared locator, AI batches, dish classes for weekly planning.
+    app.get('/api/v1/kitchen/subjects', async request => kitchen.subjects(request.query));
+    app.get('/api/v1/kitchen/registry', async () => kitchen.registry());
+    app.post('/api/v1/kitchen/batches', async (request, reply) => {
+      const result = kitchen.applyBatch({ path: '/api/v1/kitchen/batches', headers: writeHeaders(request, false), body: request.body });
+      return reply.code(result.status).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
+    });
+    app.get('/api/v1/kitchen/batches/:id', async request => kitchen.batch(uuid(request.params.id)));
+    app.get('/api/v1/kitchen/catalog', async request => kitchen.catalog(request.query));
+    app.get('/api/v1/kitchen/report', async () => kitchen.report());
+    app.get('/api/v1/recipes/:id/classification', async (request, reply) => {
+      const view = kitchen.classification(uuid(request.params.id));
+      return reply.header('ETag', `"v${view.version}"`).send(view);
+    });
+    app.put('/api/v1/recipes/:id/classification', async (request, reply) => {
+      const id = uuid(request.params.id);
+      const result = kitchen.setHuman(id, request.body, writeHeaders(request, true), `/api/v1/recipes/${id}/classification`);
+      return reply.code(result.status).header('ETag', `"v${result.body.version}"`).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
+    });
     app.get('/api/v1/recipes', async request => {
-      const page = repository.list(listQuery(request.query));
+      const wanted = optIn(request.query);
+      const page = repository.list(listQuery(plain(request.query)));
+      if (!wanted) return page;
       const titles = translations.titles(page.items.map(item => ({ kind: 'recipe', id: item.id, version: item.version, title: item.title })));
       return { ...page, items: page.items.map(item => titles.has(item.id) ? { ...item, translations: titles.get(item.id) } : item) };
     });
@@ -136,13 +172,15 @@ export async function buildApp(input = {}) {
       return translations.disable(request.params.job, request.params.batch, request.body);
     });
     for (const kind of ['ingredients', 'techniques']) app.get(`/api/v1/${kind}`, async request => repository.knowledgeList(kind, knowledgeQuery(kind, request.query)));
+    // A bound row is shown under its standard name, so the standard ingredient revision carries that name's translation.
+    const ingredientView = (request, detail) => optIn(request.query) ? attach(detail, translations.forIngredient(detail)) : detail;
     app.get('/api/v1/ingredients/:id', async (request, reply) => {
       const detail = standardIngredients.detail(uuid(request.params.id));
-      return reply.header('ETag', `"v${detail.version}"`).send(detail);
+      return reply.header('ETag', `"v${detail.version}"`).send(ingredientView(request, detail));
     });
     app.get('/api/v1/ingredients/:id/revisions/:version', async (request, reply) => {
       const detail = standardIngredients.revision(uuid(request.params.id), revisionVersion(request.params.version));
-      return reply.header('ETag', `"v${detail.version}"`).send(detail);
+      return reply.header('ETag', `"v${detail.version}"`).send(ingredientView(request, detail));
     });
     const saveIngredient = (request, reply) => {
       const id = request.params.id ? uuid(request.params.id) : undefined;
@@ -170,12 +208,12 @@ export async function buildApp(input = {}) {
     app.get('/api/v1/recipes/:id/legacy', async request => repository.legacy(uuid(request.params.id)));
     app.get('/api/v1/recipes/:id', async (request, reply) => {
       const detail = repository.detail(uuid(request.params.id));
-      return reply.header('ETag', `"v${detail.version}"`).send(withTranslations(detail));
+      return reply.header('ETag', `"v${detail.version}"`).send(withTranslations(request, detail));
     });
     app.get('/api/v1/recipes/:id/revisions', async request => repository.revisions(uuid(request.params.id)));
     app.get('/api/v1/recipes/:id/revisions/:version', async (request, reply) => {
       const detail = repository.revision(uuid(request.params.id), revisionVersion(request.params.version));
-      return reply.header('ETag', `"v${detail.version}"`).send(withTranslations(detail));
+      return reply.header('ETag', `"v${detail.version}"`).send(withTranslations(request, detail));
     });
     app.get('/api/v1/recipes/:id/revisions/:version/adoption', async request => adoption.adoption(uuid(request.params.id), revisionVersion(request.params.version)));
     app.post('/api/v1/recipes/:id/revisions/:version/approve', async (request, reply) => {
@@ -195,8 +233,8 @@ export async function buildApp(input = {}) {
       const headers = writeHeaders(request, Boolean(id));
       const recipe = archive ? (objectBody(request.body, []), undefined) : recipeBody(request.body);
       const result = repository.write({ method: request.method, path: request.url.split('?')[0], headers, recipe, id, archive, unknownsSent: !archive && sendsUnknowns(request.body) });
-      // The stored revision and receipt stay exactly as written; only the response carries the current sidecar.
-      return reply.code(result.status).header('ETag', `"v${result.body.version}"`).header('Idempotency-Replayed', String(result.replayed)).send(withTranslations(result.body));
+      // The receipt is replayed exactly as written: no sidecar, which would change as translations come and go.
+      return reply.code(result.status).header('ETag', `"v${result.body.version}"`).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
     };
     app.post('/api/v1/recipes', async (request, reply) => save(request, reply));
     app.put('/api/v1/recipes/:id', async (request, reply) => save(request, reply));

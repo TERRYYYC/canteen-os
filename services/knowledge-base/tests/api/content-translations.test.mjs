@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../apps/api/app.mjs';
-import { fingerprint } from '../../apps/api/content-locator.mjs';
+import { fieldFingerprint } from '../../apps/api/kitchen-locator.mjs';
 
 const LEG = '11111111-1111-4111-8111-111111111111', CURRY = '22222222-2222-4222-8222-222222222222', STEP = '33333333-3333-4333-8333-333333333333';
 const QUOTES = ['汤咖喱', '手枪腿 100%（原片配方基准）', '咖喱粉 腌鸡0.5%；汤料另加3克', '鸡腿腌制后煎香，汤料未定量'];
@@ -17,15 +17,15 @@ const recipe = {
   steps: [{ id: STEP, text: { zh: '鸡腿腌制后煎香，汤料未定量' } }],
 };
 const EN = {
-  title: 'Soup curry', [`${LEG}:name`]: 'Chicken leg quarter', [`${LEG}:amount`]: '100% (base of the original recipe)',
+  title: 'Soup curry', [`${LEG}:name`]: 'Chicken leg quarter', [`${LEG}:original`]: '100% (base of the original recipe)',
   [`${LEG}:preparation`]: 'Cut open and flatten the thick part, toss with the marinade, then pan-fry',
-  [`${CURRY}:name`]: 'Curry powder', [`${CURRY}:amount`]: '0.5% for marinating the chicken; another 3 g for the soup base',
+  [`${CURRY}:name`]: 'Curry powder', [`${CURRY}:original`]: '0.5% for marinating the chicken; another 3 g for the soup base',
   [`${STEP}:text`]: 'Marinate the chicken legs, then pan-fry until fragrant; the soup liquid is not measured',
 };
 const UK = {
-  title: 'Суп-карі', [`${LEG}:name`]: 'Куряче стегно з гомілкою', [`${LEG}:amount`]: '100% (основа оригінального рецепта)',
+  title: 'Суп-карі', [`${LEG}:name`]: 'Куряче стегно з гомілкою', [`${LEG}:original`]: '100% (основа оригінального рецепта)',
   [`${LEG}:preparation`]: 'Надрізати й розгорнути товсту частину, перемішати з маринадом і обсмажити',
-  [`${CURRY}:name`]: 'Порошок карі', [`${CURRY}:amount`]: '0,5% для маринування курки; ще 3 г до бульйону',
+  [`${CURRY}:name`]: 'Порошок карі', [`${CURRY}:original`]: '0,5% для маринування курки; ще 3 г до бульйону',
   [`${STEP}:text`]: 'Замаринувати курячі ніжки й обсмажити до аромату; кількість бульйону не вказано',
 };
 
@@ -64,9 +64,9 @@ test('candidate translations are attached beside the document, searchable in Eng
   assert.equal(inventory.objectCount, 1);
   const item = inventory.items[0];
   assert.deepEqual(Object.keys(item.subject).sort(), ['format', 'id', 'kind', 'title', 'version']);
-  assert.deepEqual(item.fields.map(f => f.field), ['title', 'name', 'preparation', 'amount', 'name', 'amount', 'text']);
+  assert.deepEqual(item.fields.map(f => f.field), ['title', 'name', 'preparation', 'original', 'name', 'original', 'text']);
   assert.ok(item.fields.every(f => f.status.en === 'missing' && f.status.uk === 'missing'));
-  assert.equal(item.fields.find(f => f.target.id === CURRY && f.field === 'amount').context, '咖喱粉');
+  assert.equal(item.fields.find(f => f.target.id === CURRY && f.field === 'original').context, '咖喱粉');
   assert.doesNotMatch(JSON.stringify(inventory), /正文|作者|douyin|fieldEvidence/);
 
   assert.equal((await write(app, 'w-web', { job: job('b1'), entries: entries(item, EN, 'en') }, 'web')).statusCode, 403);
@@ -80,22 +80,27 @@ test('candidate translations are attached beside the document, searchable in Eng
   assert.equal((await write(app, 'w-gen', { job: { ...job('b1'), generator: 'another' }, entries: entries(item, UK, 'uk') })).statusCode, 409);
 
   // Facts a cook acts on are checked before anything is stored.
-  const wrong = { ...UK, [`${CURRY}:amount`]: '5% для курки; 3 г до бульйону', [`${STEP}:text`]: 'Замаринувати ніжки й обсмажити' };
+  const wrong = { ...UK, [`${CURRY}:original`]: '5% для курки; 3 г до бульйону', [`${STEP}:text`]: 'Замаринувати ніжки й обсмажити' };
   const ukrainian = await write(app, 'w-uk', { job: job('b2'), entries: entries(item, wrong, 'uk') });
   assert.deepEqual(ukrainian.json().counts, { written: 5, rejected: 2 });
   assert.deepEqual(ukrainian.json().results.filter(r => r.status === 'rejected').map(r => r.reasons), [['number_missing:0.5'], ['negation_missing', 'uncertainty_missing']]);
   const fixed = await write(app, 'w-uk2', { job: job('b2'), entries: entries(item, UK, 'uk') });
   assert.deepEqual(fixed.json().counts, { unchanged: 5, written: 2 });
-  const stale = await write(app, 'w-stale', { job: job('b3'), entries: [{ ...entries(item, UK, 'uk')[0], sourceHash: fingerprint('title', '旧菜名') }] });
+  const stale = await write(app, 'w-stale', { job: job('b3'), entries: [{ ...entries(item, UK, 'uk')[0], sourceHash: fieldFingerprint('旧菜名') }] });
   assert.deepEqual(stale.json().counts, { stale: 1 });
 
-  const read = (await request(app, 'GET', `/favorites/candidates/${proposed.id}`)).json();
+  // The sidecar is opt-in: the Worker's fixer and anything else that hashes a document reads without it.
+  const plainRead = await request(app, 'GET', `/favorites/candidates/${proposed.id}`);
+  assert.equal(plainRead.json().translations, undefined);
+  assert.equal((await request(app, 'GET', `/favorites/candidates/${proposed.id}?translations=yes`)).statusCode, 400);
+  const read = (await request(app, 'GET', `/favorites/candidates/${proposed.id}?translations=1`)).json();
   assert.deepEqual(read.recipe.title, recipe.title, 'the candidate document is unchanged');
   assert.doesNotMatch(JSON.stringify(read.recipe), /"(?:en|uk)":/, 'no translation is written into the document');
   assert.deepEqual(read.translations.title, { en: { text: 'Soup curry', origin: 'machine' }, uk: { text: 'Суп-карі', origin: 'machine' } });
-  assert.equal(read.translations.ingredients[CURRY].amount.uk.text, UK[`${CURRY}:amount`]);
+  assert.equal(read.translations.ingredients[CURRY].original.uk.text, UK[`${CURRY}:original`]);
   assert.equal(read.translations.steps[STEP].text.en.text, EN[`${STEP}:text`]);
-  const listed = (await request(app, 'GET', '/favorites/items?state=needs_review')).json().items[0].candidateSummary;
+  assert.equal((await request(app, 'GET', '/favorites/items?state=needs_review')).json().items[0].candidateSummary.translations, undefined);
+  const listed = (await request(app, 'GET', '/favorites/items?state=needs_review&translations=1')).json().items[0].candidateSummary;
   assert.deepEqual(listed.translations.title.en, { text: 'Soup curry', origin: 'machine' });
   for (const q of ['curry', 'CURRY', 'суп', 'СУП-КАРІ']) {
     assert.equal((await request(app, 'GET', `/favorites/items?state=needs_review&q=${encodeURIComponent(q)}`)).json().items.length, 1, q);
@@ -108,11 +113,14 @@ test('candidate translations are attached beside the document, searchable in Eng
   const saved = await request(app, 'POST', `/favorites/candidates/${proposed.id}/review`, { decision: 'approve', reviewer: '测试', note: '工程测试' });
   assert.equal(saved.statusCode, 200, saved.body);
   const recipeId = saved.json().recipeId;
-  const first = (await request(app, 'GET', `/recipes/${recipeId}`)).json();
+  assert.equal(saved.json().translations, undefined, 'write responses never carry the sidecar');
+  assert.equal((await request(app, 'GET', `/recipes/${recipeId}`)).json().translations, undefined);
+  const first = (await request(app, 'GET', `/recipes/${recipeId}?translations=1`)).json();
   assert.equal(first.version, 1);
   assert.equal(first.translations.ingredients[LEG].preparation.en.text, EN[`${LEG}:preparation`]);
   assert.equal(first.translations.title.uk.text, 'Суп-карі');
-  const library = (await request(app, 'GET', '/recipes')).json().items;
+  assert.equal((await request(app, 'GET', '/recipes')).json().items[0].translations, undefined);
+  const library = (await request(app, 'GET', '/recipes?translations=1')).json().items;
   assert.deepEqual(library[0].translations.title.en.text, 'Soup curry');
   for (const q of ['soup curry', 'Curry powder', 'порошок']) assert.equal((await request(app, 'GET', `/recipes?q=${encodeURIComponent(q)}`)).json().items.length, 1, q);
   assert.equal((await request(app, 'GET', `/recipes?q=${encodeURIComponent('marinade')}`)).json().items.length, 0, 'library search: titles and ingredient names');
@@ -127,17 +135,19 @@ test('a revision keeps only translations whose source still matches, never borro
   await write(app, 'en', { job: job('b1'), entries: entries(item, EN, 'en').filter(e => !(e.target.id === LEG && e.field === 'name')) });
   const recipeId = (await request(app, 'POST', `/favorites/candidates/${proposed.id}/review`, { decision: 'approve', reviewer: '测试', note: '工程测试' })).json().recipeId;
   const v1 = (await request(app, 'GET', `/recipes/${recipeId}`)).json();
+  assert.equal(v1.translations, undefined);
   const edited = structuredClone(v1.recipe);
   edited.title = { zh: '汤咖喱', en: 'Japanese soup curry' };
   edited.ingredients[1].amount = { kind: 'text', raw: '腌鸡1%；汤料另加3克' };
   const put = await request(app, 'PUT', `/recipes/${recipeId}`, edited, { 'idempotency-key': 'edit-1', 'if-match': '"v1"' });
   assert.equal(put.statusCode, 200, put.body);
-  const v2 = put.json();
-  assert.equal(v2.version, 2);
+  assert.equal(put.json().version, 2);
+  assert.equal(put.json().translations, undefined);
+  const v2 = (await request(app, 'GET', `/recipes/${recipeId}?translations=1`)).json();
   assert.equal(v2.translations.title, undefined, 'the person\'s English title wins and no Ukrainian exists yet');
-  assert.equal(v2.translations.ingredients[CURRY].amount, undefined, 'the changed amount needs a new translation');
+  assert.equal(v2.translations.ingredients[CURRY].original, undefined, 'the changed amount needs a new translation');
   assert.equal(v2.translations.ingredients[CURRY].name.en.text, 'Curry powder');
-  assert.equal((await request(app, 'GET', `/recipes/${recipeId}/revisions/1`)).json().translations.ingredients[CURRY].amount.en.text, EN[`${CURRY}:amount`], 'history keeps its translation');
+  assert.equal((await request(app, 'GET', `/recipes/${recipeId}/revisions/1?translations=1`)).json().translations.ingredients[CURRY].original.en.text, EN[`${CURRY}:original`], 'history keeps its translation');
 
   const inventory = (await request(app, 'GET', '/translations/inventory')).json();
   const current = inventory.items.find(i => i.subject.kind === 'recipe');
@@ -150,8 +160,8 @@ test('a revision keeps only translations whose source still matches, never borro
   const legName = current.fields.find(f => f.target.id === LEG && f.field === 'name');
   const later = await write(app, 'later', { job: job('b3'), entries: [{ subject: current.subject, target: legName.target, field: 'name', lang: 'en', sourceHash: legName.sourceHash, text: 'Chicken leg quarter' }] });
   assert.equal(later.json().counts.written, 1);
-  assert.equal((await request(app, 'GET', `/recipes/${recipeId}/revisions/2`)).json().translations.ingredients[LEG].name.en.text, 'Chicken leg quarter');
-  assert.equal((await request(app, 'GET', `/recipes/${recipeId}/revisions/1`)).json().translations.ingredients[LEG].name, undefined);
+  assert.equal((await request(app, 'GET', `/recipes/${recipeId}/revisions/2?translations=1`)).json().translations.ingredients[LEG].name.en.text, 'Chicken leg quarter');
+  assert.equal((await request(app, 'GET', `/recipes/${recipeId}/revisions/1?translations=1`)).json().translations.ingredients[LEG].name, undefined);
   const pinned = (await request(app, 'GET', `/translations/inventory?revision=${recipeId}@1`)).json();
   assert.ok(pinned.items.some(i => i.subject.kind === 'recipe' && i.subject.version === '1' && i.subject.pinned));
 
@@ -159,21 +169,21 @@ test('a revision keeps only translations whose source still matches, never borro
   assert.equal((await request(app, 'POST', '/translations/batches/job-test/b1/disable', { reason: '工程测试撤回' }, { 'x-kb-client': 'web' })).statusCode, 403);
   const disabled = await request(app, 'POST', '/translations/batches/job-test/b1/disable', { reason: '工程测试撤回' });
   assert.equal(disabled.statusCode, 200, disabled.body);
-  assert.equal((await request(app, 'GET', `/recipes/${recipeId}`)).json().translations.ingredients[CURRY]?.name, undefined);
+  assert.equal((await request(app, 'GET', `/recipes/${recipeId}?translations=1`)).json().translations.ingredients[CURRY]?.name, undefined);
   assert.equal((await request(app, 'GET', `/recipes?q=${encodeURIComponent('Curry powder')}`)).json().items.length, 0);
   assert.equal((await write(app, 'disabled-batch', { job: job('b1'), entries: entries(item, EN, 'en').slice(0, 1) })).statusCode, 409, 'a withdrawn batch takes no more writes');
   // The same job may answer a withdrawn text again in a new batch, even with identical words, and it shows again.
   const curryName = item.fields.find(f => f.target.id === CURRY && f.field === 'name');
   const again = await write(app, 'again', { job: job('b4'), entries: [{ subject: item.subject, target: curryName.target, field: 'name', lang: 'en', sourceHash: curryName.sourceHash, text: 'Curry powder' }] });
   assert.deepEqual(again.json().counts, { written: 1 });
-  assert.equal((await request(app, 'GET', `/recipes/${recipeId}`)).json().translations.ingredients[CURRY].name.en.text, 'Curry powder');
+  assert.equal((await request(app, 'GET', `/recipes/${recipeId}?translations=1`)).json().translations.ingredients[CURRY].name.en.text, 'Curry powder');
 });
 
 test('translation rows and batches are append-only in SQLite', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
   const app = await buildApp({ dataDir });
   t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
-  assert.equal((await request(app, 'GET', '/health')).json().schemaVersion, 7);
+  assert.equal((await request(app, 'GET', '/health')).json().schemaVersion, 8);
   await candidate(app);
   const item = (await request(app, 'GET', '/translations/inventory')).json().items[0];
   await write(app, 'en', { job: job('b1'), entries: entries(item, EN, 'en') });
@@ -185,4 +195,119 @@ test('translation rows and batches are append-only in SQLite', async t => {
     assert.throws(() => db.exec("UPDATE content_translation_batches SET generator='x'"), /disabled once/);
     assert.throws(() => db.exec('DELETE FROM content_translation_batches'), /kept/);
   } finally { db.close(); }
+});
+
+const ROW = '44444444-4444-4444-8444-444444444444', S1 = '55555555-5555-4555-8555-555555555555', S2 = '66666666-6666-4666-8666-666666666666', S3 = '77777777-7777-4777-8777-777777777777';
+const noodles = { title: { zh: '葱油面' }, ingredients: [{ id: ROW, name: { zh: '葱' }, amount: { kind: 'text', raw: '两根' } }],
+  steps: [{ id: S1, text: { zh: '葱切段' } }, { id: S2, text: { zh: '葱切段' } }, { id: S3, text: { zh: '下面煮三分钟' } }] };
+const NOODLE_EN = { title: 'Scallion oil noodles', [`${ROW}:name`]: 'Spring onion', [`${ROW}:original`]: '2 stalks',
+  [`${S1}:text`]: 'Cut the spring onion into sections', [`${S2}:text`]: 'Cut the spring onion into sections', [`${S3}:text`]: 'Cook the noodles for three minutes' };
+
+test('the sidecar is opt-in, a replayed write is byte-identical after translations change, and a borrowed row field needs the same row name', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const created = await request(app, 'POST', '/recipes', noodles, { 'idempotency-key': 'create-noodles' });
+  assert.equal(created.statusCode, 201, created.body);
+  const id = created.json().id;
+  const item = (await request(app, 'GET', `/translations/inventory`)).json().items.find(i => i.subject.id === id);
+  // Two steps with the same words are two places: each gets its own row, both from one source fingerprint.
+  const steps = item.fields.filter(f => f.field === 'text');
+  assert.deepEqual(steps.map(f => f.target.id), [S1, S2, S3]);
+  assert.equal(steps[0].sourceHash, steps[1].sourceHash);
+  assert.deepEqual((await write(app, 'n-en', { job: job('n1'), entries: entries(item, NOODLE_EN, 'en') })).json().counts, { written: 6 });
+
+  const replay = await request(app, 'POST', '/recipes', noodles, { 'idempotency-key': 'create-noodles' });
+  assert.equal(replay.headers['idempotency-replayed'], 'true');
+  assert.equal(replay.body, created.body, 'the receipt is replayed exactly, without the sidecar that changed meanwhile');
+  assert.equal((await request(app, 'GET', `/recipes/${id}`)).body.includes('"translations"'), false);
+  assert.equal((await request(app, 'GET', `/recipes/${id}/revisions/1`)).body.includes('"translations"'), false);
+  assert.equal((await request(app, 'GET', '/recipes')).body.includes('"translations"'), false);
+  const v1 = (await request(app, 'GET', `/recipes/${id}?translations=1`)).json();
+  assert.equal(v1.translations.steps[S1].text.en.text, v1.translations.steps[S2].text.en.text);
+
+  // Version 2 swaps the steps and renames the row (same ID, same words "两根"): steps follow their IDs, the amount
+  // words do not follow a different ingredient. Version 3 names it a spring onion again and borrows from version 1.
+  const renamed = structuredClone(noodles);
+  renamed.ingredients[0].name = { zh: '肉桂' };
+  renamed.steps = [noodles.steps[2], noodles.steps[0], noodles.steps[1]];
+  assert.equal((await request(app, 'PUT', `/recipes/${id}`, renamed, { 'idempotency-key': 'n-v2', 'if-match': '"v1"' })).statusCode, 200);
+  const v2 = (await request(app, 'GET', `/recipes/${id}?translations=1`)).json();
+  assert.equal(v2.translations.ingredients?.[ROW], undefined, 'neither the new name nor "两根" of another ingredient is borrowed');
+  assert.equal(v2.translations.steps[S3].text.en.text, NOODLE_EN[`${S3}:text`]);
+  assert.equal(v2.translations.steps[S1].text.en.text, NOODLE_EN[`${S1}:text`]);
+  assert.equal((await request(app, 'GET', '/translations/inventory')).json().items.find(i => i.subject.id === id)
+    .fields.find(f => f.field === 'original').status.en, 'missing', 'the job is asked again for the words in their new row');
+  assert.equal((await request(app, 'PUT', `/recipes/${id}`, noodles, { 'idempotency-key': 'n-v3', 'if-match': '"v2"' })).statusCode, 200);
+  const v3 = (await request(app, 'GET', `/recipes/${id}?translations=1`)).json();
+  assert.equal(v3.translations.ingredients[ROW].original.en.text, '2 stalks');
+  assert.equal(v3.translations.ingredients[ROW].name.en.text, 'Spring onion');
+});
+
+test('a standard ingredient revision carries its own name translation; a renamed version starts over and history keeps its own', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const made = await request(app, 'POST', '/ingredients', { name: { zh: '生姜' } }, { 'idempotency-key': 'ginger-1' });
+  assert.equal(made.statusCode, 201, made.body);
+  const ginger = made.json().id;
+  const inventory = (await request(app, 'GET', '/translations/inventory')).json();
+  const subject = inventory.items.find(i => i.subject.kind === 'ingredient' && i.subject.id === ginger);
+  assert.equal(subject.subject.version, '1');
+  assert.deepEqual(subject.fields.map(f => [f.target.kind, f.target.id, f.field, f.status.en]), [['record', '', 'name', 'missing']]);
+  const one = (lang, text) => ({ subject: { kind: 'ingredient', id: ginger, version: '1' }, target: { kind: 'record', id: '' }, field: 'name', lang, sourceHash: subject.fields[0].sourceHash, text });
+  assert.equal((await write(app, 'g-bad', { job: job('g0'), entries: [{ ...one('en', 'Ginger'), target: { kind: 'ingredient', id: ROW } }] })).statusCode, 400);
+  assert.equal((await write(app, 'g-bad2', { job: job('g0'), entries: [{ ...one('en', 'Ginger'), subject: { kind: 'recipe', id: ginger, version: '1' } }] })).statusCode, 400);
+  assert.deepEqual((await write(app, 'g-en', { job: job('g1.en'), entries: [one('en', 'Ginger')] })).json().counts, { written: 1 });
+  assert.deepEqual((await write(app, 'g-uk', { job: job('g1.uk'), entries: [one('uk', 'Імбир')] })).json().counts, { written: 1 });
+  assert.equal((await request(app, 'GET', `/ingredients/${ginger}`)).json().translations, undefined);
+  assert.deepEqual((await request(app, 'GET', `/ingredients/${ginger}?translations=1`)).json().translations,
+    { record: { name: { en: { text: 'Ginger', origin: 'machine' }, uk: { text: 'Імбир', origin: 'machine' } } } });
+
+  const renamed = await request(app, 'PUT', `/ingredients/${ginger}`, { name: { zh: '鲜姜' } }, { 'idempotency-key': 'ginger-2', 'if-match': '"v1"' });
+  assert.equal(renamed.statusCode, 200, renamed.body);
+  assert.equal((await request(app, 'GET', `/ingredients/${ginger}?translations=1`)).json().translations, undefined, 'v2 has a new name to translate');
+  assert.equal((await request(app, 'GET', `/ingredients/${ginger}/revisions/1?translations=1`)).json().translations.record.name.en.text, 'Ginger');
+  const current = (await request(app, 'GET', '/translations/inventory')).json().items.filter(i => i.subject.id === ginger);
+  assert.deepEqual(current.map(i => i.subject.version), ['2'], 'the registry lists the current version only');
+  const pinned = (await request(app, 'GET', `/translations/inventory?scope=all&ingredient=${ginger}@1`)).json().items.filter(i => i.subject.id === ginger);
+  assert.deepEqual(pinned.map(i => [i.subject.version, i.subject.pinned ?? false, i.fields[0].status.en, i.fields[0].status.uk]), [['2', false, 'missing', 'missing'], ['1', true, 'machine', 'machine']]);
+  assert.equal((await request(app, 'GET', `/translations/inventory?ingredient=${ginger}@9`)).statusCode, 404);
+
+  // English and Ukrainian are separate batches: withdrawing one leaves the other.
+  assert.equal((await request(app, 'POST', '/translations/batches/job-test/g1.en/disable', { reason: '工程测试：只撤英文' })).statusCode, 200);
+  assert.deepEqual((await request(app, 'GET', `/ingredients/${ginger}/revisions/1?translations=1`)).json().translations,
+    { record: { name: { uk: { text: 'Імбир', origin: 'machine' } } } });
+});
+
+test('search follows what the page shows: a person\'s value hides the machine word, the newest correction wins, Ukrainian capitals match', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const proposed = await candidate(app);
+  const item = (await request(app, 'GET', '/translations/inventory')).json().items[0];
+  await write(app, 's-en', { job: job('s1'), entries: entries(item, EN, 'en') });
+  const drafts = async q => (await request(app, 'GET', `/favorites/items?state=needs_review&q=${encodeURIComponent(q)}`)).json().items.length;
+  assert.equal(await drafts('soup curry'), 1);
+  // Another job corrects the title; readers pick the newest row, so search does too.
+  const title = item.fields.find(f => f.field === 'title');
+  await write(app, 's-fix', { job: { id: 'job-fix', batch: 'f1', generator: 'test translator v2' }, entries: [{ subject: item.subject, target: title.target, field: 'title', lang: 'en', sourceHash: title.sourceHash, text: 'Curry soup with chicken' }] });
+  assert.equal((await request(app, 'GET', `/favorites/candidates/${proposed.id}?translations=1`)).json().translations.title.en.text, 'Curry soup with chicken');
+  assert.equal(await drafts('soup curry'), 0, 'the superseded word no longer finds the draft');
+  assert.equal(await drafts('CURRY SOUP'), 1);
+  assert.equal((await request(app, 'POST', '/translations/batches/job-fix/f1/disable', { reason: '工程测试：撤回更正' })).statusCode, 200);
+  assert.equal(await drafts('soup curry'), 1, 'withdrawing the correction shows the earlier row again');
+
+  const recipeId = (await request(app, 'POST', `/favorites/candidates/${proposed.id}/review`, { decision: 'approve', reviewer: '测试', note: '工程测试' })).json().recipeId;
+  const library = async q => (await request(app, 'GET', `/recipes?q=${encodeURIComponent(q)}`)).json().items.length;
+  assert.equal(await library('soup curry'), 1, 'the saved recipe borrows the candidate title');
+  const v1 = (await request(app, 'GET', `/recipes/${recipeId}`)).json();
+  const edited = structuredClone(v1.recipe);
+  edited.title = { zh: '汤咖喱', en: 'Curry broth', uk: 'Суп-карі домашній' };
+  assert.equal((await request(app, 'PUT', `/recipes/${recipeId}`, edited, { 'idempotency-key': 's-v2', 'if-match': '"v1"' })).statusCode, 200);
+  assert.equal(await library('soup curry'), 0, 'the person\'s English title hides the machine one');
+  assert.equal(await library('curry broth'), 1);
+  assert.equal(await library('СУП-КАРІ ДОМАШНІЙ'), 1, 'a person\'s Ukrainian matches in capitals');
+  assert.equal(await library('CHICKEN LEG QUARTER'), 1, 'row names keep their borrowed translation');
+  assert.equal(await library('MARINADE'), 0, 'library search covers titles and ingredient names only');
 });

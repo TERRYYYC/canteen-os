@@ -67,7 +67,7 @@ function formatThree(stepIds, rowIds) {
 
 test('AC1/AC4: legacy revisions read byte-for-byte as before; a format 3 revision returns original, canteen quantity with source, and unknowns', async t => {
   const f = await fixture(t, { legacyRows: true });
-  // Old migrations are untouched: this format added or changed none; later additive migrations (007 translations) only append.
+  // Old migrations are untouched: this format added or changed none; later additive migrations (007 kitchen catalog, 008 translations) only append.
   const migrations = new DatabaseSync(f.dbPath, { readOnly: true });
   t.after(() => migrations.isOpen && migrations.close());
   const applied = migrations.prepare('SELECT version,name,sha256 FROM schema_migrations ORDER BY version').all().map(r => ({ ...r }));

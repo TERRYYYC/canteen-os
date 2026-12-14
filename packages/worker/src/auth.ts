@@ -73,7 +73,7 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   ...Object.fromEntries(KNOWLEDGE_ROUTES.map(([method, path]) => [
     // KB recipe lists can expose cover URLs; detail/history include original
     // source text and media. Buyers use the separately published catalog.
-    `${method} ${path}`, path.startsWith('/knowledge/favorites') || path.startsWith('/knowledge/recipes') || path === '/knowledge/assets/:id/content' ? ["chef", "admin"] : method === "GET" ? ["chef", "buyer", "admin"] : ["chef", "admin"],
+    `${method} ${path}`, path.startsWith('/knowledge/favorites') || path.startsWith('/knowledge/recipes') || path.startsWith('/knowledge/kitchen') || path === '/knowledge/assets/:id/content' ? ["chef", "admin"] : method === "GET" ? ["chef", "buyer", "admin"] : ["chef", "admin"],
   ])) as Record<string, readonly Role[]>,
   "POST /knowledge-materializations/recipes/:id": ["chef", "admin"],
   "POST /knowledge-materializations/:id": ["chef", "admin"],

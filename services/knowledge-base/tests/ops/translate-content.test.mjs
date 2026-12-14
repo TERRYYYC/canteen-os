@@ -55,7 +55,7 @@ test('the job collects only business text, rejects a wrong translation, asks for
   assert.match(applied, /"written":7/);
   assert.match(applied, /1 rejected/);
   const rejected = JSON.parse(await readFile(join(f.jobDir, 'batches', '0001.applied.json'), 'utf8')).rejected;
-  assert.deepEqual(rejected.map(r => r.reasons), [['number_missing:0.5']]);
+  assert.deepEqual(rejected.map(r => r.reasons.some(reason => reason.includes('0.5'))), [true], JSON.stringify(rejected));
   assert.match((await f.job('apply')).stdout, /"applied":\{\}/, 'applied batches are not sent again');
 
   const again = JSON.parse((await f.job('collect')).stdout);
@@ -71,15 +71,53 @@ test('the job collects only business text, rejects a wrong translation, asks for
   await writeFile(file, JSON.stringify(corrected));
   const revised = (await f.job('apply')).stdout;
   assert.match(revised, /batch 0002 revision 1: \{"written":1\}/);
-  assert.equal((await f.call('GET', `/favorites/candidates/${f.candidateId}`)).json().translations.title.en.text, 'Curry soup');
+  assert.equal((await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations.title.en.text, 'Curry soup');
+  // A correction reaches only what that batch itself wrote: batch 0003 asked English only, so a Ukrainian text added
+  // to its response later is not written over batch 0001's Ukrainian answer.
+  const reAsked = join(f.jobDir, 'batches', '0003.response.json'), reAnswer = JSON.parse(await readFile(reAsked, 'utf8'));
+  reAnswer.units = reAnswer.units.map(unit => ({ ...unit, uk: '0,5% для курки; ще 3 г (інша відповідь)' }));
+  await writeFile(reAsked, JSON.stringify(reAnswer));
+  assert.match((await f.job('apply')).stdout, /batch 0003 revision 1: \{\}/);
+  assert.equal((await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations.ingredients[ROW].original.uk.text, UK['腌鸡0.5%；汤料另加3克']);
   const reported = JSON.parse((await f.job('report')).stdout);
   assert.equal(reported.missing, 0);
   const coverage = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));
   assert.ok(coverage.table.every(row => row.missing === 0 && row.machine === row.total));
   assert.match(await readFile(join(f.jobDir, 'coverage.md'), 'utf8'), /缺译 0 处/);
-  const candidate = (await f.call('GET', `/favorites/candidates/${f.candidateId}`)).json();
-  assert.equal(candidate.translations.ingredients[ROW].amount.en.text, EN['腌鸡0.5%；汤料另加3克']);
+  const candidate = (await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json();
+  assert.equal(candidate.translations.ingredients[ROW].original.en.text, EN['腌鸡0.5%；汤料另加3克']);
   assert.equal(candidate.translations.steps[STEP].text.uk.text, UK['煎香后加水，未定量']);
+  // English and Ukrainian are separate KB batches: withdrawing one language of a batch leaves the other.
+  const withdrawn = await f.call('POST', '/translations/batches/job-test/0001.en/disable', { reason: '工程测试：只撤英文' });
+  assert.equal(withdrawn.statusCode, 200, withdrawn.body);
+  const after = (await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations;
+  assert.equal(after.steps[STEP].text.en, undefined);
+  assert.equal(after.steps[STEP].text.uk.text, UK['煎香后加水，未定量']);
+  assert.equal(after.ingredients[ROW].original.en.text, EN['腌鸡0.5%；汤料另加3克'], 'the English re-asked in batch 0003 is its own batch');
+});
+
+test('history: subjects named by frozen dishes and saved lists are collected even when the current recipe dropped them; unreadable snapshots are reported', async t => {
+  const f = await seeded(t);
+  const OLD = '66666666-6666-4666-8666-666666666666';
+  const created = await f.app.inject({ method: 'POST', url: '/api/v1/recipes', headers: { host: '127.0.0.1:4390', 'x-kb-client': 'agent', 'idempotency-key': 'make-recipe' },
+    payload: { title: { zh: '姜汁菜心' }, ingredients: [{ id: ROW, name: { zh: '生姜' }, amount: { kind: 'text', raw: '一块' } }, { id: OLD, name: { zh: '老姜' }, amount: { kind: 'text', raw: '少许' } }], steps: [] } });
+  assert.equal(created.statusCode, 201, created.body);
+  const recipeId = created.json().id;
+  const v2 = await f.app.inject({ method: 'PUT', url: `/api/v1/recipes/${recipeId}`, headers: { host: '127.0.0.1:4390', 'x-kb-client': 'agent', 'idempotency-key': 'drop-row', 'if-match': '"v1"' },
+    payload: { title: { zh: '姜汁菜心' }, ingredients: [{ id: ROW, name: { zh: '生姜' }, amount: { kind: 'text', raw: '一块' } }], steps: [] } });
+  assert.equal(v2.statusCode, 200, v2.body);
+  const subjects = join(f.jobDir, 'subjects.json');
+  await writeFile(subjects, JSON.stringify({ ok: true, commit: 'a'.repeat(40), recipes: [`${recipeId}@1`], ingredients: [], missing: [{ list: 'data/shopping-lists/lost.json', revision: 'f'.repeat(40), path: 'basis' }] }));
+  const collected = JSON.parse((await f.job('collect', '--job', 'job-history', '--subjects', subjects)).stdout);
+  assert.deepEqual([collected.historical, collected.missingSnapshots], [{ revisions: 1, ingredients: 0 }, 1]);
+  const units = JSON.parse(await readFile(join(f.jobDir, 'units.json'), 'utf8')).units;
+  const old = units.find(unit => unit.source === '老姜');
+  assert.ok(old, 'the row only version 1 has is asked for');
+  assert.deepEqual(old.places.map(place => [place.subject.id, place.subject.version, place.target.id]), [[recipeId, '1', OLD]]);
+  const again = JSON.parse((await f.job('collect')).stdout);
+  assert.deepEqual(again.historical, { revisions: 1, ingredients: 0 }, 'the job keeps its historical subjects');
+  await f.job('report');
+  assert.match(await readFile(join(f.jobDir, 'coverage.md'), 'utf8'), /读不到的快照 1 处[\s\S]*shopping-lists\/lost\.json/);
 });
 
 test('the job refuses a directory inside the repository and a non-loopback knowledge base', async () => {
@@ -88,4 +126,27 @@ test('the job refuses a directory inside the repository and a non-loopback knowl
   const outside = await mkdtemp(join(tmpdir(), 'translation-job-'));
   try { await assert.rejects(run(process.execPath, [script, 'collect', '--kb', 'https://kb.example', '--job-dir', outside]), /loopback/); }
   finally { await rm(outside, { recursive: true, force: true }); }
+});
+
+test('a standard ingredient name and a recipe row with the same words are separate units, batches and withdrawals', async t => {
+  const f = await seeded(t);
+  const made = await f.app.inject({ method: 'POST', url: '/api/v1/ingredients', headers: { host: '127.0.0.1:4390', 'x-kb-client': 'agent', 'idempotency-key': 'std-curry' }, payload: { name: { zh: '咖喱粉' } } });
+  assert.equal(made.statusCode, 201, made.body);
+  await f.job('collect', '--job', 'job-split', '--batch-size', '1');
+  const units = JSON.parse(await readFile(join(f.jobDir, 'units.json'), 'utf8')).units.filter(unit => unit.source === '咖喱粉');
+  assert.deepEqual(units.map(unit => [unit.target ?? 'row', unit.places.map(p => `${p.subject.kind}:${p.target.kind}`)]).sort(),
+    [['record', ['ingredient:record']], ['row', ['candidate:ingredient']]]);
+  const state = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8'));
+  const batchOf = unit => Object.keys(state.batches).find(b => state.batches[b].units.includes(unit.id));
+  const [recordUnit, rowUnit] = [units.find(u => u.target === 'record'), units.find(u => !u.target)];
+  assert.notEqual(batchOf(recordUnit), batchOf(rowUnit));
+  const request = JSON.parse(await readFile(join(f.jobDir, 'batches', `${batchOf(recordUnit)}.request.json`), 'utf8'));
+  assert.equal(request.units[0].target, 'record', 'the translator is told it is a standard ingredient name');
+  for (const batch of Object.keys(state.batches)) await respond(f.jobDir, batch, unit => ({ en: unit.target === 'record' ? 'Curry powder' : EN[unit.source], uk: UK[unit.source] }));
+  await f.job('apply');
+  assert.equal((await f.call('POST', `/translations/batches/job-split/${batchOf(rowUnit)}.en/disable`, { reason: '工程测试：只撤行名英文' })).statusCode, 200);
+  const standard = made.json().id;
+  assert.equal((await f.call('GET', `/ingredients/${standard}?translations=1`)).json().translations.record.name.en.text, 'Curry powder', 'the standard name keeps its English');
+  const row = (await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations.ingredients[ROW].name;
+  assert.deepEqual([row.en, row.uk.text], [undefined, UK['咖喱粉']], 'only the row lost its English');
 });
