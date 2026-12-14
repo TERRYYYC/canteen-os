@@ -1140,3 +1140,191 @@ test('实做记录页的地址：带计划，可带周一和菜单版本；无�
   assert.equal(pages.cookingLogHref(PLAN, null, 'abc'), `#/admin/cooking-log?plan=${PLAN}`, '版本不是提交号就不带');
   assert.equal(pages.cookingLogHref('Bad_Id'), '#/admin/cooking-log', '计划标识不合法就不带');
 });
+
+/**
+ * 连续重开（第五轮复核的补测）：每次重读取到快照后先扣住响应，等同一会话重开页面并读完再放行。
+ * 四条路径：迟到的成功回执（receipt）、菜单已改被拒后的重读（conflict）、别的计划也确认了同一道菜（cross-plan）、
+ * 这一格随后被撤销（undo）。最后在页面上点 JSON、CSV 导出，从下载的内容分别重算。
+ */
+async function reopenRace(path, interruptions) {
+  const w = worker();
+  const dinner = ['2026-12-14', 'dinner', kbB];
+  const historical = path === 'receipt' || path === 'conflict';
+  w.menus.set(OLD, w.slots.filter(slot => slot.dishRef !== kbB));
+  w.planBlobs.set(OLD, '8'.repeat(40));
+  let { el } = await open(w);
+  await loaded(w, el);
+  const reopen = async (old) => {
+    el.remove();
+    const hash = `#/admin/cooking-log?plan=${PLAN}` + (old ? `&revision=${OLD}` : '');
+    ({ el } = await open(w, { hash, sameSession: true }));
+    await until(() => shown(el, LUNCH_A), '重开页已读出午餐');
+    assert.equal(Boolean(shown(el, dinner)), !old);
+  };
+  const receipt = Promise.withResolvers();
+  w.onPost = async (call) => {
+    if (path === 'conflict') {
+      w.head = 'd'.repeat(40);
+      w.planBlobSha = '7'.repeat(40);
+      w.slots = w.slots.filter(slot => slot.mealType !== 'breakfast');
+    }
+    const out = w.post(call.body, call.headers);
+    assert.equal(out.status, path === 'conflict' ? 409 : 200);
+    await receipt.promise;
+    return out;
+  };
+  shown(el, LUNCH_A).click();
+  await until(() => w.posts.length === 1, '已发出确认');
+  if (path !== 'conflict') await reopen(false); // 使迟到的 200 触发对账
+  let release = receipt.resolve;
+  for (let i = 1; i <= interruptions; i++) {
+    const gate = Promise.withResolvers();
+    let started = false;
+    w.onView = async (call) => {
+      w.onView = null; // 重开页的读取照常返回
+      const snapshot = structuredClone(w.view(call.url.searchParams.get('revision') ?? undefined));
+      started = true;
+      await gate.promise;
+      return snapshot;
+    };
+    release();
+    await until(() => started || pages.inspectReloadSafety().reason === 'clear', `第 ${i} 次重读已取到快照`);
+    assert.ok(started, `第 ${i} 次重读：这一笔没有再读就落定了——判不清先后的读回不该采用`);
+    if (path === 'cross-plan' && i === interruptions) {
+      w.elsewhere.push(done('2026-12-21', 'lunch', KEY_A, kbA));
+      w.head = 'f'.repeat(40);
+    }
+    if (path === 'undo' && i === interruptions) {
+      w.records = [{ ...w.records[0], status: 'undone', revision: 2 }];
+      w.blobSha = '6'.repeat(40);
+      w.head = 'f'.repeat(40);
+    }
+    await reopen(historical && i === interruptions);
+    release = gate.resolve;
+  }
+  const read = () => ({
+    historical: el.querySelector('.adm-cooking-version').textContent.includes(OLD),
+    latestOnlyDinner: Boolean(shown(el, dinner)),
+    count: Number(count(el, KEY_A) ?? 0),
+  });
+  const before = read();
+  assert.equal(before.historical, historical);
+  release();
+  await until(() => state(shown(el, LUNCH_A)) !== 'pending' && pages.inspectReloadSafety().reason === 'clear', '写入已落定');
+  for (let i = 0; i < 5; i++) await turn();
+  const after = read();
+  const displayed = state(shown(el, LUNCH_A));
+  const recorded = w.records[0]?.status ?? 'unconfirmed';
+  // 两种导出：JSON 看记录明细和榜单，CSV 看明细行。只用固定的合成明细，不含引号、逗号或换行的字段。
+  el.querySelector('[data-cooking-export="json"]').click();
+  await until(() => downloads.length === 1, '下载 JSON');
+  el.querySelector('[data-cooking-export="csv"]').click();
+  await until(() => downloads.length === 2, '下载 CSV');
+  const doc = JSON.parse(await downloads[0].text());
+  const json = doc.records.filter(r => r.recipeKey === KEY_A && r.status === 'done').length;
+  const [header, ...rows] = (await downloads[1].text()).trim().split(/\r?\n/);
+  const columns = header.split(',');
+  const csv = rows.filter((line) => {
+    const parts = line.split(',');
+    return parts[columns.indexOf('recipeKey')] === KEY_A && parts[columns.indexOf('status')] === 'done';
+  }).length;
+  const gets = w.gets;
+  el.remove();
+  return { path, interruptions, gets, before, after, displayed, recorded, exported: { json, csv },
+    issue: after.historical !== historical || after.latestOnlyDinner === historical || after.count !== json || after.count !== csv
+      || displayed !== recorded || json !== csv || json !== (doc.leaderboard.find(r => r.recipeKey === KEY_A)?.count ?? 0) };
+}
+
+test('连续重开：回执对账和冲突重读的每一次读回都判得清先后才采用——重开几次，页面都仍是重开时选的那一版，格子、次数榜与 JSON、CSV 导出一致', async () => {
+  const results = [];
+  for (const path of ['receipt', 'conflict', 'cross-plan', 'undo']) for (const n of [2, 3, 4]) results.push(await reopenRace(path, n));
+  assert.deepEqual(results.filter(r => r.issue), [], '重开页刚读到的视图没有被过时的读回盖掉');
+  // 判不清先后就再读，没有「到第三次硬采用」。每次被重开打断的读都不算，最后补一次判得清的。
+  // 成功回执的三条路径读 n + 1 次（n 次被打断，1 次作数）；读取总数里另有首读 1 次、重开 n 次，和放行回执之前先重开的那 1 次。
+  // 菜单已改那条在历史版本上不再读，由「正在看较早的一版」直接说明：读 n 次，另有首读 1 次、重开 n 次。
+  const reads = results.map(r => [r.path, r.interruptions, r.gets - 1 - r.interruptions - (r.path === 'conflict' ? 0 : 1)]);
+  assert.deepEqual(reads, ['receipt', 'conflict', 'cross-plan', 'undo'].flatMap(path => [2, 3, 4].map(n => [path, n, path === 'conflict' ? n : n + 1])));
+});
+
+test('地址点名的那一版原是最新，随后被别人换菜：勾选被拒后仍照点名的那一版画着，不读、不换成最新菜单；说明菜单已更新，请回到最新版', async () => {
+  const w = worker(); const dinnerCell = ['2026-12-14', 'dinner', kbB];
+  w.menus.set(R, structuredClone(w.slots));
+  const hash = `#/admin/cooking-log?plan=${PLAN}&revision=${R}`;
+  const { el } = await open(w, { hash });
+  await loaded(w, el);
+  assert.ok(shown(el, dinnerCell), '点名的那一版此刻就是最新：晚餐的羊腩煲在');
+  // 另一端换了菜：晚餐的羊腩煲换走，提交也往前走了。
+  w.slots = w.slots.filter(s => !(s.date === '2026-12-14' && s.mealType === 'dinner' && s.dishRef === kbB));
+  w.planBlobSha = 'd'.repeat(40); w.head = 'e'.repeat(40);
+  shown(el, LUNCH_A).click();
+  await until(() => alerts(el).length === 1 && pages.inspectReloadSafety().reason === 'clear', '被拒，有了结论');
+  for (let i = 0; i < 5; i++) await turn();
+  assert.ok(shown(el, LUNCH_A) && shown(el, dinnerCell), '仍是指名的那一版菜单：被换走的晚餐还在');
+  const version = el.querySelector('.adm-cooking-version').textContent;
+  assert.ok(version.includes(R) && version.includes('正在看较早的一版菜单'), '格子依据仍是指名的版本，页面知道它已是较早的一版');
+  assert.equal(location.hash, hash, '地址没变');
+  assert.deepEqual([state(shown(el, LUNCH_A)), w.records.length, w.posts.length], ['unconfirmed', 0, 1], '那一下没有记下，也没有替师傅重发');
+  assert.match(alerts(el)[0], /菜单计划已更新/);
+  assert.doesNotMatch(alerts(el)[0], /已换成最新菜单/);
+  const latest = el.querySelector('.adm-cooking-status').querySelector('a')?.getAttribute('href') ?? '';
+  assert.deepEqual([latest.includes('revision='), latest.includes(`plan=${PLAN}`), latest.includes('/2026-12-14')], [false, true, true], '给「回到最新版」：不带版本，仍是这份计划的这一周');
+  assert.ok(cookingCalls(w).filter(c => c.url.pathname === `/cooking-logs/${PLAN}`).every(c => c.method === 'POST' || c.url.searchParams.get('revision') === R), '没有去读最新版');
+});
+
+test('点名的那一版原是最新，保存途中重开，提交之后菜单才被别人换掉：对账读到的最新菜单不换掉点名的那一版，如实说明它已是较早的一版', async () => {
+  const w = worker(); const dinnerCell = ['2026-12-14', 'dinner', kbB];
+  w.menus.set(R, structuredClone(w.slots));
+  const hash = `#/admin/cooking-log?plan=${PLAN}&revision=${R}`;
+  const first = await open(w, { hash });
+  await loaded(w, first.el);
+  let land; const held = new Promise(resolve => { land = resolve; });
+  w.onPost = async (call) => { w.onPost = null; await held; return w.post(call.body, call.headers); };
+  shown(first.el, LUNCH_A).click();
+  await until(() => w.posts.length === 1, '确认在途，还没落地');
+  first.el.remove();
+  const back = await open(w, { sameSession: true, hash });
+  await until(() => box(back.el, ...LUNCH_A), '重开读出点名的那一版（此时还没记下）');
+  // 这一笔记下之后、对账读取之前，另一端换了菜。
+  w.onView = () => { w.onView = null; w.slots = w.slots.filter(s => !(s.date === '2026-12-14' && s.mealType === 'dinner' && s.dishRef === kbB)); w.planBlobSha = 'd'.repeat(40); w.head = 'f'.repeat(40); };
+  land();
+  await until(() => state(shown(back.el, LUNCH_A)) === 'done' && alerts(back.el).length === 1 && pages.inspectReloadSafety().reason === 'clear', '存好了，对账也读过了');
+  for (let i = 0; i < 5; i++) await turn();
+  assert.ok(shown(back.el, dinnerCell), '仍是点名的那一版菜单：被换走的晚餐还在，没有换成最新菜单');
+  const version = back.el.querySelector('.adm-cooking-version').textContent;
+  assert.ok(version.includes(R) && version.includes('正在看较早的一版菜单'), '格子依据仍是指名的版本，页面知道它已是较早的一版');
+  assert.equal(location.hash, hash, '地址没变');
+  assert.deepEqual([w.records[0].status, w.posts.length], ['done', 1]);
+  assert.match(alerts(back.el)[0], /正在看较早的一版菜单/);
+});
+
+test('保存途中重开到历史版本、对账的那次读取失败：这一笔照常记为存好了；新确认的菜不在历史菜单里，「已不在这版菜单里」缺它——如实说明并给重试读取，读出来就有撤销入口', async () => {
+  const w = worker(); const dinnerCell = ['2026-12-14', 'dinner', kbB];
+  w.menus.set(OLD, w.slots.filter(s => s.dishRef !== kbB)); w.planBlobs.set(OLD, '8'.repeat(40));
+  const first = await open(w);
+  await loaded(w, first.el);
+  let land; const held = new Promise(resolve => { land = resolve; });
+  w.onPost = async (call) => { w.onPost = null; await held; return w.post(call.body, call.headers); };
+  shown(first.el, dinnerCell).click();
+  await until(() => w.posts.length === 1, '晚餐的确认在途，还没落地');
+  first.el.remove();
+  const back = await open(w, { sameSession: true, hash: `#/admin/cooking-log?plan=${PLAN}&revision=${OLD}` });
+  await until(() => box(back.el, ...LUNCH_A), '重开在历史版本上，此时还没有历史记录');
+  assert.equal(back.el.querySelector('[data-cooking-undo]'), null);
+  w.onView = () => ({ message: 'unavailable' }); w.onViewStatus = 503;
+  land();
+  await until(() => alerts(back.el).length === 1 && pages.inspectReloadSafety().reason === 'clear', '回执落地，对账的读取失败');
+  for (let i = 0; i < 5; i++) await turn();
+  assert.deepEqual([w.records.length, w.records[0].status, w.view(OLD).offMenu.length, w.posts.length], [1, 'done', 1, 1], 'Worker 已记下，仍读得到一条可撤销的历史记录；没有重发');
+  assert.equal(back.el.querySelector('[data-cooking-undo]'), null, '回执不带这份列表：页面上还没有撤销入口');
+  assert.match(alerts(back.el)[0], /已经保存/);
+  assert.doesNotMatch(alerts(back.el)[0], /没有记下|没有存下/);
+  const retry = back.el.querySelector('.adm-cooking-status').querySelector('button');
+  assert.ok(retry, '给「重试读取」');
+  w.onView = null; w.onViewStatus = undefined;
+  retry.click();
+  await until(() => back.el.querySelector('[data-cooking-undo]'), '重试读到历史记录');
+  assert.deepEqual([alerts(back.el), count(back.el, KEY_B)], [[], '1']);
+  back.el.querySelector('[data-cooking-undo]').click();
+  await until(() => w.posts.length === 2 && back.el.querySelector('[data-cooking-undo]') === null, '撤销存好');
+  assert.deepEqual([w.posts[1].body.status, w.posts[1].body.planRevision, w.records[0].status], ['undone', R, 'undone'], '带记录自己那版计划的坐标');
+});

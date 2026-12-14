@@ -13,6 +13,10 @@
  *
  * 回执和重读都晚一些才落地。落地时这份计划的视图可能已经被别的读取换过（师傅离开后重开这一页）：那时的回执不盖掉页面已经
  * 读到的新状态，冲突后的重读不换掉师傅重开时选的那一版菜单，都按页面此刻画着的再核对一次。这一笔写入的结论照常保留。
+ * 再读的这一次又赶上视图被换（师傅接着重开），读回来的判不清先后，就不采用、再读，不设次数：到点硬采用，采用的正是判不清的那一次。
+ * 地址点名了菜单版本时，这一页画的就是那一版：菜单被别人换过也不换成最新版，说明并请师傅回到最新版。
+ * 回执不带「已不在这版菜单里」的列表。对账的那次读取读不出来、只能照回执更新时，这一笔新确认的菜又不在页面此刻画的菜单里，
+ * 列表里就缺它：格子照回执显示，状态栏如实说明并给「重试读取」，读出来才补齐。
  *
  * 排队中的写入、它们的结果和这份计划的最新视图记在会话里（PlanLog），不记在页面上。换周、后退、换语言都会卸载这一页，
  * 排队中的照常发完，结果还是送到正在画着这份计划的页面；没有页面的时候，没存下的原因留到下一次打开这份计划时说明。
@@ -86,6 +90,13 @@ const copy = {
   changedUndo: ['菜单计划已更新，已换成最新菜单。刚才的撤销没有保存，看过之后再点一次。',
     'The menu plan changed and the latest menu is now shown. That undo was not saved; check it and click again.',
     'План меню змінився, тепер показано актуальне меню. Скасування не збережено; перегляньте й натисніть ще раз.'],
+  pinnedChanged: ['菜单计划已更新：地址指名的这一版现在是较早的一版，仍照它画着，刚才那一下没有记下。要在最新菜单上勾选，先回到最新版。',
+    'The menu plan changed: the version named in the address is now an earlier one and is still shown; that click was not saved. To mark on the latest menu, return to it first.',
+    'План меню змінився: версія, зазначена в адресі, тепер старіша й досі показана; ту позначку не збережено. Щоб відмітити в актуальному меню, спершу поверніться до нього.'],
+  unsynced: ['刚才那一下已经保存，但这页的记录没能重新读到，「已不在这版菜单里」的列表可能不全。',
+    'That click was saved, but this page could not read the records back; the list of dishes no longer on this menu may be incomplete.',
+    'Цю позначку збережено, але сторінці не вдалося повторно прочитати записи, тож список страв, яких уже немає в цьому меню, може бути неповним.'],
+  readAgain: ['重试读取', 'Read again', 'Прочитати ще раз'],
   raced: ['这一格刚被别人改过，已显示最新状态。确认无误后再点一次。', 'Someone else just changed this cell; the latest state is now shown. Click again once you have checked it.',
     'Хтось щойно змінив цю клітинку; тепер показано актуальний стан. Перевірте й натисніть ще раз.'],
   savingNav: ['正在保存，存好后自动前往。', 'Saving; you will be taken there once everything is saved.', 'Зберігаємо; після збереження перейдемо далі.'],
@@ -149,6 +160,9 @@ interface Write {
 /** 一笔有了结论，通知画着这份计划的页面。 */
 type Change = { write: Write };
 
+/** 状态栏的一条：一段说明，右侧可带一个动作（链接或按钮）。 */
+interface StatusLine { kind: 'warn' | 'info'; text: string; action?: { label: string; href?: string; onClick?: () => void } }
+
 /**
  * 一份计划在这次会话里的实做记录：最新知道的视图、没落定的写入和没存下的原因。换周、后退、换语言都会卸载页面，
  * 这些不跟着走——师傅点过的那一下不能因为换了页面就没有了，结果也要送到他重开的那一页。页面只是它的一个视图。
@@ -164,17 +178,30 @@ interface PlanLog {
   failures: number;
   /** 视图或写入每有变化加一。读取在途时它变了，读回来的可能比已经知道的旧，这份读取就不采用。 */
   changed: number;
+  /**
+   * 页面画着的视图有一处没跟着读回来：回执对账的读取失败，只能照回执更新，而这一笔新确认的菜不在页面此刻画的菜单里，
+   * 「已不在这版菜单里」缺它。任何一次读回完整视图就清掉；在此之前状态栏说明并给重试读取。
+   */
+  unsynced: boolean;
   draining: boolean;
   /** 整页更新把关那里的登记：写入的票据由这里领、这里销，页面卸载不影响。 */
   guard: AuxiliaryEditHandle | null;
-  /** 正画着这份计划的页面，有变化就逐个叫一遍。 */
-  pages: Set<{ el: HTMLElement; sync: (change?: Change) => void }>;
+  /** 正画着这份计划的页面，有变化就逐个叫一遍。revision 是各自地址点名的菜单版本；没点名（看最新）为 null。 */
+  pages: Set<{ el: HTMLElement; revision: string | null; sync: (change?: Change) => void }>;
 }
 const plans = new Map<string, PlanLog>();
 const unsettled = (plan: PlanLog): Write[] => plan.writes.filter((write) => !write.settled);
 const failed = (plan: PlanLog): Write[] => plan.writes.filter((write) => write.failure);
 const watched = (plan: PlanLog): boolean => [...plan.pages].some((page) => page.el.isConnected);
 const swap = (plan: PlanLog, view: CookingLogView): void => { plan.view = view; plan.changed++; };
+/** 采用一次读回来的完整视图。 */
+const adopt = (plan: PlanLog, view: CookingLogView): void => { plan.unsynced = false; swap(plan, view); };
+/** 地址点名的菜单版本，以最后画上去的那一页为准；地址没点名（看最新），或者此刻没有页面在画，就是 null。 */
+const pinnedOf = (plan: PlanLog): string | null => {
+  let pinned: string | null = null;
+  for (const page of plan.pages) if (page.el.isConnected) pinned = page.revision;
+  return pinned;
+};
 const touch = (plan: PlanLog, change?: Change): void => { plan.changed++; for (const page of plan.pages) page.sync(change); };
 
 /** 导出文件名用本地日期，不用时间戳：师傅找的是「哪一天导出的那份」。 */
@@ -238,13 +265,17 @@ const reread = async (plan: PlanLog, at: string | null): Promise<CookingLogView 
 
 /**
  * 回执对账用的重读：按页面此刻画的这一版读——是最新的就读最新的，否则读那一版。
- * 读取在途时这份计划的视图又被换过，读回来的可能比已经知道的旧：不采用，再读一次，最多三次。读不出来返回 null。
+ * 读取在途时这份计划的视图又被换过，读回来的可能比已经知道的旧：不采用，再读。不设次数——到点硬采用，采用的正是判不清先后的那一次；
+ * 换视图的只有师傅自己的重开、换周，停下来就有判得清的一次。读不出来返回 null。
+ * 地址点名了版本时这一页画的就是那一版：读回的最新菜单已经不是这一页画着的那一版（提交之后被别人换过），就不换成它，读点名的那一版。
+ * menuMoved：最新菜单已知换过（菜单冲突），不必先读最新版比对，直接读这一页画着的那一版。
  */
-async function rereadPainted(plan: PlanLog): Promise<CookingLogView | null> {
-  for (let round = 0; ; round++) {
-    const before = plan.changed, view = plan.view!;
-    const fresh = await reread(plan, view.revision === view.commit ? null : view.revision);
-    if (!fresh || plan.changed === before || round >= 2) return fresh;
+async function rereadPainted(plan: PlanLog, menuMoved = false): Promise<CookingLogView | null> {
+  for (;;) {
+    const before = plan.changed, view = plan.view!, latest = view.revision === view.commit && !menuMoved;
+    let fresh = await reread(plan, latest ? null : view.revision);
+    if (fresh && latest && pinnedOf(plan) !== null && fresh.planBlobSha !== view.planBlobSha) fresh = await reread(plan, view.revision);
+    if (!fresh || plan.changed === before) return fresh;
   }
 }
 
@@ -282,9 +313,11 @@ async function attempt(plan: PlanLog, write: Write, guard: AuxiliaryEditHandle, 
     const result = await api.setRecord(plan.id, change(), condition(before.blobSha));
     if (plan.changed === sent) { apply(result); return; }
     const fresh = await rereadPainted(plan);
-    if (fresh) { swap(plan, fresh); write.older = wasLatest && fresh.revision !== fresh.commit; return; }
+    if (fresh) { adopt(plan, fresh); write.older = wasLatest && fresh.revision !== fresh.commit; return; }
     if (plan.view!.blobSha !== before.blobSha || result.blobSha === before.blobSha) { write.older = wasLatest && plan.view!.revision !== plan.view!.commit; return; }
     apply(result);
+    // 照回执更新的这份视图只缺一处：这一笔新确认的菜不在页面此刻画的菜单里，回执又带不来「已不在这版菜单里」的列表。
+    plan.unsynced = status === 'done' && !plan.view!.slots.some((slot) => cellKey(slot) === target.key);
   };
   try {
     await send();
@@ -292,16 +325,23 @@ async function attempt(plan: PlanLog, write: Write, guard: AuxiliaryEditHandle, 
     if (isApiError(caught) && DEFINITE.has(caught.status)) throw caught;
     guard.markUnknown(ticket);
     const moved = planMoved(caught);
-    // 读回来的视图只在读取在途时这份计划的视图没被换过时采用。换了（师傅离开后重开这一页，读回了所选的那一版），
-    // 读回来的可能比已经知道的旧，还会换掉师傅选的菜单：不采用，按页面此刻画着的再判断一次，最多三次。
-    for (let round = 0; ; round++) {
+    for (;;) {
       // 较早那一版里的勾选永远落不到当前菜单上：不重读、不重发，请师傅回到最新版。
       if (moved && plan.view!.revision !== plan.view!.commit) { write.failure = { key: 'older', latest: true }; return; }
+      // 地址点名了这一版，页面一直当地它是最新；菜单被别人换过，它成了较早的一版。地址还指着它，就不换成最新版：
+      // 照它再读一次，让页面知道自己已是较早的一版（读不出来也不影响结论：这一下确实没记下），请师傅回到最新版。
+      if (moved && pinnedOf(plan) !== null) {
+        const fresh = await rereadPainted(plan, true);
+        if (fresh) adopt(plan, fresh);
+        write.failure = { key: 'pinnedChanged', latest: true }; return;
+      }
       const sent = plan.changed;
       // 菜单改了就重读最新版；其余情况重读正在看的那一版。
       const fresh = await reread(plan, moved ? null : plan.view!.revision);
       if (!fresh) throw caught;                                    // 重读也失败：按没存下处理，如实提示
-      if (plan.changed === sent || round >= 2) { swap(plan, fresh); break; }
+      // 读回来的视图只在读取在途时这份计划的视图没被换过时采用。换了（师傅离开后重开这一页，读回了所选的那一版），
+      // 读回来的可能比已经知道的旧，还会换掉师傅选的菜单：不采用，按页面此刻画着的再读，不设次数（同 rereadPainted）。
+      if (plan.changed === sent) { adopt(plan, fresh); break; }
     }
     if ((recordOf(plan.view!.records, target.key)?.status ?? 'undone') === status) return;   // 已是目标状态：那一次其实已经生效
     if (!conflict(caught)) throw caught;
@@ -386,7 +426,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
    */
   const previous = plans.get(planId);
   const plan: PlanLog = previous && previous.session === session ? previous
-    : { id: planId, session, view: null, writes: [], failures: 0, changed: 0, draining: false, guard: null, pages: new Set() };
+    : { id: planId, session, view: null, writes: [], failures: 0, changed: 0, unsynced: false, draining: false, guard: null, pages: new Set() };
   if (plan !== previous) { previous?.guard?.dispose(); plans.set(planId, plan); }
   else plan.writes = plan.writes.filter((write) => !write.settled || !write.shown);
   /** 这一页自己的第一次读取采用了才画：刚重开时 PlanLog 里可能还是上一次的视图。 */
@@ -425,17 +465,18 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   const reason = (failure: Failure): string => 'key' in failure ? text(lang, failure.key) : messageOf(failure.failure);
   const describe = (write: Write): string => `${write.stranded ? t('stranded', { n: write.stranded }) : ''}${where(write.target)}：${reason(write.failure!)}`;
   /**
-   * 状态栏：没存下的提示（按格子）最优先，其次是临时的一条说明。rendered 记着现在画的是什么，同一份内容不重画。
-   * 还没给师傅看过的原因在第一次说明时带上「离开这一页时有 n 下没有存下」。
+   * 状态栏：没存下的提示（按格子）最优先，其次是「有一处没跟着读回来」（带着重试读取），再其次是临时的一条说明。
+   * rendered 记着现在画的是什么，同一份内容不重画。还没给师傅看过的原因在第一次说明时带上「离开这一页时有 n 下没有存下」。
    */
   let rendered: unknown = 'loading';
   /** 这一页的读取序号。点了重试又点一次，两次读取的回应可能乱序回来：只有最后一次读取的结果作数。 */
   let loads = 0;
-  let transient: { kind: 'warn' | 'info'; text: string; action?: { label: string; href: string } } | null = null;
+  let transient: StatusLine | null = null;
   const renderStatus = (): void => {
     if (rendered === 'error') return;
     const failures = failed(plan);
-    let content = transient;
+    // 有一处没跟着读回来：照这一页的地址再读一次就是重试（load 自带先后判断）。
+    let content: StatusLine | null = plan.unsynced ? { kind: 'warn', text: t('unsynced'), action: { label: t('readAgain'), onClick: () => void load() } } : transient;
     if (failures.length) {
       const reasons = failures.map((write) => write.failure!);
       if (reasons.some((failure) => 'failure' in failure && isApiError(failure.failure) && failure.failure.status === 401)) { sessionExpired(el, lang); return; }
@@ -483,7 +524,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     if (change && !change.write.failure) { if (transient?.kind === 'warn') transient = null; if (change.write.older) warn(t('older'), latest()); }
     paint(); renderStatus(); syncHold();
   };
-  const page = { el, sync };
+  const page = { el, sync, revision };
   plan.pages.add(page);
   onDetached(el, () => {
     stopAuth(); plan.pages.delete(page);
@@ -594,7 +635,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
       if (!live() || seq !== loads) return;
       // 读取在途时这份计划有写入落定或重读过：读回来的可能比已经知道的旧（比如重开时上一页的在途写入刚好存好了），重读。
       if (plan.changed !== before) { void load(); return; }
-      swap(plan, next);
+      adopt(plan, next);
       // 默认看计划里正在过的这一周；计划不含本周就看排菜的第一周。
       const current = cookingWeekStart(localDateIso());
       monday = week || next.plan.weeks.find((start) => start === current) || next.plan.weeks[0] || current!;
