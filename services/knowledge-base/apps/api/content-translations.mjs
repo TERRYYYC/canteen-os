@@ -207,8 +207,11 @@ export class ContentTranslations {
         else if (field.present.includes(entry.lang)) status = 'protected';
         else {
           reasons = checkTranslation({ field: entry.field, source: field.source, text: entry.text, lang: entry.lang });
-          const prior = this.one(`SELECT text FROM content_translations WHERE subject_kind=? AND subject_id=? AND subject_version=? AND target_kind=? AND target_id=?
-            AND field=? AND lang=? AND source_hash=? AND job_id=?`, entry.subject.kind, entry.subject.id, entry.subject.version, entry.target.kind, entry.target.id,
+          // Only an active row of this job counts as its earlier answer; a withdrawn batch can be answered again.
+          const prior = this.one(`SELECT ct.text FROM content_translations ct JOIN content_translation_batches cb
+            ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
+            WHERE ct.subject_kind=? AND ct.subject_id=? AND ct.subject_version=? AND ct.target_kind=? AND ct.target_id=?
+            AND ct.field=? AND ct.lang=? AND ct.source_hash=? AND ct.job_id=?`, entry.subject.kind, entry.subject.id, entry.subject.version, entry.target.kind, entry.target.id,
             entry.field, entry.lang, entry.sourceHash, job.id);
           if (reasons.length) status = 'rejected';
           else if (prior) status = prior.text === entry.text.trim() ? 'unchanged' : 'conflict';

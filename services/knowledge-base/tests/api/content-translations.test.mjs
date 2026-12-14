@@ -161,6 +161,12 @@ test('a revision keeps only translations whose source still matches, never borro
   assert.equal(disabled.statusCode, 200, disabled.body);
   assert.equal((await request(app, 'GET', `/recipes/${recipeId}`)).json().translations.ingredients[CURRY]?.name, undefined);
   assert.equal((await request(app, 'GET', `/recipes?q=${encodeURIComponent('Curry powder')}`)).json().items.length, 0);
+  assert.equal((await write(app, 'disabled-batch', { job: job('b1'), entries: entries(item, EN, 'en').slice(0, 1) })).statusCode, 409, 'a withdrawn batch takes no more writes');
+  // The same job may answer a withdrawn text again in a new batch, even with identical words, and it shows again.
+  const curryName = item.fields.find(f => f.target.id === CURRY && f.field === 'name');
+  const again = await write(app, 'again', { job: job('b4'), entries: [{ subject: item.subject, target: curryName.target, field: 'name', lang: 'en', sourceHash: curryName.sourceHash, text: 'Curry powder' }] });
+  assert.deepEqual(again.json().counts, { written: 1 });
+  assert.equal((await request(app, 'GET', `/recipes/${recipeId}`)).json().translations.ingredients[CURRY].name.en.text, 'Curry powder');
 });
 
 test('translation rows and batches are append-only in SQLite', async t => {

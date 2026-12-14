@@ -39,7 +39,7 @@ CREATE TABLE content_translations (
     OR (target_kind='step' AND length(target_id)=36 AND field='text')),
   CHECK((subject_kind='candidate' AND length(subject_version)=64 AND subject_version NOT GLOB '*[^0-9a-f]*')
     OR (subject_kind='recipe' AND subject_version GLOB '[1-9]*' AND subject_version NOT GLOB '*[^0-9]*')),
-  UNIQUE(subject_kind,subject_id,subject_version,target_kind,target_id,field,lang,source_hash,job_id)
+  UNIQUE(subject_kind,subject_id,subject_version,target_kind,target_id,field,lang,source_hash,job_id,batch_id)
 ) STRICT;
 CREATE INDEX content_translations_subject ON content_translations(subject_id,subject_kind,subject_version);
 
