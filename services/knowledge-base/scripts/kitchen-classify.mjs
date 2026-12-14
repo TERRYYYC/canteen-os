@@ -149,7 +149,13 @@ async function upgradeLegacy(opts, state, statePath) {
       state.cost = Math.max(state.cost ?? 0, saved.cost ?? 0);
       state.costUnknownCalls = Math.max(state.costUnknownCalls ?? 0, saved.costUnknownCalls ?? 0);
     }
+    // Written into the plan before the old retry is set aside, or an interruption right after would leave its cost only in
+    // the folder set aside (Sol's review of 8cf395e). The plan keeps its old version until the upgrade is done, so a rerun
+    // upgrades it again, and carrying the larger totals again adds nothing.
+    await writeJson(statePath, state);
     if (existsSync(dir)) await rename(dir, join(opts.dir, `retry-older-plan-${Date.now()}`));
+    // A test of what an interruption here leaves behind stops the job at this point (Sol's review of 8cf395e).
+    if (process.env.KITCHEN_CLASSIFY_STOP_AT === 'retry-set-aside') process.exit(3);
     state.retryGeneration = (state.retry.generation ?? 1) + 1;
     delete state.retry;
     log(`the old name-conflict retry: ${kept} batches kept, ${got} retrieved by their key, its cost carried over; planned again from what conflicts now, under new keys`);
