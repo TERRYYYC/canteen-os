@@ -146,3 +146,27 @@ test('a saved candidate takes along the judgment made on its own rows, not a new
   const read = await ok(await call(app, 'GET', `/recipes/${saved.recipeId}/classification`));
   assert.deepEqual([read.course, read.eligibility.status], ['side', 'valid'], 'the saved recipe keeps the newer candidate\'s own judgment');
 });
+
+// Sol's review of 510c615 (finding 2): two candidate versions of one source answered in the same batch. A batch id does
+// not tell their answers apart; the judgment's exact subject does, in reads and when the newer one is saved.
+test('two candidate versions of one source answered in one batch keep their own judgments, read and saved', async t => {
+  const app = await fixture(t);
+  const older = await candidate(app, '7000000000000000209', dish('工程夹具·同批两版', ['冬瓜', '虾米']));
+  const recipe = dish('工程夹具·同批两版', ['冬瓜', '虾米']), words = recipe.steps[0].text.zh, text = `第二次抓取：${words}`;
+  const capture = await ok(await call(app, 'POST', `/favorites/items/${older.item.id}/captures`, { method: 'manual_post', status: 'ready',
+    evidence: { sourceUrl: older.item.url, text, segments: [{ kind: 'post_text', locator: '正文', text }] } }), 201);
+  const quote = { locator: '正文', quote: words };
+  const made = await call(app, 'POST', `/favorites/items/${older.item.id}/candidates`, { captureId: capture.id, recipe,
+    fieldEvidence: { title: quote, ingredients: recipe.ingredients.map(() => quote), steps: recipe.steps.map(() => quote) }, imageCandidates: [] });
+  const newer = { candidate: made.json() };
+  const item = (c, answer) => ({ subject: { kind: 'candidate', candidateId: c.candidate.id, digest: c.candidate.digest },
+    dish: { fingerprint: dishFingerprint(c.candidate.recipe), composition: 'vegetable', basis: '工程夹具', containsAnimalIngredients: false, ...answer },
+    rows: c.candidate.recipe.ingredients.map(row => ({ rowId: row.id, fingerprint: rowFingerprint(c.candidate.recipe, row), role: 'main', roleBasis: '工程夹具', animal: 'none', identity: { status: 'undetermined', reason: '工程夹具' } })) });
+  await ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: GENERATOR, items: [
+    item(newer, { course: 'side', standalone: true }), item(older, { course: 'soup', standalone: false })] }), 201);
+  const view = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(v => v.subject.candidateId === newer.candidate.id);
+  assert.deepEqual([view.dish.course.value, view.dish.eligibility.standalone], ['side', true], 'the newer candidate reads its own answer, not a mix');
+  const saved = await ok(await approve(app, newer.candidate.id, { digest: newer.candidate.digest }));
+  const read = await ok(await call(app, 'GET', `/recipes/${saved.recipeId}/classification`));
+  assert.deepEqual([read.course, read.eligibility.standalone], ['side', true], 'and keeps it once saved');
+});

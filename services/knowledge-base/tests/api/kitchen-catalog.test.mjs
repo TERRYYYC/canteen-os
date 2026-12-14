@@ -556,3 +556,89 @@ test('suspected synonyms are wordings shared across identities, not repeats of a
   const shared = (await ok(await call(f.app, 'GET', '/kitchen/proposals'))).suspectedSynonyms.find(item => item.name === '青葱');
   assert.deepEqual(shared.groups.map(group => [group.standardName, group.attributes.base]).sort(), [['分葱', '分葱'], ['韭葱', '韭葱']], 'listed with each identity\'s attributes');
 });
+
+// Astra's check of 510c615: a role a person set when creating the recipe (or on a row added in an edit) read as
+// classified/ai once a job answered the same value, and after a basis change a later answer overwrote it. A role is
+// AI's own only if the AI job actually wrote it into the recipe; one that merely agrees stays the person's.
+test('a role a person set is never claimed by an AI answer that agrees; only a role AI filled in is judged again', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, { title: { zh: '工程夹具·姜汁菠菜' }, ingredients: [row('生姜', { role: 'seasoning' }), row('菠菜')], steps: [{ id: randomUUID(), text: { zh: '菠菜焯水，淋姜汁。' } }] });
+  const read = async () => ok(await call(f.app, 'GET', `/recipes/${a.id}`));
+  const put = async (detail, change) => ok(await call(f.app, 'PUT', `/recipes/${a.id}`, change(structuredClone(detail.recipe)), { 'x-kb-client': 'web', 'if-match': `"v${detail.version}"` }));
+  const rowOf = (recipe, name) => recipe.ingredients.find(r => r.name.zh === name);
+  const role = async name => (await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === a.id).rows.find(r => r.name.zh === name).role;
+  const answer = (detail, roles) => batch([recipeItem(detail, { rows: Object.entries(roles).map(([name, value]) => rowResult(detail.recipe, name, value, undetermined('工程夹具'))) })]);
+  const first = await ok(await call(f.app, 'POST', '/kitchen/batches', answer(a, { 生姜: 'seasoning', 菠菜: 'main' })), 201);
+  assert.deepEqual(first.items[0].rows.map(r => r.role), ['kept', 'applied']);
+  assert.deepEqual([(await role('生姜')).status, (await role('菠菜')).status], ['kept', 'classified'], 'agreeing does not make the person\'s role AI\'s');
+
+  // Both rows' preparation changes: only the role AI wrote is queued again, and only it takes the new answer.
+  let current = await put(await read(), recipe => { rowOf(recipe, '生姜').preparation = { zh: '拍碎取汁' }; rowOf(recipe, '菠菜').preparation = { zh: '焯水切段' }; return recipe; });
+  assert.deepEqual([(await role('生姜')).status, (await role('菠菜')).status], ['kept', 'stale']);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 生姜: 'main', 菠菜: 'seasoning' })), 201);
+  current = await read();
+  assert.deepEqual([rowOf(current.recipe, '生姜').role, rowOf(current.recipe, '菠菜').role], ['seasoning', 'seasoning'], 'the person\'s 调料 stays; AI replaces its own');
+
+  // A row a person adds in an edit, with its role filled in, is the person's as well.
+  current = await put(current, recipe => { recipe.ingredients.push(row('香油', { role: 'seasoning' })); return recipe; });
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 香油: 'seasoning' })), 201);
+  current = await put(await read(), recipe => { rowOf(recipe, '香油').preparation = { zh: '出锅前淋' }; return recipe; });
+  assert.equal((await role('香油')).status, 'kept');
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 香油: 'main' })), 201);
+  assert.equal(rowOf((await read()).recipe, '香油').role, 'seasoning');
+});
+
+// Sol's review of 510c615 (finding 3): a 主料 AI wrote, re-judged as unknown after its basis changed, stayed in the recipe
+// and kept counting for the meat slot. A valid unknown answer clears AI's own outdated role; a person's role is never cleared.
+test('an AI role re-judged as unknown on a changed basis is cleared; a person\'s role is not', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, { title: { zh: '工程夹具·牛肉白菜' }, ingredients: [row('牛肉'), row('白菜'), row('葱', { role: 'seasoning' })], steps: [{ id: randomUUID(), text: { zh: '同炒。' } }] });
+  const read = async () => ok(await call(f.app, 'GET', `/recipes/${a.id}`));
+  const rowOf = (recipe, name) => recipe.ingredients.find(r => r.name.zh === name);
+  const answer = (detail, roles) => batch([recipeItem(detail, { rows: Object.entries(roles).map(([name, value]) => rowResult(detail.recipe, name, value, undetermined('工程夹具'))) })]);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(a, { 牛肉: 'main', 白菜: 'main', 葱: 'seasoning' })), 201);
+  let current = await read();
+  assert.equal(rowOf(current.recipe, '牛肉').role, 'main', 'AI filled the blank');
+  current = await ok(await call(f.app, 'PUT', `/recipes/${a.id}`, (recipe => { rowOf(recipe, '牛肉').preparation = { zh: '用途待核' }; rowOf(recipe, '葱').preparation = { zh: '切段' }; return recipe; })(structuredClone(current.recipe)),
+    { 'x-kb-client': 'web', 'if-match': `"v${current.version}"` }));
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 牛肉: 'unspecified', 葱: 'unspecified' })), 201);
+  current = await read();
+  assert.equal(rowOf(current.recipe, '牛肉').role ?? 'unspecified', 'unspecified', 'AI\'s own outdated 主料 is cleared by the valid unknown answer');
+  assert.equal(rowOf(current.recipe, '葱').role, 'seasoning', 'a role a person set is never cleared');
+});
+
+// Resuming old plans (Sol's review of 510c615, finding 4): asking for a receipt by key never applies anything.
+test('a replay-only batch request returns an earlier receipt, or 409 with nothing written', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, beefDish());
+  const body = beefBatch(a), key = randomUUID();
+  const ask = () => call(f.app, 'POST', '/kitchen/batches', body, { 'idempotency-key': key, 'x-kb-replay-only': '1' });
+  const none = await ask();
+  assert.deepEqual([none.statusCode, none.json().error.code], [409, 'NO_RECEIPT']);
+  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${a.id}`))).version, a.version, 'nothing was applied');
+  const done = await ok(await call(f.app, 'POST', '/kitchen/batches', body, { 'idempotency-key': key }), 201);
+  const again = await ok(await ask(), 201);
+  assert.equal(again.batchId, done.batchId, 'the earlier receipt by its key');
+});
+
+// Sol's review of de84701 (finding 2): the job judges a row's role from the whole dish it sends, steps included. Changing
+// only a step ('鲜虾作主料' → '少许提鲜') must let a new answer replace the role AI wrote; a person's role stays.
+test('a role AI wrote is judged again when the dish it was judged in changes, steps included; a person\'s role stays', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, { title: { zh: '工程夹具·虾仁炒蛋' }, ingredients: [row('鲜虾'), row('鸡蛋'), row('葱', { role: 'seasoning' })], steps: [{ id: randomUUID(), text: { zh: '鲜虾作主料，与鸡蛋同炒。' } }] });
+  const read = async () => ok(await call(f.app, 'GET', `/recipes/${a.id}`));
+  const rowOf = (recipe, name) => recipe.ingredients.find(r => r.name.zh === name);
+  const role = async name => (await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === a.id).rows.find(r => r.name.zh === name).role;
+  const answer = (detail, roles) => batch([recipeItem(detail, { rows: Object.entries(roles).map(([name, value]) => rowResult(detail.recipe, name, value, undetermined('工程夹具'))) })]);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(a, { 鲜虾: 'main', 鸡蛋: 'main', 葱: 'main' })), 201);
+  let current = await read();
+  assert.deepEqual([rowOf(current.recipe, '鲜虾').role, rowOf(current.recipe, '葱').role], ['main', 'seasoning']);
+  current = await ok(await call(f.app, 'PUT', `/recipes/${a.id}`, (recipe => { recipe.steps[0].text = { zh: '鸡蛋炒熟，鲜虾少许提鲜。' }; return recipe; })(structuredClone(current.recipe)),
+    { 'x-kb-client': 'web', 'if-match': `"v${current.version}"` }));
+  assert.equal((await role('鲜虾')).status, 'stale', 'the dish it was judged in has changed');
+  assert.equal((await role('葱')).status, 'kept', 'a person\'s role is not queued');
+  const rerun = await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 鲜虾: 'seasoning', 鸡蛋: 'main', 葱: 'main' })), 201);
+  current = await read();
+  assert.deepEqual([rowOf(current.recipe, '鲜虾').role, rowOf(current.recipe, '葱').role], ['seasoning', 'seasoning'], 'the new answer replaces AI\'s own role; the person\'s stays');
+  assert.equal(rerun.items[0].rows.find(r => r.rowId === rowOf(current.recipe, '鲜虾').id).role, 'applied');
+});

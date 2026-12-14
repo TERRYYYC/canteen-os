@@ -164,3 +164,79 @@ test('one batch takes at most 200 groups and says so; the rest wait for the next
   assert.equal(last.checked, false, 'a 201st pick is refused, with the same note');
   assert.ok(h.all('button').find(b => b.textContent === '采纳所选 200 组'));
 });
+
+// Astra's check of 7f1996c: one batch's receipt and the list refresh are separate. A second batch that fails shows only
+// its own state; a list that could not be read again is never called refreshed, and its old picks stay disabled until a
+// reload (which never adopts anything) succeeds.
+const pepper = { ...ginger, key: 'base=白胡椒|part=|form=粉|variety=', standardName: '白胡椒粉', nameVariants: ['白胡椒粉'], digest: 'c'.repeat(64) };
+function scripted(steps) {
+  const world = { groups: [ginger, pepper], posts: [], reads: 0 };
+  const handler = (url, init) => {
+    if (url.endsWith('/kitchen/proposals')) {
+      world.reads++;
+      if (steps.failRead?.(world)) return json({ error: { code: 'upstream_error', message: 'down' } }, 503);
+      return json({ groups: world.groups, totals: { groups: world.groups.length, rows: 4, conflicts: 0 } });
+    }
+    if (url.endsWith('/kitchen/adoptions') && init.method === 'POST') {
+      world.posts.push(JSON.parse(init.body));
+      const answer = steps.post(world);
+      if (answer.status === 201) world.groups = world.groups.filter(group => !answer.body.created.some(item => item.key === group.key));
+      return json(answer.body, answer.status);
+    }
+    return json({ items: [], nextCursor: null });
+  };
+  return { world, handler };
+}
+const adopted = key => ({ status: 201, body: { adoptionId: `a-${key}`, created: [{ ingredientId: 'i', name: 'x', key, rows: 2 }], applied: [{}, {}], skipped: [] } });
+const texts = h => h.all('p').map(p => p.textContent);
+
+test('a second batch that fails shows only its own state, never the first batch\'s receipt', async () => {
+  for (const second of [{ status: 503, body: { error: { code: 'upstream_error', message: 'lost' } } }, { status: 409, body: { error: { code: 'PREVIEW_CHANGED', message: 'changed', details: { keys: [pepper.key] } } } }]) {
+    const { world, handler } = scripted({ post: w => w.posts.length === 1 ? adopted(ginger.key) : second });
+    const h = await setup(handler); await h.mount('mappings');
+    pick(h, ginger.key); typeInto(h, '操作者（必填）', '工程测试·师傅');
+    h.click('采纳所选 1 组'); await h.flush();
+    assert.ok(texts(h).some(t => t.startsWith('已采纳 1 组')));
+    pick(h, pepper.key);
+    h.click('采纳所选 1 组'); await h.flush();
+    assert.equal(world.posts.length, 2);
+    assert.equal(texts(h).some(t => t.startsWith('已采纳 1 组')), false, `after a ${second.status} the earlier receipt is gone`);
+    assert.ok(texts(h).some(t => second.status === 503 ? t.startsWith('采纳结果尚未确认') : t.includes('本批一组都没有采纳')));
+  }
+});
+
+test('after a successful batch, a failed reload is never called refreshed; old picks stay disabled until a reload succeeds', async () => {
+  let down = true;
+  const { world, handler } = scripted({ post: () => adopted(ginger.key), failRead: w => w.reads > 1 && down });
+  const h = await setup(handler); await h.mount('mappings');
+  pick(h, ginger.key); typeInto(h, '操作者（必填）', '工程测试·师傅');
+  h.click('采纳所选 1 组'); await h.flush();
+  const receipt = h.all('[data-testid="adoption-receipt"]')[0].textContent;
+  assert.match(receipt, /已采纳 1 组/);
+  assert.equal(receipt.includes('剩余建议已重新读取'), false, 'the list was not read again');
+  assert.ok(texts(h).some(t => t.includes('建议列表没能重新读取')));
+  assert.ok(groupsShown(h).every(g => g.querySelector('input').disabled), 'the stale list, adopted group included, cannot be picked');
+  assert.ok(h.all('button').find(b => b.textContent.startsWith('采纳所选')).disabled);
+  const posts = world.posts.length;
+  down = false;
+  h.click('重新读取建议'); await h.flush();
+  assert.equal(world.posts.length, posts, 'reading again never adopts');
+  assert.deepEqual(groupsShown(h).map(g => g.getAttribute('data-key')), [pepper.key]);
+  assert.equal(groupsShown(h)[0].querySelector('input').disabled, false);
+  assert.equal(texts(h).some(t => t.includes('建议列表没能重新读取')), false);
+});
+
+test('a refused batch whose reload also fails keeps everything disabled, then recovers on a successful reload', async () => {
+  let down = true;
+  const { world, handler } = scripted({ post: () => ({ status: 409, body: { error: { code: 'PREVIEW_CHANGED', message: 'changed', details: { keys: [ginger.key] } } } }), failRead: w => w.reads > 1 && down });
+  const h = await setup(handler); await h.mount('mappings');
+  pick(h, ginger.key); typeInto(h, '操作者（必填）', '工程测试·师傅');
+  h.click('采纳所选 1 组'); await h.flush();
+  assert.ok(texts(h).some(t => t.includes('本批一组都没有采纳')));
+  assert.ok(texts(h).some(t => t.includes('建议列表没能重新读取')));
+  assert.ok(groupsShown(h).every(g => g.querySelector('input').disabled));
+  down = false;
+  h.click('重新读取建议'); await h.flush();
+  assert.equal(world.posts.length, 1);
+  assert.ok(groupsShown(h).every(g => !g.querySelector('input').disabled), 'picking works again once the list is fresh');
+});

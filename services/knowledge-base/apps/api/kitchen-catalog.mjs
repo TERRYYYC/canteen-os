@@ -9,7 +9,7 @@ import { fail } from './errors.mjs';
 import { hash, recipeBody } from './validation.mjs';
 import { transaction } from './database.mjs';
 import { ingredientBody } from './standard-ingredients.mjs';
-import { dishFingerprint, identityKey, ingredientFields, normalizeName, originalWords, rowFingerprint, sourceText, translatableFields } from './kitchen-locator.mjs';
+import { dishFingerprint, roleContext, identityKey, ingredientFields, normalizeName, originalWords, rowFingerprint, sourceText, translatableFields } from './kitchen-locator.mjs';
 
 const schema = JSON.parse(readFileSync(new URL('../../contracts/kitchen-catalog.schema.json', import.meta.url), 'utf8'));
 const ajv = new Ajv2020({ strict: true, allErrors: true });
@@ -82,7 +82,7 @@ export class KitchenCatalog {
       .map(row => `source:${row.source_item_id}`)];
   }
   latestRow(rowId, field, fingerprint, lineages) {
-    return this.repo.one(`SELECT value,basis,batch_id FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
+    return this.repo.one(`SELECT value,basis,batch_id,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
       ORDER BY rowid DESC LIMIT 1`, rowId, field, fingerprint, ...lineages);
   }
   // A person's explicit choice for one row (bind, or explicitly not bind), traced by lineage and row id, never by
@@ -100,12 +100,29 @@ export class KitchenCatalog {
     return this.repo.one(`SELECT value,basis FROM kitchen_results WHERE row_id=? AND field='role' AND origin='human' AND lineage IN (${lineages.map(() => '?').join(',')})
       ORDER BY rowid DESC LIMIT 1`, rowId, ...lineages) ?? null;
   }
-  // The document's role came from AI if AI recorded this very value for this row in its lineage (on any basis).
-  aiRole(rowId, value, lineages) {
-    return Boolean(this.repo.one(`SELECT 1 FROM kitchen_results WHERE row_id=? AND field='role' AND origin='ai' AND value=? AND lineage IN (${lineages.map(() => '?').join(',')}) LIMIT 1`,
-      rowId, value, ...lineages));
+  // The rows whose current role the AI job actually wrote into a saved recipe: the revision where each row's current role
+  // began was written by the job (actor 'agent'), never by a person (Astra's check of 510c615). An answer that merely
+  // agrees with a role a person set, at creation or on a row added in an edit, does not make that role AI's own.
+  // Revisions are immutable, so the answer for one recipe version never changes and is kept in a small cache.
+  aiFilledRoles(recipeId, version) {
+    const key = `${recipeId}@${version}`;
+    if (this.roleCache?.has(key)) return this.roleCache.get(key);
+    const roleOf = row => (row.role && row.role !== 'unspecified' ? row.role : null);
+    const revisions = this.repo.all('SELECT version,actor,document FROM recipe_revisions WHERE recipe_id=? AND version<=? ORDER BY version DESC', recipeId, version);
+    const rolesAt = revision => new Map((JSON.parse(revision.document).recipe?.ingredients ?? []).map(row => [row.id, roleOf(row)]));
+    const open = new Map([...(revisions.length ? rolesAt(revisions[0]) : new Map())].filter(([, role]) => role)), began = new Map();
+    for (const revision of revisions) {
+      const roles = rolesAt(revision);
+      for (const [rowId, role] of [...open]) if (roles.get(rowId) === role) began.set(rowId, revision.actor); else open.delete(rowId);
+      if (!open.size) break;
+    }
+    const filled = new Set([...began].filter(([, actor]) => actor === 'agent').map(([rowId]) => rowId));
+    this.roleCache ??= new Map();
+    if (this.roleCache.size > 2000) this.roleCache.clear();
+    this.roleCache.set(key, filled);
+    return filled;
   }
-  rowField(rowId, field, fingerprint, documentValue, lineages) {
+  rowField(rowId, field, fingerprint, documentValue, lineages, aiFilled = false, context = null) {
     if (field === 'ingredient') {
       const human = this.humanDecision(rowId, lineages);
       if (human) return { value: human.value, status: 'human', origin: 'human', decision: human.basis.decision };
@@ -119,9 +136,14 @@ export class KitchenCatalog {
     if (!documentValue && result?.value === null && basis?.outcome === 'proposed')
       return { value: null, status: 'proposed', origin: 'ai', proposal: { key: basis.key, standardName: basis.identity?.standardName?.zh } };
     if (documentValue) {
-      if (result?.value === documentValue) return { value: documentValue, status: 'classified', origin: 'ai' };
-      // A role AI wrote, whose basis has changed since: judged again. A person's role, or one of unknown origin, is kept.
-      if (field === 'role' && !result && this.aiRole(rowId, documentValue, lineages)) return { value: documentValue, status: 'stale', origin: 'ai' };
+      // A role is AI's own only if the job wrote it; then it is judged again once its basis changes. A person's role, or
+      // one of unknown origin, is kept, even when an answer happens to agree.
+      if (field === 'role' && !aiFilled) return { value: documentValue, status: 'kept', origin: null };
+      // AI's own role counts as current only if judged on this row's words in this same dish, steps and other rows included:
+      // the dish context of the exact document the job judged, read back from the result's subject (old results too).
+      const judgedIn = field === 'role' && context && result ? roleContext(this.judgedDocument(result) ?? {}) === context : true;
+      if (result?.value === documentValue && judgedIn) return { value: documentValue, status: 'classified', origin: 'ai' };
+      if (field === 'role' && (!result || !judgedIn)) return { value: documentValue, status: 'stale', origin: 'ai' };
       return { value: documentValue, status: 'kept', origin: null };
     }
     if (result) return { value: result.value, status: result.value === null ? 'unknown' : 'recorded', origin: 'ai',
@@ -130,13 +152,13 @@ export class KitchenCatalog {
     const old = this.repo.one(`SELECT 1 FROM kitchen_results WHERE row_id=? AND field=? AND lineage IN (${lineages.map(() => '?').join(',')}) LIMIT 1`, rowId, field, ...lineages);
     return { value: null, status: old ? 'stale' : 'missing', origin: null };
   }
-  rowView(recipe, row, lineages) {
+  rowView(recipe, row, lineages, filled = new Set(), context = null) {
     const fingerprint = rowFingerprint(recipe, row);
     return { rowId: row.id, name: row.name, original: originalWords(row), ...(row.preparation ? { preparation: row.preparation } : {}),
       ...(typeof row.rawText === 'string' && row.rawText.trim() ? { rawText: row.rawText } : {}), ...(row.qty ? { qty: row.qty } : {}),
       ...(row.kitchenPrep ? { kitchenPrep: { ...(row.kitchenPrep.note ? { note: row.kitchenPrep.note } : {}), ...(row.kitchenPrep.size ? { size: row.kitchenPrep.size } : {}),
         ...(row.kitchenPrep.timing ? { timing: row.kitchenPrep.timing } : {}) } } : {}), fingerprint,
-      role: this.rowField(row.id, 'role', fingerprint, row.role && row.role !== 'unspecified' ? row.role : null, lineages),
+      role: this.rowField(row.id, 'role', fingerprint, row.role && row.role !== 'unspecified' ? row.role : null, lineages, filled.has(row.id), context),
       ingredient: this.rowField(row.id, 'ingredient', fingerprint, row.ingredientId ?? null, lineages) };
   }
   humanDish(lineage, field) {
@@ -147,14 +169,29 @@ export class KitchenCatalog {
   // judgment, so they never mix answers from different judgments (08's relay of Sol's review of 3c5c868).
   aiJudgment(lineage, recipe, fingerprint) {
     const current = json((recipe.ingredients ?? []).map(item => item.id));
-    return this.repo.all("SELECT batch_id,basis,subject_kind,subject_id,subject_version FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
-      .find(result => json(this.judgedRowIds(result)) === current) ?? null;
+    return this.repo.all("SELECT id,batch_id,value,basis,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
+      .find(result => json(this.judgedRowIds(result)) === current && this.sawWholeDish(result)) ?? null;
+  }
+  // A judgment counts only if it provably saw the whole dish (Sol's review of de84701, finding 3): it came from a job that
+  // sends every step (kitchen-classify version 2 on), or from an older job, which cut steps at 30 of 240 characters, on a
+  // version that fit inside that cut. Otherwise the dish is judged again; the old receipt itself stays.
+  sawWholeDish(judgment) {
+    const generator = JSON.parse(this.repo.one('SELECT generator FROM kitchen_batches WHERE id=?', judgment.batch_id)?.generator ?? '{}');
+    if (generator.name === 'kitchen-classify' && Number(generator.version) >= 2) return true;
+    const steps = this.judgedDocument(judgment)?.steps ?? [];
+    return steps.length <= 30 && steps.every(step => (sourceText(step.text) ?? '').length <= 240);
+  }
+  // One field of the judgment found above, from its exact subject: one batch can carry answers for two candidate versions of
+  // the same source with the same words, which share a lineage and a fingerprint (Sol's review of 510c615, finding 2).
+  judgmentField(judgment, field) {
+    if (field === 'course') return judgment;
+    return this.repo.one(`SELECT value,basis,batch_id FROM kitchen_results WHERE batch_id=? AND subject_kind=? AND subject_id=? AND subject_version IS ? AND subject_digest IS ?
+      AND field=? AND origin='ai' AND row_id IS NULL ORDER BY rowid DESC LIMIT 1`, judgment.batch_id, judgment.subject_kind, judgment.subject_id, judgment.subject_version, judgment.subject_digest, field);
   }
   dishField(lineage, field, fingerprint, judgment) {
     const human = this.humanDish(lineage, field);
     if (human) return { value: human.value, status: human.value === null ? 'unknown' : 'classified', origin: 'human' };
-    const ai = judgment ? this.repo.one('SELECT value,basis FROM kitchen_results WHERE batch_id=? AND lineage=? AND field=? AND origin=\'ai\' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1',
-      judgment.batch_id, lineage, field, fingerprint) : null;
+    const ai = judgment ? this.judgmentField(judgment, field) : null;
     if (ai) return { value: ai.value, status: ai.value === null ? 'unknown' : 'classified', origin: 'ai', basis: JSON.parse(ai.basis).text };
     const old = this.repo.one('SELECT 1 FROM kitchen_results WHERE lineage=? AND field=? AND row_id IS NULL LIMIT 1', lineage, field);
     return { value: null, status: old ? 'stale' : 'missing', origin: null };
@@ -207,11 +244,24 @@ export class KitchenCatalog {
       ...(judged.animalBasis ? { animalBasis: judged.animalBasis } : {}), conflicts };
   }
   // The row ids, in order, of the exact subject a result was recorded on (a saved revision or an immutable candidate).
-  judgedRowIds(result) {
+  judgedDocument(result) {
+    const key = `${result.subject_kind}:${result.subject_id}@${result.subject_version ?? result.subject_digest}`;
+    if (this.documentCache?.has(key)) return this.documentCache.get(key);
+    const recipe = this.readDocument(result);
+    this.documentCache ??= new Map();
+    if (this.documentCache.size > 2000) this.documentCache.clear();
+    this.documentCache.set(key, recipe);
+    return recipe;
+  }
+  readDocument(result) {
     const source = result.subject_kind === 'recipe'
       ? this.repo.one('SELECT document FROM recipe_revisions WHERE recipe_id=? AND version=?', result.subject_id, result.subject_version)
       : this.repo.one('SELECT document FROM favorite_candidates WHERE id=?', result.subject_id);
-    return source ? (JSON.parse(source.document).recipe?.ingredients ?? []).map(item => item.id) : null;
+    return source ? JSON.parse(source.document).recipe ?? null : null;
+  }
+  judgedRowIds(result) {
+    const recipe = this.judgedDocument(result);
+    return recipe ? (recipe.ingredients ?? []).map(item => item.id) : null;
   }
   dishView(target, lineages = this.lineagesOf(target)) {
     const recipe = this.effectiveRecipe(target, lineages);
@@ -222,7 +272,8 @@ export class KitchenCatalog {
   }
   view(target) {
     const { recipe } = target, lineages = this.lineagesOf(target), dish = this.dishView(target, lineages);
-    const rows = (recipe.ingredients ?? []).map(row => this.rowView(recipe, row, lineages));
+    const filled = target.subject.kind === 'recipe' ? this.aiFilledRoles(target.subject.recipeId, target.subject.version) : new Set();
+    const context = roleContext(recipe), rows = (recipe.ingredients ?? []).map(row => this.rowView(recipe, row, lineages, filled, context));
     const gaps = [...DISH_FIELDS.filter(field => GAP.has(dish[field].status)).map(field => `dish.${field}`),
       ...(dish.eligibility.status === 'valid' ? [] : ['dish.judgment']),
       ...rows.flatMap(row => ROW_FIELDS.filter(field => GAP.has(row[field].status)).map(field => `row:${row.rowId}.${field}`))];
@@ -278,6 +329,7 @@ export class KitchenCatalog {
       }
       const prior = this.repo.one('SELECT receipt FROM kitchen_batches WHERE digest=?', digest);
       if (prior) return { status: 200, body: JSON.parse(prior.receipt), replayed: true };
+      if (headers.replayOnly) fail(409, 'NO_RECEIPT', '这个请求键没有已写回的回执，什么也没有写入。');
       const ctx = { batchId: randomUUID(), now: new Date().toISOString(), origin: 'ai', names: this.nameIndex(), aliases: new Map(), created: [], revised: [] };
       const prepared = body.items.map(item => this.prepare(item));
       this.planIdentities(prepared, ctx);
@@ -321,7 +373,16 @@ export class KitchenCatalog {
       const row = byId.get(result.rowId);
       return { result, row, fresh: Boolean(row) && rowFingerprint(target.recipe, row) === result.fingerprint };
     });
-    return { item, target, rows, dishFresh: item.dish ? item.dish.fingerprint === this.judgmentPrint(target) : false };
+    // The whole-dish answer rested on the rows it carries (their roles and animal sources, keyed by row id). An answer whose
+    // rows no longer hold the same content under those ids (ids swapped after the job collected it) is refused with them,
+    // even though the content fingerprint cannot tell (Sol's review of 510c615, finding 1).
+    // ...and it saw them in their places: an answer that carries rows (the job sends every row with a whole-dish answer) must
+    // carry exactly the dish's rows now, in order. Two rows told apart only by kitchen notes have one row fingerprint, so
+    // freshness alone cannot see their ids swapped (Sol's review of de84701, finding 1). An answer without rows has no
+    // evidence keyed by row id to misplace.
+    const now = json((target.recipe.ingredients ?? []).map(row => row.id)), answered = json((item.rows ?? []).map(row => row.rowId));
+    const inPlace = !(item.rows ?? []).length || answered === now;
+    return { item, target, rows, dishFresh: item.dish ? item.dish.fingerprint === this.judgmentPrint(target) && inPlace && rows.every(row => row.fresh) : false };
   }
 
   nameIndex() {
@@ -392,7 +453,8 @@ export class KitchenCatalog {
       const ingredientId = binding.outcome === 'bound' ? binding.ingredientId : null;
       // The row's role as it stood before this batch: a person's, AI's own on a changed basis (stale), or otherwise kept.
       const lineages = this.lineagesOf(target), hasRole = Boolean(row.role && row.role !== 'unspecified');
-      const roleBefore = target.kind === 'candidate' ? null : this.rowField(row.id, 'role', result.fingerprint, hasRole ? row.role : null, lineages);
+      const roleBefore = target.kind === 'candidate' ? null : this.rowField(row.id, 'role', result.fingerprint, hasRole ? row.role : null, lineages,
+        this.aiFilledRoles(target.subject.recipeId, target.subject.version).has(row.id), roleContext(target.recipe));
       this.insertResult(ctx, target, row.id, 'role', role, result.fingerprint, { text: result.roleBasis });
       this.insertResult(ctx, target, row.id, 'ingredient', ingredientId, result.fingerprint,
         { outcome: binding.outcome, identity: result.identity, ...(binding.key ? { key: binding.key } : {}), ...(binding.conflictWith ? { conflictWith: binding.conflictWith } : {}) });
@@ -405,9 +467,12 @@ export class KitchenCatalog {
       const change = {}, decided = Boolean(this.humanDecision(row.id, lineages)), personRole = roleBefore.status === 'human';
       // Never over a person; over AI's own role only when its basis changed (Astra's design 003e519).
       if (!personRole && (!hasRole || roleBefore.status === 'stale') && role && role !== row.role) change.role = role;
+      // AI's own role on a changed basis, answered as unknown now: the outdated value goes rather than keep counting
+      // (e.g. for the meat slot) (Sol's review of 510c615, finding 3).
+      if (!personRole && hasRole && roleBefore.status === 'stale' && !role) change.role = 'unspecified';
       if (!row.ingredientId && ingredientId && !decided) change.ingredientId = ingredientId;
       if (Object.keys(change).length) updates.set(row.id, change);
-      return { rowId: row.id, role: personRole ? 'human' : change.role ? 'applied' : hasRole ? 'kept' : role ? 'applied' : 'unknown',
+      return { rowId: row.id, role: personRole ? 'human' : change.role === 'unspecified' ? 'cleared' : change.role ? 'applied' : hasRole ? 'kept' : role ? 'applied' : 'unknown',
         binding: decided ? 'human' : row.ingredientId ? 'kept' : ingredientId ? 'bound' : binding.outcome, ...extra };
     });
     let after = target;
@@ -490,8 +555,7 @@ export class KitchenCatalog {
     // same source item that happens to share the words).
     const fingerprint = this.judgmentPrint(target), judgment = this.aiJudgment(`source:${sourceItemId}`, target.recipe, fingerprint);
     for (const field of judgment ? DISH_FIELDS : []) {
-      const result = this.repo.one("SELECT * FROM kitchen_results WHERE batch_id=? AND lineage=? AND field=? AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1",
-        judgment.batch_id, `source:${sourceItemId}`, field, fingerprint);
+      const result = this.judgmentField(judgment, field);
       if (!result) continue;
       this.insertResult({ ...ctx, batchId: result.batch_id }, target, null, field, result.value, fingerprint,
         { ...JSON.parse(result.basis), migratedFrom: { candidateId, digest } });

@@ -14,7 +14,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,9 @@ const ajv = new Ajv2020({ strict: true, allErrors: true });
 addFormats(ajv);
 ajv.addSchema(schema);
 const checkBatch = ajv.compile({ $ref: `${schema.$id}#/$defs/batch` });
-const GENERATOR = { name: 'kitchen-classify', version: '1' };
+// Version 2: every step is sent in full (18f1556 on). The knowledge base trusts a whole-dish judgment from version 2 on;
+// an older one only where the judged version fit inside the old cut of 30 steps of 240 characters.
+const GENERATOR = { name: 'kitchen-classify', version: '2' };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const pad = n => String(n).padStart(3, '0');
 const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);
@@ -60,12 +62,16 @@ function options(argv) {
   return opts;
 }
 
-async function api(opts, method, path, body, key) {
+async function send(opts, method, path, body, key, extra = {}) {
   const response = await fetch(`${opts.api}/api/v1${path}`, { method,
-    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(method === 'GET' ? {} : { 'X-KB-Client': 'agent', 'Idempotency-Key': key }) },
+    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(method === 'GET' ? {} : { 'X-KB-Client': 'agent', 'Idempotency-Key': key }), ...extra },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path} → ${response.status} ${text.slice(0, 500)}`);
+  return { status: response.status, ok: response.ok, text };
+}
+async function api(opts, method, path, body, key) {
+  const { ok, status, text } = await send(opts, method, path, body, key);
+  if (!ok) throw new Error(`${method} ${path} → ${status} ${text.slice(0, 500)}`);
   return JSON.parse(text);
 }
 async function allSubjects(opts, scope) {
@@ -87,6 +93,38 @@ const SENT = '菜名、描述、各行名称/原话/预处理/rawText/食堂用�
 // input is larger than this is not judged at all rather than judged on part of it; batches stay under a size budget.
 const MAX_DISH_CHARS = 40000, MAX_BATCH_CHARS = 80000;
 const NOT_SENT = '来源网址、作者、原片、证据引文、审核记录、菜谱与行的 ID';
+
+// Plans from 18f1556 on store full inputs. An earlier plan stored inputs cut at 30 steps of 240 characters, so resuming it
+// must not post anything judged on that cut input (Sol's review of 510c615, finding 4). A batch whose request may already
+// have gone through first asks for its receipt by its original key, which never applies anything; every other unfinished
+// batch is set aside and taken again from the knowledge base with full input. Finished batches stay as they are.
+const PLAN_VERSION = 2;
+const subjectKey = subject => (subject.kind === 'recipe' ? `recipe:${subject.recipeId}` : `candidate:${subject.candidateId}`);
+async function upgradeLegacy(opts, state, statePath) {
+  const views = new Map((await allSubjects(opts, 'all')).map(view => [subjectKey(view.subject), view]));
+  const rowGap = (view, row) => view.gaps.some(gap => gap.startsWith(`row:${row.rowId}.`));
+  let retrieved = 0, rebuilt = 0;
+  for (const [index, batch] of state.batches.entries()) {
+    const folder = join(opts.dir, 'batches', pad(index + 1));
+    if (existsSync(join(folder, 'receipt.json'))) continue;
+    if (existsSync(join(folder, 'request.json'))) {
+      const answer = await send(opts, 'POST', '/kitchen/batches', await readJson(join(folder, 'request.json')), `kitchen-${state.id}-${pad(index + 1)}`, { 'X-KB-Replay-Only': '1' });
+      if (answer.ok) { await writeJson(join(folder, 'receipt.json'), JSON.parse(answer.text)); retrieved++; continue; }
+      if (answer.status !== 409) throw new Error(`batch ${index + 1}: asking for its receipt → ${answer.status} ${answer.text.slice(0, 300)}`);
+    }
+    if (existsSync(folder)) await rename(folder, join(opts.dir, 'batches', `${pad(index + 1)}-before-full-steps-${Date.now()}`));
+    state.batches[index] = batch.map(s => views.get(subjectKey(s.subject))).filter(Boolean).map(view => snapshot(view, rowGap));
+    rebuilt++;
+  }
+  // An unfinished name-conflict retry from the old plan is planned again (after the first pass) from what conflicts now.
+  if (state.retry && state.retry.batches.some((_, index) => !existsSync(join(opts.dir, 'retry', 'batches', pad(index + 1), 'receipt.json')))) {
+    if (existsSync(join(opts.dir, 'retry'))) await rename(join(opts.dir, 'retry'), join(opts.dir, `retry-before-full-steps-${Date.now()}`));
+    delete state.retry;
+  }
+  state.planVersion = PLAN_VERSION;
+  await writeJson(statePath, state);
+  log(`plan ${state.id} was made before full steps: ${retrieved} batches retrieved by their key, ${rebuilt} rebuilt with full input`);
+}
 
 // The snapshot of one subject that the batch answers for: which rows and dish fields are gaps, with fingerprints.
 function snapshot(view, rowGap, hint = () => null) {
@@ -304,11 +342,14 @@ async function main() {
   if (!state) {
     const views = await allSubjects(opts, 'pending');
     const rowGap = (view, row) => view.gaps.some(gap => gap.startsWith(`row:${row.rowId}.`));
-    state = { id: sha256(`${opts.api}${Date.now()}`).slice(0, 12), startedAt: new Date().toISOString(), instructions: sha256(instructions),
+    state = { id: sha256(`${opts.api}${Date.now()}`).slice(0, 12), planVersion: PLAN_VERSION, startedAt: new Date().toISOString(), instructions: sha256(instructions),
       collected: { subjects: views.length, rows: views.reduce((sum, v) => sum + v.rows.length, 0) }, batches: plan(views, opts, rowGap), cost: 0 };
     await writeJson(statePath, state);
     log(`collected ${views.length} subjects with gaps into ${state.batches.length} batches`);
-  } else log(`resuming plan ${state.id}: ${state.batches.length} batches`);
+  } else {
+    log(`resuming plan ${state.id}: ${state.batches.length} batches`);
+    if (state.planVersion !== PLAN_VERSION) await upgradeLegacy(opts, state, statePath);
+  }
   const tooLong = state.batches.flat().filter(s => s.tooLong).map(s => sourceText(s.title));
   if (tooLong.length) log(`${tooLong.length} dishes are too large to send whole; their dish judgment stays open: ${tooLong.join('、')}`);
   if (opts.generator === 'claude') {

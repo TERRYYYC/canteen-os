@@ -95,6 +95,7 @@ test('the job sends every step in full; a dish too large to send whole keeps its
   await execute(process.execPath, args);
   const eligibility = async detail => (await (await fetch(`${base}/api/v1/recipes/${detail.id}/classification`)).json()).eligibility;
   assert.deepEqual([(await eligibility(full)).status, (await eligibility(full)).containsAnimalIngredients], ['valid', true]);
+  assert.equal(JSON.parse(await readFile(join(folder, 'request.json'), 'utf8')).generator.version, '2', 'the job says it sent every step');
   assert.equal((await eligibility(huge)).status, 'missing', 'judged on nothing partial: still open');
   const report = await readFile(join(planDir, 'report.md'), 'utf8');
   assert.match(report, /过长未整道送出（菜判断保持待定）：工程夹具·超长做法/);
