@@ -124,4 +124,7 @@ test('swapping two row ids never moves the animal evidence; the new version wait
   await judge(app, swapped, ...answer);
   const rejudged = await eligibility(app, await ok(await call(app, 'GET', `/recipes/${first.id}`)));
   assert.deepEqual([rejudged.status, rejudged.meatSlotEligible], ['valid', false]);
+  // Both versions share one fingerprint; each keeps the judgment made on its own ids, whichever came last.
+  const old = await eligibility(app, judged, judged.version);
+  assert.deepEqual([old.status, old.meatSlotEligible], ['valid', false], 'the judged version still reads its own judgment after the new one');
 });

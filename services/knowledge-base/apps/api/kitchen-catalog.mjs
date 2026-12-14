@@ -174,12 +174,14 @@ export class KitchenCatalog {
   // season makes it false; a flesh row whose role nobody could decide leaves it unknown. A person's meat label alone,
   // or "contains animal" alone, never makes it true.
   eligibility(lineage, recipe, fingerprint, composition) {
-    const row = this.repo.one("SELECT basis,subject_kind,subject_id,subject_version FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1", lineage, fingerprint);
-    // The animal evidence is keyed by row id, which the content fingerprint does not cover: it applies only if every id
-    // still names the same content as on the version it was made on, i.e. the same ids in the same order (Sol's review
-    // of d62bdb2, finding 1). Swapped or replaced ids leave a gap until the version is judged again.
-    const ids = row ? this.judgedRowIds(row) : null, current = (recipe.ingredients ?? []).map(item => item.id);
-    const judged = row && ids && ids.length === current.length && ids.every((id, index) => id === current[index]) ? JSON.parse(row.basis).judgment : undefined;
+    // The animal evidence is keyed by row id, which the content fingerprint does not cover: a judgment applies only if
+    // every id still names the same content as on the version it was made on, i.e. the same ids in the same order (Sol's
+    // review of d62bdb2, finding 1). Versions can share a fingerprint with different ids, so the newest judgment made on
+    // these very ids is the one that counts; swapped or replaced ids leave a gap until the version is judged again.
+    const current = json((recipe.ingredients ?? []).map(item => item.id));
+    const row = this.repo.all("SELECT basis,subject_kind,subject_id,subject_version FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
+      .find(result => json(this.judgedRowIds(result)) === current);
+    const judged = row ? JSON.parse(row.basis).judgment : undefined;
     if (!judged) {
       const old = this.repo.one("SELECT 1 FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND row_id IS NULL LIMIT 1", lineage);
       return { basisFingerprint: fingerprint, status: old ? 'stale' : 'missing', standalone: null, containsAnimalIngredients: null, meatSlotEligible: null, conflicts: [] };
