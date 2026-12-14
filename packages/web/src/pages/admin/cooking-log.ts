@@ -237,7 +237,7 @@ function fromWrite(before: CookingLogView, result: CookingWriteResult, pinned = 
 function withRecords(view: CookingLogView, records: CookingRecord[]): CookingLogView {
   return { ...view, records, offMenu: view.offMenu.flatMap((entry) => {
     const record = recordOf(records, recordKey(entry.record));
-    return record?.status === 'done' ? [{ record, planBlobSha: entry.planBlobSha }] : [];
+    return record?.status === 'done' ? [{ record, planBlobSha: entry.planBlobSha, name: entry.name }] : [];
   }) };
 }
 /** 「已不在这版菜单里」齐不齐：记下了、却不在这版菜单格子里的记录，每一条都得在列表里。回执带不来这份列表，照回执更新的视图要问这一句。 */
@@ -633,10 +633,14 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     }
     const offMenu = h('section', { class: 'adm-cooking-off-menu', 'data-cooking-off-menu': '', 'aria-labelledby': 'adm-cooking-off-title' },
       h('h3', { id: 'adm-cooking-off-title' }, t('offMenu')));
-    for (const { record, planBlobSha } of view.offMenu) {
+    // 历史行的菜名是确认当时显示的那一个（Worker 按原确认那一版解析），不跟着别人后来的改名走；没有就退回次数榜上的现名，再退回文件 id。
+    const offMenuLabels = view.offMenu.map((entry) => `${mealName(entry.record.mealType)} · ${displayDate(entry.record.date, lang)} · ${pick(entry.name, lang) || nameOf(entry.record.recipeKey, entry.record.refs[0]!.dishRef)}`);
+    // 原确认的菜名本来就相同的几行，光看文字分不出该撤销哪一条：行尾各附上稳定身份。日期、餐次加稳定身份至多一条记录，附上之后一定分得开。
+    const sameLabel = new Set(offMenuLabels.filter((text, at) => offMenuLabels.indexOf(text) !== at));
+    for (const [at, { record, planBlobSha }] of view.offMenu.entries()) {
       const first = record.refs[0]!;
-      const row = h('div', { class: 'adm-cooking-off-row' },
-        h('span', {}, `${mealName(record.mealType)} · ${displayDate(record.date, lang)} · ${nameOf(record.recipeKey, first.dishRef)}`));
+      const row = h('div', { class: 'adm-cooking-off-row', 'data-off-recipe': record.recipeKey },
+        h('span', {}, sameLabel.has(offMenuLabels[at]!) ? `${offMenuLabels[at]} · ${record.recipeKey}` : offMenuLabels[at]));
       if (planBlobSha !== null) {
         const undo = h('button', { type: 'button', class: 'adm-btn adm-btn-ghost adm-cooking-undo', 'data-cooking-undo': '',
           disabled: savingStatus(recordKey(record)) !== undefined }, t('undo'));

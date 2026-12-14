@@ -426,7 +426,7 @@ test('换菜后可撤销历史：视图列出已不在这版菜单里的实做�
   const swapped = swappedPlan();
   repo.commit({ ...files, [planPath()]: JSON.stringify(swapped), [`data/dishes/${kb(C, 1)}.json`]: JSON.stringify(knowledgeDish('香菜炒牛肉', C, 1)), [LOG]: repo.fileText(LOG) });
   const view = await read(env);
-  assert.deepEqual(view.body.offMenu, [{ record: stored(repo).records[0], planBlobSha: planBlob }], '离开菜单的记录带着它自己那一版计划的 blobSha');
+  assert.deepEqual(view.body.offMenu, [{ record: stored(repo).records[0], planBlobSha: planBlob, name: { zh: '汤咖喱' } }], '离开菜单的记录带着它自己那一版计划的 blobSha 和确认当时的菜名');
   assert.deepEqual(view.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 1]], '撤销之前仍计一次');
   // 按旧修订撤销：记录已被别人动过 → 409，不写
   const { record } = view.body.offMenu[0];
@@ -445,6 +445,66 @@ test('换菜后可撤销历史：视图列出已不在这版菜单里的实做�
   const revive = await write(env, { ...undo, status: 'done' }, { 'If-Match': undone.body.blobSha });
   assert.equal(revive.status, 409, JSON.stringify(revive.body));
   assert.equal(stored(repo).records[0].status, 'undone');
+});
+
+test('改名后同餐的两条历史记录各是原名：历史条目和导出的逐条菜名按原确认那一版解析，榜单照旧取现名；撤销其中一条只减那一次', async () => {
+  const X = 'history-a', Y = 'history-b', KEY_X = `dish:${X}`, KEY_Y = `dish:${Y}`;
+  const legacyNamed = (name) => ({ ...legacyDish(), name: { zh: name } });
+  const plan = { schemaVersion: '3', name: { zh: '同餐两道菜' }, dateRange: { start: '2026-12-14', end: '2026-12-20' },
+    meals: [meal('2026-12-14', 'lunch', X), meal('2026-12-14', 'lunch', Y)] };
+  const { repo, files, env } = setup(plan);
+  const dishX = `data/dishes/${X}.json`, dishY = `data/dishes/${Y}.json`;
+  const seeded = { ...files, [dishX]: JSON.stringify(legacyNamed('原名甲')), [dishY]: JSON.stringify(legacyNamed('原名乙')) };
+  const r1 = repo.commit(seeded);
+  // 同一天同一餐确认两道不同的菜
+  const first = await write(env, change({ dishRef: X, ...(await seenAt(env)) }), { 'If-None-Match': '*' });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await write(env, change({ dishRef: Y, ...(await seenAt(env)) }), { 'If-Match': first.body.blobSha });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  // 第二笔确认在第一笔的记录提交之后：它依据的是那之后的提交
+  const [, confirmedAt] = stored(repo).records.map((record) => record.planRevision);
+  assert.notEqual(confirmedAt, r1);
+  const names = (body) => body.records.map((record) => [record.recipeKey, record.name?.zh]);
+  const before = names((await exportAll(env)).body);
+  assert.deepEqual(before, [[KEY_X, '原名甲'], [KEY_Y, '原名乙']]);
+  // 另一位管理员把乙改成与甲同名，再把两道菜移出计划
+  repo.commit({ ...seeded, [planPath()]: JSON.stringify({ ...plan, meals: [meal('2026-12-14', 'lunch', 'tomato-egg-stir-fry')] }),
+    [dishY]: JSON.stringify(legacyNamed('原名甲')), [LOG]: repo.fileText(LOG) });
+  assert.deepEqual(names((await exportAll(env)).body), before, '导出的逐条菜名不变');
+  const view = await read(env);
+  assert.deepEqual(view.body.offMenu.map((item) => [item.record.recipeKey, item.name?.zh]), [[KEY_X, '原名甲'], [KEY_Y, '原名乙']],
+    '历史条目各是确认当时显示的那个名字');
+  assert.deepEqual(view.body.leaderboard.map((rank) => [rank.recipeKey, rank.count, rank.name?.zh]), [[KEY_X, 1, '原名甲'], [KEY_Y, 1, '原名甲']],
+    '榜单照旧取现名');
+  const pinned = await read(env, `?revision=${r1}`);
+  assert.deepEqual(pinned.body.slots.map((slot) => slot.name?.zh), ['原名甲', '原名乙'], '钉住的那一版菜单仍显示两个原名');
+  // 找到乙那一条撤销：甲仍在、仍计一次；乙的记录、原确认提交和原名都留着
+  const target = view.body.offMenu.find((item) => item.record.recipeKey === KEY_Y);
+  const undone = await write(env, { date: target.record.date, mealType: target.record.mealType, dishRef: target.record.refs[0].dishRef, status: 'undone',
+    planRevision: target.record.planRevision, planBlobSha: target.planBlobSha }, { 'If-Match': view.body.log.blobSha });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  const after = await read(env);
+  assert.deepEqual(after.body.offMenu.map((item) => [item.record.recipeKey, item.name?.zh]), [[KEY_X, '原名甲']], '撤销的那条离开列表，另一条仍在');
+  assert.deepEqual(after.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_X, 1]]);
+  const exported = (await exportAll(env)).body;
+  assert.deepEqual(exported.records.map((record) => [record.recipeKey, record.status, record.name?.zh, record.planRevision]),
+    [[KEY_X, 'done', '原名甲', r1], [KEY_Y, 'undone', '原名乙', confirmedAt]], '导出里仍是原始依据：各是原确认的提交和当时的名字');
+});
+
+test('原确认那一版已不在历史可达范围：历史条目照常列出、没有指纹（不能从这里撤销），菜名退到现名；导出同', async () => {
+  const { repo, files, env, revision: r0 } = setup();
+  await markFirst(env);                                   // 周一午餐 汤咖喱，依据 r0
+  assert.equal(stored(repo).records[0].planRevision, r0);
+  // 历史被改写：另起一条不含 r0 的新线，汤咖喱改名并换出周一午餐，记录文件原样带过来
+  const log = repo.fileText(LOG);
+  repo.head = null;
+  const fresh = repo.commit({ ...files, [planPath()]: JSON.stringify(swappedPlan()), [`data/dishes/${kb(C, 1)}.json`]: JSON.stringify(knowledgeDish('香菜炒牛肉', C, 1)),
+    [`data/dishes/${kb(A, 1)}.json`]: JSON.stringify(knowledgeDish('现名咖喱', A, 1)), [LOG]: log });
+  const view = await read(env);
+  assert.equal(view.body.commit, fresh);
+  assert.deepEqual(view.body.offMenu, [{ record: stored(repo).records[0], planBlobSha: null, name: { zh: '现名咖喱' } }], '那一版读不到：没有指纹，菜名是现名');
+  assert.deepEqual(view.body.leaderboard.map((rank) => [rank.recipeKey, rank.count, rank.name?.zh]), [[KEY_A, 1, '现名咖喱']]);
+  assert.deepEqual((await exportAll(env)).body.records.map((record) => [record.recipeKey, record.status, record.name?.zh]), [[KEY_A, 'done', '现名咖喱']]);
 });
 
 test('更新引用重试时计划已被别人改掉：在新提交上重新核对，迟到的勾选不落盘', async () => {

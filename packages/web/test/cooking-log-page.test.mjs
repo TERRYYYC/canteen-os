@@ -61,17 +61,22 @@ const keyOf = (r) => JSON.stringify([r.date, r.mealType, r.recipeKey]);
  * w.elsewhere 是别的计划里仍是 done 的记录：不在这份计划的记录里，只进次数榜和导出（次数跨计划累计）。
  */
 function worker() {
-  const w = { head: R, planBlobSha: PLAN_BLOB, slots: structuredClone(SLOTS), menus: new Map(), planBlobs: new Map(), records: [], elsewhere: [], blobSha: null, skipped: 0, calls: [], posts: [], gets: 0, onPost: null, onView: null };
+  const w = { head: R, planBlobSha: PLAN_BLOB, slots: structuredClone(SLOTS), menus: new Map(), planBlobs: new Map(), records: [], elsewhere: [], blobSha: null, skipped: 0, calls: [], posts: [], gets: 0, onPost: null, onView: null,
+    renamed: new Map() };
   const slotsAt = (revision) => w.menus.get(revision) ?? w.slots;
   const planBlobAt = (revision) => w.planBlobs.get(revision) ?? w.planBlobSha;
   const nameOf = (recipeKey) => w.slots.find(s => s.recipeKey === recipeKey)?.name ?? null;
+  /** 现名：次数榜用的。w.renamed 是别的管理员改过、而菜单上已经没有格子的菜的现名。 */
+  const currentName = (recipeKey) => w.renamed.get(recipeKey) ?? nameOf(recipeKey);
+  /** 与 Worker 一致（recordedName）：历史条目和逐条导出的菜名按原确认那一版菜单、按它的固定引用解析；读不到为 null。 */
+  const recordedName = (record) => slotsAt(record.planRevision).find(s => s.refs.some(x => record.refs.some(y => y.dishRef === x.dishRef)))?.name ?? null;
   const board = () => {
     const counts = new Map();
     for (const r of [...w.records, ...w.elsewhere]) if (r.status === 'done') counts.set(r.recipeKey, (counts.get(r.recipeKey) ?? 0) + 1);
-    return [...counts].map(([recipeKey, count]) => ({ recipeKey, count, name: nameOf(recipeKey) }))
+    return [...counts].map(([recipeKey, count]) => ({ recipeKey, count, name: currentName(recipeKey) }))
       .sort((a, b) => b.count - a.count || a.recipeKey.localeCompare(b.recipeKey));
   };
-  const offMenuAt = (slots) => w.records.filter(r => r.status === 'done' && !slots.some(s => keyOf(s) === keyOf(r))).map(record => ({ record, planBlobSha: PLAN_BLOB }));
+  const offMenuAt = (slots) => w.records.filter(r => r.status === 'done' && !slots.some(s => keyOf(s) === keyOf(r))).map(record => ({ record, planBlobSha: PLAN_BLOB, name: recordedName(record) }));
   /**
    * 与 Worker 的回执一致：只由提交之前的读取和这次提交的结果组成。revision / log / offMenu 是上一版 Worker 会带、
    * 现在不再带的字段：那份 offMenu 按请求里的那一版菜单算，撤销历史菜时就是一版旧菜单，和页面画的对不上。
@@ -84,7 +89,7 @@ function worker() {
   w.view = (revision = w.head) => ({ ok: true, commit: w.head, revision, planBlobSha: planBlobAt(revision), plan: { id: PLAN, name: { zh: '第 50 周菜单' }, weeks: ['2026-12-14'] },
     slots: slotsAt(revision), log: { blobSha: w.blobSha, records: structuredClone(w.records) }, leaderboard: board(), offMenu: offMenuAt(slotsAt(revision)), skipped: w.skipped });
   w.export = () => ({ ok: true, format: 'canteenos-cooking-log', version: 1, generatedAt: '2026-12-14T09:14:00.000Z', commit: w.head,
-    records: [...w.records.map(r => ({ ...r, planId: PLAN, name: nameOf(r.recipeKey) })), ...w.elsewhere.map(r => ({ ...r, planId: 'week-2026-49', name: nameOf(r.recipeKey) }))],
+    records: [...w.records.map(r => ({ ...r, planId: PLAN, name: recordedName(r) ?? currentName(r.recipeKey) })), ...w.elsewhere.map(r => ({ ...r, planId: 'week-2026-49', name: recordedName(r) ?? currentName(r.recipeKey) }))],
     leaderboard: board(), skipped: w.skipped });
   w.post = (change, headers) => {
     const conflict = (path = '') => ({ status: 409, body: { ok: false, errors: [{ path, code: 'conflict', message: 'changed' }] } });
@@ -532,6 +537,44 @@ test('换菜后可撤销历史：不在这一版菜单里的实做记录单独�
   assert.deepEqual(w.posts[0].body, { date: '2026-12-14', mealType: 'lunch', dishRef: kbA, planRevision: R, planBlobSha: PLAN_BLOB, status: 'undone' });
   assert.equal(w.posts[0].headers.get('If-Match'), 'f'.repeat(40));
   assert.equal(count(el, KEY_A), null);
+});
+
+test('历史行的菜名是确认当时的那一个：离开菜单的两道菜被别人改成同名之后，两行仍各是原名，撤销其中一行只发那一条的坐标', async () => {
+  const w = worker(), KEY_TOMATO = `dish:${TOMATO}`;
+  // OLD 那一版菜单上午餐的两道菜都确认过；现在的菜单把这一餐换走了，番茄炒蛋又被改成了「汤咖喱」：次数榜上两道都是现名
+  w.menus.set(OLD, structuredClone(SLOTS));
+  w.slots = w.slots.filter(s => !(s.date === '2026-12-14' && s.mealType === 'lunch'));
+  w.records = [done('2026-12-14', 'lunch', KEY_A, kbA, { planRevision: OLD }), done('2026-12-14', 'lunch', KEY_TOMATO, TOMATO, { planRevision: OLD })];
+  w.renamed.set(KEY_TOMATO, { zh: '汤咖喱' });
+  w.blobSha = 'f'.repeat(40);
+  const { el } = await open(w);
+  await until(() => el.querySelectorAll('[data-cooking-undo]').length === 2, '列出两条历史记录');
+  const labels = () => [...el.querySelectorAll('.adm-cooking-off-row')].map(row => row.querySelector('span').textContent);
+  assert.deepEqual(labels(), ['午餐 · 12月14日 · 汤咖喱', '午餐 · 12月14日 · 番茄炒蛋'], '两行各是确认当时的名字，分得开');
+  assert.deepEqual([...el.querySelector('[data-cooking-board]').querySelectorAll('li')].map(li => li.querySelector('span').textContent), ['汤咖喱', '汤咖喱'], '次数榜照旧显示现名');
+  el.querySelectorAll('.adm-cooking-off-row')[1].querySelector('[data-cooking-undo]').click();
+  await until(() => w.posts.length === 1 && el.querySelectorAll('[data-cooking-undo]').length === 1, '撤销存好');
+  assert.deepEqual(w.posts[0].body, { date: '2026-12-14', mealType: 'lunch', dishRef: TOMATO, planRevision: OLD, planBlobSha: PLAN_BLOB, status: 'undone' },
+    '撤销的是番茄炒蛋那一条，带它自己的坐标');
+  assert.deepEqual(labels(), ['午餐 · 12月14日 · 汤咖喱'], '另一条仍列着、仍是原名');
+  assert.deepEqual([count(el, KEY_A), count(el, KEY_TOMATO)], ['1', null]);
+});
+
+test('原确认的菜名本来就相同：历史行各自附上稳定身份，分得出该撤销哪一条；名字不再相同的行不附', async () => {
+  const w = worker(), KEY_TOMATO = `dish:${TOMATO}`;
+  // OLD 那一版菜单上同一餐就有两道都叫「汤咖喱」的菜，都确认过；现在的菜单把这一餐换走了
+  w.menus.set(OLD, structuredClone(SLOTS).map(s => s.dishRef === TOMATO ? { ...s, name: { zh: '汤咖喱' } } : s));
+  w.slots = w.slots.filter(s => !(s.date === '2026-12-14' && s.mealType === 'lunch'));
+  w.records = [done('2026-12-14', 'lunch', KEY_A, kbA, { planRevision: OLD }), done('2026-12-14', 'lunch', KEY_TOMATO, TOMATO, { planRevision: OLD })];
+  w.blobSha = 'f'.repeat(40);
+  const { el } = await open(w);
+  await until(() => el.querySelectorAll('[data-cooking-undo]').length === 2, '列出两条历史记录');
+  const labels = () => [...el.querySelectorAll('.adm-cooking-off-row')].map(row => row.querySelector('span').textContent);
+  assert.deepEqual(labels(), [`午餐 · 12月14日 · 汤咖喱 · ${KEY_A}`, `午餐 · 12月14日 · 汤咖喱 · ${KEY_TOMATO}`]);
+  el.querySelectorAll('.adm-cooking-off-row')[1].querySelector('[data-cooking-undo]').click();
+  await until(() => w.posts.length === 1 && el.querySelectorAll('[data-cooking-undo]').length === 1, '撤销存好');
+  assert.equal(w.posts[0].body.dishRef, TOMATO);
+  assert.deepEqual(labels(), ['午餐 · 12月14日 · 汤咖喱'], '只剩一条之后不再需要附身份');
 });
 
 test('在旧版视图里撤销历史记录：带记录自己那版计划的坐标，不误报迟到，视图仍是旧版', async () => {

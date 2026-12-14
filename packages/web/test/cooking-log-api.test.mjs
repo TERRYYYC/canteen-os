@@ -77,6 +77,7 @@ test('cooking log client: a malformed view never becomes a usable grid', async (
     view({leaderboard:[{recipeKey:KEY_A, count:0, name:null}]}), view({leaderboard:[{recipeKey:'anything', count:1, name:null}]}),
     view({offMenu:[{record:record({status:'undone', revision:2}), planBlobSha:PLAN_BLOB}]}),
     view({offMenu:[{record:record(), planBlobSha:'abc'}]}),
+    view({offMenu:[{record:record(), planBlobSha:PLAN_BLOB, name:'汤咖喱'}]}),
     view({skipped:-1}),
   ];
   for (const body of bad) {
@@ -87,6 +88,14 @@ test('cooking log client: a malformed view never becomes a usable grid', async (
   await assert.rejects(api.view(PLAN, {revision:'abc'}), {code:'invalid_revision'});
   await assert.rejects(api.view('Bad_Id'), {code:'bad_id'});
   assert.equal(calls.length, 0, '形状不对的请求一次都不发');
+});
+
+test('cooking log client: an off-menu record carries the name it showed when it was confirmed; no readable dish is null', async () => {
+  const name = {zh:'汤咖喱', en:'Soup curry'};
+  const named = create(() => json(view({offMenu:[{record:record(), planBlobSha:PLAN_BLOB, name}]})));
+  assert.deepEqual((await named.api.view(PLAN)).offMenu, [{record:record(), planBlobSha:PLAN_BLOB, name}]);
+  const bare = create(() => json(view({offMenu:[{record:record(), planBlobSha:null}]})));
+  assert.deepEqual((await bare.api.view(PLAN)).offMenu[0].name, null);
 });
 
 test('cooking log client: a write sends exactly the change under its save condition', async () => {

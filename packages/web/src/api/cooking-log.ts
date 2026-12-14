@@ -19,8 +19,11 @@ export interface CookingSlot {
   refs: { dishRef: string; recipeVersion: number | null }[];
 }
 export interface CookingRank { recipeKey: string; count: number; name: I18nString | null }
-/** 已不在这版菜单格子里的实做记录：仍是做过、仍计次。planBlobSha 是它那一版计划的指纹，撤销时带回；那一版读不到为 null。 */
-export interface OffMenuCookingRecord { record: CookingRecord; planBlobSha: string | null }
+/**
+ * 已不在这版菜单格子里的实做记录：仍是做过、仍计次。planBlobSha 是它那一版计划的指纹，撤销时带回；那一版读不到为 null。
+ * name 是确认当时显示的菜名（Worker 按记录自己的 planRevision 和固定引用解析）：读不到菜谱为 null，页面退回次数榜上的现名。
+ */
+export interface OffMenuCookingRecord { record: CookingRecord; planBlobSha: string | null; name: I18nString | null }
 export interface CookingLogView {
   commit: string;
   /** 格子所依据的菜单版本 */
@@ -107,7 +110,7 @@ function readOffMenu(value: unknown, planId: string): OffMenuCookingRecord[] {
     const record = readRecords([item.record], planId)[0];
     // 离开菜单格子的只会是仍是 done 的记录；那一版读不到指纹就是 null，页面据此不给撤销。
     if (!record || record.status !== 'done' || !(item.planBlobSha === null || isSha(item.planBlobSha))) throw invalid();
-    return { record, planBlobSha: item.planBlobSha };
+    return { record, planBlobSha: item.planBlobSha, name: readName(item.name) };
   });
 }
 function readResult(body: unknown, planId: string): CookingWriteResult {
