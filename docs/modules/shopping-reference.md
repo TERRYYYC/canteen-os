@@ -46,7 +46,7 @@ created: 2026-12-14
 `POST /shopping-list/:id/reference/preview`，请求 `{template, transcript?}`，`transcript` 最多 4000 字。→ `{ok, commit, preview, previewDigest}`。只读，不产生任何写入。
 
 - 服务端从**现在保存的清单**重切一张表，客户端的模板只提供三个填列。模板的 `listId`、`shoppingListVersion`、`expectedBlobSha`、`basis` 必须和保存的一致，否则 `409 stale_template`；填过的行在保存的清单里找不到同一个行标识和快照集合，`409 row_changed`。
-- `preview.ready` 为真当且仅当至少有一行改动且每一行都是 `ready`。`previewDigest` 是 `sha256(referencePreviewBinding(preview))`：清单、版本、blob、基准和所有 `ready` 行（行标识、排序后的快照、操作、数量、原值）的规范文本。
+- `preview.ready` 为真当且仅当至少有一行改动且每一行都是 `ready`。`previewDigest` 是 `sha256(referencePreviewBinding(preview))`：清单、版本、blob、基准和所有 `ready` 行（行标识、排序后的快照、操作、数量、原值）的规范文本。绑定文本还盖住整份裁决：`ready` 本身和每一行的标识与状态。确认端按「整份就绪、逐行都是 `ready`」重建，所以有待补行的预览不能只确认其中就绪的部分。
 - `changes[]`：`ingredientRef`（同名待选时为空串）、`snapshotRefs?`、`operation`、`quantity?`（确定且规范单位时才有）、`origin`（`dictation` 口述、`manual` 手填；只在预览里说明，不发送不保存）、`status`（`ready|needs-input|rejected`）、`reasons[]`、`before`（这一行现在保存的参考量或 `null`）、`row`、`dish`、`label`、`suggestion?`（要换算的单位给出的建议值）、`amount?`（听到了数值但还不能保存）、`candidates?`（同名多行）、`uses?`（口述的范围只盖住这一行的一部分时，展开这一行的全部来源）、`quote`（听到的那句）。
 - `notes[]`：说了但不构成参考量改动的话，`{code, quote, ingredientRef?}`。
 
@@ -107,7 +107,7 @@ created: 2026-12-14
 4. 版本和完整基准不同 → `409 stale_template`。
 5. **请求键先于锁**：这一行已经带着同一个 `requestId` 且内容相同 → 直接答 `replayed`，不再看锁，不写第二次；同一个键配了别的值、别的操作或别的行 → `409 request_mismatch`。
 6. 保存的 blob 不等于 `expectedBlobSha` → `409 conflict`（别人先保存了）。
-7. 摘要：用保存的清单和这些行重建绑定文本，不等于 `previewDigest` → `400`「确认的行和预览不一致」。
+7. 摘要：用保存的清单和这些行重建绑定文本（按整份就绪、逐行都是 `ready`），不等于 `previewDigest` → `400`「确认的行和预览不一致」。有待补行的预览只确认它就绪的行，也落在这里。
 8. 某一行保存后和现在完全一样 → `400`「这一行没有要保存的变化」。
 9. 应用、校验整份清单、`commitSingleFile` 条件写。并发撞上时重读一次：如果此时它自己已经落盘，答 `replayed`；否则 `409 conflict`。
 

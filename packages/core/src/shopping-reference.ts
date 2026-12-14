@@ -15,7 +15,7 @@ import type { IngredientSource, TeamMealsProjection } from './team-meals.js';
 
 export const REFERENCE_DRAFT_FORMAT = 'shopping-reference-draft/1';
 export const REFERENCE_PREVIEW_FORMAT = 'shopping-reference-preview/1';
-const BINDING_FORMAT = 'shopping-reference-binding/1';
+const BINDING_FORMAT = 'shopping-reference-binding/2';
 /** The idempotency key of one confirmed request: long enough to be unique, safe in a commit trailer. */
 export const REFERENCE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
 /** Units a reference may be saved in. "to-taste" is a recipe fact, never a definite amount. */
@@ -684,8 +684,14 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
 
 /** What the binding reads of a row: a preview's ready rows and a confirm's submitted rows both fit. */
 interface BoundRow { ingredientRef: Id | ''; snapshotRefs?: Id[]; operation: 'set' | 'clear'; quantity?: Quantity; before: ShoppingReference | null }
+/** The whole verdict of a preview: whether it was ready throughout, and every requested row with how it stood. */
+interface Verdict { ready: boolean; rows: readonly { ingredientRef: string | null; snapshotRefs: readonly string[]; operation: string; status: string }[] }
+/** One requested row, named by what a confirm may repeat. */
+const verdictRow = (change: { ingredientRef?: string | null; snapshotRefs?: readonly string[]; operation: string; status: string }): Verdict['rows'][number] =>
+  ({ ingredientRef: change.ingredientRef ?? null, snapshotRefs: [...(change.snapshotRefs ?? [])].sort(), operation: change.operation, status: change.status });
+
 /** The exact text a confirm is bound to: the list, its blob and basis, and every row that may be written. */
-function bindingText(list: { id: Id; shoppingListVersion: ShoppingList['shoppingListVersion']; basis: ShoppingBasis }, expectedBlobSha: string, rows: readonly BoundRow[]): string {
+function bindingText(list: { id: Id; shoppingListVersion: ShoppingList['shoppingListVersion']; basis: ShoppingBasis }, expectedBlobSha: string, rows: readonly BoundRow[], verdict: Verdict): string {
   const stored = (reference: ShoppingReference | null): unknown => reference
     ? { revision: reference.revision, ...(reference.quantity ? { quantity: { value: reference.quantity.value, unit: reference.quantity.unit } } : {}) } : null;
   return canonical({
@@ -695,11 +701,13 @@ function bindingText(list: { id: Id; shoppingListVersion: ShoppingList['shopping
       operation: row.operation, ...(row.quantity ? { quantity: { value: row.quantity.value, unit: row.quantity.unit } } : {}),
       before: stored(row.before),
     })),
+    // The whole verdict is bound too. A confirm repeats it as ready throughout, so a preview with a waiting row never matches.
+    verdict: { ready: verdict.ready, rows: verdict.rows },
   });
 }
 export function referencePreviewBinding(preview: ReferencePreview): string {
   return bindingText({ id: preview.listId, shoppingListVersion: preview.shoppingListVersion, basis: preview.basis }, preview.expectedBlobSha,
-    preview.changes.filter(change => change.status === 'ready'));
+    preview.changes.filter(change => change.status === 'ready'), { ready: preview.ready, rows: preview.changes.map(verdictRow) });
 }
 
 /**
@@ -708,7 +716,8 @@ export function referencePreviewBinding(preview: ReferencePreview): string {
  */
 export function referenceConfirmBinding(list: ShoppingList, changes: ReferenceChangeInput[], expectedBlobSha: string): string {
   const saved = new Map(list.items.map(item => [item.ingredientRef, item.reference ?? null]));
-  return bindingText(list, expectedBlobSha, changes.map(change => ({ ...change, before: saved.get(change.ingredientRef) ?? null })));
+  return bindingText(list, expectedBlobSha, changes.map(change => ({ ...change, before: saved.get(change.ingredientRef) ?? null })),
+    { ready: true, rows: changes.map(change => verdictRow({ ...change, status: 'ready' })) });
 }
 
 // ---------------------------------------------------------------------------

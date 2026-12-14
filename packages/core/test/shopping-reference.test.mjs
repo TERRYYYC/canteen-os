@@ -261,7 +261,7 @@ test('a filled sheet is the typed path with its own origin; a row both typed and
   assert.ok(extra.changes[0].reasons.includes('invalid-quantity'),'clear leaves both cells empty');
 });
 
-test('ready means every requested change saves; the binding covers only the rows a confirm may write',()=>{
+test('ready means every requested change saves; the binding covers the whole verdict, so a preview with a waiting row cannot be confirmed in part',()=>{
   const w=world(),ready=w.preview('羊腩参考三公斤'),bind=p=>core.referencePreviewBinding(p);
   assert.equal(typeof bind(ready),'string');assert.equal(bind(ready),bind(w.preview('羊腩参考三公斤')));
   assert.notEqual(bind(ready),bind(w.preview('羊腩参考四公斤')));assert.notEqual(bind(ready),bind(w.preview('萝卜参考三公斤')));
@@ -269,7 +269,10 @@ test('ready means every requested change saves; the binding covers only the rows
   assert.notEqual(bind(ready),bind({...ready,shoppingListVersion:'1'}));
   const blocked=w.preview('羊腩参考三公斤。羊腩 3');
   assert.equal(blocked.ready,false);assert.deepEqual(blocked.changes.map(c=>c.status),['ready','needs-input']);
-  assert.equal(bind(blocked),bind(ready),'an unresolved row is outside what a confirm may write');
+  assert.notEqual(bind(blocked),bind(ready),'a preview with a waiting row is bound as not ready');
+  const waitingRows=blocked.changes.filter(c=>c.status==='ready').map(({ingredientRef,snapshotRefs,operation,quantity})=>({ingredientRef,snapshotRefs,operation,quantity}));
+  assert.notEqual(core.referenceConfirmBinding(w.list,waitingRows,BLOB),bind(blocked),'its ready rows alone do not rebuild the digest of that preview');
+  assert.equal(bind(blocked),bind(w.preview('羊腩参考三公斤。羊腩 3')),'the same whole verdict gives the same digest');
   const manual=w.preview(undefined,{...w.template,items:w.template.items.map(i=>i.ingredientRef===w.row(LAMB).ingredientRef?{...i,operation:'set',quantity:{value:3,unit:'kg'}}:i)});
   // What is confirmed is the content. How it was entered is the preview's to show and is neither sent nor saved.
   assert.equal(bind(ready),bind(manual));

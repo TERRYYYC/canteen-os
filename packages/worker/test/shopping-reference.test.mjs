@@ -420,3 +420,13 @@ test('the spoken words never reach the log or the commit',async()=>{
   for(const entry of w.logs)assert.deepEqual(Object.keys(entry).sort(),['endpoint','role','status','time']);
   assert.deepEqual([...new Set(w.logs.slice(logged).map(entry=>entry.endpoint))].sort(),['POST /shopping-list/:id/reference','POST /shopping-list/:id/reference/preview']);
 });
+
+test('reference confirm: a preview with a waiting row is refused in part, and nothing is written',async()=>{
+  const w=await opened(),writes=w.repo.writeCalls().length,refs=heads(w);
+  const {template,preview}=await drill(w,{text:'这次午餐羊腩参考三公斤。羊腩 3'});
+  assert.equal(preview.status,200,JSON.stringify(preview.body));assert.equal(preview.body.preview.ready,false);
+  assert.ok(preview.body.preview.changes.some(change=>change.status==='ready'),'one row did come out ready');
+  const part=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(part.status,400,JSON.stringify(part.body));assert.equal(part.body.errors[0].code,'invalid_selection');
+  assert.equal(w.repo.writeCalls().length,writes,'nothing is written');assert.equal(heads(w),refs,'no ref update');
+});
