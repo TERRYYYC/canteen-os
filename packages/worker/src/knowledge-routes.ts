@@ -32,6 +32,7 @@ export const KNOWLEDGE_ROUTES = [
   ["GET", "/knowledge/recipes/:id/legacy"],
   // ADR-0013 §2: dish classes for weekly planning (08) and a person's class, which AI never overwrites.
   ["GET", "/knowledge/kitchen/catalog"],
+  ["GET", "/knowledge/recipes/:id/revisions/:version/eligibility"],
   ["GET", "/knowledge/recipes/:id/classification"],
   ["PUT", "/knowledge/recipes/:id/classification"],
   ["POST", "/knowledge/favorites/import/prepare"],

@@ -6,14 +6,15 @@
 
 ```
 {"items":[{"ref":"s1","course":"main","composition":"meat","basis":"…",
-  "rows":[{"ref":"r1","role":"main","roleBasis":"…",
+  "standalone":true,"containsAnimalIngredients":true,"animalBasis":"…",
+  "rows":[{"ref":"r1","role":"main","roleBasis":"…","animal":"flesh",
            "identity":{"status":"identified","category":"meat","base":"牛肉","part":"里脊","standardName":{"zh":"牛里脊"},"basis":"…"}},
-          {"ref":"r2","role":"unspecified","roleBasis":"…",
+          {"ref":"r2","role":"unspecified","roleBasis":"…","animal":null,
            "identity":{"status":"undetermined","reason":"…"}}]}]}
 ```
 
 - 每道菜、每一行都必须给出，`ref` 原样照抄输入。
-- `basis`、`roleBasis`、`identity.basis`、`identity.reason` 用中文写一句依据，引用菜名、行名、原话或做法里的词，不超过 80 字。
+- `basis`、`roleBasis`、`animalBasis`、`identity.basis`、`identity.reason` 用中文写一句依据，引用菜名、行名、原话或做法里的词，不超过 80 字。
 - **不要**输出任何用量、克数、份数、每份净料、净料率、价格或包装。原文没说的就是没说。
 
 ## 一、行用途 role（按本菜的用法，不按食材本身）
@@ -43,3 +44,10 @@
 - `course`：main 主菜（硬菜、荤菜大菜）；side 配菜（小炒、素菜、凉菜）；soup 汤羹（成菜以汤为主）；staple 主食（饭、面、粉、饺子、饼、包子）；dessert 甜品点心；other 酱料、馅料、蘸水、半成品或其他。
 - `composition`：meat 以肉禽水产为主；vegetable 以蔬菜、豆制品、菌菇为主，无肉；mixed 荤素都是主体，或少量肉末配大量素菜；other 主食、甜品、酱料等不适用。
 - 实在判断不了就填 `null`，并在 basis 写明原因。
+
+## 四、能否独立成菜与动物配料（每道菜、每一行）
+
+- `standalone`：能单独作为一道菜上桌写 `true`。酱料、馅料、蘸水、底料、半成品（如麻糍皮、饺子皮）、只演示某种技法的片段写 `false`。判断不了写 `null`。
+- 每行 `animal`：`flesh` 肉、禽、水产（含虾皮、海米、鱼干）；`other` 蛋、奶、动物油脂（猪油、牛油）、骨汤鸡汤等动物汤料、以动物为原料的调味品（蚝油、鱼露、虾酱、鸡精、鸡粉）；`none` 植物、菌菇、矿物、水；看不出（如成分不明的高汤、预配调料）写 `null`。
+- `containsAnimalIngredients`：用料行、预处理或步骤里出现任何动物配料就是 `true`，预处理里加虾皮、步骤里加肉末也算。只有每一行都能确认 `none`，而且预处理和步骤都没有加入动物配料，才写 `false`。看不出写 `null`。
+- `animalBasis`：一句话指出依据在哪一行或哪一步。不要因为菜名像素菜就判 `false`。

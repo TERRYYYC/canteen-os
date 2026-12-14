@@ -8,8 +8,9 @@
 //   node scripts/kitchen-classify.mjs report --api http://127.0.0.1:4390 --dir <plan dir>
 //
 // Options: --generator claude|file (default claude), --model <id>, --batch-size 6, --max-rows 110,
-// --concurrency 1, --no-retry-conflicts. With --generator file the job writes batches/NNN/input.json and stops
-// until an agent writes output.json next to it.
+// --concurrency 1, --no-retry-conflicts, --yes. With --generator file the job writes batches/NNN/input.json and stops
+// until an agent writes output.json next to it. With claude it first states the scope, the fields sent and a cost
+// bound, and calls the model only with --yes (nothing is billed by imports or by a run without it).
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -36,7 +37,7 @@ const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ..
 
 function options(argv) {
   const [command, ...rest] = argv;
-  const opts = { command, generator: 'claude', batchSize: 6, maxRows: 110, concurrency: 1, retryConflicts: true };
+  const opts = { command, generator: 'claude', batchSize: 6, maxRows: 110, concurrency: 1, retryConflicts: true, yes: false };
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     const value = () => { if (rest[i + 1] === undefined) throw new Error(`${flag} needs a value`); return rest[++i]; };
@@ -48,6 +49,7 @@ function options(argv) {
     else if (flag === '--max-rows') opts.maxRows = Number(value());
     else if (flag === '--concurrency') opts.concurrency = Number(value());
     else if (flag === '--no-retry-conflicts') opts.retryConflicts = false;
+    else if (flag === '--yes') opts.yes = true;
     else throw new Error(`Unknown option ${flag}`);
   }
   if (!['run', 'report'].includes(command)) throw new Error('Command must be run or report');
@@ -142,7 +144,8 @@ async function generateClaude(input, instructions, opts, note) {
 }
 
 // An answer that adds anything else (an amount, a yield, a price…) broke the rules: refuse it, never strip it.
-const ANSWER_KEYS = { top: ['items'], dish: ['ref', 'course', 'composition', 'basis', 'rows'], row: ['ref', 'role', 'roleBasis', 'identity'] };
+const ANSWER_KEYS = { top: ['items'], dish: ['ref', 'course', 'composition', 'basis', 'standalone', 'containsAnimalIngredients', 'animalBasis', 'rows'],
+  row: ['ref', 'role', 'roleBasis', 'animal', 'identity'] };
 function strictAnswer(output) {
   const extra = (value, keys, where) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`off-contract answer: ${where} is not an object`);
@@ -168,12 +171,14 @@ function request(subjects, output, generator) {
     if (!answer) { missing.push(`s${si + 1}`); return; }
     const byRow = new Map((answer.rows ?? []).map(row => [row?.ref, row]));
     const item = { subject: s.subject };
-    if (s.dishGap) item.dish = { fingerprint: s.dishFingerprint, course: answer.course ?? null, composition: answer.composition ?? null, basis: answer.basis };
+    if (s.dishGap) item.dish = { fingerprint: s.dishFingerprint, course: answer.course ?? null, composition: answer.composition ?? null, basis: answer.basis,
+      standalone: answer.standalone ?? null, containsAnimalIngredients: answer.containsAnimalIngredients ?? null, ...(answer.animalBasis ? { animalBasis: answer.animalBasis } : {}) };
     const rows = [];
     s.rows.forEach((row, ri) => {
       const result = byRow.get(`r${ri + 1}`);
       if (!result) { missing.push(`s${si + 1}.r${ri + 1}`); return; }
-      if (row.gap) rows.push({ rowId: row.rowId, fingerprint: row.fingerprint, role: result.role, roleBasis: result.roleBasis, identity: result.identity });
+      // A dish judgment needs every row's animal source, so rows go along whenever the dish is answered.
+      if (row.gap || s.dishGap) rows.push({ rowId: row.rowId, fingerprint: row.fingerprint, role: result.role, roleBasis: result.roleBasis, animal: result.animal ?? null, identity: result.identity });
     });
     if (rows.length) item.rows = rows;
     if (item.dish || item.rows) items.push(item);
@@ -277,6 +282,18 @@ async function main() {
     await writeJson(statePath, state);
     log(`collected ${views.length} subjects with gaps into ${state.batches.length} batches`);
   } else log(`resuming plan ${state.id}: ${state.batches.length} batches`);
+  if (opts.generator === 'claude') {
+    const open = state.batches.filter((_, index) => !existsSync(join(opts.dir, 'batches', pad(index + 1), 'receipt.json')));
+    const dishes = open.reduce((sum, batch) => sum + batch.length, 0), registry = (await api(opts, 'GET', '/kitchen/registry')).items;
+    const scope = { dishes, rows: open.reduce((sum, batch) => sum + batch.reduce((n, s) => n + s.rows.length, 0), 0), batches: open.length,
+      sent: '菜名、描述、各行名称/原话/预处理/rawText、每步不超过 240 字的做法；标准目录的标准名、身份属性与别名',
+      notSent: '来源网址、作者、原片、证据引文、审核记录、菜谱与行的 ID',
+      registry: { records: registry.length, aliases: registry.reduce((n, item) => n + item.aliases.length, 0) },
+      // Measured on the 88-dish acceptance copy: 7.65 USD, about 0.09 per dish; retries can add up to half again.
+      costUSD: { estimate: Number((dishes * 0.09).toFixed(2)), bound: Number((dishes * 0.09 * 1.5).toFixed(2)) } };
+    console.log(JSON.stringify({ scope }, null, 1));
+    if (!opts.yes) { log('no model was called; rerun with --yes to start this plan'); process.exitCode = 2; return; }
+  }
   const first = await execute(opts, state, instructions);
   if (first.waiting.length) { log(`waiting for agent answers in:\n${first.waiting.join('\n')}`); return; }
   // Name conflicts often come from batches generated before a record existed: retry them once with the new registry.

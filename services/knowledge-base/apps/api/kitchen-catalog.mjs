@@ -110,14 +110,79 @@ export class KitchenCatalog {
     const old = this.repo.one('SELECT 1 FROM kitchen_results WHERE lineage=? AND field=? AND row_id IS NULL LIMIT 1', lineage, field);
     return { value: null, status: old ? 'stale' : 'missing', origin: null };
   }
-  dishView(target) {
-    const fingerprint = dishFingerprint(target.recipe);
-    return { fingerprint, course: this.dishField(target.lineage, 'course', fingerprint), composition: this.dishField(target.lineage, 'composition', fingerprint) };
+  // The standard ingredients and techniques a version refers to, as a judgment uses them: name and identity.
+  judgmentContext(recipe) {
+    const identities = {}, techniques = {};
+    for (const row of recipe.ingredients ?? []) if (row.ingredientId && !identities[row.ingredientId]) {
+      const record = this.repo.one('SELECT i.name,ii.attributes FROM ingredients i LEFT JOIN ingredient_identities ii ON ii.ingredient_id=i.id WHERE i.id=?', row.ingredientId);
+      identities[row.ingredientId] = record ? { id: row.ingredientId, name: sourceText(JSON.parse(record.name)), attributes: record.attributes ? JSON.parse(record.attributes) : null } : { id: row.ingredientId };
+    }
+    for (const id of [...(recipe.ingredients ?? []).map(row => row.kitchenPrep?.techniqueId), ...(recipe.steps ?? []).map(step => step.techniqueId)].filter(Boolean)) {
+      if (techniques[id]) continue;
+      const record = this.repo.one('SELECT kind,name FROM techniques WHERE id=?', id);
+      techniques[id] = record ? { id, kind: record.kind, name: sourceText(JSON.parse(record.name)) } : { id };
+    }
+    return { identities, techniques };
+  }
+  // A saved version is judged exactly as stored. A candidate is judged as it will be saved: its recorded roles and
+  // authorized bindings overlaid by the same rule the save applies (applyOnTransfer), so the fingerprints agree.
+  effectiveRecipe(target, lineages = this.lineagesOf(target)) {
+    if (target.subject.kind === 'recipe') return target.recipe;
+    const recipe = structuredClone(target.recipe);
+    for (const row of recipe.ingredients ?? []) {
+      const print = rowFingerprint(target.recipe, row);
+      if (!row.role || row.role === 'unspecified') {
+        const role = this.latestRow(row.id, 'role', print, lineages)?.value;
+        if (role) row.role = role;
+      }
+      if (!row.ingredientId) {
+        const id = this.latestRow(row.id, 'ingredient', print, lineages)?.value;
+        if (id && this.repo.one('SELECT 1 FROM ingredients WHERE id=?', id)) row.ingredientId = id;
+      }
+    }
+    return recipe;
+  }
+  judgmentPrint(target, lineages) {
+    const recipe = this.effectiveRecipe(target, lineages);
+    return dishFingerprint(recipe, this.judgmentContext(recipe));
+  }
+  // weekly-menu-eligibility (c760e06): a judgment is valid only for the exact basis it was made on. The meat slot is
+  // derived here from the version's own roles: only a flesh ingredient used as a main makes it true; flesh used only to
+  // season makes it false; a flesh row whose role nobody could decide leaves it unknown. A person's meat label alone,
+  // or "contains animal" alone, never makes it true.
+  eligibility(lineage, recipe, fingerprint, composition) {
+    const row = this.repo.one("SELECT basis FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1", lineage, fingerprint);
+    const judged = row ? JSON.parse(row.basis).judgment : undefined;
+    if (!judged) {
+      const old = this.repo.one("SELECT 1 FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND row_id IS NULL LIMIT 1", lineage);
+      return { basisFingerprint: fingerprint, status: old ? 'stale' : 'missing', standalone: null, containsAnimalIngredients: null, meatSlotEligible: null, conflicts: [] };
+    }
+    const rows = (recipe.ingredients ?? []).map(item => ({ role: item.role && item.role !== 'unspecified' ? item.role : null, animal: judged.animal?.[item.id] ?? null }));
+    const contains = rows.some(item => item.animal === 'flesh' || item.animal === 'other') || judged.containsAnimalIngredients === true ? true
+      : judged.containsAnimalIngredients === false && rows.every(item => item.animal === 'none') ? false : null;
+    const value = composition.value;
+    const meatSlot = value === null || contains === null ? null
+      : value !== 'meat' || contains === false ? false
+      : rows.some(item => item.animal === 'flesh' && item.role === 'main') ? true
+      : rows.some(item => (item.animal === 'flesh' || item.animal === null) && item.role === null) ? null
+      : rows.some(item => item.animal === null && item.role === 'main') ? null
+      : rows.some(item => item.animal === 'flesh' || item.animal === 'other') ? false
+      : null; // animal ingredients only in the steps: no row for a main to rest on
+    const conflicts = composition.origin === 'human' && ((value === 'vegetable' && contains === true) || (value === 'meat' && contains === false)) ? ['composition'] : [];
+    return { basisFingerprint: fingerprint, status: 'valid', standalone: judged.standalone ?? null, containsAnimalIngredients: contains, meatSlotEligible: meatSlot,
+      ...(judged.animalBasis ? { animalBasis: judged.animalBasis } : {}), conflicts };
+  }
+  dishView(target, lineages = this.lineagesOf(target)) {
+    const recipe = this.effectiveRecipe(target, lineages);
+    const fingerprint = dishFingerprint(recipe, this.judgmentContext(recipe));
+    const course = this.dishField(target.lineage, 'course', fingerprint), composition = this.dishField(target.lineage, 'composition', fingerprint);
+    return { fingerprint, course, composition, eligibility: this.eligibility(target.lineage, recipe, fingerprint, composition) };
   }
   view(target) {
-    const { recipe } = target, dish = this.dishView(target), lineages = this.lineagesOf(target);
+    const { recipe } = target, lineages = this.lineagesOf(target), dish = this.dishView(target, lineages);
     const rows = (recipe.ingredients ?? []).map(row => this.rowView(recipe, row, lineages));
     const gaps = [...DISH_FIELDS.filter(field => GAP.has(dish[field].status)).map(field => `dish.${field}`),
+      ...(dish.eligibility.status === 'valid' ? [] : ['dish.judgment']),
       ...rows.flatMap(row => ROW_FIELDS.filter(field => GAP.has(row[field].status)).map(field => `row:${row.rowId}.${field}`))];
     return { subject: target.subject, lineage: target.lineage, ...(target.sourceItemId ? { sourceItemId: target.sourceItemId } : {}),
       title: recipe.title, ...(recipe.description ? { description: recipe.description } : {}), dish, rows,
@@ -214,7 +279,7 @@ export class KitchenCatalog {
       const row = byId.get(result.rowId);
       return { result, row, fresh: Boolean(row) && rowFingerprint(target.recipe, row) === result.fingerprint };
     });
-    return { item, target, rows, dishFresh: item.dish ? item.dish.fingerprint === dishFingerprint(target.recipe) : false };
+    return { item, target, rows, dishFresh: item.dish ? item.dish.fingerprint === this.judgmentPrint(target) : false };
   }
 
   nameIndex() {
@@ -293,15 +358,6 @@ export class KitchenCatalog {
     if (entry.outcome) return { subject: entry.item.subject, outcome: entry.outcome };
     const { item, target } = entry;
     const out = { subject: item.subject, ...(target.savedFrom ? { savedAs: target.subject } : {}), outcome: 'accepted' };
-    if (item.dish) {
-      out.dish = {};
-      for (const field of DISH_FIELDS) {
-        if (this.humanDish(target.lineage, field)) { out.dish[field] = 'protected'; continue; }
-        if (!entry.dishFresh) { out.dish[field] = 'stale'; continue; }
-        this.insertResult(ctx, target, null, field, item.dish[field], item.dish.fingerprint, { text: item.dish.basis });
-        out.dish[field] = item.dish[field] === null ? 'unknown' : 'classified';
-      }
-    }
     const updates = new Map();
     out.rows = entry.rows.map(({ result, row, fresh, binding }) => {
       if (!fresh) return { rowId: result.rowId, role: 'stale', binding: 'stale' };
@@ -322,7 +378,27 @@ export class KitchenCatalog {
       if (Object.keys(change).length) updates.set(row.id, change);
       return { rowId: row.id, role: hasRole ? 'kept' : role ? 'applied' : 'unknown', binding: row.ingredientId ? 'kept' : ingredientId ? 'bound' : binding.outcome, ...extra };
     });
-    if (target.kind === 'recipe' && updates.size) out.revision = this.writeRevision(target, updates, `kitchen-${ctx.batchId}-${target.subject.recipeId}`);
+    let after = target;
+    if (target.kind === 'recipe' && updates.size) {
+      out.revision = this.writeRevision(target, updates, `kitchen-${ctx.batchId}-${target.subject.recipeId}`);
+      after = this.recipeTarget(target.subject.recipeId, out.revision.version);
+    }
+    if (item.dish) {
+      out.dish = {};
+      if (!entry.dishFresh) for (const field of DISH_FIELDS) out.dish[field] = 'stale';
+      else {
+        // The answer judged the dish with its own roles, so it is recorded against the dish as this batch leaves it.
+        // It is recorded even under a person's class (read time prefers the person) so standalone and animal stay known.
+        const fingerprint = this.judgmentPrint(after);
+        const judgment = { standalone: item.dish.standalone ?? null, containsAnimalIngredients: item.dish.containsAnimalIngredients ?? null,
+          ...(item.dish.animalBasis ? { animalBasis: item.dish.animalBasis } : {}),
+          animal: Object.fromEntries(entry.rows.filter(row => row.fresh).map(row => [row.row.id, row.result.animal ?? null])) };
+        for (const field of DISH_FIELDS) {
+          this.insertResult(ctx, after, null, field, item.dish[field], fingerprint, { text: item.dish.basis, ...(field === 'course' ? { judgment } : {}) });
+          out.dish[field] = this.humanDish(target.lineage, field) ? 'protected' : item.dish[field] === null ? 'unknown' : 'classified';
+        }
+      }
+    }
     return out;
   }
 
@@ -357,16 +433,8 @@ export class KitchenCatalog {
 
   // ---- saving a candidate (called inside the review transaction) ----
   applyOnTransfer({ candidateId, digest, sourceItemId, recipeId }) {
-    const target = this.recipeTarget(recipeId, this.repo.recipeRow(recipeId).version);
+    let target = this.recipeTarget(recipeId, this.repo.recipeRow(recipeId).version);
     const ctx = { batchId: null, now: new Date().toISOString(), origin: 'ai' };
-    const fingerprint = dishFingerprint(target.recipe);
-    for (const field of DISH_FIELDS) {
-      const result = this.repo.one('SELECT * FROM kitchen_results WHERE lineage=? AND field=? AND origin=\'ai\' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1',
-        `source:${sourceItemId}`, field, fingerprint);
-      if (!result) continue;
-      this.insertResult({ ...ctx, batchId: result.batch_id }, target, null, field, result.value, fingerprint,
-        { ...JSON.parse(result.basis), migratedFrom: { candidateId, digest } });
-    }
     const updates = new Map(), lineages = this.lineagesOf(target);
     for (const row of target.recipe.ingredients ?? []) {
       const rowPrint = rowFingerprint(target.recipe, row), change = {};
@@ -380,15 +448,41 @@ export class KitchenCatalog {
       }
       if (Object.keys(change).length) updates.set(row.id, change);
     }
-    return updates.size ? this.writeRevision(target, updates, `kitchen-transfer-${candidateId}`) : null;
+    const revision = updates.size ? this.writeRevision(target, updates, `kitchen-transfer-${candidateId}`) : null;
+    if (revision) target = this.recipeTarget(recipeId, revision.version);
+    // The candidate was judged as it would be saved; the saved version has the same basis, so its judgment moves along.
+    const fingerprint = this.judgmentPrint(target);
+    for (const field of DISH_FIELDS) {
+      const result = this.repo.one("SELECT * FROM kitchen_results WHERE lineage=? AND field=? AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1",
+        `source:${sourceItemId}`, field, fingerprint);
+      if (!result) continue;
+      this.insertResult({ ...ctx, batchId: result.batch_id }, target, null, field, result.value, fingerprint,
+        { ...JSON.parse(result.basis), migratedFrom: { candidateId, digest } });
+    }
+    return revision;
   }
 
   // ---- reads for weekly planning (08) and people ----
   classificationOf(recipeId, version) {
     const target = this.recipeTarget(recipeId, version), dish = this.dishView(target);
     // A recipe without ingredient rows cannot be pinned to a menu; counts let the planner skip it (ADR-0013 §5).
-    return { recipeId, version, title: target.recipe.title, course: dish.course.value, composition: dish.composition.value, classification: dish,
+    const { eligibility, ...classification } = dish;
+    return { recipeId, version, title: target.recipe.title, course: dish.course.value, composition: dish.composition.value, classification, eligibility,
       ingredientCount: (target.recipe.ingredients ?? []).length, stepCount: (target.recipe.steps ?? []).length };
+  }
+  // 08's read-only precheck for one exact version: valid only if the judgment was made on this version's basis.
+  // A fingerprint sent by the caller that no longer matches answers stale, so a preview never outlives its basis.
+  versionEligibility(recipeId, version, query) {
+    onlyKeys(query, ['fingerprint']);
+    if (query.fingerprint !== undefined && (typeof query.fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(query.fingerprint))) fail(400, 'INVALID_QUERY', '依据指纹格式不正确。');
+    return transaction(this.db, () => {
+      this.repo.recipeRow(recipeId);
+      if (!this.repo.one('SELECT 1 FROM recipe_revisions WHERE recipe_id=? AND version=?', recipeId, version)) fail(404, 'REVISION_NOT_FOUND', '历史版本不存在。');
+      const view = this.classificationOf(recipeId, version);
+      const eligibility = query.fingerprint && query.fingerprint !== view.eligibility.basisFingerprint
+        ? { ...view.eligibility, status: 'stale', standalone: null, containsAnimalIngredients: null, meatSlotEligible: null } : view.eligibility;
+      return { recipeId, version, ...eligibility, course: view.course, composition: view.composition, classification: view.classification };
+    }, false);
   }
   classification(recipeId) {
     return transaction(this.db, () => this.classificationOf(recipeId, this.repo.recipeRow(recipeId).version), false);
@@ -421,7 +515,7 @@ export class KitchenCatalog {
       const prior = this.repo.one('SELECT receipt FROM kitchen_batches WHERE digest=?', digest);
       if (prior) return { status: 200, body: JSON.parse(prior.receipt), replayed: true };
       const target = this.recipeTarget(recipeId, row.version), ctx = { batchId: randomUUID(), now: new Date().toISOString(), origin: 'human' };
-      const fingerprint = dishFingerprint(target.recipe);
+      const fingerprint = this.judgmentPrint(target);
       for (const field of DISH_FIELDS) if (Object.hasOwn(body, field)) this.insertResult(ctx, target, null, field, body[field], fingerprint, { ...(body.note ? { note: body.note } : {}) });
       const view = this.classificationOf(recipeId, row.version);
       this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, digest, headers.actor, json({ name: 'person' }), json(view), ctx.now);

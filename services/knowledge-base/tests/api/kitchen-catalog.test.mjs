@@ -155,7 +155,7 @@ test('people keep their values and stale fingerprints are refused', async t => {
   const rows = Object.fromEntries(receipt.items[0].rows.map(x => [first.recipe.ingredients.find(y => y.id === x.rowId).name.zh, x]));
   assert.equal(rows['生姜'].role, 'stale');
   assert.equal(rows['白胡椒粉'].role, 'kept');
-  assert.equal(receipt.items[0].dish.course, 'protected');
+  assert.equal(receipt.items[0].dish.course, 'stale', 'an answer on an outdated basis is not recorded; the person\'s class stays in force');
   const current = await ok(await call(f.app, 'GET', `/recipes/${first.id}`));
   assert.equal(current.version, second.version + 1);
   const names = Object.fromEntries(current.recipe.ingredients.map(x => [x.name.zh, x]));

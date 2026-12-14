@@ -117,6 +117,7 @@ export async function buildApp(input = {}) {
     app.get('/api/v1/kitchen/batches/:id', async request => kitchen.batch(uuid(request.params.id)));
     app.get('/api/v1/kitchen/catalog', async request => kitchen.catalog(request.query));
     app.get('/api/v1/kitchen/report', async () => kitchen.report());
+    app.get('/api/v1/recipes/:id/revisions/:version/eligibility', async request => kitchen.versionEligibility(uuid(request.params.id), revisionVersion(request.params.version), request.query));
     app.get('/api/v1/recipes/:id/classification', async (request, reply) => {
       const view = kitchen.classification(uuid(request.params.id));
       return reply.header('ETag', `"v${view.version}"`).send(view);

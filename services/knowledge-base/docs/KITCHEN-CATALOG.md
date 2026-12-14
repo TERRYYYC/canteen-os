@@ -85,21 +85,31 @@ Worker 网关新增 `GET /knowledge/kitchen/catalog`、`GET|PUT /knowledge/recip
 - Mac 本机获准转存的采购账号经 Worker 白名单拿到 `digest`、`recipeVersion`、`effectiveRecipeVersion`，其余私有字段不透传。
 - 真实接口产出的样例：[`tests/fixtures/kitchen-catalog/transfer-receipts.json`](../tests/fixtures/kitchen-catalog/transfer-receipts.json)，由同目录 `make-samples.mjs` 重新生成。
 
-## 5. 08 怎么读菜类
+## 5. 08 怎么读菜类与资格（weekly-menu-eligibility c760e06）
 
-`GET /knowledge/kitchen/catalog` 每项：
+按确切版本读：`GET /knowledge/recipes/:id/revisions/:version/eligibility[?fingerprint=<上次读到的依据指纹>]`（知识库 `/api/v1/recipes/:id/revisions/:version/eligibility`）。当前版本也可从 `GET /knowledge/kitchen/catalog` 每项的 `eligibility` 一并取得。两处都限师傅、管理员。
 
 ```json
-{ "recipeId": "…", "version": 2, "title": { "zh": "…" }, "course": "soup", "composition": "vegetable",
-  "classification": { "fingerprint": "…", "course": { "value": "soup", "status": "classified", "origin": "ai" },
-                      "composition": { "value": "vegetable", "status": "classified", "origin": "ai" } },
-  "ingredientCount": 7, "stepCount": 5, "updatedAt": "…" }
+{ "recipeId": "…", "version": 2, "basisFingerprint": "…", "status": "valid",
+  "course": "side", "composition": "vegetable", "standalone": true,
+  "containsAnimalIngredients": false, "meatSlotEligible": false, "conflicts": [],
+  "classification": { "course": { "value": "side", "origin": "ai" }, "composition": { "value": "vegetable", "origin": "ai" } } }
 ```
 
-- `course` ∈ main、side、soup、staple、dessert、other；`composition` ∈ meat、vegetable、mixed、other；不知道时为 `null`。
-- `status`：`classified` 可用；`unknown` 是 AI 或人明确判不出；`missing` 还没归类；`stale` 菜谱改过、旧结论失效待重跑。后三种都不能当作某一类去排，按缺口报出。
-- 菜类按菜谱身份（谱系）记，同菜换版不变；只有影响菜类的内容（菜名、描述、行名）改了才失效。
-- 排菜固定的仍是 `recipeId + version`；菜类不进固定文件。`ingredientCount` 为 0 的菜谱不能固定到菜单。
+| 字段 | 取值与规则 |
+|---|---|
+| `status` | `valid` 判断建立在这一版的完整依据上；`stale` 有判断但依据已变；`missing` 从未判断。带 `?fingerprint=` 且不一致时也返回 `stale`。非 `valid` 时三态字段都为 `null` |
+| `basisFingerprint` | 判断依据指纹（§1 v2）：菜名、描述、各行名称/原话/食堂用量/用途/预处理/rawText/厨房备注、步骤、参与判断的标准食材（标准名与身份属性）和技法。只改译文不变 |
+| `course`、`composition` | 人工值优先（`classification.*.origin`），否则取与本版指纹一致的 AI 值 |
+| `standalone` | 能否独立成菜：酱料、馅料、半成品、技法片段为 `false` |
+| `containsAnimalIngredients` | 任一行（含调料、汤底、预处理）或步骤出现动物配料即 `true`；每行都确认无、预处理和步骤也无才 `false`；否则 `null` |
+| `meatSlotEligible` | 服务端按本版用途推导：荤素为 `meat`、含动物配料，且有一行「肉禽水产」以主料入菜才 `true`；肉禽水产只作调料为 `false`；其用途不明为 `null`。人工 `meat` 标签不会单独促成 `true` |
+| `conflicts` | 人工荤素与证据矛盾（人工素却含动物、人工荤却无动物）时为 `["composition"]`，相应自动推荐应暂停 |
+
+- 素位只看 `composition=vegetable` 且 `containsAnimalIngredients=false`：实测预处理加虾皮的一版，AI 荤素仍判 `vegetable`，含动物为 `true`。
+- 判断按版本记录。新修订不会继承旧判断；作业重判写回用途时可能再生成一版，判断落在作业留下的版本上，中间版本保持 `stale`。
+- 05 实际产出的合成样例（真实模型判断）：[`tests/fixtures/kitchen-catalog/eligibility-samples.json`](../tests/fixtures/kitchen-catalog/eligibility-samples.json)，覆盖麻糍皮、凉拌黄瓜及三个派生版、含虾皮的混合配菜、汤底不明的汤，以及人工同标 `meat` 的甲乙两道。由 `make-eligibility-samples.mjs` 重新生成（会调用本机模型）。
+- 排菜固定的仍是 `recipeId + version`；判断不进固定文件。`ingredientCount` 为 0 的菜谱不能固定到菜单。
 
 ## 6. 06 怎么接
 
