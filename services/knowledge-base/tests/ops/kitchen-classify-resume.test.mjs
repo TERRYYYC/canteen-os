@@ -102,3 +102,58 @@ test('the name-conflict retry waits, resumes, records a failure, recovers, and r
   assert.equal(JSON.parse(await readFile(join(retryBatch, 'receipt.json'), 'utf8')).batchId, receipt.batchId, 'the same receipt comes back');
   assert.deepEqual({ batches: (await send('GET', '/kitchen/report')).batches, version: (await send('GET', `/recipes/${target.id}`)).version }, before);
 });
+
+// Sol's review of 510c615 (finding 4): a plan made before full steps (d62bdb2) stored inputs cut at 30 steps. Resuming it
+// must not post a judgment made on that cut input: unfinished batches are rebuilt with full input, and a batch that may
+// already have gone through gets its receipt back by its original key, without anything being applied again.
+test('resuming a plan made before full steps rebuilds unfinished batches and only retrieves finished ones', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-legacy-'));
+  const planDir = await mkdtemp(join(tmpdir(), 'kb-legacy-plan-')), doneDir = await mkdtemp(join(tmpdir(), 'kb-legacy-done-'));
+  const app = await buildApp({ dataDir });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  t.after(async () => { await app.close(); for (const dir of [dataDir, planDir, doneDir]) await rm(dir, { recursive: true, force: true }); });
+  const post = async (path, body) => { const response = await fetch(`${base}/api/v1${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-KB-Client': 'web', 'Idempotency-Key': randomUUID() }, body: JSON.stringify(body) });
+    assert.equal(response.status, 201, await response.clone().text()); return response.json(); };
+  const steps = [...Array.from({ length: 30 }, (_, i) => ({ id: randomUUID(), text: { zh: `第${i + 1}步，翻拌。` } })), { id: randomUUID(), text: { zh: '最后加入炒香的肉末拌匀。' } }];
+  const dish = await post('/recipes', { title: { zh: '工程夹具·旧计划三十一步' }, ingredients: [{ id: randomUUID(), name: { zh: '黄瓜' }, amount: { kind: 'unknown' } }], steps });
+  const run = async dir => { try { const { stdout } = await execute(process.execPath, [script, 'run', '--api', base, '--dir', dir, '--generator', 'file']); return { code: 0, stdout }; } catch (error) { return { code: error.code, stdout: error.stdout }; } };
+  const answer = (input, contains) => ({ items: input.dishes.map(item => ({ ref: item.ref, course: 'side', composition: 'vegetable', basis: '工程夹具', standalone: true, containsAnimalIngredients: contains,
+    rows: item.rows.map(row => ({ ref: row.ref, role: 'main', roleBasis: '工程夹具', animal: 'none', identity: { status: 'undetermined', reason: '工程夹具' } })) })) });
+  // Make a plan look like one written before full steps: no plan version, the stored input cut at 30 steps.
+  const asLegacy = async dir => {
+    const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
+    delete state.planVersion;
+    for (const s of state.batches.flat()) s.input.steps = s.input.steps.slice(0, 30);
+    await writeFile(join(dir, 'state.json'), JSON.stringify(state));
+    return state;
+  };
+
+  // 1. Unfinished: the old cut input and an answer made on it are set aside, never posted; full input is asked again.
+  await run(planDir);
+  const legacy = await asLegacy(planDir), folder = join(planDir, 'batches', '001');
+  await writeFile(join(folder, 'input.json'), JSON.stringify({ registry: [], dishes: [{ ref: 's1', ...legacy.batches[0][0].input, rows: legacy.batches[0][0].input.rows.map((row, i) => ({ ref: `r${i + 1}`, ...row })) }] }));
+  await writeFile(join(folder, 'output.json'), JSON.stringify(answer(JSON.parse(await readFile(join(folder, 'input.json'), 'utf8')), false)));
+  let step = await run(planDir);
+  assert.match(step.stdout, /made before full steps: 0 batches retrieved by their key, 1 rebuilt with full input/);
+  assert.equal(JSON.parse(await readFile(join(folder, 'input.json'), 'utf8')).dishes[0].steps.length, 31, 'asked again with every step');
+  assert.equal(existsSync(join(folder, 'output.json')), false, 'the answer made on the cut input is set aside');
+  assert.equal(existsSync(join(folder, 'receipt.json')), false);
+  const eligibility = async () => (await (await fetch(`${base}/api/v1/recipes/${dish.id}/classification`)).json()).eligibility;
+  assert.equal((await eligibility()).status, 'missing', 'nothing was judged on the cut input');
+  assert.equal(JSON.parse(await readFile(join(planDir, 'state.json'), 'utf8')).planVersion, 2);
+
+  // 2. Finished, receipt lost: retrieved by its original key; nothing is written again.
+  await run(doneDir);
+  const doneFolder = join(doneDir, 'batches', '001');
+  await writeFile(join(doneFolder, 'output.json'), JSON.stringify(answer(JSON.parse(await readFile(join(doneFolder, 'input.json'), 'utf8')), true)));
+  assert.equal((await run(doneDir)).code, 0);
+  const receipt = JSON.parse(await readFile(join(doneFolder, 'receipt.json'), 'utf8'));
+  const before = { batches: (await (await fetch(`${base}/api/v1/kitchen/report`)).json()).batches, version: (await (await fetch(`${base}/api/v1/recipes/${dish.id}`)).json()).version };
+  await asLegacy(doneDir);
+  await unlink(join(doneFolder, 'receipt.json'));
+  step = await run(doneDir);
+  assert.match(step.stdout, /made before full steps: 1 batches retrieved by their key, 0 rebuilt with full input/);
+  assert.equal(JSON.parse(await readFile(join(doneFolder, 'receipt.json'), 'utf8')).batchId, receipt.batchId);
+  assert.deepEqual({ batches: (await (await fetch(`${base}/api/v1/kitchen/report`)).json()).batches, version: (await (await fetch(`${base}/api/v1/recipes/${dish.id}`)).json()).version }, before);
+});

@@ -112,7 +112,8 @@ export async function buildApp(input = {}) {
     app.get('/api/v1/kitchen/subjects', async request => kitchen.subjects(request.query));
     app.get('/api/v1/kitchen/registry', async () => kitchen.registry());
     app.post('/api/v1/kitchen/batches', async (request, reply) => {
-      const result = kitchen.applyBatch({ path: '/api/v1/kitchen/batches', headers: writeHeaders(request, false), body: request.body });
+      // X-KB-Replay-Only: 1 asks for an earlier receipt by request key and never applies anything (resuming old plans).
+      const result = kitchen.applyBatch({ path: '/api/v1/kitchen/batches', headers: { ...writeHeaders(request, false), replayOnly: request.headers['x-kb-replay-only'] === '1' }, body: request.body });
       return reply.code(result.status).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
     });
     app.get('/api/v1/kitchen/batches/:id', async request => kitchen.batch(uuid(request.params.id)));

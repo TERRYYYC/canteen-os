@@ -304,6 +304,7 @@ export class KitchenCatalog {
       }
       const prior = this.repo.one('SELECT receipt FROM kitchen_batches WHERE digest=?', digest);
       if (prior) return { status: 200, body: JSON.parse(prior.receipt), replayed: true };
+      if (headers.replayOnly) fail(409, 'NO_RECEIPT', '这个请求键没有已写回的回执，什么也没有写入。');
       const ctx = { batchId: randomUUID(), now: new Date().toISOString(), origin: 'ai', names: this.nameIndex(), aliases: new Map(), created: [], revised: [] };
       const prepared = body.items.map(item => this.prepare(item));
       this.planIdentities(prepared, ctx);

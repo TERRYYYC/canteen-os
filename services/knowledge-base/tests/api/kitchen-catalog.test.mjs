@@ -606,3 +606,17 @@ test('an AI role re-judged as unknown on a changed basis is cleared; a person\'s
   assert.equal(rowOf(current.recipe, '牛肉').role ?? 'unspecified', 'unspecified', 'AI\'s own outdated 主料 is cleared by the valid unknown answer');
   assert.equal(rowOf(current.recipe, '葱').role, 'seasoning', 'a role a person set is never cleared');
 });
+
+// Resuming old plans (Sol's review of 510c615, finding 4): asking for a receipt by key never applies anything.
+test('a replay-only batch request returns an earlier receipt, or 409 with nothing written', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, beefDish());
+  const body = beefBatch(a), key = randomUUID();
+  const ask = () => call(f.app, 'POST', '/kitchen/batches', body, { 'idempotency-key': key, 'x-kb-replay-only': '1' });
+  const none = await ask();
+  assert.deepEqual([none.statusCode, none.json().error.code], [409, 'NO_RECEIPT']);
+  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${a.id}`))).version, a.version, 'nothing was applied');
+  const done = await ok(await call(f.app, 'POST', '/kitchen/batches', body, { 'idempotency-key': key }), 201);
+  const again = await ok(await ask(), 201);
+  assert.equal(again.batchId, done.batchId, 'the earlier receipt by its key');
+});
