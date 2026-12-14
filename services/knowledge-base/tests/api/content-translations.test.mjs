@@ -54,6 +54,27 @@ function entries(item, texts, lang) {
 const write = (app, key, body, client = 'agent') => request(app, 'POST', '/translations', body, { 'idempotency-key': key, 'x-kb-client': client });
 const job = batch => ({ id: 'job-test', batch, generator: 'test translator v1' });
 
+/** Astra's fixture: the candidate saved as v1, then only the curry amount edited into v2, so both share the dish name. */
+async function twoVersions(app) {
+  const proposed = await candidate(app);
+  const recipeId = (await request(app, 'POST', `/favorites/candidates/${proposed.id}/review`, { decision: 'approve', reviewer: '测试', note: '工程测试' })).json().recipeId;
+  const edited = structuredClone((await request(app, 'GET', `/recipes/${recipeId}`)).json().recipe);
+  edited.ingredients[1].amount = { kind: 'text', raw: '腌鸡1%；汤料另加3克' };
+  const put = await request(app, 'PUT', `/recipes/${recipeId}`, edited, { 'idempotency-key': `two-${recipeId}`, 'if-match': '"v1"' });
+  assert.equal(put.statusCode, 200, put.body);
+  const items = (await request(app, 'GET', `/translations/inventory?revision=${recipeId}@1`)).json().items.filter(i => i.subject.kind === 'recipe');
+  const place = (version, field, row = '') => {
+    const found = items.find(i => i.subject.version === version).fields.find(f => f.field === field && f.target.id === row);
+    return { subject: { kind: 'recipe', id: recipeId, version }, target: found.target, field, sourceHash: found.sourceHash };
+  };
+  const shown = async (version, field, lang, row = '') => {
+    const sidecar = (await request(app, 'GET', `/recipes/${recipeId}/revisions/${version}?translations=1`)).json().translations ?? {};
+    return (row ? sidecar.ingredients?.[row]?.[field] : sidecar[field])?.[lang]?.text ?? null;
+  };
+  return { recipeId, place, shown };
+}
+const at = (place, lang, text) => ({ ...place, lang, text });
+
 test('candidate translations are attached beside the document, searchable in English and Ukrainian, and carried to the saved recipe', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
   const app = await buildApp({ dataDir });
@@ -289,13 +310,14 @@ test('search follows what the page shows: a person\'s value hides the machine wo
   await write(app, 's-en', { job: job('s1'), entries: entries(item, EN, 'en') });
   const drafts = async q => (await request(app, 'GET', `/favorites/items?state=needs_review&q=${encodeURIComponent(q)}`)).json().items.length;
   assert.equal(await drafts('soup curry'), 1);
-  // Another job corrects the title; readers pick the newest row, so search does too.
+  // A correction of that batch replaces the title; readers pick the newest row, so search does too. (A plain write by
+  // another job would not: the place is already filled.)
   const title = item.fields.find(f => f.field === 'title');
-  await write(app, 's-fix', { job: { id: 'job-fix', batch: 'f1', generator: 'test translator v2' }, entries: [{ subject: item.subject, target: title.target, field: 'title', lang: 'en', sourceHash: title.sourceHash, text: 'Curry soup with chicken' }] });
+  await write(app, 's-fix', { job: { id: 'job-test.r1', batch: 's1', generator: 'test translator v2', revises: 'job-test' }, entries: [{ subject: item.subject, target: title.target, field: 'title', lang: 'en', sourceHash: title.sourceHash, text: 'Curry soup with chicken' }] });
   assert.equal((await request(app, 'GET', `/favorites/candidates/${proposed.id}?translations=1`)).json().translations.title.en.text, 'Curry soup with chicken');
   assert.equal(await drafts('soup curry'), 0, 'the superseded word no longer finds the draft');
   assert.equal(await drafts('CURRY SOUP'), 1);
-  assert.equal((await request(app, 'POST', '/translations/batches/job-fix/f1/disable', { reason: '工程测试：撤回更正' })).statusCode, 200);
+  assert.equal((await request(app, 'POST', '/translations/batches/job-test.r1/s1/disable', { reason: '工程测试：撤回更正' })).statusCode, 200);
   assert.equal(await drafts('soup curry'), 1, 'withdrawing the correction shows the earlier row again');
 
   const recipeId = (await request(app, 'POST', `/favorites/candidates/${proposed.id}/review`, { decision: 'approve', reviewer: '测试', note: '工程测试' })).json().recipeId;
@@ -416,4 +438,88 @@ test('through the write API, a range turned into a stated ratio and a ratio adde
   assert.equal(read[TAKE], undefined);
   assert.equal(read[SOY], undefined);
   assert.deepEqual([read[HALF].original.en.text, read[HALF].original.uk.text], ['0.5 to 0.75 cup', '0,5 до 0,75 склянки']);
+});
+
+test('a late gap fill keeps what another batch already shows and still fills the real gaps (Astra, recovery review of b90cf06)', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const { recipeId, place, shown } = await twoVersions(app);
+  const [t1, t2] = [place('1', 'title'), place('2', 'title')];
+  assert.equal(t1.sourceHash, t2.sourceHash, 'one dish name, one fingerprint, two places');
+  const jobA = batch => ({ id: 'job-a', batch, generator: 'test translator v1' });
+
+  // Job A collected both titles as missing. Before it answers, job B fills version 2's Ukrainian title.
+  assert.deepEqual((await write(app, 'b-uk', { job: { id: 'job-b', batch: '0001.uk', generator: 'test translator v2' }, entries: [at(t2, 'uk', 'Карі-суп')] })).json().counts, { written: 1 });
+  // Job A's late answer fills version 1 and leaves version 2 to job B, and says so.
+  const late = await write(app, 'a-uk', { job: jobA('0001.uk'), entries: [at(t1, 'uk', 'Суп-карі'), at(t2, 'uk', 'Суп-карі')] });
+  assert.deepEqual(late.json().results, [{ index: 0, status: 'written' }, { index: 1, status: 'filled', by: { job: 'job-b', batch: '0001.uk' } }]);
+  assert.deepEqual([await shown('1', 'title', 'uk'), await shown('2', 'title', 'uk')], ['Суп-карі', 'Карі-суп']);
+  // English is missing in both: one batch fills both versions, and a place sent in a later part of the same batch is
+  // not "another batch" (a unit's places can straddle two parts).
+  assert.deepEqual((await write(app, 'a-en', { job: jobA('0001.en'), entries: [at(t1, 'en', 'Soup curry'), at(t2, 'en', 'Soup curry')] })).json().counts, { written: 2 });
+  const [p1, p2] = [place('1', 'preparation', LEG), place('2', 'preparation', LEG)];
+  assert.deepEqual((await write(app, 'a-en-part0', { job: jobA('0002.en'), entries: [at(p1, 'en', EN[`${LEG}:preparation`])] })).json().counts, { written: 1 });
+  assert.deepEqual((await write(app, 'a-en-part1', { job: jobA('0002.en'), entries: [at(p2, 'en', EN[`${LEG}:preparation`])] })).json().counts, { written: 1 });
+
+  // Version 2 also shows what it borrows from version 1: a late answer for either place changes nothing.
+  const [n1, n2] = [place('1', 'name', LEG), place('2', 'name', LEG)];
+  await write(app, 'c-uk', { job: { id: 'job-c', batch: '0001.uk', generator: 'test translator v3' }, entries: [at(n1, 'uk', 'Куряче стегно')] });
+  assert.equal(await shown('2', 'name', 'uk', LEG), 'Куряче стегно');
+  const borrowed = await write(app, 'a-uk-names', { job: jobA('0003.uk'), entries: [at(n1, 'uk', UK[`${LEG}:name`]), at(n2, 'uk', UK[`${LEG}:name`])] });
+  assert.deepEqual(borrowed.json().results.map(r => [r.status, r.by?.job]), [['filled', 'job-c'], ['filled', 'job-c']]);
+  assert.equal(await shown('2', 'name', 'uk', LEG), 'Куряче стегно');
+  // Once job C is withdrawn both places are real gaps again, and a new batch fills each version (as batch 0039 did).
+  assert.equal((await request(app, 'POST', '/translations/batches/job-c/0001.uk/disable', { reason: '工程测试：撤回' })).statusCode, 200);
+  assert.deepEqual((await write(app, 'a-uk-refill', { job: jobA('0004.uk'), entries: [at(n1, 'uk', UK[`${LEG}:name`]), at(n2, 'uk', UK[`${LEG}:name`])] })).json().counts, { written: 2 });
+  assert.deepEqual([await shown('1', 'name', 'uk', LEG), await shown('2', 'name', 'uk', LEG)], [UK[`${LEG}:name`], UK[`${LEG}:name`]]);
+
+  // The earlier rules still come first: the same key replays its original receipt, a person's value is protected,
+  // and job A's own answer is unchanged or a conflict.
+  const replay = await write(app, 'a-uk', { job: jobA('0001.uk'), entries: [at(t1, 'uk', 'Суп-карі'), at(t2, 'uk', 'Суп-карі')] });
+  assert.equal(replay.headers['idempotency-replayed'], 'true');
+  assert.deepEqual(replay.json(), late.json());
+  const signed = structuredClone((await request(app, 'GET', `/recipes/${recipeId}`)).json().recipe);
+  signed.title = { zh: '汤咖喱', uk: 'Суп-карі від шефа' };
+  assert.equal((await request(app, 'PUT', `/recipes/${recipeId}`, signed, { 'idempotency-key': 'late-v3', 'if-match': '"v2"' })).statusCode, 200);
+  const t3 = { ...t2, subject: { ...t2.subject, version: '3' } };
+  assert.deepEqual((await write(app, 'a-uk-v3', { job: jobA('0005.uk'), entries: [at(t3, 'uk', 'Суп-карі')] })).json().counts, { protected: 1 });
+  assert.deepEqual((await write(app, 'a-uk-same', { job: jobA('0006.uk'), entries: [at(t1, 'uk', 'Суп-карі')] })).json().counts, { unchanged: 1 });
+  assert.deepEqual((await write(app, 'a-uk-other', { job: jobA('0006.uk'), entries: [at(t1, 'uk', 'Карі суп')] })).json().counts, { conflict: 1 });
+});
+
+test('an explicit correction replaces only the text of the batch it revises, never another batch\'s, and may fill a real gap; it names its job and an existing batch', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const { place, shown } = await twoVersions(app);
+  const [t1, t2] = [place('1', 'title'), place('2', 'title')];
+  await write(app, 'b-uk', { job: { id: 'job-b', batch: '0001.uk', generator: 'test translator v2' }, entries: [at(t2, 'uk', 'Карі-суп')] });
+  await write(app, 'a-uk', { job: { id: 'job-a', batch: '0001.uk', generator: 'test translator v1' }, entries: [at(t1, 'uk', 'Суп-карі'), at(t2, 'uk', 'Суп-карі')] });
+  const revision = (n, batch) => ({ id: `job-a.r${n}`, batch, generator: 'test translator v1', revises: 'job-a' });
+
+  // A plain write by another job is no correction: job A's answer stays.
+  assert.deepEqual((await write(app, 'x-uk', { job: { id: 'job-x', batch: '0001.uk', generator: 'test translator v4' }, entries: [at(t1, 'uk', 'Карі суп')] })).json().results.map(r => r.status), ['filled']);
+  assert.equal(await shown('1', 'title', 'uk'), 'Суп-карі');
+  // Job A's correction of batch 0001.uk replaces its own text in version 1; version 2 stays job B's.
+  const fixed = await write(app, 'a-uk-r1', { job: revision(1, '0001.uk'), entries: [at(t1, 'uk', 'Карі суп'), at(t2, 'uk', 'Карі суп')] });
+  assert.deepEqual(fixed.json().results.map(r => [r.status, r.by ?? null]), [['written', null], ['filled', { job: 'job-b', batch: '0001.uk' }]]);
+  assert.deepEqual([await shown('1', 'title', 'uk'), await shown('2', 'title', 'uk')], ['Карі суп', 'Карі-суп']);
+  // A later correction of the same batch replaces the earlier correction.
+  assert.deepEqual((await write(app, 'a-uk-r2', { job: revision(2, '0001.uk'), entries: [at(t1, 'uk', 'Суп карі')] })).json().counts, { written: 1 });
+  assert.equal(await shown('1', 'title', 'uk'), 'Суп карі');
+  // A correction of another batch of job A does not reach batch 0001's text.
+  const c1 = place('1', 'name', CURRY);
+  await write(app, 'a-uk-2', { job: { id: 'job-a', batch: '0002.uk', generator: 'test translator v1' }, entries: [at(c1, 'uk', UK[`${CURRY}:name`])] });
+  assert.deepEqual((await write(app, 'a-uk-r3', { job: revision(3, '0002.uk'), entries: [at(t1, 'uk', 'Суп-карі')] })).json().results.map(r => [r.status, r.by]),
+    [['filled', { job: 'job-a.r2', batch: '0001.uk' }]]);
+  // Once its batch is withdrawn, a correction may fill the real gap that left.
+  assert.equal((await request(app, 'POST', '/translations/batches/job-a/0002.uk/disable', { reason: '工程测试：撤回' })).statusCode, 200);
+  assert.deepEqual((await write(app, 'a-uk-r3b', { job: revision(3, '0002.uk'), entries: [at(c1, 'uk', 'Порошок карі')] })).json().counts, { written: 1 });
+
+  // A correction carries the job it revises in its own ID, and revises a batch that job has.
+  assert.equal((await write(app, 'bad-id', { job: { id: 'job-x', batch: '0001.uk', generator: 'g', revises: 'job-a' }, entries: [at(t1, 'uk', 'Суп карі')] })).statusCode, 400);
+  const missing = await write(app, 'bad-batch', { job: revision(4, '0099.uk'), entries: [at(t1, 'uk', 'Суп карі')] });
+  assert.equal(missing.statusCode, 409, missing.body);
+  assert.equal(missing.json().error.code, 'REVISED_BATCH_NOT_FOUND');
 });

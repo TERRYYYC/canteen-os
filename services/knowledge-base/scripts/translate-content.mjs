@@ -12,8 +12,9 @@
 // collect asks the KB which fields still lack an English or Ukrainian translation, merges identical source text
 // (same field, words and context) into one unit and writes request batches holding only that business text.
 // A translator (an AI agent writing batches/NNNN.response.json, or --command) answers each batch. apply checks every
-// translation (numbers, ratios, units, negation, uncertainty) and writes it through the KB API, which checks again
-// and refuses stale sources and fields a person filled in. English and Ukrainian go to separate KB batches
+// translation (numbers, ratios, units, negation, uncertainty) and writes it through the KB API, which checks again,
+// refuses stale sources and fields a person filled in, and keeps a place another batch already shows text at when the
+// answer arrives (reported `filled`; only a revision of the same batch replaces text). English and Ukrainian go to separate KB batches
 // (<batch>.en, <batch>.uk), so either language of a batch can be withdrawn alone. Every step can be re-run; finished
 // work is kept. History (ADR-0013 §6): with --worker the job first asks the Worker which recipe revisions and standard
 // ingredient revisions frozen dishes and saved lists refer to, so a row the current recipe deleted or a standard name
@@ -232,28 +233,32 @@ async function apply(options) {
         for (const place of targets) entries[lang].push({ subject: place.subject, target: place.target, field: place.field, lang, sourceHash: place.sourceHash, text });
       }
     }
-    const counts = {};
-    // English and Ukrainian are separate KB batches, so either can be withdrawn on its own.
+    const counts = {}, filled = [];
+    // English and Ukrainian are separate KB batches, so either can be withdrawn on its own. A revision says which job
+    // it corrects; without that the KB would treat it as one more gap fill and keep the batch's earlier text.
     for (const lang of LANGS) {
       const kbBatch = `${batch}.${lang}`;
       for (let start = 0, part = 0; start < entries[lang].length; start += 400, part++) {
         const chunk = entries[lang].slice(start, start + 400);
-        const result = await kb(options, '/translations', { method: 'POST', body: JSON.stringify({ job: { id: jobId, batch: kbBatch, generator: response.generator.trim() }, entries: chunk }),
+        const kbJob = { id: jobId, batch: kbBatch, generator: response.generator.trim(), ...(revision ? { revises: state.job } : {}) };
+        const result = await kb(options, '/translations', { method: 'POST', body: JSON.stringify({ job: kbJob, entries: chunk }),
           headers: { 'Idempotency-Key': `${jobId}:${kbBatch}:${part}:${sha(chunk).slice(0, 16)}` } });
         for (const [status, n] of Object.entries(result.counts)) counts[status] = (counts[status] ?? 0) + n;
         for (const r of result.results) {
           if (r.status === 'written' || r.status === 'unchanged') placed.add(placeKey(chunk[r.index], lang));
           if (r.status === 'rejected') rejected.push({ id: 'kb', entry: chunk[r.index], reasons: r.reasons });
+          // Filled by another batch since collect (or borrowed from an earlier revision): kept as it is, not this batch's place.
+          if (r.status === 'filled') filled.push({ entry: chunk[r.index], by: r.by });
         }
       }
     }
     writeJson(join(dir, 'batches', revision ? `${batch}.r${revision}.applied.json` : `${batch}.applied.json`), { appliedAt: new Date().toISOString(), job: jobId,
-      kbBatches: LANGS.filter(lang => entries[lang].length).map(lang => `${batch}.${lang}`), generator: response.generator, counts, rejected });
+      kbBatches: LANGS.filter(lang => entries[lang].length).map(lang => `${batch}.${lang}`), generator: response.generator, counts, rejected, filled });
     writeJson(previousFile, response);
-    Object.assign(info, { appliedAt: new Date().toISOString(), responseHash, counts, rejected: rejected.length, placed: [...placed].sort(), ...(revision ? { revisions: revision } : {}) });
+    Object.assign(info, { appliedAt: new Date().toISOString(), responseHash, counts, rejected: rejected.length, filled: filled.length, placed: [...placed].sort(), ...(revision ? { revisions: revision } : {}) });
     writeJson(stateFile, state);
     for (const [status, n] of Object.entries(counts)) totals[status] = (totals[status] ?? 0) + n;
-    console.log(`batch ${batch}${revision ? ` revision ${revision}` : ''}: ${JSON.stringify(counts)}${rejected.length ? `, ${rejected.length} rejected (re-run collect to ask again)` : ''}`);
+    console.log(`batch ${batch}${revision ? ` revision ${revision}` : ''}: ${JSON.stringify(counts)}${rejected.length ? `, ${rejected.length} rejected (re-run collect to ask again)` : ''}${filled.length ? `, ${filled.length} already shown from another batch (kept; see ${batch}${revision ? `.r${revision}` : ''}.applied.json)` : ''}`);
   }
   console.log(JSON.stringify({ applied: totals }));
 }
@@ -278,16 +283,22 @@ async function report(options) {
   const table = [...rows].map(([key, row]) => { const [group, field, lang] = JSON.parse(key); return { group, field, lang, ...row }; })
     .sort((a, b) => a.group.localeCompare(b.group) || a.field.localeCompare(b.field) || a.lang.localeCompare(b.lang));
   const state = existsSync(join(dir, 'state.json')) ? readJson(join(dir, 'state.json')) : null;
+  // Places this job left as they were because another batch already showed text there when it was written.
+  const filled = state ? Object.entries(state.batches).flatMap(([batch, b]) => [`${batch}.applied.json`, ...Array.from({ length: b.revisions ?? 0 }, (_, i) => `${batch}.r${i + 1}.applied.json`)]
+    .flatMap(name => { const file = join(dir, 'batches', name); return existsSync(file) ? (readJson(file).filled ?? []).map(item => ({ batch, ...item })) : []; })) : [];
   const result = { generatedAt: new Date().toISOString(), job: state?.job ?? null, objects, objectCount: inventory.objectCount, table, missing,
-    missingSnapshots: state?.missingSnapshots ?? [], missingRevisions: inventory.missing,
-    batches: state ? Object.entries(state.batches).map(([batch, b]) => ({ batch, units: b.units.length, applied: Boolean(b.appliedAt), counts: b.counts ?? null, rejected: b.rejected ?? 0 })) : [] };
+    missingSnapshots: state?.missingSnapshots ?? [], missingRevisions: inventory.missing, filled,
+    batches: state ? Object.entries(state.batches).map(([batch, b]) => ({ batch, units: b.units.length, applied: Boolean(b.appliedAt), counts: b.counts ?? null, rejected: b.rejected ?? 0, filled: b.filled ?? 0 })) : [] };
   writeJson(join(dir, 'coverage.json'), result);
   const lines = [`# 英乌译文覆盖报告`, '', `作业 ${result.job ?? '—'} · ${result.generatedAt} · 对象 ${inventory.objectCount}（候选 ${objects.candidate}，菜谱 ${objects.recipe}，标准食材 ${objects.ingredient}）`, '',
     '| 分组 | 字段 | 语言 | 总数 | 原有译文 | 机器译文 | 缺译 | 无需翻译 |', '|---|---|---|---:|---:|---:|---:|---:|',
     ...table.map(r => `| ${r.group} | ${r.field} | ${r.lang} | ${r.total} | ${r.document} | ${r.machine} | ${r.missing} | ${r.not_needed} |`), '',
     `缺译 ${missing.length} 处。`, ...missing.slice(0, 200).map(m => `- ${m.kind} ${m.subject.slice(0, 8)} ${m.title ?? ''} · ${m.field} · ${m.lang} · ${m.source}`),
     ...(result.missingSnapshots.length ? ['', `读不到的快照 ${result.missingSnapshots.length} 处（按原样报告，不用当前文件补）：`, ...result.missingSnapshots.map(m => `- ${m.list ?? '固定菜品'} · ${m.revision.slice(0, 12)} · ${m.path}`)] : []),
-    ...(result.missingRevisions.length ? ['', `知识库里没有的修订 ${result.missingRevisions.length} 个（其余对象照常盘点）：`, ...result.missingRevisions.map(m => `- ${m.kind === 'ingredient' ? '标准食材' : '菜谱'} ${m.id} 第 ${m.version} 版`)] : [])];
+    ...(result.missingRevisions.length ? ['', `知识库里没有的修订 ${result.missingRevisions.length} 个（其余对象照常盘点）：`, ...result.missingRevisions.map(m => `- ${m.kind === 'ingredient' ? '标准食材' : '菜谱'} ${m.id} 第 ${m.version} 版`)] : []),
+    ...(filled.length ? ['', `其他批次已先补好、本作业没有覆盖 ${filled.length} 处（写入时那里已显示译文，原样保留）：`,
+      ...filled.slice(0, 200).map(({ batch, entry: { subject: s, field, lang }, by }) => `- 批次 ${batch} · ${s.kind === 'candidate' ? `候选 ${s.id.slice(0, 8)}`
+        : `${s.kind === 'ingredient' ? '标准食材' : '菜谱'} ${s.id.slice(0, 8)} 第 ${s.version} 版`} · ${field} · ${lang} · 由 ${by?.job ?? '—'}/${by?.batch ?? '—'} 显示`)] : [])];
   writeFileSync(join(dir, 'coverage.md'), `${lines.join('\n')}\n`, { mode: 0o600 });
   console.log(JSON.stringify({ objects: inventory.objectCount, missing: missing.length, report: join(dir, 'coverage.md') }));
 }

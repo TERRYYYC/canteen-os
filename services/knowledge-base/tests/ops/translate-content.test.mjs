@@ -170,3 +170,51 @@ test('with the default batch size a standard name still gets a batch of its own;
   await f.job('report');
   assert.match(await readFile(join(f.jobDir, 'coverage.md'), 'utf8'), /知识库里没有的修订 2 个[\s\S]*99999999-9999-4999-8999-999999999999 第 2 版/);
 });
+
+test('a late answer fills only the real gaps: a place another job filled after collect keeps its text, the job shows it, and a correction does not reach it (Astra, recovery review of b90cf06)', async t => {
+  const f = await seeded(t);
+  const inject = (method, url, payload, headers) => f.app.inject({ method, url: `/api/v1${url}`, headers: { host: '127.0.0.1:4390', 'x-kb-client': 'agent', ...headers }, payload });
+  const recipeId = (await f.call('POST', `/favorites/candidates/${f.candidateId}/review`, { decision: 'approve', reviewer: '测试', note: '工程测试' })).json().recipeId;
+  const edited = structuredClone((await f.call('GET', `/recipes/${recipeId}`)).json().recipe);
+  edited.ingredients[0].amount = { kind: 'text', raw: '腌鸡1%；汤料另加3克' };
+  assert.equal((await inject('PUT', `/recipes/${recipeId}`, edited, { 'idempotency-key': 'late-v2', 'if-match': '"v1"' })).statusCode, 200);
+
+  // Job A collects both versions: the dish name is one unit with two places.
+  await f.job('collect', '--job', 'job-a', '--revision', `${recipeId}@1`);
+  const title = JSON.parse(await readFile(join(f.jobDir, 'units.json'), 'utf8')).units.find(u => u.field === 'title');
+  assert.deepEqual(title.places.map(p => p.subject.version).sort(), ['1', '2']);
+  // Another job fills version 2's Ukrainian title first. A later collect sees only version 1 missing; the waiting
+  // batch still holds both places.
+  const v2 = title.places.find(p => p.subject.version === '2');
+  const other = await inject('POST', '/translations', { job: { id: 'job-b', batch: '0001.uk', generator: 'another translator' },
+    entries: [{ subject: v2.subject, target: v2.target, field: 'title', lang: 'uk', sourceHash: v2.sourceHash, text: 'Карі-суп' }] }, { 'idempotency-key': 'job-b-uk' });
+  assert.deepEqual(other.json().counts, { written: 1 });
+  await f.job('collect');
+  const again = JSON.parse(await readFile(join(f.jobDir, 'units.json'), 'utf8')).units.find(u => u.id === title.id);
+  assert.deepEqual(again.places.filter(p => p.missing.includes('uk')).map(p => p.subject.version), ['1']);
+  const state = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8'));
+  const batch = Object.keys(state.batches).find(b => state.batches[b].units.includes(title.id));
+  const waiting = JSON.parse(await readFile(join(f.jobDir, 'batches', `${batch}.units.json`), 'utf8')).units.find(u => u.id === title.id);
+  assert.deepEqual(waiting.places.filter(p => p.missing.includes('uk')).map(p => p.subject.version).sort(), ['1', '2']);
+
+  // Job A's answers fill version 1 and both English titles; version 2 keeps job B's word, and the job records it.
+  const more = { '腌鸡1%；汤料另加3克': ['1% for marinating the chicken; another 3 g for the soup base', '1% для маринування курки; ще 3 г до бульйону'] };
+  for (const b of Object.keys(state.batches)) await respond(f.jobDir, b, unit => ({ en: EN[unit.source] ?? more[unit.source]?.[0], uk: UK[unit.source] ?? more[unit.source]?.[1] }));
+  assert.match((await f.job('apply')).stdout, /"filled":1/);
+  const record = JSON.parse(await readFile(join(f.jobDir, 'batches', `${batch}.applied.json`), 'utf8'));
+  assert.deepEqual(record.filled.map(x => [x.entry.subject.version, x.entry.field, x.entry.lang, x.by]), [['2', 'title', 'uk', { job: 'job-b', batch: '0001.uk' }]]);
+  const shown = async (version, lang) => (await f.call('GET', `/recipes/${recipeId}/revisions/${version}?translations=1`)).json().translations.title[lang].text;
+  assert.deepEqual([await shown(1, 'uk'), await shown(2, 'uk'), await shown(1, 'en'), await shown(2, 'en')], ['Суп-карі', 'Карі-суп', 'Soup curry', 'Soup curry']);
+  assert.equal(JSON.parse((await f.job('report')).stdout).missing, 0);
+  const coverage = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));
+  assert.equal(coverage.batches.find(b => b.batch === batch).counts.filled, 1);
+  assert.deepEqual(coverage.filled.map(x => [x.batch, x.entry.subject.version, x.by.job]), [[batch, '2', 'job-b']]);
+  assert.match(await readFile(join(f.jobDir, 'coverage.md'), 'utf8'), /其他批次已先补好、本作业没有覆盖 1 处/);
+
+  // A correction of the batch reaches only what it wrote: version 1, never job B's version 2.
+  const file = join(f.jobDir, 'batches', `${batch}.response.json`), corrected = JSON.parse(await readFile(file, 'utf8'));
+  corrected.units = corrected.units.map(unit => unit.id === title.id ? { ...unit, uk: 'Карі суп' } : unit);
+  await writeFile(file, JSON.stringify(corrected));
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\}`));
+  assert.deepEqual([await shown(1, 'uk'), await shown(2, 'uk')], ['Карі суп', 'Карі-суп']);
+});

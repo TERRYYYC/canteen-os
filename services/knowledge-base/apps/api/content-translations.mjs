@@ -94,8 +94,9 @@ export class ContentTranslations {
    * Rows of active batches of the given subjects, best per target/field/language/fingerprint: nearest, then newest
    * (then id, so every reader agrees). A row field other than the name depends on its row ("两根" of a spring onion is
    * not of cinnamon): it is borrowed from another subject only while that subject's row has the same name source.
+   * `exclude` ({job, batch}) leaves out one batch's own rows: what readers see apart from it.
    */
-  index(subjects, fields = null, current = null) {
+  index(subjects, fields = null, current = null, exclude = null) {
     if (!subjects.length) return new Map();
     const allowed = new Map(subjects.map(s => [`${s.kind}\u0000${s.id}\u0000${s.version}`, s]));
     const ids = [...new Set(subjects.map(s => s.id))];
@@ -104,6 +105,7 @@ export class ContentTranslations {
       WHERE ct.subject_id IN (${ids.map(() => '?').join(',')})${fields ? ` AND ct.field IN (${fields.map(() => '?').join(',')})` : ''}`, ...ids, ...(fields ?? []));
     const best = new Map();
     for (const row of rows) {
+      if (exclude && row.job_id === exclude.job && row.batch_id === exclude.batch) continue;
       const subject = allowed.get(`${row.subject_kind}\u0000${row.subject_id}\u0000${row.subject_version}`);
       if (!subject) continue;
       if (current && row.target_kind === 'ingredient' && row.field !== 'name' && subject.rank > 0 &&
@@ -253,14 +255,29 @@ export class ContentTranslations {
     return row ? JSON.parse(row.document).recipe : null;
   }
 
-  /** Writes one batch of machine translations; every entry is judged on its own and reported. */
+  /**
+   * Writes one batch of machine translations; every entry is judged on its own and reported. A batch fills gaps: a
+   * place a reader already sees a translation at (written there, or borrowed from an earlier revision) is left as it
+   * is and reported `filled`, with the batch that shows. That is judged when the batch is written, not when it was
+   * collected, so an answer that arrives late never replaces text another batch put there meanwhile. Only an explicit
+   * correction (`job.revises`, its ID `<that job>.r<n>`) replaces text, and only text of the batch it names (the same
+   * batch ID under that job or an earlier correction of it); elsewhere it fills gaps like any batch. This batch's own
+   * rows (an earlier part of it) never count as another batch's.
+   */
   write(body, headers) {
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['job', 'entries'].includes(k))) fail(400, 'INVALID_TRANSLATIONS', '译文批次格式不正确。');
     const job = body.job;
-    if (!job || typeof job !== 'object' || Object.keys(job).some(k => !['id', 'batch', 'generator'].includes(k)) ||
+    if (!job || typeof job !== 'object' || Object.keys(job).some(k => !['id', 'batch', 'generator', 'revises'].includes(k)) ||
       !SLUG.test(job.id ?? '') || !SLUG.test(job.batch ?? '') || typeof job.generator !== 'string' || !job.generator.trim() || job.generator.length > 200) {
       fail(400, 'INVALID_TRANSLATIONS', '需要作业编号、批次编号和生成方式。');
     }
+    const revises = job.revises;
+    const correctionOf = id => id.startsWith(`${revises}.r`) && /^[1-9][0-9]{0,5}$/.test(id.slice(revises.length + 2));
+    if (revises !== undefined && (typeof revises !== 'string' || !SLUG.test(revises) || !correctionOf(job.id))) {
+      fail(400, 'INVALID_TRANSLATIONS', '更正要写明所修订的作业，作业编号为「原作业.r序号」。');
+    }
+    /** Text of the corrected batch: that batch ID under the revised job or an earlier correction of it. */
+    const corrected = row => revises !== undefined && row.batch_id === job.batch && (row.job_id === revises || correctionOf(row.job_id));
     if (!Array.isArray(body.entries) || !body.entries.length || body.entries.length > MAX_ENTRIES) fail(400, 'INVALID_TRANSLATIONS', `每批 1 到 ${MAX_ENTRIES} 条。`);
     for (const entry of body.entries) {
       const target = entry?.target;
@@ -283,18 +300,21 @@ export class ContentTranslations {
       const batch = this.one('SELECT generator,disabled_at FROM content_translation_batches WHERE job_id=? AND batch_id=?', job.id, job.batch);
       if (batch && batch.generator !== job.generator) fail(409, 'BATCH_GENERATOR_MISMATCH', '同一批次的生成方式不同。');
       if (batch?.disabled_at) fail(409, 'BATCH_DISABLED', '这个批次已停用。');
+      if (revises !== undefined && !this.one('SELECT 1 FROM content_translation_batches WHERE job_id=? AND batch_id=?', revises, job.batch)) {
+        fail(409, 'REVISED_BATCH_NOT_FOUND', '要更正的批次不存在。');
+      }
       if (!batch) this.db.prepare('INSERT INTO content_translation_batches(job_id,batch_id,generator,created_at) VALUES(?,?,?,?)').run(job.id, job.batch, job.generator.trim(), now);
-      const documents = new Map(), counts = {}, results = [];
+      const documents = new Map(), shown = new Map(), counts = {}, results = [];
       body.entries.forEach((entry, index) => {
         const subjectKey = `${entry.subject.kind}\u0000${entry.subject.id}\u0000${entry.subject.version}`;
         if (!documents.has(subjectKey)) {
           const document = this.document(entry.subject);
-          documents.set(subjectKey, document ? new Map(fieldsOf(entry.subject.kind, document).map(f => [key(f.targetKind, f.targetId, f.field), f])) : null);
+          documents.set(subjectKey, document ? { document, fields: new Map(fieldsOf(entry.subject.kind, document).map(f => [key(f.targetKind, f.targetId, f.field), f])) } : null);
         }
-        const fields = documents.get(subjectKey);
-        const field = fields?.get(key(entry.target.kind, entry.target.id, entry.field));
-        let status, reasons;
-        if (!fields) status = 'missing_subject';
+        const loaded = documents.get(subjectKey);
+        const field = loaded?.fields.get(key(entry.target.kind, entry.target.id, entry.field));
+        let status, reasons, by;
+        if (!loaded) status = 'missing_subject';
         else if (!field) status = 'missing_target';
         else if (field.sourceHash !== entry.sourceHash) status = 'stale';
         else if (!field.needed) status = 'not_needed';
@@ -310,14 +330,25 @@ export class ContentTranslations {
           if (reasons.length) status = 'rejected';
           else if (prior) status = prior.text === entry.text.trim() ? 'unchanged' : 'conflict';
           else {
-            this.db.prepare(`INSERT INTO content_translations(id,subject_kind,subject_id,subject_version,target_kind,target_id,field,lang,source_hash,text,origin,job_id,batch_id,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,'machine',?,?,?)`).run(randomUUID(), entry.subject.kind, entry.subject.id, entry.subject.version, entry.target.kind,
-              entry.target.id, entry.field, entry.lang, entry.sourceHash, entry.text.trim(), job.id, job.batch, now);
-            status = 'written';
+            // What a reader sees at this place now, apart from this batch's own rows: still a gap, or kept.
+            if (!shown.has(subjectKey)) {
+              const subject = { kind: entry.subject.kind, id: entry.subject.id, version: entry.subject.kind === 'candidate' ? entry.subject.version : Number(entry.subject.version) };
+              shown.set(subjectKey, this.index(this.lineage(subject), null, current(loaded.document), { job: job.id, batch: job.batch }));
+            }
+            const hit = shown.get(subjectKey).get(`${key(entry.target.kind, entry.target.id, entry.field)}\u0000${entry.lang}\u0000${entry.sourceHash}`);
+            if (hit && !corrected(hit.row)) {
+              status = 'filled';
+              by = { job: hit.row.job_id, batch: hit.row.batch_id };
+            } else {
+              this.db.prepare(`INSERT INTO content_translations(id,subject_kind,subject_id,subject_version,target_kind,target_id,field,lang,source_hash,text,origin,job_id,batch_id,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,'machine',?,?,?)`).run(randomUUID(), entry.subject.kind, entry.subject.id, entry.subject.version, entry.target.kind,
+                entry.target.id, entry.field, entry.lang, entry.sourceHash, entry.text.trim(), job.id, job.batch, now);
+              status = 'written';
+            }
           }
         }
         counts[status] = (counts[status] ?? 0) + 1;
-        results.push({ index, status, ...(reasons?.length ? { reasons } : {}) });
+        results.push({ index, status, ...(reasons?.length ? { reasons } : {}), ...(by ? { by } : {}) });
       });
       const response = { job: job.id, batch: job.batch, counts, results };
       this.db.prepare('INSERT INTO write_receipts(actor,request_key,request_hash,http_status,response,created_at) VALUES(?,?,?,?,?,?)').run(headers.actor, headers.key, requestHash, 200, JSON.stringify(response), now);
