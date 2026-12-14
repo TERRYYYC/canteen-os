@@ -485,8 +485,16 @@ const DISH_PHRASE = /^(.{1,30}?)的(.+)$/u;
 const REQUEST_WORDS = /参考量|本次参考|参考|用量|改成|改为|换成|设为|设成|设置|填写/gu;
 /** The same for what a clause asks of a row other than a reference: keeping, clearing, buying. */
 const OTHER_ASKS = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零|不改|先不改|暂不改|不用改|不必改|别改|不要改|不动|先不动|保持|已经?买了|买好了|已买|买过|买到|买回来|买|购买|采购/gu;
-/** A single request word is never part of a name when it sits at the very start or end of what is left. */
-const EDGE_WORD = /^[给帮请问我你他麻烦来要用备称拿放加记填上是为就还也都把将吧啊呢]|[来要用备称拿放加记填上是为就还也都把将吧啊呢]$/u;
+/**
+ * Words of a request that may stand at the very start of what is left of a clause, and go with it: "给我", "麻烦给",
+ * "我要". A character that can also open an ingredient's name is not among them ("麻" of 麻油, "上" of 上海青, "加" of
+ * 加碘盐, "拿" of 拿铁, "来" of 来檬): a name the list does not have keeps its first character.
+ */
+const OPENING_REQUEST = /^(?:麻烦|[给帮请问我你他要用备称放记填是为就还也都把将吧啊呢])+/u;
+/** The same at the very end: "洋葱来三个" is 洋葱, but a name keeps a character that may be its last. */
+const CLOSING_REQUEST = /[要用备称放记填是为就还也都把将吧啊呢]+$/u;
+/** Nothing but the words of a request is left ("来", "给我来", "上"): the clause names no row. */
+const ONLY_REQUEST = /^[给帮请问我你他麻烦来要用备称拿放加记填上是为就还也都把将吧啊呢]+$/u;
 const CANCEL_ALL = /算了|都?不要改|全部取消|都取消|都?不用改/u;
 const KEEP = /不改|先不改|暂不改|不用改|不必改|别改|不要改|不动|先不动|保持/u;
 /** A request refused in the same breath ("不参考", "先不用设为"): it asks nothing of the row, whatever amount follows it. */
@@ -650,14 +658,15 @@ function blankScope(text: string): string {
 }
 /** What is left of a clause once its amount and the words of a request are gone: a name, or nothing. */
 function leftoverName(scan: string, span: [number, number] | undefined): string {
-  let name = (span ? scan.slice(0, span[0]) + scan.slice(span[1]) : scan)
+  const name = (span ? scan.slice(0, span[0]) + scan.slice(span[1]) : scan)
     // "周一的牛肉": the 的 belongs to the day that was taken out, not to the name the cook said.
     .replace(new RegExp(`${BLANKED}\\s*的`, 'gu'), '')
     .replace(REQUEST_WORDS, '').replace(OTHER_ASKS, '').replace(/[\s,，。；;:：、!！?？\u0000]/gu, '');
-  for (let match = EDGE_WORD.exec(name); match; match = EDGE_WORD.exec(name)) {
-    name = match.index === 0 ? name.slice(1) : name.slice(0, -1);
-  }
-  return name;
+  // Only the words of a request are left: nothing names a row.
+  if (ONLY_REQUEST.test(name)) return '';
+  // A character that opens a name as well as a request ("麻" before the row 油) stays on the name, so the longer name
+  // is read as the longer name it is, never as that row.
+  return name.replace(OPENING_REQUEST, '').replace(CLOSING_REQUEST, '');
 }
 
 // ---------------------------------------------------------------------------

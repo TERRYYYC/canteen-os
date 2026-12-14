@@ -8,7 +8,7 @@ import * as core from '../dist/index.js';
  * real recipe, list, revision or key. 羊腩 is row 4 of the first dish, the word the drill sentences name; 蒜 is in two
  * dishes (a bare "蒜" must ask which) and 姜 in one; some originals are vague and some were never recorded.
  */
-const R1='11111111-1111-4111-8111-111111111111',R2='22222222-2222-4222-8222-222222222222',R3='33333333-3333-4333-8333-333333333333';
+const R1='11111111-1111-4111-8111-111111111111',R2='22222222-2222-4222-8222-222222222222',R3='33333333-3333-4333-8333-333333333333',R4='44444444-4444-4444-8444-444444444444';
 const hex=id=>id.replaceAll('-','');
 const REV='a1b2c3d4e5f60718293a4b5c6d7e8f90abcdef12';
 const BLOB='b1b2b3b4b5b6b7b8b9b0c1c2c3c4c5c6c7c8c9b0';
@@ -37,7 +37,7 @@ const rowId=()=>`r${(++serial).toString(16).padStart(4,'0')}`;
  * the end when it has none), a second one becomes a second row of that dish. Each call is a fresh world with its
  * template already exported.
  */
-function world({meals=[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'2026-12-14','lunch']],sharedGarlic=false,ginger=null}={}){
+function world({meals=[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'2026-12-14','lunch']],sharedGarlic=false,ginger=null,extraDish=null}={}){
   const dishes={},ingredients={};
   const withGinger=(id,rows)=>{
     const amounts=(ginger??[]).filter(([recipe])=>recipe===id).map(([,amount])=>amount);
@@ -57,6 +57,8 @@ function world({meals=[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'
     dishes[`kb-${hex(id)}-v1`]={schemaVersion:'3',name:{zh:name},status:'active',provenance:{source:'knowledge',recipeId:id,recipeVersion:1},components,steps:[]};
   };
   recipe(R1,'古法羊腩煲',withGinger(R1,LAMB_ROWS));recipe(R2,'土豆咖喱鸡',withGinger(R2,CURRY_ROWS));recipe(R3,'南瓜饼',DESSERT_ROWS);
+  // `extraDish` is [name, rows] of a fourth invented dish, planned at the first meal: rows the three dishes never have.
+  if(extraDish){recipe(R4,extraDish[0],extraDish[1]);meals=[[R4,...meals[0].slice(1)],...meals];}
   const slots=meals.map(([dishRef,date,mealType])=>({dishRef:`kb-${hex(dishRef)}-v1`,date,mealType}));
   const inputs={menuPlans:{'menu-week-fixture':{schemaVersion:'3',meals:slots}},dishes,ingredients,techniques:[]};
   const selection=[...new Map(slots.map(s=>[JSON.stringify([s.date,s.mealType]),{menuPlanRef:'menu-week-fixture',date:s.date,mealType:s.mealType}])).values()];
@@ -613,6 +615,28 @@ test("Sol's second review, item 3: a weekday said without a meal is judged by th
   assert.deepEqual([radish.ready,radish.changes[0].label,radish.changes[0].status,radish.changes[0].quantity],[true,'萝卜','ready',{value:3,unit:'kg'}]);
   // A meal that was named is still held to the list: there is no Monday dinner.
   assert.deepEqual([weekday.preview('周一晚餐的萝卜参考三公斤').ready,weekday.preview('周一晚餐的萝卜参考三公斤').changes[0].reasons],[false,['scope-mismatch']]);
+});
+
+test("Astra's third-review sheet, rows 1–2: a name the list does not have keeps its whole name, and a row is never read inside a longer one",()=>{
+  const w=world(),stranger=(w,name)=>({ready:false,changes:[[name,'needs-input',['unknown-ingredient'],{value:3,unit:'kg'},undefined]],notes:[]});
+  // "麻" opens 麻烦 and "上" opens 上面, words of a request; here each is the first character of a name the list does not have.
+  for(const name of ['麻油','上海青'])assert.deepEqual(see(w)(`${name}参考三公斤`),stranger(w,name),name);
+  // The words of a request before such a name go with the request; the name stays whole.
+  assert.deepEqual(see(w)('麻烦给麻油参考三公斤'),stranger(w,'麻油'));
+  // Before a row the list has, those words still name it.
+  for(const text of ['麻烦给萝卜参考三公斤','我要萝卜参考三公斤'])assert.deepEqual(see(w)(text),{ready:true,changes:[['萝卜','ready',[],{value:3,unit:'kg'},undefined]],notes:[]},text);
+  // A request word with no name after it names no row, alone or after the words of a request.
+  for(const text of ['来三公斤','给我来三公斤','上三公斤','加三公斤'])assert.deepEqual(see(w)(text),{ready:false,changes:[['','needs-input',['missing-target'],{value:3,unit:'kg'},undefined]],notes:[]},text);
+  // A list that has both names: the whole name is the row, and the words before it change nothing of that.
+  const greens=world({extraDish:['演练青菜',[['上海青','300克'],['麻油','5毫升']]]});
+  for(const name of ['上海青','麻油'])for(const text of [`${name}参考三公斤`,`麻烦给${name}参考三公斤`]){
+    const preview=greens.preview(text);
+    assert.deepEqual([preview.ready,preview.changes.length,preview.changes[0].label,preview.changes[0].ingredientRef===greens.row(name).ingredientRef,preview.changes[0].quantity],[true,1,name,true,{value:3,unit:'kg'}],text);
+  }
+  // A list that has the row 油 and no 麻油: "麻油" is a longer name, never that row.
+  const oil=world({extraDish:['演练青菜',[['上海青','300克'],['油','适量']]]}),sesame=oil.preview('麻油参考三公斤');
+  assert.deepEqual([sesame.ready,sesame.changes[0].label,sesame.changes[0].reasons,sesame.changes[0].ingredientRef,sesame.changes.some(change=>change.ingredientRef===oil.row('油').ingredientRef)],[false,'麻油',['unknown-ingredient'],'',false]);
+  assert.deepEqual([oil.preview('油参考三公斤').ready,oil.preview('油参考三公斤').changes[0].label,oil.preview('上海青参考三公斤').changes[0].label],[true,'油','上海青']);
 });
 
 test('a retried request replays; the same key with another value or another row is refused',()=>{

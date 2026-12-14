@@ -293,6 +293,16 @@ test('what is said but is not a reference is answered in words and never written
       const heard = await preview(words, 'note.json');
       assert.equal(heard.r.status, 3, words); assert.ok(heard.text.includes(expected), `${words}: ${heard.text}`); assert.match(heard.text, /没有要保存的改动/);
     }
+    // A name the list does not have is read back whole, first character included: "麻" opens 麻烦 and "上" opens 上面, and neither is taken off a name.
+    for (const name of ['麻油', '上海青']) {
+      const unknown = await preview(`${name}参考三公斤`, 'unknown.json');
+      assert.equal(unknown.r.status, 3, name); assert.match(unknown.text, new RegExp(`^\\s*${name}：本次参考 3 千克 —— 清单里没有这一项$`, 'm')); assert.doesNotMatch(unknown.text, /\n\s*(油|海青)：/);
+    }
+    // The words of a request before a row the list has still go with the request.
+    const polite = await preview('麻烦给萝卜参考三公斤', 'polite.json');
+    assert.equal(polite.r.status, 0, polite.r.stderr); assert.match(polite.text, /^\s*第 4 行 萝卜 · 古法羊腩煲：空白 → 本次参考 3 千克$/m);
+    const bare = await preview('给我来三公斤', 'bare.json');
+    assert.equal(bare.r.status, 3); assert.match(bare.text, /没有说要改哪一行/); assert.doesNotMatch(bare.text, /\n\s*[给来]+：/);
     const cancelled = await preview('羊腩参考三公斤。这个不要改了。', 'cancel.json');
     assert.equal(cancelled.r.status, 3); assert.match(cancelled.text, /已取消未确认的修改/); assert.match(cancelled.text, /没有要保存的改动/);
     assert.equal(w.confirms().length, 0, 'none of them reached the confirm'); assert.equal(w.repo.writeCalls().length, writes);
