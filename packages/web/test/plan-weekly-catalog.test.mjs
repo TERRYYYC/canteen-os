@@ -1,4 +1,4 @@
-// 05 → 08 on 05's exact commit 510c615 (merged into this branch). Nothing is relabelled in 08.
+// 05 → 08 on 05's exact commit 9b8d138 (merged into this branch). Nothing is relabelled in 08.
 // 1. 05's real model output: eligibility-samples.json is 05's record of GET /knowledge/recipes/:id/revisions/:version/
 //    eligibility for synthetic recipes the local model judged through 05's job (make-eligibility-samples.mjs). 08's reader
 //    takes each answer as it stands, and as the catalog item 05 builds from the same judgment (part 2 checks that rule on

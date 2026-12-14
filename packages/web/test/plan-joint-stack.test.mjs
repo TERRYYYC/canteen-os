@@ -1,6 +1,6 @@
 // 05 → 08 on real code end to end: the production plan page (plan.ts, with the weekly panel it loads) talks to the real
 // Worker (packages/worker/dist, menu repository faked as in the Worker tests), which talks to 05's real knowledge base at
-// 510c615 (merged here). Checked: what the page sent, what the Worker fixed and what the plan saved.
+// 9b8d138 (merged here). Checked: what the page sent, what the Worker fixed and what the plan saved.
 // Adding a dish from the inbox: sources, candidates and their classification go through 05's own favorites and batch
 // flows (services/knowledge-base/tests/api/kitchen-transfer.test.mjs), for the chef and for the Mac purchase account
 // allowed to transfer (the Worker's local-team extension). v1 is saved and v2 classified in the same transaction; the
