@@ -29,36 +29,60 @@ const decide=(list,decisions)=>decisions.reduce((value,[ref,decision,bought])=>c
 /** Serves the three reference routes with the real core functions against the harness's saved list. */
 function referenceService({catalog=()=>inputs(A)}={}){
  const served=[];let behavior=null,seq=0;
- const serve=async ({url,init,sources,history,json,failure})=>{
+ /** A confirm lands as the Worker writes it: one commit with the rows and the receipt of the request. */
+ const land=(list,sources,history,id,body,seen=true)=>{
+  const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(list,body.changes,body.requestId,
+   {previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha}),commit,blobSha:`reference-${seq}`};
+  history.set(`${id}:${commit}`,next);if(seen)sources.set(id,next);return next;
+ };
+ const serve=async context=>{
+  const {url,init}=context;
   const match=/^\/shopping-list\/([a-z0-9-]+)(\/reference-template|\/reference\/preview|\/reference)$/.exec(url.pathname);if(!match)return undefined;
-  const [,id,route]=match,saved=sources.get(id),list=saved.content;
+  const [,id,route]=match,saved=context.sources.get(id),list=saved.content;
   const body=init.method==='POST'?JSON.parse(init.body):undefined;
   served.push({route,body,match:new Headers(init.headers).get('If-Match')});
-  const reply=behavior?.(route);if(reply)return reply({json,failure,sources,history,id});
-  const projection=core.projectTeamMeals(catalog(),list.basis,{identity:'canonical'});
-  if(route==='/reference-template')return json({ok:true,commit:saved.commit,template:core.exportReferenceTemplate(list,projection,saved.blobSha)});
-  if(route==='/reference/preview'){
-   const preview=core.previewReferenceChanges(body.template,body.transcript??undefined,{uses:core.referenceUses(projection),stored:list});
-   return json({ok:true,commit:saved.commit,preview,previewDigest:sha(core.referencePreviewBinding(preview))});
-  }
-  // Judged as the Worker judges it: a request the saved list already knows is answered as a replay before any lock is looked at.
-  const binding={previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha};
-  if(core.classifyReferenceRequest(list,body.changes,body.requestId,binding)==='replay')return json({ok:true,commit:saved.commit,blobSha:saved.blobSha,unchanged:true,replayed:true,warnings:[]});
-  if(new Headers(init.headers).get('If-Match')!==saved.blobSha)return failure(409,'conflict');
-  if(sha(core.referenceConfirmBinding(list,body.changes,body.expectedBlobSha))!==body.previewDigest)return failure(400,'invalid_selection');
-  const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(list,body.changes,body.requestId,binding),commit,blobSha:`reference-${seq}`};
-  sources.set(id,next);history.set(`${id}:${commit}`,next);
-  return json({ok:true,commit,blobSha:next.blobSha,unchanged:false,replayed:false,warnings:[]});
+  /** What the Worker answers, judged when the call is answered rather than when it arrived. */
+  const normal=()=>{
+   const {json,failure,sources,history}=context;
+   const projection=core.projectTeamMeals(catalog(),list.basis,{identity:'canonical'});
+   if(route==='/reference-template')return json({ok:true,commit:saved.commit,template:core.exportReferenceTemplate(list,projection,saved.blobSha)});
+   if(route==='/reference/preview'){
+    const preview=core.previewReferenceChanges(body.template,body.transcript??undefined,{uses:core.referenceUses(projection),stored:list});
+    return json({ok:true,commit:saved.commit,preview,previewDigest:sha(core.referencePreviewBinding(preview))});
+   }
+   // Judged as the Worker judges it: a request the saved list already knows is answered as a replay before any lock is looked at.
+   const binding={previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha};
+   if(core.classifyReferenceRequest(list,body.changes,body.requestId,binding)==='replay')return json({ok:true,commit:saved.commit,blobSha:saved.blobSha,unchanged:true,replayed:true,warnings:[]});
+   if(new Headers(init.headers).get('If-Match')!==saved.blobSha)return failure(409,'conflict');
+   if(sha(core.referenceConfirmBinding(list,body.changes,body.expectedBlobSha))!==body.previewDigest)return failure(400,'invalid_selection');
+   const next=land(list,sources,history,id,body);
+   return json({ok:true,commit:next.commit,blobSha:next.blobSha,unchanged:false,replayed:false,warnings:[]});
+  };
+  const reply=behavior?.(route);if(reply)return reply({...context,normal,list,body,id});
+  return normal();
  };
  return {serve,served,
   /** The next call to `route` answers with this status and code instead. */
   refuse(route,status,code){behavior=r=>r===route?({failure})=>failure(status,code):null;},
   /** The next confirm is saved, but its answer never arrives. */
-  loseConfirm(){let once=true;behavior=r=>r==='/reference'&&once?(once=false,({sources,history,id,json})=>{
-   const saved=sources.get(id),{body}=served.at(-1);
-   const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(saved.content,body.changes,body.requestId,{previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha}),commit,blobSha:`reference-${seq}`};
-   sources.set(id,next);history.set(`${id}:${commit}`,next);throw new TypeError('lost response');
-  }):null;}};
+  loseConfirm(){let once=true;behavior=r=>r==='/reference'&&once?(once=false,({sources,history,id,list,body})=>{land(list,sources,history,id,body);throw new TypeError('lost response');}):null;},
+  /**
+   * The next call to `route` is answered only when `release()` is called, so the cook can act while it is on its way.
+   * `lose`: the confirm lands, and its answer never arrives. `hide`: the confirm lands where the page cannot read the
+   * list back. `landed` is what the confirm saved.
+   */
+  hold(route,{lose=false,hide=false}={}){
+   let release,landed;const gate=new Promise(resolve=>{release=resolve;});
+   behavior=r=>r===route?async({normal,json,sources,history,id,list,body})=>{
+    behavior=null;await gate;
+    if(route!=='/reference')return normal();
+    landed=land(list,sources,history,id,body,!hide);
+    if(hide)sources.delete(id);
+    if(lose)throw new TypeError('lost response');
+    return json({ok:true,commit:landed.commit,blobSha:landed.blobSha,unchanged:false,replayed:false,warnings:[]});
+   }:null;
+   return {release,get landed(){return landed;}};
+  }};
 }
 
 /** A page whose three reference routes are served by the real core functions; `served` is what it was asked. */
@@ -346,6 +370,87 @@ test('a lost answer is retried with the same request ID and is not saved twice',
  assert.deepEqual([confirms(w)[1].body.requestId,confirms(w)[1].body.changes,confirms(w)[1].match],[first.body.requestId,first.body.changes,'initial'],'the retry is the same request');
  assert.match(node(el,'data-reference-saved','true').textContent,/没有重复写入/);
  assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.revision,1);
+ w.cleanup();
+});
+
+test('a preview belongs to the draft it was asked for: emptied or edited, nothing of it can be confirmed',async()=>{
+ // One typed row, previewed, then "don't fill this row": the draft is empty, and so is everything that could be confirmed.
+ const empty=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),page=await empty.mount(),form=()=>node(page,'data-panel','reference-manual');
+ referencePanel(page).open=true;await flush();form().open=true;await flush();
+ await typed(page,'row',tomato.ingredientRef,'change');await typed(page,'value','3');await typed(page,'unit','kg','change');await click(page,action(page,'fill'),'fill');
+ assert.equal(action(page,'confirm').disabled,false,'the typed row is previewed on its own');
+ await click(page,action(page,'unfill'),'remove the typed row');
+ assert.equal(node(page,'data-reference-preview','ready'),undefined,'the preview went with the row it was about');
+ assert.equal(action(page,'confirm').disabled,true,'nothing can be confirmed from an empty draft');
+ assert.equal(confirms(empty).length,0);
+ empty.cleanup();
+
+ // The preview of 3 kg is slow; the words are 5 kg by the time it arrives.
+ const slow=await withReference({lang:'zh'}),edited=await slow.mount();
+ const held=slow.service.hold('/reference/preview');
+ await typed(edited,'transcript','番茄参考三公斤');
+ action(edited,'preview').click();await flush();
+ await typed(edited,'transcript','番茄参考五公斤');
+ held.release();await flush();
+ assert.equal(node(edited,'data-reference-preview','ready'),undefined,'the answer for 3 kg describes words that are no longer there');
+ assert.equal(action(edited,'confirm').disabled,true,'a late answer confirms nothing');
+ assert.equal(confirms(slow).length,0);
+ await preview(edited);
+ assert.equal(previews(slow).at(-1).body.transcript,'番茄参考五公斤');
+ assert.match(node(edited,'data-reference-change',tomato.ingredientRef).textContent,/5 千克/,'the preview is of the words as they stand');
+ slow.cleanup();
+});
+
+test('a confirm that is on its way keeps its own request: edited words, a lost answer and the retry',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const held=w.service.hold('/reference',{lose:true});
+ action(el,'confirm').click();await flush();
+ assert.equal(confirms(w).length,1);
+ await typed(el,'transcript','番茄参考五公斤');
+ held.release();await flush();
+ assert.match(node(el,'data-reference-error','true').textContent,/结果还不确定/);
+ await click(el,action(el,'retry'),'retry');
+ const [first,retry]=confirms(w);
+ assert.deepEqual([confirms(w).length,retry.body.requestId,retry.body.changes,retry.match],[2,first.body.requestId,first.body.changes,first.match],
+  'the retry is the request that was sent, not the new words');
+ assert.deepEqual(retry.body.changes[0].quantity,{value:3,unit:'kg'});
+ assert.match(node(el,'data-reference-saved','true').textContent,/没有重复写入/);
+ assert.equal(node(el,'data-reference-input','transcript').value,'番茄参考五公斤','the words typed meanwhile are the next draft, and are not confirmed');
+ assert.equal(action(el,'confirm').disabled,true);
+ assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,3);
+ w.cleanup();
+});
+
+test('a confirm the service saved, when the page cannot read the list back: the answer is kept and the list can be read again',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const hidden=w.service.hold('/reference',{hide:true});
+ action(el,'confirm').click();await flush();
+ hidden.release();await flush();
+ assert.ok(hidden.landed,'the confirm landed');
+ assert.match(node(el,'data-reference-saved','true').textContent,/已保存 1 行本次参考量/,'the page does not turn a saved request into a refusal');
+ assert.match(node(el,'data-reference-reread','true').textContent,/没能重新读取/);
+ assert.doesNotMatch(el.textContent,/本次参考 3 千克/,'the page still shows the list as it read it before');
+ assert.equal(action(el,'confirm').disabled,true);
+ assert.equal(action(el,'retry'),undefined,'a saved request is not sent again from here');
+ w.sources.set('team-shop',hidden.landed);
+ await click(el,action(el,'reread'),'read the list again');
+ assert.equal(node(el,'data-reference-reread','true'),undefined);
+ assert.match(el.textContent,/本次参考 3 千克/,'the row shows what was saved');
+ assert.equal(confirms(w).length,1,'reading the list again sends no confirm');
+ w.cleanup();
+});
+
+test('replacing a saved reference shows what it was and what it will be',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
+ w.sources.get('team-shop').content=setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:3,unit:'kg'});
+ const el=await w.mount();
+ await typed(el,'transcript','番茄参考五公斤');await preview(el);
+ const row=node(el,'data-reference-change',tomato.ingredientRef);
+ assert.equal(row.attrs['data-status'],'ready');
+ assert.match(row.textContent,/5 千克/);assert.match(row.textContent,/原为 3 千克/,'the cook sees the value being replaced');
+ assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,3,'a preview writes nothing');
  w.cleanup();
 });
 

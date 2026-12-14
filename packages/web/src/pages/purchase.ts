@@ -18,10 +18,10 @@ import {adminHref} from './admin';
 import {action,field,onDetached,status,text} from './team-ui';
 import {createPurchaseForm,type PurchaseConflict} from './purchase-form';
 import {shoppingText,renderCandidates,type ShoppingWord} from './purchase-list';
-import {createReferencePanelState,referencePending,REFERENCE_OUTCOME_UNKNOWN,referenceSheet,referenceConfirm,renderReferencePanel,referencePanelTitle,referencesClearedTitle} from './purchase-reference';
+import {createReferencePanelState,referencePending,REFERENCE_OUTCOME_UNKNOWN,referenceSheet,referencePendingConfirm,renderReferencePanel,referencePanelTitle,referencesClearedTitle} from './purchase-reference';
 import {shoppingCopy} from './shopping-copy';
 import type {SupplierSection} from './supplier-copy';
-import type {ReferencePanelState} from './purchase-reference';
+import type {ReferenceFill,ReferencePanelState} from './purchase-reference';
 import {supplierCopy,previewSupplierCopy,supplierSections,supplierSectionText,hasOrder,buyItems,listDates} from './supplier-copy';
 import {pick,type Lang} from '../i18n';
 import {word,supportDetails} from './record-display';
@@ -163,7 +163,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // A preview belongs to the blob its sheet was cut from. Once the list is saved again the words stay; that preview
    // is not confirmed. An unanswered confirm is kept: it is the one request that may still be sent again.
    if(reference.preview&&reference.preview.preview.expectedBlobSha!==s.source?.blobSha)
-    Object.assign(reference,{preview:null,requestId:null,saved:null,...(unknownOutcome(reference.error)?{}:{error:null})});
+    Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null,...(unknownOutcome(reference.error)?{}:{error:null})});
    if(s.source&&!s.dirty&&!s.operationId){const i=recent.findIndex(x=>x.id===list.id);if(i>=0)recent.splice(i,1);recent.unshift(structuredClone(list));recent.splice(5);}
    if(!view.scope){
     const selection=normalizeSelection(list.basis.selection),planIds=Object.keys(basis.projection.menuPlans).join(', ');
@@ -250,47 +250,82 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    for(const ref of fills.keys())if(!fresh.items.some(item=>item.ingredientRef===ref))fills.delete(ref);
    reference.template=fresh;return fresh;
   }
+  /** The draft changed. A preview of what was there confirms nothing; a confirm already sent keeps its own request. */
+  function editDraft(){
+   reference.revision++;
+   if(reference.pending)return;
+   Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null,unread:null,error:null});
+  }
+  /** A typed row joins the draft or leaves it. */
+  function fill(ingredientRef:string,fill:ReferenceFill|null){
+   if(fill)reference.fills.set(ingredientRef,fill);else reference.fills.delete(ingredientRef);
+   reference.invalid=false;editDraft();
+  }
   /** Read only. The service judges the words and the typed rows against the saved list. */
   async function previewReference(){
    const transcript=reference.transcript.trim()||undefined;
-   if(!transcript&&!reference.fills.size)return;
+   // An emptied draft has nothing to confirm, and neither has the preview of what it held.
+   if(!transcript&&!reference.fills.size){
+    if(live())Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null,error:null});
+    return;
+   }
+   const asked=reference.revision;
    try{
     const template=await referenceSheetNow();
     const result=await form.previewReference(referenceSheet({...reference,template})!,transcript,live);
+    // The answer is of the draft it was asked for. If the cook has typed since, it describes what is no longer there.
+    if(!live()||reference.revision!==asked)return;
     // A preview is one content; confirmed, it gets a request ID of its own.
-    if(result&&live())Object.assign(reference,{preview:result,requestId:null,saved:null,error:null});
-   }catch(e){if(live()){reference.error=e;if(e instanceof ApiError&&e.status===409)await refreshAfterConflict();}}
+    if(result)Object.assign(reference,{preview:result,previewOf:asked,requestId:null,saved:null,unread:null,error:null});
+   }catch(e){if(live()&&reference.revision===asked){reference.error=e;if(e instanceof ApiError&&e.status===409)await refreshAfterConflict();}}
   }
-  /** The one write: exactly the ready rows of the preview shown, under the blob its sheet was cut from. */
+  /**
+   * The one write. A first confirm is the ready rows of the preview of the draft as it stands, under the blob its
+   * sheet was cut from. A retry is the request that was already sent, word for word, whatever the draft is now.
+   */
   async function confirmReference(){
-   const confirm=referenceConfirm(reference);
-   if(!confirm||!form.canReference)return;
-   reference.requestId=confirm.requestId;
+   // The request is kept apart from the draft: the cook may go on typing while it is on its way or unanswered.
+   const sent=reference.pending??referencePendingConfirm(reference);
+   if(!sent||!form.canReference)return;
+   reference.requestId=sent.confirm.requestId;reference.pending=sent;
    try{
-    const outcome=await form.confirmReference(confirm,live);
+    const outcome=await form.confirmReference(sent.confirm,live);
     if(!live())return;
-    if(!outcome){reference.error=new ApiError(409,'stale_template','');reference.preview=null;return;}
-    // The rows now show what is saved. The words have done their work and are not kept.
-    Object.assign(reference,{transcript:'',fills:new Map(),preview:null,requestId:null,invalid:false,error:null,saved:{count:confirm.changes.length,replayed:outcome==='replayed'}});
+    reference.pending=null;
+    // Nothing was sent, or the list this page holds moved on before it could be.
+    if(!outcome){reference.error=new ApiError(409,'stale_template','');Object.assign(reference,{preview:null,previewOf:null});return;}
+    // The service saved what was sent. The draft goes only if the cook has not changed it since.
+    if(sent.revision===reference.revision)Object.assign(reference,{transcript:'',fills:new Map(),preview:null,previewOf:null,invalid:false});
+    else Object.assign(reference,{preview:null,previewOf:null});
+    reference.requestId=null;reference.error=null;
+    reference.saved={count:sent.confirm.changes.length,replayed:outcome.replayed};
+    // This page could not read the saved list back. The answer stands; nothing more is confirmed until it is read.
+    reference.unread=outcome.reread?null:{count:reference.saved.count,replayed:outcome.replayed};
    }catch(e){
     if(!live())return;
     // Without an answer the request may have landed: only this same request may be sent again, and the service knows it.
     const lost=!(e instanceof ApiError)||e.status===0;
     reference.error=lost?new ApiError(0,REFERENCE_OUTCOME_UNKNOWN,''):e;
-    if(!lost&&e.status===409)await refreshAfterConflict();
+    // A refusal is the service's answer to that request: it is over, and the draft is the cook's to change.
+    if(!lost){reference.pending=null;if(e.status===409)await refreshAfterConflict();}
    }
   }
   /** A refusal that names the saved list means this page holds an older one: read it again. The words and the explanation stay. */
   async function refreshAfterConflict(){
    // The preview was of the list this page held. It goes first: the repaint after the reread must keep the explanation.
-   Object.assign(reference,{preview:null,requestId:null,saved:null});
+   Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null});
    if(!await form.refreshSaved(live)||!live())return;
-   reference.template=null;
+   reference.template=null;reference.unread=null;
+  }
+  /** The saved list is read again after a confirm this page could not read back. Until it is, nothing more is confirmed. */
+  async function rereadSaved(){
+   if(!await form.refreshSaved(live)||!live())return;
+   reference.template=null;reference.unread=null;
   }
   /** The row's own button only asks for a preview of the clearing; the confirm is the cook's, in the panel. */
   function askClear(ingredientRef:string){
    if(!live()||view.active)return;
-   keepPanel('reference',true);reference.fills.set(ingredientRef,{operation:'clear'});
+   keepPanel('reference',true);fill(ingredientRef,{operation:'clear'});
    void run(previewReference,'read',false,'reference');
   }
   function referenceEntry(){
@@ -298,16 +333,17 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    const node=panel('reference',{class:'tm-purchase-advanced'},referencePanelTitle(lang),renderReferencePanel({
     lang,state:reference,busy,canConfirm:!busy&&form.canReference,saved:!!form.session.getState().source,
     // New words end the preview they no longer match, unless a confirm of it is still unanswered.
-    onTranscript:text=>{reference.transcript=text;if(!unknownOutcome(reference.error))Object.assign(reference,{preview:null,requestId:null,saved:null,error:null});retype();},
+    onTranscript:text=>{reference.transcript=text;editDraft();retype();},
     onManual:patch=>{Object.assign(reference.manual,patch);reference.invalid=false;retype();},
     onManualOpen:open=>{reference.manualOpen=open;},
     onTypedInvalid:()=>{reference.invalid=true;retype();},
     // A typed row joins the draft and is judged at once, together with the words.
-    onFill:(ingredientRef,fill)=>{if(fill)reference.fills.set(ingredientRef,fill);else reference.fills.delete(ingredientRef);reference.invalid=false;void run(previewReference,'read',false,'reference');},
+    onFill:(ingredientRef,change)=>{fill(ingredientRef,change);void run(previewReference,'read',false,'reference');},
     onPreview:()=>void run(previewReference,'read',false,'reference'),
     onConfirm:()=>void run(confirmReference,'c1',false,'reference'),
     onCancel:()=>{const {template}=reference;Object.assign(reference,createReferencePanelState(),{template});touch(view);paint();},
     onRetry:()=>void run(confirmReference,'c1',false,'reference'),
+    onReread:()=>void run(rereadSaved,'read',false,'reference'),
    }));
    // Opening the panel is the first thing that reads about references: the typed row needs the list's rows to choose from.
    // A panel rebuilt while it is open gets a toggle of the browser's own once it is attached, and a read paints the page

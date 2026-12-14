@@ -35,6 +35,10 @@ const words={
  replayed:['这次请求之前已经保存过，没有重复写入。','This request was already saved; nothing was written twice.','Цей запит уже було збережено; повторно нічого не записано.'],
  unknown:['结果还不确定。重试会沿用同一个请求编号，不会重复保存。','The result is not known yet. A retry keeps the same request ID and cannot save twice.','Результат ще невідомий. Повторний запит збереже той самий ідентифікатор і не збереже двічі.'],
  saveFirst:['清单有未保存的修改；先保存清单，再确认参考量。','The list has unsaved changes. Save the list before confirming references.','У списку є незбережені зміни. Збережіть список, а потім підтверджуйте значення.'],
+ // The input has changed under a preview, or the page could not read back what the service saved.
+ stale:['输入改过了，这份预览对应的是之前的输入。请重新预览。','The input changed; this preview is of what was there before. Preview again.','Вхідні дані змінилися; цей перегляд показує те, що було раніше. Перегляньте ще раз.'],
+ notReread:['已保存，但页面没能重新读取清单。读回之前不能再确认；请重新读取。','Saved, but this page could not read the list back. Nothing more is confirmed until it is read; read it again.','Збережено, але сторінка не змогла повторно прочитати список. Нічого більше не підтверджується, доки він не буде прочитаний; прочитайте його знову.'],
+ reread:['重新读取清单','Read the list again','Прочитати список знову'],
  notSaved:['还没有保存这份清单；先保存清单，再口述或填写参考量。','This list is not saved yet. Save it before dictating or typing references.','Список ще не збережено. Збережіть його, а потім диктуйте або вводьте значення.'],
  manualInvalid:['手填要选一行；设为时要填正数和单位。','Choose a row; to set a value, give a positive number and a unit.','Виберіть рядок; щоб встановити значення, дайте додатне число й одиницю.'],
  clearedTitle:['范围或资料版本已变，这些行的本次参考量不再沿用，请重新口述或填写：','The scope or source revision changed, so these references are not carried over. Dictate or type them again:','Діапазон або версія джерела змінилися, тому ці значення не переносяться. Продиктуйте або введіть їх ще раз:'],
@@ -96,18 +100,30 @@ export interface ReferencePanelState{
  manualOpen:boolean;
  /** The sheet the service last cut for this draft. */
  template:ReferenceTemplate|null;
+ /** The draft as it stands, counted: one more for every change to the words or to the typed rows. */
+ revision:number;
  preview:ShoppingReferencePreviewResult|null;
+ /** The revision of the draft this preview was asked for. It answers that draft and no other. */
+ previewOf:number|null;
  /** One ID per confirmed content. A retry after a lost answer keeps it, so nothing is saved twice. */
  requestId:string|null;
+ /** The confirm that was sent and is not answered for good, exactly as it went. It is the draft's no longer. */
+ pending:ReferencePendingConfirm|null;
  /** The typed row as it stands cannot join the draft. */
  invalid:boolean;
  /** Why the last preview or confirm was refused. */
  error:unknown;
  saved:{count:number;replayed:boolean}|null;
+ /** The service saved the request, but this page could not read the list back. Nothing more is confirmed until it is. */
+ unread:{count:number;replayed:boolean}|null;
 }
-export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),manual:{row:'',value:'',unit:'',operation:'set'},template:null,preview:null,requestId:null,invalid:false,error:null,saved:null,manualOpen:false});
+/** A confirm on its way or unanswered, with the revision of the draft it was cut from. */
+export interface ReferencePendingConfirm{confirm:ShoppingReferenceConfirm;revision:number}
+export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,saved:null,unread:null,manualOpen:false});
 /** An unconfirmed draft that a whole-page update would lose. */
-export const referencePending=(state:ReferencePanelState):boolean=>state.transcript.trim()!==''||state.fills.size>0||state.preview!==null;
+export const referencePending=(state:ReferencePanelState):boolean=>state.transcript.trim()!==''||state.fills.size>0||state.preview!==null||state.pending!==null;
+/** Whether the preview shown answers the draft as it stands. One asked for other words or other typed rows confirms nothing. */
+export const referenceCurrent=(state:ReferencePanelState):boolean=>state.preview!==null&&state.previewOf===state.revision;
 /** The confirm was sent and no answer arrived: only the same request may be sent again. Every other refusal is the service's own. */
 export const REFERENCE_OUTCOME_UNKNOWN='reference-outcome-unknown';
 const ownRefusal=(error:unknown,code:string):boolean=>error instanceof ApiError&&error.code===code;
@@ -119,14 +135,19 @@ export function referenceSheet(state:ReferencePanelState){
   if(!template)return null;
   return {...template,items:template.items.map(item=>{const fill=state.fills.get(item.ingredientRef);return fill?{...item,operation:fill.operation,quantity:fill.quantity??null}:item;})};
 }
-/** The confirm of a ready preview: only its ready rows, as the service's minimal change, and the ID of this content. */
+/** The confirm of a ready preview: only its ready rows, as the service's minimal change, and the ID of this content. Only the preview of the draft as it stands may be confirmed. */
 export function referenceConfirm(state:ReferencePanelState):ShoppingReferenceConfirm|null{
   const result=state.preview;
-  if(!result||!result.preview.ready)return null;
+  if(!result||!result.preview.ready||!referenceCurrent(state))return null;
   const {listId,shoppingListVersion,expectedBlobSha,basis}=result.preview;
   const changes:ShoppingReferenceConfirm['changes']=result.preview.changes.filter(change=>change.status==='ready')
     .map(({ingredientRef,snapshotRefs,operation,quantity})=>({ingredientRef,...(snapshotRefs?{snapshotRefs}:{}),operation,...(quantity?{quantity}:{})}));
   return changes.length?{listId,shoppingListVersion,expectedBlobSha,basis,requestId:state.requestId??newReferenceRequestId(),previewDigest:result.previewDigest,changes}:null;
+}
+/** What a first confirm sends: the preview's rows, with the revision of the draft they answer. */
+export function referencePendingConfirm(state:ReferencePanelState):ReferencePendingConfirm|null{
+  const confirm=referenceConfirm(state);
+  return confirm?{confirm,revision:state.revision}:null;
 }
 
 const UNITS=['g','kg','ml','l','pcs','pack','tbsp','tsp','pinch'] as const;
@@ -148,6 +169,8 @@ export interface ReferencePanelOptions{
  saved:boolean;
  onTranscript(text:string):void;onManual(patch:Partial<ReferenceManual>):void;
  onPreview():void;onConfirm():void;onCancel():void;onRetry():void;
+ /** The saved list is read again after a confirm this page could not read back. */
+ onReread():void;
  /** The cook opened or closed the typed form. It is only recorded: the form is rebuilt open on the next paint. */
  onManualOpen(open:boolean):void;
  /** The typed row as it stands cannot join the draft. */
@@ -158,9 +181,11 @@ export interface ReferencePanelOptions{
 /** The panel of one saved list. Every control is rebuilt on each paint from `state`; nothing else is kept. */
 export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  const {lang,state,busy,canConfirm,saved}=options,t=(key:Word)=>say(lang,key),preview=state.preview?.preview??null;
- const count=preview?preview.changes.filter(change=>change.status==='ready').length:0,ready=preview?.ready??false;
+ // A preview confirms only while the draft is the one it was asked for.
+ const current=referenceCurrent(state),stale=!!preview&&!current;
+ const count=preview?preview.changes.filter(change=>change.status==='ready').length:0,ready=current&&preview!.ready;
  const unknown=ownRefusal(state.error,REFERENCE_OUTCOME_UNKNOWN);
- const draft=state.transcript!==''||state.fills.size>0||!!preview;
+ const draft=state.transcript!==''||state.fills.size>0||!!preview||!!state.pending;
  const box=h('div',{class:'tm-reference-panel','data-reference-panel':draft?'draft':'idle'});
  box.append(h('p',{class:'muted'},t('hint')));
  // The words live in this box and in `state.transcript`, nowhere else.
@@ -169,9 +194,10 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  box.append(h('label',{class:'tm-field'},h('span',{},t('transcript')),area));
  const button=(label:string,run:()=>void,name:string,primary=false)=>{const node=action(label,run,primary);node.setAttribute('data-reference-action',name);return node;};
  const previewButton=button(t('preview'),options.onPreview,'preview');previewButton.disabled=busy;
+ // Nothing is confirmed while the last saved request has not been read back: this page does not hold the list as it is saved.
  const confirm=button(confirmLabel(count,lang),options.onConfirm,'confirm',true);
- confirm.disabled=busy||!canConfirm||!!state.error||!ready;
- const cancel=button(t('cancel'),options.onCancel,'cancel');cancel.disabled=busy||!draft;
+ confirm.disabled=busy||!canConfirm||!!state.error||!!state.unread||!ready;
+ const cancel=button(t('cancel'),options.onCancel,'cancel');cancel.disabled=busy||!draft||!!state.pending;
  box.append(h('div',{class:'tm-purchase-actions'},previewButton,confirm,cancel));
  if(!saved)box.append(h('p',{class:'muted','data-reference-blocked':'unsaved'},t('notSaved')));
  else if(ready&&!canConfirm)box.append(h('p',{class:'muted','data-reference-blocked':'dirty'},t('saveFirst')));
@@ -180,6 +206,11 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
   const retry=button(t('retry'),options.onRetry,'retry');retry.disabled=busy||!canConfirm;box.append(retry);
  }else if(state.error)box.append(h('p',{class:'tm-error',role:'alert','data-reference-error':'true'},apiMessage(state.error,lang)));
  if(state.saved)box.append(h('p',{role:'status','data-reference-saved':'true'},savedText(state.saved.count,lang),state.saved.replayed?` ${t('replayed')}`:''));
+ // The service saved the last confirm, but this page could not read the list back. The answer stands; the list is read again before anything more is confirmed.
+ if(state.unread){
+  box.append(h('p',{role:'status','data-reference-reread':'true'},t('notReread')));
+  const reread=button(t('reread'),options.onReread,'reread');reread.disabled=busy;box.append(reread);
+ }
 
  // The typed row: the three columns of the sheet, for one row.
  const template=state.template,manual=state.manual;
@@ -223,8 +254,8 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  }
 
  // The preview: every requested change with its verdict, and what was said that is not a change.
- const verdict=h('section',{class:'tm-reference-verdict','data-reference-preview':!preview||!preview.changes.length?'empty':ready?'ready':'blocked'});
- verdict.append(h('h3',{},t('check')),h('p',{},!preview?t('noPreview'):!preview.changes.length?t('nothing'):ready?t('willSave')+rows(count,lang):t('blocked')));
+ const verdict=h('section',{class:'tm-reference-verdict','data-reference-preview':!preview?'empty':stale?'stale':!preview.changes.length?'empty':ready?'ready':'blocked'});
+ verdict.append(h('h3',{},t('check')),h('p',{},!preview?t('noPreview'):stale?t('stale'):!preview.changes.length?t('nothing'):ready?t('willSave')+rows(count,lang):t('blocked')));
  if(preview){
   const changes=h('ul',{class:'tm-reference-changes'},...preview.changes.map(change=>changeRow(change,lang,options,busy)));
   verdict.append(changes);
@@ -280,10 +311,11 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  return item;
 }
 const fillOf=(change:ReferenceChange,quantity?:Quantity):ReferenceFill=>change.operation==='clear'?{operation:'clear'}:{operation:'set',quantity:quantity!};
-/** One change in words: what will be saved, or what was said that is still missing a unit. */
+/** One change in words: what will be saved, or what was said that is still missing a unit. A value that replaces a saved one says what it was. */
 function changeText(change:ReferenceChange,lang:Lang):string{
  const t=(key:Word)=>say(lang,key);
- if(change.operation==='clear')return `${clearReferenceLabel(lang)}${change.before?.quantity?`（${t('was')} ${displayQuantity(change.before.quantity,lang)}）`:''}`;
- if(change.quantity)return referenceText(change.quantity,lang);
- return change.amount===undefined?change.label:`${referenceLabel(lang)}${lang==='zh'?' ':': '}${change.amount}`;
+ const was=change.before?.quantity?`（${t('was')} ${displayQuantity(change.before.quantity,lang)}）`:'';
+ if(change.operation==='clear')return `${clearReferenceLabel(lang)}${was}`;
+ if(change.quantity)return `${referenceText(change.quantity,lang)}${was}`;
+ return change.amount===undefined?change.label:`${referenceLabel(lang)}${lang==='zh'?' ':': '}${change.amount}${was}`;
 }
