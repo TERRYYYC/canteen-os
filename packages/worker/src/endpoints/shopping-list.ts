@@ -21,11 +21,12 @@ const withoutReferences = (list: ShoppingList): unknown => ({ ...list, items: li
 const RECEIPTS_ONLY_MESSAGE = '参考量确认的回执只由确认写入，不能随整份清单带入或改写';
 type Receipts = NonNullable<ShoppingList['referenceReceipts']>;
 /**
- * The bytes of a list as this route may save it: the document with the receipts that are already the list's.
- * A list without receipts saves exactly the document (undefined keeps the bytes prepared before the commit).
+ * The bytes of a list as this route may save it: the document as the check left it, with the receipts that are
+ * already the list's. They are taken after the check, because the check is what puts a saved reference back on a
+ * row whose document left the field out.
  */
-const withReceipts = (list: ShoppingList, receipts: Receipts): Uint8Array | undefined =>
-  receipts.length ? new TextEncoder().encode(stableSerialize({ ...list, referenceReceipts: receipts })) : undefined;
+const withReceipts = (list: ShoppingList, receipts: Receipts): Uint8Array =>
+  new TextEncoder().encode(stableSerialize(receipts.length ? { ...list, referenceReceipts: receipts } : list));
 
 /** A single locked blob owns the source basis, every manual decision and every this-list reference. */
 export async function handleShoppingList(ctx: Ctx): Promise<WriteResponse> {

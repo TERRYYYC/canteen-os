@@ -369,6 +369,25 @@ test('the whole-list endpoint never creates, forges or drops a reference',async(
   }
 });
 
+test('a reference saved before receipts existed is kept by a document that leaves the field out',async()=>{
+  const w=await opened(),{template,preview}=await drill(w),lamb=rowOf(template,LAMB);
+  const saved=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(saved.status,200,JSON.stringify(saved.body));
+  // The list as an earlier save left it: the reference on its row, and no receipts saved with the list.
+  const head=w.repo.commits.get(w.repo.head),tree=new Map(w.repo.trees.get(head.tree));
+  const {referenceReceipts:_receipts,...older}=w.stored(),olderBytes=stableSerialize(older);
+  tree.set(PATH,w.repo.addBlob(Buffer.from(olderBytes,'utf8')));
+  w.repo.commitTree(w.repo.registerTree(tree),'a save from before receipts');
+  const omitted={...older,items:older.items.map(({reference,...item})=>item.ingredientRef===lamb.ingredientRef?{...item,decision:'available'}:item)};
+  const kept=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':gitBlob(olderBytes)},body:omitted});
+  assert.equal(kept.status,200,JSON.stringify(kept.body));
+  const after=w.stored(),row=after.items.find(item=>item.ingredientRef===lamb.ingredientRef);
+  assert.deepEqual(row.reference,{revision:1,requestId:REQUEST,quantity:{value:3,unit:'kg'}});
+  assert.equal(row.decision,'available');
+  assert.equal('referenceReceipts' in after,false);
+  assert.equal(w.repo.fileText(PATH),stableSerialize(after),'the stored bytes carry the reference the check put back');
+});
+
 /** What the service answers to `text` on `w`, with the rows the cook picked; the words go as they are. */
 async function judged(w,text,picks){
   const {template,preview}=await drill(w,{text});
