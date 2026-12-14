@@ -30,6 +30,7 @@ after(() => rmSync(scratch, {recursive: true, force: true}));
  * With `dinner` the first dish is also that day's dinner: every row of it is one row standing for two meals.
  * With `ginger` ([original of the first dish, original of the second]) both ginger rows are bound to one standard
  * identity, which is how a saved list groups them: one row with two places.
+ * With `mondays` the first dish is also the next Monday's lunch (2026-12-21): each row of it stands for two Mondays.
  */
 const hex = id => id.replaceAll('-', '');
 const R1 = '11111111-1111-4111-8111-111111111111', R2 = '22222222-2222-4222-8222-222222222222';
@@ -39,7 +40,7 @@ const LAMB = '羊腩（备注为带筋整块）', RADISH = '萝卜', PATH = `dat
 const SELECTION = [{menuPlanRef: 'menu-week-fixture', date: '2026-12-14', mealType: 'lunch'}];
 let serial = 0;
 const rowId = () => { const n = (++serial).toString(16).padStart(8, '0'); return `${n}-0000-4000-8000-${n.padStart(12, '0')}`; };
-function kitchen(repo, { dinner = false, ginger = null } = {}) {
+function kitchen(repo, { dinner = false, ginger = null, mondays = false } = {}) {
   const files = {'data/techniques.json': '[]'}, dishes = {}, ingredients = {};
   const recipe = (id, name, rows) => {
     const components = rows.map(([zh, originalAmount]) => {
@@ -61,16 +62,18 @@ function kitchen(repo, { dinner = false, ginger = null } = {}) {
   const plan = 'menu-week-fixture';
   const meals = [{date: '2026-12-14', mealType: 'lunch', dishRef: first}, {date: '2026-12-14', mealType: 'lunch', dishRef: second}];
   if (dinner) meals.push({date: '2026-12-14', mealType: 'dinner', dishRef: first});
+  if (mondays) meals.push({date: '2026-12-21', mealType: 'lunch', dishRef: first});
   files[`data/menu-plans/${plan}.json`] = JSON.stringify({schemaVersion: '3', meals});
   const revision = repo.commit(files);
-  const selection = dinner ? [...SELECTION, {menuPlanRef: plan, date: '2026-12-14', mealType: 'dinner'}] : SELECTION;
+  const selection = dinner ? [...SELECTION, {menuPlanRef: plan, date: '2026-12-14', mealType: 'dinner'}]
+    : mondays ? [...SELECTION, {menuPlanRef: plan, date: '2026-12-21', mealType: 'lunch'}] : SELECTION;
   return {files, inputs: {menuPlans: {[plan]: JSON.parse(files[`data/menu-plans/${plan}.json`])}, dishes, ingredients, techniques: []}, basis: {sourceRevision: revision, selection}};
 }
 const freePort = () => new Promise(resolve => { const probe = createNetServer(); probe.listen(0, '127.0.0.1', () => { const {port} = probe.address(); probe.close(() => resolve(port)); }); });
 
 /** One saved list behind the real Worker over real HTTP, and the command line aimed at it. */
-async function opened({ dinner = false, ginger = null } = {}) {
-  const repo = new FakeRepo(), kitchenFiles = kitchen(repo, { dinner, ginger }), {env} = makeEnv(repo);
+async function opened({ dinner = false, ginger = null, mondays = false } = {}) {
+  const repo = new FakeRepo(), kitchenFiles = kitchen(repo, { dinner, ginger, mondays }), {env} = makeEnv(repo);
   env.ALLOWED_ORIGIN = 'http://127.0.0.1:1';
   const list = core.createShoppingList(LIST, kitchenFiles.basis, kitchenFiles.inputs, '2');
   const created = await call(worker, env, 'POST', BASE, {headers: {...bearer('buyer'), 'If-None-Match': '*'}, body: list});
@@ -732,5 +735,39 @@ test('a row two dishes share shows every original in both exports: which dish sa
     const reopened = rowOf(JSON.parse(readFileSync(again, 'utf8')), '姜');
     assert.deepEqual([reopened.original, reopened.operation, reopened.quantity], [both, 'keep', null], 'the reference is not typed back into a fresh sheet');
     assert.equal(w.repo.writeCalls().length, afterSpoken, 'reading back wrote nothing');
+  } finally { await w.close(); }
+});
+
+test('a weekday the list has more than once waits for the date: the row is opened up, taking it whole is not the way, and "every Monday" saves it', async () => {
+  // 2026-12-14 and 2026-12-21 are both Mondays, and the first dish is both lunches: its radish row stands for two Mondays.
+  const w = await opened({mondays: true}), sheet = scratchFile('mondays-sheet.json');
+  try {
+    assert.equal((await w.run(['template', '--list', LIST, '--out', sheet])).status, 0);
+    const radish = rowOf(JSON.parse(readFileSync(sheet, 'utf8')), RADISH).row, held = scratchFile('mondays.json');
+    const r = await w.run(['preview', '--list', LIST, '--transcript', '周一的萝卜参考三公斤', '--out', held]);
+    const text = readbackOf(held);
+    assert.equal(r.status, 3, r.stderr);
+    assert.match(text, /萝卜 · 古法羊腩煲：本次参考 3 千克 —— 清单里有不止一个这一天，没说是哪一天/);
+    assert.match(text, /这一行来自：12 月 14 日午餐 古法羊腩煲（没说到）；12 月 21 日午餐 古法羊腩煲（没说到）/);
+    assert.match(text, /说清楚是哪一天的日期（例如「12 月 14 日」）再预览；这几天的同一行都要改，就说「每个周几」。参考量是整行一个数，不分摊。/);
+    assert.doesNotMatch(text, /--whole-row/);
+    // Taking the row whole answers nothing here: the day itself is what is missing.
+    const wrong = await w.run(['preview', '--list', LIST, '--transcript', '周一的萝卜参考三公斤', '--whole-row', String(radish), '--out', scratchFile('mondays-whole.json')]);
+    assert.equal(wrong.status, 2); assert.match(wrong.stderr, /不是被拦下来等确认范围的行/);
+    const every = scratchFile('mondays-every.json');
+    assert.equal((await w.run(['preview', '--list', LIST, '--transcript', '每个周一的萝卜参考三公斤', '--out', every])).status, 0);
+    assert.match(readbackOf(every), /只改这 1 项，其他 \d+ 项不动。可以确认。$/);
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', every, '--yes'])).status, 0);
+    assert.deepEqual(w.stored().items.find(item => item.reference)?.reference.quantity, {value: 3, unit: 'kg'});
+    // A meal a row is not used for is said so next to the meals it is used for: it is the words that need correcting, not the row.
+    // (The first dish is lunch and dinner that day; chicken is in the second dish, lunch only.)
+    const both = await opened({dinner: true}), off = scratchFile('dinner-off.json');
+    try {
+      assert.equal((await both.run(['preview', '--list', LIST, '--transcript', '晚餐的鸡腿肉参考三公斤', '--out', off])).status, 3);
+      assert.match(readbackOf(off), /鸡腿肉 · 土豆咖喱鸡：本次参考 3 千克 —— 说的日期或餐次不在这份清单里/);
+      assert.match(readbackOf(off), /这一行来自：12 月 14 日午餐 土豆咖喱鸡（没说到）/);
+      assert.match(readbackOf(off), /核对日期或餐次后再说一次：这一行只用于上面这些餐次/);
+      assert.doesNotMatch(readbackOf(off), /--whole-row/);
+    } finally { await both.close(); }
   } finally { await w.close(); }
 });

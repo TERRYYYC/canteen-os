@@ -325,6 +325,63 @@ test('a row merged across meals and spoken for one meal is opened up; it is take
  bothNamed.cleanup();
 });
 
+test('a weekday the list has more than once asks for the date in words, offers no whole-row button, and "every Monday" takes the row as it stands',async()=>{
+ // 排骨 is one row standing for the lunch of two Mondays, 9月14日 and 9月21日.
+ const mondays=[...selection,{menuPlanRef:'team-week',date:'2026-09-21',mealType:'lunch'}];
+ const again=data=>{data.menuPlans['team-week'].meals.push({date:'2026-09-21',mealType:'lunch',dishRef:'ribs-dish',plannedServings:2});};
+ const w=await withReference({lang:'zh',selection:mondays,patch:again});
+ assert.ok(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===ribs),'the two Mondays are one row');
+ let el=await w.mount();
+ await typed(el,'transcript','周一的排骨参考三公斤');await preview(el);
+ const held=node(el,'data-reference-change',ribs);
+ assert.equal(held.attrs['data-status'],'needs-input');
+ assert.match(held.textContent,/清单里有不止一个这一天，没说是哪一天/);
+ assert.match(node(el,'data-reference-uses','true').textContent,/这一行来自：9月14日 午餐 · 红烧排骨（没说到）；9月21日 午餐 · 红烧排骨（没说到）/);
+ assert.match(held.textContent,/请说清楚是哪一天的日期再预览；这几天的同一行都要改，就说「每个周一」/);
+ assert.equal(action(el,'accept-whole-row',ribs),undefined,'taking the row whole answers nothing while the day is unsettled');
+ assert.equal(action(el,'confirm').disabled,true);
+ // "Every Monday" names both: the row is taken as it stands, with no question, and the confirm carries it whole.
+ await typed(el,'transcript','每个周一排骨参考三公斤');await preview(el);
+ assert.equal(node(el,'data-reference-change',ribs).attrs['data-status'],'ready');
+ assert.equal(node(el,'data-reference-uses','true'),undefined);
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===ribs).reference.quantity,{value:3,unit:'kg'});
+ w.cleanup();
+
+ // A meal the row is not used for is said so next to the meals it is used for, and is not offered as a whole-row question.
+ const dayOnly=[...selection,{menuPlanRef:'team-week',date:'2026-09-14',mealType:'dinner'}];
+ const dinner=data=>{
+  data.menuPlans['team-week'].meals.push({date:'2026-09-14',mealType:'dinner',dishRef:'ribs-dish',plannedServings:2});
+  // A second dish at lunch only, so 豆腐 is a row that lunch alone uses.
+  data.ingredients.tofu={schemaVersion:'2',name:{zh:'豆腐'},baseUnit:'g',trackStock:false};
+  data.dishes['tofu-dish']={schemaVersion:'3',name:{zh:'家常豆腐'},baseServings:2,status:'active',components:[{ingredientRef:'tofu',qty:{value:400,unit:'g'}}],steps:[]};
+  data.menuPlans['team-week'].meals.push({date:'2026-09-14',mealType:'lunch',dishRef:'tofu-dish',plannedServings:2});
+ };
+ const two=await withReference({lang:'zh',selection:dayOnly,patch:dinner});
+ el=await two.mount();
+ await typed(el,'transcript','晚餐豆腐参考三公斤');await preview(el);
+ const sole=previews(two).at(-1).body.template.items.find(item=>item.label==='豆腐');
+ assert.ok(sole,'the lunch-only row');
+ const off=node(el,'data-reference-change',sole.ingredientRef);
+ assert.equal(off.attrs['data-status'],'needs-input');
+ assert.match(off.textContent,/说的日期或餐次不在这份清单里/);
+ assert.match(off.textContent,/核对日期或餐次后再说一次：这一行只用于上面这些餐次/);
+ assert.equal(action(el,'accept-whole-row',sole.ingredientRef),undefined);
+ two.cleanup();
+
+ // The other two languages ask the same way.
+ for(const [lang,why,way] of [['en',/This day of the week falls on more than one date in this list/,/Say which date and preview again/],
+  ['uk',/Цей день тижня припадає на кілька дат у цьому списку/,/Назвіть дату й перегляньте ще раз/]]){
+  const other=await withReference({lang,selection:mondays,patch:again});
+  el=await other.mount();
+  await typed(el,'transcript','周一的排骨参考三公斤');await preview(el);
+  const row=node(el,'data-reference-change',ribs);
+  assert.equal(row.attrs['data-status'],'needs-input',lang);
+  assert.match(row.textContent,why,lang);assert.match(row.textContent,way,lang);
+  other.cleanup();
+ }
+});
+
 test('cancel drops the unconfirmed draft; words that mean something else are noted and never saved',async()=>{
  const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
  const el=await w.mount();

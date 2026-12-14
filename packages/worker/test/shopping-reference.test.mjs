@@ -16,8 +16,9 @@ const REQUEST='req-000001';
 /** Knowledge rows are UUIDs; the list key of an unbound row is the recipe plus the row without hyphens. */
 let serial=0;
 const rowId=()=>{const n=(++serial).toString(16).padStart(8,'0');return `${n}-0000-4000-8000-${n.padStart(12,'0')}`;};
-/** With `dinner` the first dish is also that day's dinner: each of its rows is one row standing for two meals. */
-function kitchen(repo,{sharedGarlic=false,dinner=false}={}){
+/** With `dinner` the first dish is also that day's dinner: each of its rows is one row standing for two meals.
+ *  With `mondays` it is also the next Monday's lunch (2026-12-21): each of its rows stands for two Mondays. */
+function kitchen(repo,{sharedGarlic=false,dinner=false,mondays=false}={}){
   const files={'data/techniques.json':'[]'},dishes={},ingredients={};
   const recipe=(id,name,rows)=>{
     const components=rows.map(([zh,originalAmount])=>{
@@ -37,14 +38,16 @@ function kitchen(repo,{sharedGarlic=false,dinner=false}={}){
   const plan='menu-week-fixture';
   const meals=[{date:'2026-12-14',mealType:'lunch',dishRef:first},{date:'2026-12-14',mealType:'lunch',dishRef:second}];
   if(dinner)meals.push({date:'2026-12-14',mealType:'dinner',dishRef:first});
+  if(mondays)meals.push({date:'2026-12-21',mealType:'lunch',dishRef:first});
   files[`data/menu-plans/${plan}.json`]=JSON.stringify({schemaVersion:'3',meals});
   const revision=repo.commit(files);
-  const selection=dinner?[...SELECTION,{menuPlanRef:plan,date:'2026-12-14',mealType:'dinner'}]:SELECTION;
+  const selection=dinner?[...SELECTION,{menuPlanRef:plan,date:'2026-12-14',mealType:'dinner'}]
+    :mondays?[...SELECTION,{menuPlanRef:plan,date:'2026-12-21',mealType:'lunch'}]:SELECTION;
   return {files,inputs:{menuPlans:{[plan]:JSON.parse(files[`data/menu-plans/${plan}.json`])},dishes,ingredients,techniques:[]},basis:{sourceRevision:revision,selection}};
 }
 /** A saved list created the way the page creates one, with the three reference routes within reach. */
-async function opened({version='2',sharedGarlic=false,dinner=false}={}){
-  const repo=new FakeRepo(),kitchenFiles=kitchen(repo,{sharedGarlic,dinner}),{env,logs}=makeEnv(repo);
+async function opened({version='2',sharedGarlic=false,dinner=false,mondays=false}={}){
+  const repo=new FakeRepo(),kitchenFiles=kitchen(repo,{sharedGarlic,dinner,mondays}),{env,logs}=makeEnv(repo);
   const list=core.createShoppingList(LIST,kitchenFiles.basis,kitchenFiles.inputs,version);
   const created=await call(worker,env,'POST',BASE,{headers:{...bearer('buyer'),'If-None-Match':'*'},body:list});
   assert.equal(created.status,200,JSON.stringify(created.body));
@@ -464,6 +467,31 @@ test('the words are judged clause by clause: what each clause names, the scope o
   for(const picks of [{蒜:0},{蒜:999},{蒜:1.5},{蒜:'3'},{蒜:null},[],'蒜']){const r=await both.post('buyer','/reference/preview',{template:sheet,transcript:'晚餐蒜参考三公斤',picks});
     assert.deepEqual([r.status,r.body.errors[0].path],[400,'/picks'],JSON.stringify(picks));}
   assert.equal(heads(both),writesBefore,'a preview writes nothing, picked or not');
+});
+
+test('a weekday the list has more than once is the cook\'s to settle: asked for the date unless "every Monday" is said, and nothing is written meanwhile',async()=>{
+  // The third-review table of dictation.md, row 6: 2026-12-14 and 2026-12-21 are both Mondays, and the first dish is both lunches.
+  const w=await opened({mondays:true}),writes=heads(w);
+  const asked=await judged(w,'周一的萝卜参考三公斤');
+  assert.deepEqual([asked.ready,asked.changes.map(c=>[c.label,c.status,c.reasons,c.quantity,c.uses.map(u=>[u.date,u.mealType,u.covered])])],
+    [false,[['萝卜','needs-input',['ambiguous-day'],{value:3,unit:'kg'},[['2026-12-14','lunch',false],['2026-12-21','lunch',false]]]]]);
+  // A row used on one of the two Mondays only is that row whole; the date said is held as narrower, not saved.
+  assert.deepEqual((await judged(w,'周一的鸡腿肉参考三公斤')).ready,true);
+  assert.deepEqual((await judged(w,'十二月十四日的萝卜参考三公斤')).changes[0].reasons,['row-scope-wider']);
+  // "Every Monday" names both and is not a per-serving quantity; a per-serving quantity still is one.
+  const every=await judged(w,'每个周一的萝卜参考三公斤');
+  assert.deepEqual([every.ready,every.notes.length,every.changes[0].uses],[true,0,undefined]);
+  assert.deepEqual((await judged(w,'每份净料三公斤')).notes.map(n=>n.code),['recipe-quantity']);
+  assert.equal(heads(w),writes,'no preview wrote anything');
+  // A confirm repeats only a preview that was ready throughout.
+  const {template:heldSheet,preview:heldAnswer}=await drill(w,{text:'周一的萝卜参考三公斤'});
+  const refused=await w.post('buyer','/reference',confirmBody(heldSheet,heldAnswer.body),locked(heldSheet.expectedBlobSha));
+  assert.equal(refused.status,400);assert.equal(heads(w),writes,'a held row saves nothing');
+  const {template,preview}=await drill(w,{text:'每个周一的萝卜参考三公斤'});
+  const saved=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(saved.status,200,JSON.stringify(saved.body));
+  const radish=rowOf(template,'萝卜');
+  assert.deepEqual(w.stored().items.find(item=>item.ingredientRef===radish.ingredientRef).reference.quantity,{value:3,unit:'kg'});
 });
 
 test('a receipt outlives a later edit of its row, its clearing and a basis change; only what it recorded replays',async()=>{

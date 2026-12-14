@@ -50,6 +50,10 @@ const words={
  from:['这一行来自','This row comes from','Цей рядок походить з'],named:['说到的','named','названо'],unnamed:['没说到','not named','не названо'],
  // A row merged across meals, spoken for one of them: it is never split, so the cook takes it whole or dictates on a narrower list.
  narrower:['参考量不分摊。确认就用于整行；只改其中一餐，请换一份范围更窄的已存清单再口述。','A reference is never split. Confirm to use it for the whole row; to change one meal only, dictate again on a saved list that covers just that meal.','Довідкове значення не ділиться. Підтвердьте для всього рядка; щоб змінити лише один прийом, продиктуйте на збереженому списку лише з цим прийомом.'],
+ // A weekday the list has more than once, said without a date: which of them was meant is the cook's to say.
+ askDay:['参考量不分摊。请说清楚是哪一天的日期再预览；这几天的同一行都要改，就说「每个周一」。','A reference is never split. Say which date and preview again; to change this row on every one of those days, say “every Monday”.','Довідкове значення не ділиться. Назвіть дату й перегляньте ще раз; щоб змінити цей рядок усі ці дні, скажіть «кожного понеділка».'],
+ // A date or a meal the row is not used for: the words are what needs correcting, and taking the row whole is no answer.
+ offMeal:['参考量不分摊。核对日期或餐次后再说一次：这一行只用于上面这些餐次。','A reference is never split. Check the date or meal and say it again: this row is used only for the meals above.','Довідкове значення не ділиться. Перевірте дату або прийом їжі та скажіть ще раз: цей рядок використовується лише для прийомів вище.'],
 
 } as const;
 
@@ -70,6 +74,7 @@ const reasons:Record<string,readonly[string,string,string]>={
  'missing-unit':['缺单位','Unit missing','Не вказано одиницю'],
  'unit-unconfirmed':['这个单位要换算：确认建议值，或改用手填','This unit needs converting: confirm the suggestion, or type the row','Цю одиницю треба перерахувати: підтвердьте пропозицію або введіть рядок'],
  'scope-mismatch':['说的日期或餐次不在这份清单里','The date or meal is not in this list','Дата або прийом їжі відсутні в цьому списку'],
+ 'ambiguous-day':['清单里有不止一个这一天，没说是哪一天','This day of the week falls on more than one date in this list, and the date was not said','Цей день тижня припадає на кілька дат у цьому списку, а дату не названо'],
  'row-scope-wider':['这一行还用于别的餐次；参考量是整行一个数，不分摊','This row is also used for other meals; a reference is one number for the whole row and is never split','Цей рядок використовується й в інших прийомах; довідкове значення — одне на весь рядок і не ділиться'],
  'duplicate-target':['这一行被说了两次，留一个','This row was given twice; keep one','Цей рядок вказано двічі; залиште один'],
  'ambiguous-amount':['这一句里说了两个数，没说是哪一个；留一个再说，或改用手填','Two amounts were said in one clause and it is not said which one; say one, or type the row','В одному реченні названо дві кількості, і не сказано яку; назвіть одну або введіть рядок'],
@@ -302,11 +307,13 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  item.append(h('p',{class:'tm-reference-change'},...(change.label?[h('b',{},change.label)]:[t('noRow')]),change.dish?` · ${change.dish}`:'',change.label?' · ':'',changeText(change,lang)));
  if(change.status!=='ready'&&change.reasons.length)item.append(h('p',{class:'muted'},change.reasons.map(code=>reasonText(code,lang)).join(lang==='zh'?'；':'; ')));
  if(change.uses?.length){
-  // A row merged across meals is opened up: every meal it stands for, and which of them the cook named.
+  // A row used in several places is opened up: every meal it stands for, and which of them the cook named.
   const zh=lang==='zh',mark=(on:boolean)=>`${zh?'（':' ('}${on?t('named'):t('unnamed')}${zh?'）':')'}`;
   item.append(h('p',{class:'muted','data-reference-uses':'true'},`${t('from')}${zh?'：':': '}`,
    change.uses.map(use=>`${displayDate(use.date,lang)} ${mealName(use.mealType,lang)} · ${use.dish}${mark(use.covered)}`).join(zh?'；':'; ')));
-  item.append(h('p',{class:'muted'},t('narrower')));
+  // What is missing decides the way out: one meal of the row was named, the day itself is unsettled, or the words named a meal the row is not used for.
+  const way=change.reasons.includes('row-scope-wider')?'narrower':change.reasons.includes('ambiguous-day')?'askDay':'offMeal';
+  item.append(h('p',{class:'muted'},t(way)));
  }
  if(change.quote)item.append(h('p',{class:'muted','data-reference-quote':'true'},`“${change.quote}”`));
  const fixes:HTMLElement[]=[];

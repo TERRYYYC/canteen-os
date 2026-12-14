@@ -47,6 +47,7 @@ const REASONS = {
   'missing-unit': '缺单位',
   'unit-unconfirmed': '这个单位要换算，确认建议值后才采用',
   'scope-mismatch': '说的日期或餐次不在这份清单里',
+  'ambiguous-day': '清单里有不止一个这一天，没说是哪一天',
   'row-scope-wider': '这一行还用于别的餐次；参考量是整行一个数，不分摊',
   'duplicate-target': '这一行被说了两次，留一个',
   'ambiguous-amount': '这一句里说了两个数，没说是哪一个；留一个再说',
@@ -167,11 +168,20 @@ export function readback(preview, rowCount) {
       const names = change.candidates?.length ? `（同名 ${change.candidates.length} 行：${change.candidates.map(row => row.dish).join('、')}）` : '';
       lines.push(`  ${rowName(change)}${names}：${heard} —— ${(change.reasons ?? []).map(code => REASONS[code] ?? code).join('；')}`);
       if (change.suggestion) lines.push(`    建议换算为 ${amount(change.suggestion)}，确认后才采用`);
-      // A row merged across meals is opened up: where it comes from, and the two ways to answer it.
+      // A row used in several places is opened up: where it comes from, and the ways to answer it.
       if (change.uses?.length) {
         lines.push(`    这一行来自：${change.uses.map(use => `${dateText(use.date)}${MEALS[use.mealType] ?? use.mealType} ${use.dish}（${use.covered ? '说到的' : '没说到'}）`).join('；')}`);
         const typed = change.operation === 'clear' ? '填成 clear' : `填成同样的数${change.suggestion ? '（采用建议值）' : ''}`;
-        lines.push(`    确认${change.operation === 'clear' ? '清除' : '作用于'}整行：再加 --whole-row ${change.row} 预览，或在录入表里把这一行${typed}。只改其中一餐：换一份范围更窄的已存清单再口述。`);
+        const reasons = change.reasons ?? [];
+        if (reasons.includes('row-scope-wider')) {
+          lines.push(`    确认${change.operation === 'clear' ? '清除' : '作用于'}整行：再加 --whole-row ${change.row} 预览，或在录入表里把这一行${typed}。只改其中一餐：换一份范围更窄的已存清单再口述。`);
+        } else if (reasons.includes('ambiguous-day')) {
+          // A weekday the list has more than once: which of them was meant is the cook's to say; taking the row whole is no answer to it.
+          lines.push(`    说清楚是哪一天的日期（例如「${dateText(change.uses[0].date)}」）再预览；这几天的同一行都要改，就说「每个周几」。参考量是整行一个数，不分摊。`);
+        } else {
+          // A day or a meal the list does not have: the words are what needs correcting, not the row.
+          lines.push(`    核对日期或餐次后再说一次：这一行只用于上面这些餐次。参考量是整行一个数，不分摊。`);
+        }
       }
     }
   }
