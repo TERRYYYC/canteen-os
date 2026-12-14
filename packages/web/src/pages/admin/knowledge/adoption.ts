@@ -154,7 +154,8 @@ export function kitchenFields(draft:Draft,ctx:PageCtx,changed:(repaint?:boolean)
   const saved=s?.bindings?.get(row.id),decided=!row.ingredientId&&saved?.state==='unbound';
   const items=s?.ingredients||[],suggested=row.ingredientId||decided?undefined:suggestion(row,items);
   // Choosing a standard is an edit saved with the recipe; 明确不绑定 and 恢复自动匹配 are decisions recorded at once (bc59641).
-  const onSaved=!!s?.decide&&!!draft.detail?.recipe.ingredients?.some(item=>item.id===row.id);
+  // Decisions only where this person could read the saved row states: a purchase account sees none and offers none.
+  const onSaved=!!s?.decide&&!!s?.bindings&&!!draft.detail?.recipe.ingredients?.some(item=>item.id===row.id);
   const options:[string,string][]=decided?[['',t('人工明确不绑定：单独一行，不参与合并','Not linked by a person: its own line, never merged','Без прив’язки за рішенням людини: окремий рядок, не об’єднується')],...items.map(item=>[item.id,standardLabel(item,ctx.lang,t)]as[string,string])]:standardOptions(row,items,ctx.lang,t);
   if(onSaved&&saved?.state!=='unbound')options.push(['__unbind__',t('明确不绑定：单独一行，不参与合并（立即记录）','Explicitly not linked: its own line, never merged (recorded now)','Явно без прив’язки: окремий рядок, не об’єднується (фіксується одразу)')]);
   if(onSaved&&(saved?.state==='unbound'||(saved?.state==='bound'&&saved.by==='person')))options.push(['__auto__',t('恢复自动匹配（立即记录）','Back to automatic matching (recorded now)','Повернути автоматичне зіставлення (фіксується одразу)')]);

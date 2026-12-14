@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../apps/api/app.mjs';
-import { rowFingerprint } from '../../apps/api/kitchen-locator.mjs';
+import { rowFingerprint, dishFingerprint } from '../../apps/api/kitchen-locator.mjs';
 
 const GENERATOR = { name: 'kitchen-classify', version: '1', model: 'engineering-fixture', instructions: '0'.repeat(64) };
 async function fixture(t) {
@@ -98,4 +98,51 @@ test('a row result applies only within its own source or explicit save, never to
   assert.equal(role(b.candidate.id), 'missing', 'another source with the same row id and words is not this result');
   const saved = await ok(await approve(app, b.candidate.id, {}));
   assert.deepEqual([saved.recipeVersion, saved.effectiveRecipeVersion], [1, 1], 'B is saved without A\'s role');
+});
+
+// Sol's review of d62bdb2 (finding 4): with two sources sharing a row id and words, A's proposal was shown with B's
+// rule, because the batch was looked up by row and fingerprint alone. Each row now carries the batch of its own result.
+test('each proposed row carries the batch and rule of its own source, even when another source has the same row id', async t => {
+  const app = await fixture(t);
+  const shared = randomUUID();
+  const a = await candidate(app, '7000000000000000206', dish('工程夹具·同名菜·二', ['白胡椒粉'], shared));
+  const b = await candidate(app, '7000000000000000207', dish('工程夹具·同名菜·二', ['白胡椒粉'], shared));
+  const propose = async (c, generator) => ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator, items: [{
+    subject: { kind: 'candidate', candidateId: c.candidate.id, digest: c.candidate.digest }, rows: [{ rowId: shared, fingerprint: rowFingerprint(c.candidate.recipe, c.candidate.recipe.ingredients[0]),
+      role: 'seasoning', roleBasis: '按本菜用途', identity: { status: 'identified', category: 'spice', base: '白胡椒', form: '粉', standardName: { zh: '白胡椒粉' }, basis: '工程夹具' } }] }] }), 201);
+  const r1 = await propose(a, GENERATOR), r2 = await propose(b, { ...GENERATOR, version: '2', instructions: '1'.repeat(64) });
+  const group = (await ok(await call(app, 'GET', '/kitchen/proposals'))).groups.find(g => g.standardName === '白胡椒粉');
+  const batchOf = id => group.rows.find(row => row.subject.candidateId === id).batchId;
+  assert.deepEqual([batchOf(a.candidate.id), batchOf(b.candidate.id)], [r1.batchId, r2.batchId], 'A keeps its own batch, not B\'s');
+  assert.deepEqual(group.rules.map(rule => rule.version).sort(), ['1', '2']);
+});
+
+// 08's relay of Sol's review of 3c5c868: class, composition and eligibility come from the judgment made on a version's own
+// row ids. The same holds when a saved candidate takes its judgment along: an older candidate of the same source item
+// with the same words but other row ids, judged later, must not lend it its class.
+test('a saved candidate takes along the judgment made on its own rows, not a newer one of another candidate', async t => {
+  const app = await fixture(t);
+  const older = await candidate(app, '7000000000000000208', dish('工程夹具·同源两版', ['黄瓜', '蒜']));
+  // Same words, other row ids, from a second capture of the same post (the capture text differs, the recipe does not).
+  const recipe = dish('工程夹具·同源两版', ['黄瓜', '蒜']), words = recipe.steps[0].text.zh, text = `第二次抓取：${words}`;
+  const capture = await ok(await call(app, 'POST', `/favorites/items/${older.item.id}/captures`, { method: 'manual_post', status: 'ready',
+    evidence: { sourceUrl: older.item.url, text, segments: [{ kind: 'post_text', locator: '正文', text }] } }), 201);
+  const quote = { locator: '正文', quote: words };
+  const made = await call(app, 'POST', `/favorites/items/${older.item.id}/candidates`, { captureId: capture.id, recipe,
+    fieldEvidence: { title: quote, ingredients: recipe.ingredients.map(() => quote), steps: recipe.steps.map(() => quote) }, imageCandidates: [] });
+  assert.ok([200, 201].includes(made.statusCode), made.body);
+  const newer = { item: older.item, candidate: made.json() };
+  const judgeAs = async (c, course) => {
+    const r = c.candidate.recipe;
+    const fingerprint = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(v => v.subject.candidateId === c.candidate.id)?.dish.fingerprint
+      ?? dishFingerprint(r);
+    return ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: GENERATOR, items: [{ subject: { kind: 'candidate', candidateId: c.candidate.id, digest: c.candidate.digest },
+      dish: { fingerprint, course, composition: 'vegetable', basis: '工程夹具', standalone: true, containsAnimalIngredients: false },
+      rows: r.ingredients.map(row => ({ rowId: row.id, fingerprint: rowFingerprint(r, row), role: 'main', roleBasis: '工程夹具', animal: 'none', identity: { status: 'undetermined', reason: '工程夹具' } })) }] }), 201);
+  };
+  await judgeAs(newer, 'side');
+  await judgeAs(older, 'soup');
+  const saved = await ok(await approve(app, newer.candidate.id, { digest: newer.candidate.digest }));
+  const read = await ok(await call(app, 'GET', `/recipes/${saved.recipeId}/classification`));
+  assert.deepEqual([read.course, read.eligibility.status], ['side', 'valid'], 'the saved recipe keeps the newer candidate\'s own judgment');
 });

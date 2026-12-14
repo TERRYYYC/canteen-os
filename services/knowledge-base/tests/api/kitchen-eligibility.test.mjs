@@ -121,7 +121,13 @@ test('swapping two row ids never moves the animal evidence; the new version wait
   const pending = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=pending'))).items.find(s => s.subject.recipeId === first.id);
   assert.ok(pending?.gaps.includes('dish.judgment'), 'the new version is queued for a new judgment');
 
-  await judge(app, swapped, ...answer);
+  // The new judgment happens to call it a soup (08's relay of Sol's review of 3c5c868): each version keeps its own.
+  await judge(app, swapped, { ...answer[0], course: 'soup' }, answer[1]);
   const rejudged = await eligibility(app, await ok(await call(app, 'GET', `/recipes/${first.id}`)));
-  assert.deepEqual([rejudged.status, rejudged.meatSlotEligible], ['valid', false]);
+  assert.deepEqual([rejudged.status, rejudged.meatSlotEligible, rejudged.course], ['valid', false, 'soup']);
+  // Both versions share one fingerprint; class, composition and eligibility each come from the judgment made on the
+  // version's own ids, whichever came last.
+  const old = await eligibility(app, judged, judged.version);
+  assert.deepEqual([old.status, old.meatSlotEligible, old.course, old.classification.course.origin], ['valid', false, 'side', 'ai'], 'the judged version keeps its own class and eligibility');
+  assert.equal(old.composition, 'meat', 'a person\'s label still comes first');
 });

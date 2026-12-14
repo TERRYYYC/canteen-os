@@ -54,14 +54,17 @@ async function setup(handler = () => json(detail()), plans = {}) {
 const ginger = { key: 'base=姜|part=|form=|variety=', standardName: '生姜', attributes: { category: 'vegetable', base: '姜' }, nameVariants: ['生姜', '姜丝'], dishes: 2,
   rows: [{ subject: { kind: 'recipe', recipeId: id }, title: { zh: '烧椒豆花牛肉' }, rowId: 'r1', name: { zh: '生姜' }, role: 'seasoning' },
     { subject: { kind: 'candidate', candidateId: 'c1' }, title: { zh: '姜丝炒鸡' }, rowId: 'r2', name: { zh: '姜丝' }, role: 'main' }],
-  mergeEffect: { beforeLines: 2, afterLines: 1, standardName: '生姜' }, rules: [], digest: 'a'.repeat(64) };
+  mergeEffect: { beforeLines: 2, afterLines: 1, standardName: '生姜' }, rules: [{ name: 'kitchen-classify', version: '1', model: 'claude-opus-5-5' }], digest: 'a'.repeat(64) };
 const scallion = { key: 'base=葱|part=|form=|variety=', standardName: '葱', attributes: { category: 'vegetable', base: '葱' }, nameVariants: ['葱'], dishes: 1,
   rows: [{ subject: { kind: 'recipe', recipeId: id }, title: { zh: '葱油面' }, rowId: 'r3', name: { zh: '葱' }, role: 'seasoning' }],
   mergeEffect: { beforeLines: 1, afterLines: 1, standardName: '葱' }, rules: [], digest: 'b'.repeat(64), conflict: { reason: 'same-name-other-identity', with: ['base=大葱|part=|form=|variety='] } };
 function proposals({ adoption = () => null } = {}) {
   const world = { groups: [ginger, scallion], posts: [], reads: 0 };
   const handler = (url, init) => {
-    if (url.endsWith('/kitchen/proposals')) { world.reads++; return json({ groups: world.groups, totals: { groups: world.groups.length, rows: world.groups.reduce((n, g) => n + g.rows.length, 0), conflicts: world.groups.filter(g => g.conflict).length } }); }
+    if (url.endsWith('/kitchen/proposals')) { world.reads++; return json({ groups: world.groups,
+      undetermined: { rows: [{ subject: { kind: 'recipe', recipeId: id }, title: { zh: '鸡汤' }, rowId: 'r9', name: { zh: '鸡肉' }, role: 'main', reason: 'part-unknown' }] },
+      suspectedSynonyms: [{ name: '葱', groups: [{ key: scallion.key, standardName: '葱', attributes: { category: 'vegetable', base: '葱' } }, { key: 'base=大葱|part=|form=|variety=', standardName: '大葱', attributes: { category: 'vegetable', base: '大葱', form: '段' } }] }],
+      totals: { groups: world.groups.length, rows: world.groups.reduce((n, g) => n + g.rows.length, 0), conflicts: world.groups.filter(g => g.conflict).length } }); }
     if (url.endsWith('/kitchen/adoptions') && init.method === 'POST') {
       world.posts.push({ body: JSON.parse(init.body), key: new Headers(init.headers).get('Idempotency-Key') });
       const special = adoption(world);
@@ -85,6 +88,11 @@ test('the mapping page shows what each proposal would merge, keeps conflicts out
   assert.match(first.textContent, /采纳后：2 道菜的 2 行合成一行「生姜」（现在各成一行）/);
   assert.match(first.textContent, /烧椒豆花牛肉 — 生姜（调料）/);
   assert.match(first.textContent, /各行写法：生姜、姜丝/);
+  assert.equal(first.querySelector('[data-testid="mapping-scope"]').textContent, '已存菜谱 1 行（采纳后生成新修订）· 收藏候选 1 行（转存时生效） · 规则：kitchen-classify v1 claude-opus-5-5');
+  assert.match(h.all('[data-testid="mapping-counts"]')[0].textContent, /可采纳 1 组 · 名称冲突 1 组 · 已选 0 组（每批 1 至 200 组）· 本批之后还剩 1 组可采纳/);
+  assert.ok(h.all('[data-testid="mapping-conflicts"]')[0].querySelector('[data-testid="mapping-group"]'), 'conflicts are listed in their own section');
+  assert.match(h.all('[data-testid="mapping-undetermined"]')[0].textContent, /身份不明的行（1 行，不会合并）[\s\S]*鸡汤 — 鸡肉（肉禽没写部位）/);
+  assert.match(h.all('[data-testid="mapping-synonyms"]')[0].textContent, /疑似同义（1 个写法出现在不同身份里，不会自动合并）[\s\S]*「葱」：葱（基名 葱）、大葱（基名 大葱 · 形态 段）/);
   assert.equal(second.querySelector('input').disabled, true, 'a group with a name conflict cannot be picked');
   assert.ok(second.querySelector('[data-testid="mapping-conflict"]'));
   pick(h, ginger.key);
@@ -111,11 +119,13 @@ test('nothing is sent without a pick and an operator; a changed preview is read 
   assert.equal(h.all('button').find(b => b.textContent === '采纳所选 1 组').disabled, true, 'an operator is required');
   typeInto(h, '操作者（必填）', '工程测试·师傅');
   h.click('采纳所选 1 组'); await h.flush();
-  assert.ok(h.all('p').some(p => p.textContent.includes('有建议在预览后变了，已重新读取')));
+  assert.ok(h.all('p').some(p => p.textContent.includes('本批一组都没有采纳') && p.textContent.includes('已重新读取')), 'a changed preview adopts nothing and is read again');
   assert.equal(world.reads, 2);
   pick(h, ginger.key);
   h.click('采纳所选 1 组'); await h.flush();
   assert.equal(world.posts.length, 2);
+  assert.equal(h.all('[role="alert"]').length, 0, 'an unconfirmed result is not called a failure: only the confirm prompt shows');
+  assert.ok(h.all('p').some(p => p.textContent === '采纳结果尚未确认。用原来的请求再确认一次，不会重复建档。'));
   h.click('确认采纳结果（使用同一请求）'); await h.flush();
   assert.equal(world.posts.length, 3);
   assert.equal(world.posts[2].key, world.posts[1].key, 'the same request key, so nothing is created twice');
@@ -137,4 +147,20 @@ test('the recipe library links to the mappings waiting for adoption', async () =
   assert.ok(link, 'link shown');
   assert.equal(link.getAttribute('href'), '#/admin/knowledge/mappings');
   assert.equal(link.textContent, '标准食材映射待采纳');
+});
+
+test('one batch takes at most 200 groups and says so; the rest wait for the next batch', async () => {
+  const many = Array.from({ length: 205 }, (_, i) => ({ ...ginger, key: `base=g${i}|part=|form=|variety=`, standardName: `测试${i}`, nameVariants: [`测试${i}`], digest: String(i % 10).repeat(64) }));
+  const h = await setup(url => url.endsWith('/kitchen/proposals') ? json({ groups: many, totals: { groups: 205, rows: 410, conflicts: 0 } }) : json({ items: [], nextCursor: null }));
+  await h.mount('mappings');
+  for (let i = 0; i < 3; i++) h.click(h.all('button').find(b => b.textContent.startsWith('再显示 60 组')).textContent);
+  assert.equal(groupsShown(h).length, 205);
+  h.click('勾选列出的可采纳组（每批最多 200 组）'); await h.flush();
+  assert.match(h.all('[data-testid="mapping-counts"]')[0].textContent, /已选 200 组（每批 1 至 200 组）· 本批之后还剩 5 组可采纳/);
+  assert.ok(h.all('p').some(p => p.textContent === '每批最多采纳 200 组。已勾选 200 组，其余请在采纳本批后再选。'), 'never a silent cut');
+  const last = groupsShown(h).at(-1).querySelector('input');
+  assert.equal(last.checked, false);
+  last.checked = true; last.dispatchEvent({ type: 'change' });
+  assert.equal(last.checked, false, 'a 201st pick is refused, with the same note');
+  assert.ok(h.all('button').find(b => b.textContent === '采纳所选 200 组'));
 });
