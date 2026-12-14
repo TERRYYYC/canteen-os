@@ -598,12 +598,35 @@ export class KitchenCatalog {
     for (const group of list) if (!group.conflict && byName.get(normalizeName(group.standardName)).length > 1) group.conflict = { reason: 'same-name-other-identity', with: byName.get(normalizeName(group.standardName)).filter(key => key !== group.key) };
     return list.sort((a, b) => b.dishes - a.dishes || a.key.localeCompare(b.key));
   }
+  // Rows whose identity AI could not settle (or meat and poultry without a part): listed apart for people, never merged.
+  undeterminedRows() {
+    const rows = [];
+    for (const key of this.subjectKeys()) {
+      const target = this.entry(key), lineages = this.lineagesOf(target);
+      for (const row of target.recipe.ingredients ?? []) {
+        if (row.ingredientId || this.humanDecision(row.id, lineages)) continue;
+        const result = this.latestRow(row.id, 'ingredient', rowFingerprint(target.recipe, row), lineages);
+        const basis = result && result.value === null ? JSON.parse(result.basis) : undefined;
+        if (basis && ['undetermined', 'part-unknown'].includes(basis.outcome))
+          rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, reason: basis.outcome, ...(basis.identity?.reason ? { note: basis.identity.reason } : {}) });
+      }
+    }
+    return rows;
+  }
   proposals(query) {
     onlyKeys(query, []);
     return transaction(this.db, () => {
-      const groups = this.proposalGroups();
-      return { groups, previewDigest: hash(groups.map(group => group.digest)),
-        totals: { groups: groups.length, rows: groups.reduce((n, group) => n + group.rows.length, 0), conflicts: groups.filter(group => group.conflict).length } };
+      const groups = this.proposalGroups(), undetermined = this.undeterminedRows();
+      // The same wording under more than one proposed identity: a suspected synonym for a person to look at. Nothing is
+      // merged by name (Astra's design 003e519); adoption never turns such a wording into an alias either.
+      const byName = new Map();
+      for (const group of groups) for (const name of new Set([group.standardName, ...group.rows.map(row => sourceText(row.name))].map(normalizeName).filter(Boolean)))
+        byName.set(name, [...(byName.get(name) ?? []), group]);
+      const suspectedSynonyms = [...byName.entries()].filter(([, list]) => list.length > 1).map(([name, list]) => ({ name, groups: list.map(group => ({ key: group.key, standardName: group.standardName })) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      return { groups, previewDigest: hash(groups.map(group => group.digest)), undetermined: { rows: undetermined }, suspectedSynonyms,
+        totals: { groups: groups.length, rows: groups.reduce((n, group) => n + group.rows.length, 0), conflicts: groups.filter(group => group.conflict).length,
+          undetermined: undetermined.length, suspectedSynonyms: suspectedSynonyms.length } };
     }, false);
   }
   // A chef or admin adopts a previewed set of proposals in one go. The preview digest must still match what is proposed

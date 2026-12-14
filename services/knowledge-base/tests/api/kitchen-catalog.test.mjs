@@ -135,6 +135,9 @@ test('two dishes with one identity stay apart until adopted, then share one reco
   assert.deepEqual([groups['白胡椒粉'].dishes, groups['白胡椒粉'].mergeEffect.beforeLines, groups['白胡椒粉'].mergeEffect.afterLines], [2, 2, 1]);
   assert.deepEqual(groups['生姜'].rows.map(x => x.name.zh).sort(), ['姜丝', '生姜'].sort());
   assert.ok(groups['鸡胸肉'] && groups['带骨鸡腿'] && !groups['鸡肉'], 'part-unknown chicken is not even proposed');
+  // Rows whose identity is unclear are listed apart for people, never merged (Astra's design 003e519).
+  const unclear = (await ok(await call(f.app, 'GET', '/kitchen/proposals'))).undetermined;
+  assert.deepEqual(unclear.rows.map(x => [x.name.zh, x.reason]).sort(), [['水', 'undetermined'], ['鸡肉', 'part-unknown']].sort());
 
   await adopt(f.app);
   const ids = Object.fromEntries((await ok(await call(f.app, 'GET', `/recipes/${chicken.id}`))).recipe.ingredients.map(x => [x.name.zh, x]));
@@ -362,6 +365,9 @@ test('one adoption never makes a name both a standard name and an alias, nor an 
   await ok(await call(f.app, 'POST', '/kitchen/batches', batch([
     recipeItem(g, { rows: [rowResult(g.recipe, '青葱', 'main', veg('韭葱', '韭葱')), rowResult(g.recipe, '韭葱', 'main', veg('韭葱', '韭葱'))] }),
     recipeItem(h, { rows: [rowResult(h.recipe, '青葱', 'main', veg('分葱', '分葱')), rowResult(h.recipe, '分葱', 'main', veg('分葱', '分葱'))] })])), 201);
+  // The same wording under two proposed identities is listed apart as a suspected synonym, never merged by name.
+  const suspected = (await ok(await call(f.app, 'GET', '/kitchen/proposals'))).suspectedSynonyms;
+  assert.deepEqual(suspected.find(x => x.name === '青葱')?.groups.map(g => g.standardName).sort(), ['分葱', '韭葱']);
   await adopt(f.app, group => ['韭葱', '分葱'].includes(group.standardName));
   const after = (await ok(await call(f.app, 'GET', '/kitchen/registry'))).items;
   assert.equal(after.filter(item => item.aliases.includes('青葱')).length, 0, 'an alias seen under two identities belongs to neither');
