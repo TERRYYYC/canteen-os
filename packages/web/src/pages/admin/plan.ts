@@ -48,6 +48,10 @@ interface View { /** Add's choice was replaced by the newer version of the same 
   addRenewed?:{from:string;to:string};
   /** The lists could not be read after a refused save, or showed no newer version: the refusal stays, with a re-read. */
   renewFailed?:{choice:string;info:Renewal};
+  /** A save held back on this draft revision: newly referenced fixed dishes whose recipe is archived or unreadable. */
+  saveHeld?:{generation:number;rows:{dishRef:string;error:unknown}[]};
+  /** Reading archive states before a save. */
+  saveChecking?:boolean;
   /** A swap refused on the draft revision it was tried on (an archived recipe, or its state could not be read). */
   swapRefused?:{index:number;error:unknown;generation:number}; preview?:boolean; weeklyOpen?:boolean; weekly?:WeeklyState; weeklyNotice?:number; editing?:number; addExpanded?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
 export interface PlanAuxiliaryState { readonly ownerId:string; readonly identity:{readonly kind:'plan';readonly id:string}; readonly generation:number; readonly dirty:boolean; readonly phase:'idle'|'busy' }
@@ -144,6 +148,16 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const catalogKey=(value:TeamCatalog|null)=>sourceKey()==='current-unsaved'?'current-unsaved':value?.commit;
     const imported=()=>{view.addedSelection=undefined;drafts.clearDraftPlan(id);};
     async function persist(context:number,action:'save'|'reconcileUnknown'){
+      if(action==='save'){
+        if(view.saveChecking)return;
+        // Transient page state, not an edit of the buffer: no touch.
+        view.saveChecking=true;paint();
+        let held:{dishRef:string;error:unknown}[]|null;
+        try{held=await newlyHeld(context);}finally{view.saveChecking=false;}
+        if(held===null){paint();return;}
+        if(held.length){view.saveHeld={generation:owner.session.getState().generation,rows:held};paint();return;}
+        view.saveHeld=undefined;
+      }
       const added=view.addedSelection;
       // A retry verifies the original request, even if rows have since been deleted.
       if(added&&action==='save'){
@@ -163,6 +177,26 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       if(location.hash.split('?')[0]!==adminHref('plan',id,'select',selectedDish))return;
       if(ctx.planSelection?.consumeDish)ctx.planSelection.consumeDish(selectedDish);
       else if(isLive()&&typeof history!=='undefined')history.replaceState(history.state,'',adminHref('plan',id));
+    }
+    /**
+     * knowledge-base.md (394f8d0): a dish fixed from the knowledge base comes into a plan anew only while its recipe is not
+     * archived now, whichever way it came (Add, the weekly panel, a swapped row, an import). The save is where every new
+     * reference meets: each fixed dish the draft holds more often than the saved plan is read now; the saved plan's own
+     * rows, archived or not, stay as they are. Null when the draft kept changing while it was read: nothing is saved.
+     */
+    async function newlyHeld(context:number):Promise<{dishRef:string;error:unknown}[]|null>{
+      for(let round=0;round<3;round++){
+        const s=owner.session.getState();
+        if(s.contextId!==context||!s.draft)return [];
+        const count=(meals:readonly {dishRef:string}[]|undefined)=>{const m=new Map<string,number>();for(const meal of meals??[])m.set(meal.dishRef,(m.get(meal.dishRef)??0)+1);return m;};
+        const before=count(s.source?.content.meals as {dishRef:string}[]|undefined),after=count(s.draft.meals);
+        const fresh=[...after].filter(([ref,n])=>n>(before.get(ref)??0)&&knowledgeDish(ref)).map(([ref])=>ref);
+        const held:{dishRef:string;error:unknown}[]=[];
+        for(const ref of fresh){const error=await archiveCheck(ref);if(error!==undefined)held.push({dishRef:ref,error});}
+        if(!isLive())return null;
+        if(owner.session.getState().generation===s.generation)return held;
+      }
+      return null;
     }
     function paint() {
       if(!isLive())return;
@@ -249,6 +283,11 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           ?h('a',{class:'tm-button primary',href:planHref('menu','',id)},L('查看菜单','View menu','Переглянути меню')):null;
         if(viewMenu)publish.classList.remove('primary');
         output.push(h('div',{class:'tm-actions'},save,viewMenu,publish));
+        if(view.saveChecking)output.push(h('p',{class:'tm-plan-note',role:'status'},L('正在核对新加入的菜谱状态……','Checking the newly added recipes…','Перевіряємо щойно додані рецепти…')));
+        if(view.saveHeld&&view.saveHeld.generation===s.generation)output.push(h('div',{class:'tm-error',role:'alert','data-plan-save-held':String(view.saveHeld.rows.length)},
+          h('p',{},L('这些新加入的菜不能存进计划，计划没有保存：','These newly added dishes cannot go into the plan, so nothing was saved:','Ці щойно додані страви не можна зберегти в плані, тож нічого не збережено:')),
+          h('ul',{},...view.saveHeld.rows.map(row=>h('li',{},`${pick(catalog?.dishes[row.dishRef]?.name as I18n|undefined,lang)||row.dishRef} · ${refusalText(row.error)}`))),
+          h('p',{},L('删掉这些行，或等菜谱状态能读到后再保存；计划里原有的行不受影响。','Remove these rows, or save once the recipe state can be read; rows already in the plan are not affected.','Видаліть ці рядки або збережіть, коли стан рецепта можна буде прочитати; наявні рядки не зачеплено.'))));
         if(catalog){
           if(!starting)output.push(addForm());
           // Weekly suggestions read saved recipes, so they need the knowledge service (08).
@@ -347,7 +386,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const prefix=`weekly:${recipeChoice(id,version)}:`,key=`${prefix}${expectedSnapshotHash}`;
       const data=await send<Materialization>(state,key,()=>knowledge!().materializationAttempt(id,version,expectedSnapshotHash),
         data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef)&&typeof data.snapshotHash==='string'&&/^[0-9a-f]{64}$/.test(data.snapshotHash));
-      if(data.snapshotHash===expectedSnapshotHash)settleWeekly(state,id,version,data.snapshotHash,key);
+      if(data.snapshotHash===expectedSnapshotHash)settleWeekly(id,version,data.snapshotHash);
       return {dishRef:data.dishRef,snapshotHash:data.snapshotHash!,archived:data.archived===true};
     }
     /**
@@ -355,11 +394,16 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
      * the same version are settled from it: the same snapshot is done; another can never land, the version being fixed.
      * Each request keeps its own key until then.
      */
-    function settleWeekly(state:Fixing,id:string,version:number,snapshotHash:string,except?:string):void{
-      const handle=auxiliary.get(view)!,prefix=`weekly:${recipeChoice(id,version)}:`;
-      for(const [other,fix] of [...state.fixes])if(other!==except&&other.startsWith(prefix)&&fix.unknown){
-        if(fix.ticket)handle.settleOperation(fix.ticket,other===`${prefix}${snapshotHash}`?'completed':'failed');
-        state.fixes.delete(other);
+    function settleWeekly(id:string,version:number,snapshotHash:string):void{
+      const prefix=`weekly:${recipeChoice(id,version)}:`;
+      // A fixed version is the same for every plan on this Worker and repository: unknown requests in any plan page settle.
+      for(const page of views.values()){
+        const state=fixing.get(page),handle=auxiliary.get(page);
+        if(!state||!handle)continue;
+        for(const [other,fix] of [...state.fixes])if(other.startsWith(prefix)&&fix.unknown){
+          if(fix.ticket)handle.settleOperation(fix.ticket,other===`${prefix}${snapshotHash}`?'completed':'failed');
+          state.fixes.delete(other);
+        }
       }
     }
     function selectDate(date:string):void {
@@ -748,7 +792,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           // the same; any refusal stands, including a conflict after a lost answer.
           const fixed=await send<Materialization>(state,key,()=>client.materializationAttempt(id,version),
             data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef));
-          if(typeof fixed.snapshotHash==='string'&&/^[0-9a-f]{64}$/.test(fixed.snapshotHash))settleWeekly(state,id,version,fixed.snapshotHash);
+          if(typeof fixed.snapshotHash==='string'&&/^[0-9a-f]{64}$/.test(fixed.snapshotHash))settleWeekly(id,version,fixed.snapshotHash);
           // An archived recipe replays its fixed history, but that is no ground to put it in a new plan.
           if(fixed.archived===true){state.fixes.set(key,{unknown:false,error:archivedRecipe()});changed=true;return;}
           dishRef=fixed.dishRef;

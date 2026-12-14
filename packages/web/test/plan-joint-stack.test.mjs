@@ -28,7 +28,8 @@ const dir=await mkdtemp(join(tmpdir(),'plan-add-joint-'));after(()=>rm(dir,{recu
 const entry=join(here,'../src/pages/admin/plan.ts'),bundle=await esbuild.build({stdin:{contents:(await readFile(entry,'utf8'))+`
 export {createTeamMealsApi} from ${JSON.stringify(join(here,'../src/api/team-meals.ts'))};
 export {createKnowledgeApi} from ${JSON.stringify(join(here,'../src/api/knowledge.ts'))};
-export {inspectReloadSafety,createPageReloadCoverage} from ${JSON.stringify(join(here,'../src/view-models/reload-safety.ts'))};`,
+export {inspectReloadSafety,createPageReloadCoverage} from ${JSON.stringify(join(here,'../src/view-models/reload-safety.ts'))};
+export {render as renderImport} from ${JSON.stringify(join(here,'../src/pages/admin/import.ts'))};`,
  resolveDir:dirname(entry),loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
 // 05's real output on 05's synthetic sample, recorded once (see the replay test at the end); read before any test registers.
@@ -41,6 +42,8 @@ class Element{
  appendChild(c){c.parentNode?.children&&c.parentNode!==this&&(c.parentNode.children=c.parentNode.children.filter(x=>x!==c));c.parentNode=this;this.children.push(c);if(this.tagName==='SELECT'&&c.tagName==='OPTION'&&(this.children.length===1||c.attrs.selected!==undefined))this.value=c.attrs.value??'';return c;}
  append(...cs){cs.forEach(c=>c!==null&&c!==undefined&&c!==false&&this.appendChild(typeof c==='string'?new Element('',c):c));}replaceChildren(...cs){this.children.forEach(c=>c.parentNode=null);this.children=[];this.text='';this.append(...cs);}
  remove(){if(this.parentNode)this.parentNode.children=this.parentNode.children.filter(c=>c!==this);this.parentNode=null;}
+ insertBefore(c,b){c.parentNode?.children&&c.parentNode!==this&&(c.parentNode.children=c.parentNode.children.filter(x=>x!==c));c.parentNode=this;this.children=this.children.filter(x=>x!==c);const i=this.children.indexOf(b);this.children.splice(i<0?this.children.length:i,0,c);return c;}
+ prepend(c){return this.insertBefore(typeof c==='string'?new Element('',c):c,this.children[0]);}scrollIntoView(){}get childElementCount(){return this.children.filter(c=>c.tagName).length;}
  get firstChild(){return this.children[0]??null;}get isConnected(){return this.tagName==='BODY'||!!this.parentNode?.isConnected;}get textContent(){return this.text+this.children.map(c=>c.textContent).join('');}set textContent(s){this.replaceChildren();this.text=String(s);}
  addEventListener(t,f){(this.listeners[t]??=[]).push(f);}dispatch(t){if(t==='click'&&this.disabled)return;for(const fn of this.listeners[t]??[])fn({target:this,preventDefault(){}});}click(){this.dispatch('click');}focus(options){document.activeElement=this;document.focusOptions=options;}
  querySelector(s){return this.querySelectorAll(s)[0]??null;}querySelectorAll(s){return walk(this).slice(1).filter(el=>{const m=s.match(/^\[([^=]+)="([^"]+)"\]$/);return m?el.attrs[m[1]]===m[2]:s.startsWith('.')?(el.attrs.class??'').split(' ').includes(s.slice(1)):el.tagName===s.toUpperCase();});}
@@ -96,7 +99,8 @@ async function planPage(t,role,k){
  const repo=new FakeRepo();
  // One dish that lives only in the menu repository (no knowledge source), next to the ones fixed from the knowledge base.
  repo.commit({'data/techniques.json':'[]','data/dishes/tomato-egg-stir-fry.json':JSON.stringify({schemaVersion:'3',name:{zh:'番茄炒蛋',en:'Tomato and egg'}}),
-  [`data/menu-plans/${PLAN}.json`]:JSON.stringify({schemaVersion:'3',name:{zh:'第 51 周'},dateRange:{start:'2026-12-14',end:'2026-12-20'},meals:[]})});
+  [`data/menu-plans/${PLAN}.json`]:JSON.stringify({schemaVersion:'3',name:{zh:'第 51 周'},dateRange:{start:'2026-12-14',end:'2026-12-20'},meals:[]}),
+  'data/menu-plans/week-2026-52.json':JSON.stringify({schemaVersion:'3',name:{zh:'第 52 周'},dateRange:{start:'2026-12-21',end:'2026-12-27'},meals:[]})});
  // The Mac binding: the local repository enables the purchase account's local-team extension; it is the same fake repository.
  const local=new GitHubClient({repo:REPO,branch:'main',apiBase:API,token:'pat-not-a-real-token',fetch:makeFetch(repo)});
  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:k.fetch,LOCAL_REPOSITORY:local});
@@ -114,7 +118,8 @@ async function planPage(t,role,k){
    return response;
   }finally{inflight--;}
  };
- globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:`#/admin/plan/${PLAN}`};
+ globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};const timers=new Set();t.after(()=>{for(const id of timers)clearTimeout(id);});
+ globalThis.window={addEventListener(){},removeEventListener(){},confirm:()=>true,setTimeout(fn,ms){const id=setTimeout(()=>{timers.delete(id);fn();},ms);timers.add(id);return id;},clearTimeout(id){timers.delete(id);clearTimeout(id);}};globalThis.location={hash:`#/admin/plan/${PLAN}`};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
  const page=await import(`${pathToFileURL(file)}?case=${++serial}`);
@@ -125,8 +130,14 @@ async function planPage(t,role,k){
  // Until every request the page started has its answer, and the page has drawn it.
  const flush=async()=>{let quiet=0;for(let i=0;i<20000&&quiet<40;i++){await tick();quiet=inflight===0?quiet+1:0;}};
  const coverage=page.createPageReloadCoverage();
- const mount=async()=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang:'en',planId:PLAN,route:'admin',rest:PLAN,setReloadCoverage:coverage.beginRender('admin',`plan/${PLAN}`)},PLAN);await flush();return el;};
- return {repo,env,sent,reads,answers,mount,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},page,json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
+ const mount=async(planId=PLAN)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);globalThis.location.hash=`#/admin/plan/${planId}`;
+  await render(el,{lang:'en',planId,route:'admin',rest:planId,setReloadCoverage:coverage.beginRender('admin',`plan/${planId}`)},planId);await flush();return el;};
+ // The production import page: paste, parse, import; it hands the rows to the plan page like a cook's import.
+ const importRows=async(text,planId=PLAN)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);globalThis.location.hash=`#/admin/plan/${planId}/import`;
+  await page.renderImport(el,{lang:'zh',route:'admin',rest:planId,planId,setReloadCoverage:coverage.beginRender('admin',`plan/${planId}/import`)},planId,api);await flush();
+  const area=cls(el,'adm-import-ta')[0];area.value=text;area.dispatch('input');cls(el,'adm-import-parse')[0].click();await flush();
+  const submit=cls(el,'adm-import-submit')[0];assert.ok(submit&&!submit.disabled,`import ready: ${el.textContent.slice(0,300)}`);submit.click();await flush();return el;};
+ return {repo,env,sent,reads,answers,mount,importRows,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},page,json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
   // Another page or account acting on the same Worker.
   worker:(method,path,body,role='chef')=>worker.fetch(new Request(`https://worker.example${path}`,{method,headers:{Authorization:`Bearer ${TOKENS[role]}`,'Content-Type':'application/json','Idempotency-Key':randomUUID()},...(body?{body:JSON.stringify(body)}:{})}),env)};
 }
@@ -459,4 +470,63 @@ test('05’s real output, replayed through 05’s API and read through the real 
   assert.ok(f.reads.some(path=>path===`/knowledge/recipes/${ids.get(live.recipes.cucumber)}/revisions/${live.answers.cucumber.version}/eligibility`),'read per exact version through the Worker');
  }
  assert.ok(!weeklyItems(again).some(item=>item.source==='suggested'&&item.key===`recipe:${ids.get(live.recipes.cucumber)}`&&item.role==='vegetable'),'no derived cucumber version takes the vegetable place');
+});
+
+// Sol's sixth review of 2c9e8a6: every new reference to a dish fixed from the knowledge base meets at the save, so an
+// import is held like Add; a fixed version confirmed in one plan settles unknown weekly requests left in another.
+for(const role of ['chef','buyer']){
+ test(`${role}: an import that brings in a dish fixed from a recipe archived now is not saved; one with an unarchived dish is; a plan already holding the archived dish still saves its other edits`,async t=>{
+  const k=await knowledgeBase(t);
+  const r=zh=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'}});
+  const make=zh=>k.call('POST','/recipes',{title:{zh},ingredients:[r('土豆'),r('醋')],steps:[{id:randomUUID(),text:{zh:'切丝炒熟。'}}]},{'x-kb-client':'web'});
+  const kept=await make('炒土豆丝'),gone=await make('醋溜土豆丝');
+  const f=await planPage(t,role,k);
+  for(const d of [kept,gone])assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${d.id}`,{recipeVersion:d.version})).status,200);
+  const keptRef=dishRefOf(kept.id,kept.version),goneRef=dishRefOf(gone.id,gone.version);
+  // Before the archive, a plan already holds the dish; it was saved then.
+  let el=await f.mount();
+  input(el,'add-date','2026-12-15');input(el,'add-dish',goneRef,'change');press(addButton(el));await f.flush();
+  save(el).click();await f.flush();
+  assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals.map(meal=>meal.dishRef),[goneRef]);
+  await k.call('POST',`/recipes/${gone.id}/archive`,{},{'x-kb-client':'web','if-match':`"v${gone.version}"`});
+  // The import brings the archived dish in once more: held at the save, with the reason; nothing written.
+  await f.importRows('2026-12-14 午 醋溜土豆丝 20');
+  el=await f.mount();
+  assert.equal(rows(el).length,2,'the import put the row in the draft');
+  const writes=f.sent.filter(w=>w.path.startsWith('/plan/')).length;
+  save(el).click();await f.flush();
+  assert.equal(f.sent.filter(w=>w.path.startsWith('/plan/')).length,writes,'not saved');
+  const held=attr(el,'data-plan-save-held');
+  assert.ok(held,'the held dishes are listed');assert.match(held.textContent,/醋溜土豆丝/);assert.match(held.textContent,/archived/);
+  assert.ok(f.reads.includes(`/knowledge/recipes/${gone.id}/revisions/${gone.version}/adoption`),'read through the Worker with this role');
+  // Removing the imported row, the plan with its earlier archived row saves other edits.
+  const removeImported=walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).find(x=>x.textContent.includes('12-14'));
+  walk(removeImported).find(x=>x.tagName==='BUTTON'&&/Remove|删除|Видалити/.test(x.textContent)).click();await f.flush();
+  input(el,'servings-0','30');save(el).click();await f.flush();
+  assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals.map(meal=>[meal.dishRef,meal.plannedServings??null]),[[goneRef,30]],'the archived row stays and its servings are saved');
+  // An import with an unarchived dish saves.
+  await f.importRows('2026-12-16 午 炒土豆丝 20');
+  el=await f.mount();save(el).click();await f.flush();
+  assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals.map(meal=>meal.dishRef).sort(),[goneRef,keptRef].sort());
+ });
+}
+
+test('chef: a weekly request lost in week 51 is settled when Add in week 52 fixes the same version with another snapshot; nothing unknown is left',async t=>{
+ const k=await knowledgeBase(t);
+ const {shank,made,judged}=await weeklyKitchen(k);
+ const f=await planPage(t,'chef',k);
+ let el=await f.mount();
+ await mondayWeek(f,el);
+ f.drop((u,method,init)=>method==='POST'&&u.pathname.endsWith(made.beef.id)&&JSON.parse(init.body).expectedSnapshotHash!==undefined);
+ attr(el,'data-focus','weekly-adopt').click();await f.flush();
+ assert.equal(f.page.inspectReloadSafety().reason,'unknown','week 51: the beef’s weekly request is unconfirmed');
+ const ingredient=await k.call('GET',`/ingredients/${shank.id}`);
+ await k.call('PUT',`/ingredients/${shank.id}`,{...ingredient.ingredient,name:{zh:'牛腱子'}},{'x-kb-client':'web','if-match':`"v${ingredient.version}"`});
+ el=await f.mount('week-2026-52');
+ input(el,'add-date','2026-12-21');input(el,'add-dish',`recipe:${made.beef.id}:${judged.beef.version}`,'change');
+ press(addButton(el));await f.flush();
+ assert.equal(rows(el).length,1,'week 52: Add fixed the beef with the renamed ingredient');
+ save(el).click();await f.flush();
+ assert.equal(f.json('data/menu-plans/week-2026-52.json').meals.length,1);
+ assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','the week 51 request is settled by the version fixed in week 52');
 });
