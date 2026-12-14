@@ -405,6 +405,13 @@ const placeOf = (item: WeeklyItem) => {
   const judgment = item.candidate?.judgment ?? item.row?.judgment;
   return { existing: item.source === "existing", role: item.role, key: item.key, version, judgment };
 };
+/**
+ * The same entry in another result: a planned row by its draft row (a meal may hold the same dish twice, even at two
+ * versions), anything placed by its dish, which the plan holds at most once.
+ */
+const sameEntry = (item: WeeklyItem) => (other: WeeklyItem) => item.source === "existing"
+  ? other.source === "existing" && other.row?.index === item.row?.index
+  : other.source !== "existing" && other.key === item.key;
 export type WeeklyChangeReason = "gone" | "version" | "judgment" | "place" | "gaps";
 /**
  * Differences between the week a cook looked at and the same week computed again from fresh data: every dish in every
@@ -426,9 +433,9 @@ export function weekChanges(before: WeeklyResult, after: WeeklyResult, fresh?: r
   for (const slot of before.slots) {
     const now = afterSlots.get(slotKey(slot));
     for (const item of slot.items) {
-      const was = placeOf(item), same = now?.items.find(other => other.key === item.key);
+      const was = placeOf(item), same = now?.items.find(sameEntry(item));
       const is = same ? placeOf(same) : undefined;
-      const anywhere = after.slots.flatMap(s => s.items).find(other => other.key === item.key);
+      const anywhere = after.slots.flatMap(s => s.items).find(sameEntry(item));
       const reason: WeeklyChangeReason | null = !is
         ? (anywhere && placeOf(anywhere).version !== was.version ? "version" : anywhere ? "place" : whyGone(was))
         : is.version !== was.version ? "version"

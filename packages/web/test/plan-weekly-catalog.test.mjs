@@ -167,3 +167,45 @@ test('05’s knowledge base: 08 follows 05’s cursors, reads every eligibility 
  assert.deepEqual(monday.slots[0].items.map(item=>[item.source,item.role]),[['existing','vegetable']],'the row counts at the version it fixed');
  assert.deepEqual(await readVersionJudgment(request,v1.id,99),{withheld:'missing'},'a version 05 does not have is never judged');
 });
+
+// Sol's second review of 08 (P1-2): 05's basis fingerprint leaves out row ids, while its meat-slot verdict reads the
+// animal evidence by row id, so swapping two existing rows' ids hands the seasoning shrimp's evidence to the pepper.
+// 05 binds that evidence to the version's actual rows; until 08 merges that 05 commit this joint check stays a todo.
+test('05’s knowledge base: a person labels a side meat; pepper is the main, shrimp only seasons it; a new version that only swaps the two rows’ ids is not a meat dish before it is judged again, and beef as the main still is',
+ {todo:'needs 05 to bind animal evidence to row identity (Sol, 2nd review of 08, P1-2); remove once 08 merges that 05 commit'},async t=>{
+ const dataDir=await mkdtemp(join(tmpdir(),'kb-weekly-swap-'));
+ const app=await buildApp({dataDir});
+ t.after(async()=>{await app.close();await rm(dataDir,{recursive:true,force:true});});
+ const call=async(method,path,payload,client='agent',headers={})=>{const response=await app.inject({method,url:`/api/v1${path}`,
+  headers:{host:'127.0.0.1:4390',...(method==='GET'?{}:{'x-kb-client':client,'idempotency-key':randomUUID()}),...headers},...(payload===undefined?{}:{payload})});
+  assert.ok(response.statusCode<300,`${method} ${path} ${response.statusCode} ${response.body}`);return response.json();};
+ const request=async path=>{const response=await app.inject({method:'GET',url:`/api/v1${path}`,headers:{host:'127.0.0.1:4390'}});
+  if(response.statusCode!==200)throw new KnowledgeError('failed',response.statusCode);return {data:response.json()};};
+ const generator={name:'kitchen-classify',version:'1',model:'engineering-fixture',instructions:'0'.repeat(64)};
+ const row=(zh,extra={})=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'},...extra});
+ const judge=async(detail,dish,rows)=>{
+  let view,cursor=null;
+  do{const page=await call('GET',`/kitchen/subjects?scope=all&limit=50${cursor?`&cursor=${cursor}`:''}`);view=page.items.find(s=>s.subject.recipeId===detail.id);cursor=page.nextCursor;}while(!view&&cursor);
+  await call('POST','/kitchen/batches',{batchVersion:'1',generator,items:[{subject:view.subject,dish:{fingerprint:view.dish.fingerprint,basis:'按同版菜名、用料、用途、预处理和步骤判断',...dish},
+   rows:view.rows.map(r=>({rowId:r.rowId,fingerprint:r.fingerprint,roleBasis:'按本菜用途',identity:{status:'undetermined',reason:'本测试不判身份'},...rows[r.name.zh]}))}]});
+  return call('GET',`/recipes/${detail.id}`);
+ };
+ const side=await call('POST','/recipes',{title:{zh:'工程夹具·甲·芥末老虎菜'},ingredients:[row('青椒'),row('虾皮',{preparation:{zh:'少许，提鲜'}})],steps:[{id:randomUUID(),text:{zh:'拌匀。'}}]},'web');
+ const beef=await call('POST','/recipes',{title:{zh:'工程夹具·乙·韭菜土豆拌牛肉'},ingredients:[row('牛腱'),row('土豆')],steps:[{id:randomUUID(),text:{zh:'牛腱卤熟切片，与土豆拌匀。'}}]},'web');
+ for(const detail of [side,beef])await call('PUT',`/recipes/${detail.id}/classification`,{composition:'meat',note:'师傅原标签'},'web',{'if-match':'"v1"'});
+ const v1=await judge(side,{course:'side',composition:'mixed',standalone:true,containsAnimalIngredients:true,animalBasis:'只有虾皮且仅提鲜'},{青椒:{role:'main',animal:'none'},虾皮:{role:'seasoning',animal:'flesh'}});
+ const judgedBeef=await judge(beef,{course:'side',composition:'meat',standalone:true,containsAnimalIngredients:true,animalBasis:'牛腱为主料'},{牛腱:{role:'main',animal:'flesh'},土豆:{role:'main',animal:'none'}});
+ assert.equal((await readVersionJudgment(request,side.id,v1.version)).judgment.meatSlotEligible,false,'v1: shrimp only seasons it');
+ // Save a version that only swaps the two rows' ids: names, roles and order stay.
+ const swapped=structuredClone(v1.recipe);const [a,b]=swapped.ingredients;[a.id,b.id]=[b.id,a.id];
+ const v2=await call('PUT',`/recipes/${side.id}`,swapped,'web',{'if-match':`"v${v1.version}"`});
+ const read=await readVersionJudgment(request,side.id,v2.version);
+ t.diagnostic(`v${v2.version}: ${JSON.stringify(read)}`);
+ assert.ok(!('judgment' in read)||read.judgment.meatSlotEligible!==true,'the swapped version is never a meat dish on the old evidence');
+ const lunch=[{date:'2026-12-14',mealType:'lunch'}];
+ const listed=(await readKitchenCatalog(request)).filter(c=>c.recipeId===side.id);
+ const r=suggestWeeklyMenu({slots:lunch,template:{dishes:1,soups:0,meat:1,vegetable:0},candidates:listed,plan:[],seed:'swap'});
+ assert.deepEqual(r.gaps.map(gap=>gap.role),['meat'],'the meat place stays a gap');
+ const withBeef=suggestWeeklyMenu({slots:lunch,template:{dishes:1,soups:0,meat:1,vegetable:0},candidates:(await readKitchenCatalog(request)),plan:[],seed:'swap'});
+ assert.deepEqual(withBeef.slots[0].items.map(item=>[item.key,item.role]),[[`recipe:${beef.id}`,'meat']],`beef as the main is still the meat dish (v${judgedBeef.version})`);
+});

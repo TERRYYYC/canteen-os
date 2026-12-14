@@ -36,7 +36,7 @@ const CANDIDATE='3c1f5b2e-7d4a-4e8b-9f60-1a2b3c4d5e6f';
  * one, like 生姜 → 鲜姜. A recipe revision exists up to the current one. `missingHistory` models a KB that can no
  * longer return an older ingredient revision.
  */
-function knowledgeBase(seen,{missingHistory=false,candidate={},nullHistory=false,nulls={},unknownsAt}={}){
+function knowledgeBase(seen,{missingHistory=false,candidate={},nullHistory=false,nulls={},unknownsAt,patch}={}){
   const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
   const revisions=new Map(dependencies.ingredients.map(d=>[d.id,new Map([[d.version,{ingredient:d.ingredient,createdAt:d.createdAt}]])]));
   const current=new Map(dependencies.ingredients.map(d=>[d.id,d.version]));
@@ -52,6 +52,7 @@ function knowledgeBase(seen,{missingHistory=false,candidate={},nullHistory=false
       const own={...structuredClone(detail),version:v};
       // A version with a "not said in the video" item that is not sorted yet cannot be fixed (ADR-0012 §11).
       if(v===unknownsAt)own.recipe.unknowns=[{text:'火候没说清'}];
+      patch?.(own);
       return json(own);
     }
     if(path.endsWith(`/favorites/candidates/${CANDIDATE}`))return json(nulls.candidate?null:{id:CANDIDATE,status:'approved',recipeId:detail.id,recipeVersion:1,...candidate});
@@ -238,6 +239,66 @@ test('answers from the knowledge base that are not objects are refused as incomp
     const response=await call(worker,env,'POST',path,{headers:bearer('chef'),body:key==='candidate'?{}:{recipeVersion:1}});
     assert.equal(response.status,422,`${key} ${JSON.stringify(response.body)}`);
     assert.equal(repo.writeCalls().length,0);
+  }
+});
+
+test('a weekly fix names the snapshot it was shown: a renamed ingredient or technique, or a first fix made meanwhile, is refused before anything is written; the same request after a lost answer replays',async()=>{
+  const route=`/knowledge-materializations/recipes/${detail.id}`;
+  const fresh=()=>{const repo=new FakeRepo();repo.commit({'data/techniques.json':'[]'});const kb=knowledgeBase([]);
+    return {repo,kb,env:makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:kb.fetch}).env};};
+  const check=env=>call(worker,env,'GET',`${route}/versions/1`,{headers:bearer('chef')});
+  const fix=(env,body)=>call(worker,env,'POST',route,{headers:bearer('chef'),body});
+  for(const change of ['rename','renameTechnique']){
+    const {repo,kb,env}=fresh();
+    const shown=(await check(env)).body;
+    assert.equal(shown.state,'new');
+    kb[change]();
+    const head=repo.head,writes=repo.writeCalls().length;
+    const refused=await fix(env,{recipeVersion:1,expectedSnapshotHash:shown.snapshotHash});
+    assert.equal(refused.status,409,`${change} ${JSON.stringify(refused.body)}`);
+    assert.equal(refused.body.errors[0].code,'snapshot_changed');
+    assert.ok(refused.body.errors[0].messages.en&&refused.body.errors[0].messages.uk,'worded in three languages');
+    assert.deepEqual([repo.head,repo.writeCalls().length],[head,writes],`${change}: nothing written`);
+    const now=(await check(env)).body;
+    assert.equal(now.state,'new','the version is still not fixed');assert.notEqual(now.snapshotHash,shown.snapshotHash);
+    const fixed=await fix(env,{recipeVersion:1,expectedSnapshotHash:now.snapshotHash});
+    assert.deepEqual([fixed.status,fixed.body.snapshotHash,fixed.body.unchanged],[200,now.snapshotHash,false],'what is checked now can be fixed');
+  }
+  {// Someone fixes the version first, after the ingredient changed: the snapshot shown is not the one fixed.
+    const {repo,kb,env}=fresh();
+    const shown=(await check(env)).body;kb.rename();
+    assert.equal((await fix(env,{recipeVersion:1})).status,200);
+    const writes=repo.writeCalls().length;
+    const refused=await fix(env,{recipeVersion:1,expectedSnapshotHash:shown.snapshotHash});
+    assert.deepEqual([refused.status,refused.body.errors[0].code],[409,'snapshot_changed']);
+    assert.equal(repo.writeCalls().length,writes);
+  }
+  {// The answer to a successful fix is lost: the same request again is answered unchanged with the same snapshot.
+    const {repo,env}=fresh();
+    const shown=(await check(env)).body;
+    assert.equal((await fix(env,{recipeVersion:1,expectedSnapshotHash:shown.snapshotHash})).status,200);
+    const writes=repo.writeCalls().length;
+    const again=await fix(env,{recipeVersion:1,expectedSnapshotHash:shown.snapshotHash});
+    assert.deepEqual([again.status,again.body.unchanged,again.body.snapshotHash],[200,true,shown.snapshotHash]);
+    assert.equal(repo.writeCalls().length,writes);
+  }
+  {const {env}=fresh();assert.equal((await fix(env,{recipeVersion:1,expectedSnapshotHash:'abc'})).status,400,'a malformed snapshot is a bad request');}
+});
+
+test('a null inside media, assets, ingredients or steps, or an image address that is not text, is refused as incomplete on the check and on both fixing routes, never a server error',async()=>{
+  const asset='11111111-1111-4111-8111-111111111111';
+  for(const [name,patch] of [['media',d=>{d.media=[null];}],['assets',d=>{d.recipe.assets=[null];}],['ingredients',d=>{d.recipe.ingredients=[null];}],
+    ['steps',d=>{d.recipe.steps=[null];}],['image url',d=>{d.recipe.assets=[{assetId:asset,role:'cover'}];d.media=[{assetId:asset,kind:'image',status:'ready',url:7}];}]]){
+    const repo=new FakeRepo();repo.commit({'data/techniques.json':'[]'});
+    const kb=knowledgeBase([],{patch});
+    const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:kb.fetch});
+    const route=`/knowledge-materializations/recipes/${detail.id}`,writes=repo.writeCalls().length;
+    for(const [method,path,body] of [['GET',`${route}/versions/1`],['POST',route,{recipeVersion:1}],['POST',`/knowledge-materializations/${CANDIDATE}`,{}]]){
+      const res=await call(worker,env,method,path,{headers:bearer('chef'),...(body?{body}:{})});
+      assert.equal(res.status,422,`${name}: ${method} ${path} ${res.status} ${JSON.stringify(res.body)}`);
+      assert.equal(res.body.errors[0].code,'invalid_source',name);
+    }
+    assert.equal(repo.writeCalls().length,writes,`${name}: nothing written`);
   }
 });
 

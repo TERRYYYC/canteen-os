@@ -310,7 +310,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
             throw new KnowledgeError('Check result does not match the request',0,'invalid_source');
           return {state:data.state,dishRef:data.dishRef,snapshotHash:data.snapshotHash};
         },
-        reloadCatalog:async()=>{await reloadCatalog(true);return catalog;},
+        // Only a successful read of the latest catalog: a failed one gives null, never the catalog shown before.
+        reloadCatalog:async()=>(await reloadCatalog(true))??null,
         draftRevision:()=>{const state=owner.session.getState();return {contextId:state.contextId,generation:state.generation};},
         // Rows go in only on the very draft revision the adoption started from; any edit since keeps the plan as it is.
         addRows:(rows,at)=>{const state=owner.session.getState();if(state.contextId!==at.contextId||state.generation!==at.generation)return false;
@@ -326,12 +327,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       };
     }
     /**
-     * One exact version through the Worker every time, already fixed or not: the same call and key reuse as Add. A
-     * version fixed before is checked against what it was fixed with; the answer carries the snapshot to compare.
+     * One exact version through the Worker every time, already fixed or not: the same call and key reuse as Add. The
+     * request names the snapshot the preview checked, so the Worker writes nothing else; a version fixed before is
+     * checked against what it was fixed with. An unconfirmed earlier request is repeated as it was sent.
      */
-    async function fixExact(id:string,version:number):Promise<{dishRef:string;snapshotHash:string}>{
+    async function fixExact(id:string,version:number,expectedSnapshotHash:string):Promise<{dishRef:string;snapshotHash:string}>{
       const state=fixing.get(view)??{busy:false,fixes:new Map<string,Fix>()};fixing.set(view,state);
-      const data=await send<Materialization>(state,recipeChoice(id,version),()=>knowledge!().materializationAttempt(id,version),
+      const data=await send<Materialization>(state,recipeChoice(id,version),()=>knowledge!().materializationAttempt(id,version,expectedSnapshotHash),
         data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef)&&typeof data.snapshotHash==='string'&&/^[0-9a-f]{64}$/.test(data.snapshotHash));
       return {dishRef:data.dishRef,snapshotHash:data.snapshotHash!};
     }
@@ -694,8 +696,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       try{const result=await owner.compareRemote();if(isLive()&&owner.session.getState().contextId===captured)remote=result;}catch(error){if(isLive())compareError=error;}
       finally{if(isLive()){comparing=false;paint();}}
     }
-    async function reloadCatalog(force=true){
-      const state=owner.session.getState();
+    /** Reads the catalog again; gives what this read returned, or undefined when it failed or no longer applies. */
+    async function reloadCatalog(force=true):Promise<TeamCatalog|undefined>{
+      const state=owner.session.getState();let fresh:TeamCatalog|undefined;
       try{
         const key=sourceKey();
         const result=state.identity?.id===id&&state.phase!=='closed'
@@ -703,9 +706,10 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           : await owner.load(id,isLive,drafts.getDraftPlan(id)??undefined,imported);
         if(isLive()&&owner.session.getState().identity?.id===id&&(state.identity?.id!==id||sourceKey()===key)){
           if(force&&result)view.freshCatalog={base:key,value:result};
-          catalog=result;boundKey=catalogKey(result);requestedKey=key;loadError=null;
+          catalog=result;boundKey=catalogKey(result);requestedKey=key;loadError=null;fresh=result??undefined;
         }
       }catch(error){if(isLive())loadError=error;}paint();
+      return fresh;
     }
     repaint=paint;
     replace(body,h('p',{role:'status'},tr('loading')));

@@ -91,9 +91,11 @@ export async function handleRecipeMaterialization(ctx:Ctx){
   const recipeId=ctx.params.id??'';
   if(!UUID.test(recipeId)||ctx.url.search)throw fail('bad_id');
   if(!ctx.body||Array.isArray(ctx.body)||typeof ctx.body!=='object')throw fail('bad_json');
-  const body=ctx.body as Record<string,unknown>,version=body.recipeVersion;
-  if(Object.keys(body).some(key=>key!=='recipeVersion')||!Number.isSafeInteger(version)||typeof version!=='number'||version<1||version>1000000)throw fail('bad_json');
-  return materializeSavedRecipe(ctx,recipeId,version);
+  const body=ctx.body as Record<string,unknown>,version=body.recipeVersion,expected=body.expectedSnapshotHash;
+  if(Object.keys(body).some(key=>key!=='recipeVersion'&&key!=='expectedSnapshotHash')||!Number.isSafeInteger(version)||typeof version!=='number'||version<1||version>1000000)throw fail('bad_json');
+  // 08's weekly adoption names the snapshot the cook was shown: anything else is refused before it is written.
+  if(expected!==undefined&&(typeof expected!=='string'||!/^[0-9a-f]{64}$/.test(expected)))throw fail('bad_json');
+  return materializeSavedRecipe(ctx,recipeId,version,undefined,false,expected);
 }
 
 /** Which version is current and whether the recipe is archived; any approval record in the reply is ignored (ADR-0011). */
@@ -109,7 +111,14 @@ const unverifiable=()=>refusal('fixed_snapshot_unverifiable',[{path:'',words:{
   zh:'这一版菜谱已经排进过菜单，但核实不了当时用的食材或技法，不能再次固定；要用新的食材资料，请另存菜谱新版本',
   en:'This recipe version is already on a menu, but the ingredients or techniques it was fixed with cannot be verified, so it cannot be fixed again; save a new recipe version to use new ingredient data',
   uk:'Ця версія рецепта вже є в меню, але продукти чи техніки, з якими її додано, не вдається перевірити, тож повторно додати її не можна; щоб використати нові дані продуктів, збережіть нову версію рецепта'}}]);
+/** What this version would be fixed with differs from the snapshot the caller checked (08's weekly adoption). */
+const snapshotChanged=()=>refusal('snapshot_changed',[{path:'',words:{
+  zh:'这一版要固定的内容和你核对时不同（标准食材、技法或已固定的快照变了），没有写入；请重新核对后再采用',
+  en:'What this version would be fixed with is not what was checked (a standard ingredient, a technique or the fixed snapshot changed); nothing was written; check it again before adopting',
+  uk:'Те, з чим цю версію було б додано, не збігається з перевіреним (змінився стандартний продукт, техніка або зафіксований знімок); нічого не записано; перевірте ще раз перед додаванням'}}]);
 const INCOMPLETE='这一版菜谱资料不完整，不能固定到菜单';
+/** A list the knowledge base sends whose every entry is an object (absent only where it may be absent). */
+const records=(value:unknown,optional=false)=>value===undefined?optional:Array.isArray(value)&&value.every(item=>record(item)!==null);
 const RULES_UNREADABLE='师傅规则表格式不对，不能核对按规则填的值';
 
 /** Why a revision cannot be frozen yet, in the kitchen's words (ADR-0012). */
@@ -265,11 +274,14 @@ async function restoreDependencies(ctx:Ctx,detail:Detail,{dish,techniques}:Froze
   return {ingredients,techniques:restored};
 }
 
-async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,candidateId?:string,dryRun=false){
+async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,candidateId?:string,dryRun=false,expectedSnapshotHash?:string){
   // Archive is checked just before writing, so a revision frozen before it was archived still replays as unchanged.
   await readRecipeState(ctx,recipeId,version);
   const detail=record(await readKnowledge(ctx,`/recipes/${recipeId}/revisions/${version}`)) as Detail|null;
   if(!detail||detail.id!==recipeId||detail.version!==version||!record(detail.recipe))throw fail('invalid_source');
+  // Shapes first: every list read below holds objects, and an image address is text, or the version is incomplete.
+  if(!records(detail.recipe.ingredients)||!records(detail.recipe.steps)||!records(detail.recipe.assets,true)||!records(detail.media,true)
+    ||(detail.media??[]).some(item=>item.url!==undefined&&typeof item.url!=='string'))throw fail('invalid_source',{message:INCOMPLETE});
   const gh=githubClient(ctx);
   // A version frozen before is checked against what it was frozen with; it is never rebuilt from today's ingredients.
   // Only a new recipe revision takes a renamed ingredient or a new technique.
@@ -299,6 +311,7 @@ async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,can
     if(!checked.valid)throw validationFailure(checked.errors);
   }
   if(frozen&&materialized.snapshotHash!==frozen.dish.provenance.snapshotHash)throw unverifiable();
+  if(expectedSnapshotHash!==undefined&&materialized.snapshotHash!==expectedSnapshotHash)throw snapshotChanged();
   const outcome=await commitImmutableFiles(gh,[...materialized.files.map(file=>({path:file.path,bytes:new TextEncoder().encode(file.text)})),...materialized.imageFiles],
     {subject:`data(knowledge): 固定菜谱 ${materialized.dishRef}`,role:ctx.role,endpoint:ctx.endpointConcrete,techniques:materialized.techniques,dryRun,beforeWrite:async head=>{
       // Recheck just before the write: a recipe archived in the meantime is never frozen.

@@ -359,3 +359,19 @@ test("identity, roles and template rules", () => {
   assert.throws(() => run({ template: { dishes: 3, soups: 1, meat: 3, vegetable: 1 } }), RangeError);
   assert.throws(() => run({ slots: [{ date: "2026-13-01", mealType: "lunch" }] }), RangeError);
 });
+
+test("comparing a week with itself finds nothing, even when one meal holds the same dish twice, at one version or two", () => {
+  const meat = byTitle("合成荤菜 05");
+  const j = version => ({ version, fingerprint: `${version}`.padStart(64, "c"), course: "main", composition: "meat", standalone: true, containsAnimalIngredients: true, meatSlotEligible: true });
+  for (const versions of [[1, 1], [1, 2]]) {
+    const plan = versions.map((version, index) => planRow("2026-12-14", "lunch", dishRefOf(meat.recipeId, version), index, j(version)));
+    const result = suggestWeeklyMenu({ slots: week("2026-12-14", 1), template: THREE, candidates: POOL, plan, seed: "twice" });
+    assert.equal(result.slots[0].items.filter(item => item.source === "existing").length, 2, "both rows stay");
+    assert.deepEqual(weekChanges(result, result), [], `versions ${versions}`);
+    assert.deepEqual(weekChanges(result, structuredClone(result)), [], `versions ${versions}, recomputed`);
+    // The second row moving to another meal is a change of that row only.
+    const moved = suggestWeeklyMenu({ slots: week("2026-12-14", 2), template: THREE, candidates: POOL, plan: [plan[0], { ...plan[1], date: "2026-12-15" }], seed: "twice" });
+    const before = suggestWeeklyMenu({ slots: week("2026-12-14", 2), template: THREE, candidates: POOL, plan, seed: "twice" });
+    assert.ok(weekChanges(before, moved).some(change => change.existing && change.key === meat.key), "a planned row that moved is reported");
+  }
+});

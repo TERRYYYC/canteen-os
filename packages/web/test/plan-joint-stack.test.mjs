@@ -1,11 +1,14 @@
-// 05 → 08, adding a dish from the inbox on real code end to end. The production plan page (plan.ts) talks to the real
+// 05 → 08 on real code end to end: the production plan page (plan.ts, with the weekly panel it loads) talks to the real
 // Worker (packages/worker/dist, menu repository faked as in the Worker tests), which talks to 05's real knowledge base at
-// 849f083 (merged here). Sources, candidates and their classification go through 05's own favorites and batch flows
-// (services/knowledge-base/tests/api/kitchen-transfer.test.mjs). The same steps run for the chef and for the Mac
-// purchase account allowed to transfer (the Worker's local-team extension). Checked: what the page sent, what the Worker
-// fixed and what the plan saved. v1 is saved and v2 classified in the same transaction; the first answer is lost; the
-// recipe is edited to v3; the retry with the same request still fixes v2. A candidate superseded before its first save
-// is refused and nothing is added.
+// 849f083 (merged here). Checked: what the page sent, what the Worker fixed and what the plan saved.
+// Adding a dish from the inbox: sources, candidates and their classification go through 05's own favorites and batch
+// flows (services/knowledge-base/tests/api/kitchen-transfer.test.mjs), for the chef and for the Mac purchase account
+// allowed to transfer (the Worker's local-team extension). v1 is saved and v2 classified in the same transaction; the
+// first answer is lost; the recipe is edited to v3; the retry with the same request still fixes v2. A candidate
+// superseded before its first save is refused and nothing is added.
+// The weekly suggestion: dishes judged through 05's batches as 05's engineering tests send them; every placed version is
+// checked read-only on the Worker; a standard ingredient renamed between the preview and adopting is refused before
+// anything is written, and the week checked again adopts and saves.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile,mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -73,7 +76,16 @@ async function knowledgeBase(t){
   const response=await app.inject({method:request.method,url:u.pathname+u.search,headers:{...Object.fromEntries(request.headers),host:'127.0.0.1:4390'},...(body&&body.length?{payload:body}:{})});
   const headers=new Headers();for(const [k,v] of Object.entries(response.headers))if(v!==undefined&&!['content-length','transfer-encoding','connection'].includes(k))headers.set(k,Array.isArray(v)?v.join(', '):String(v));
   return new Response([204,304].includes(response.statusCode)?null:response.rawPayload,{status:response.statusCode,headers});};
- return {call,source,propose,classify,fetch};
+ // One answer per dish with roles and animal sources per row, sent as 05's engineering tests send it
+ // (tests/api/kitchen-eligibility.test.mjs). The job may write a new version with the roles; the latest is returned.
+ const judge=async(detail,dish,rows)=>{
+  let view,cursor=null;
+  do{const page=await call('GET',`/kitchen/subjects?scope=all&limit=50${cursor?`&cursor=${cursor}`:''}`);view=page.items.find(s=>s.subject.recipeId===detail.id);cursor=page.nextCursor;}while(!view&&cursor);
+  await call('POST','/kitchen/batches',{batchVersion:'1',generator:GENERATOR,items:[{subject:view.subject,dish:{fingerprint:view.dish.fingerprint,basis:'按同版菜名、用料、用途、预处理和步骤判断',...dish},
+   rows:view.rows.map(r=>({rowId:r.rowId,fingerprint:r.fingerprint,roleBasis:'按本菜用途',identity:{status:'undetermined',reason:'本测试不判身份'},...rows[r.name.zh]}))}]});
+  return call('GET',`/recipes/${detail.id}`);
+ };
+ return {call,source,propose,classify,judge,fetch};
 }
 
 /** The plan page as `role`, over the real Worker and 05's knowledge base. `lose` drops one answer after the Worker handled it. */
@@ -83,12 +95,14 @@ async function planPage(t,role,k){
  // The Mac binding: the local repository enables the purchase account's local-team extension; it is the same fake repository.
  const local=new GitHubClient({repo:REPO,branch:'main',apiBase:API,token:'pat-not-a-real-token',fetch:makeFetch(repo)});
  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:k.fetch,LOCAL_REPOSITORY:local});
- const sent=[];let lose=null,inflight=0;
+ const sent=[],reads=[],answers=[];let lose=null,inflight=0;
  const transport=async(url,init={})=>{
   inflight++;try{
    const u=new URL(String(url)),method=init.method??'GET';
    if(method!=='GET')sent.push({path:u.pathname,key:new Headers(init.headers).get('Idempotency-Key'),body:init.body?JSON.parse(init.body):undefined});
+   else reads.push(u.pathname+u.search);
    const response=await worker.fetch(new Request(`https://worker.example${u.pathname}${u.search}`,{method,headers:init.headers,...(init.body==null?{}:{body:init.body})}),env);
+   if(u.pathname.startsWith('/knowledge-materializations/'))answers.push({method,path:u.pathname,status:response.status,body:await response.clone().json().catch(()=>null)});
    if(lose?.(u,method)){lose=null;throw new TypeError('Failed to fetch');}
    return response;
   }finally{inflight--;}
@@ -104,7 +118,7 @@ async function planPage(t,role,k){
  // Until every request the page started has its answer, and the page has drawn it.
  const flush=async()=>{let quiet=0;for(let i=0;i<20000&&quiet<40;i++){await tick();quiet=inflight===0?quiet+1:0;}};
  const mount=async()=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang:'en',planId:PLAN,route:'admin',rest:PLAN,setReloadCoverage(){}},PLAN);await flush();return el;};
- return {repo,env,sent,mount,flush,lose(fn){lose=fn;},json:path=>JSON.parse(repo.fileText(path))};
+ return {repo,env,sent,reads,answers,mount,flush,lose(fn){lose=fn;},json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null};
 }
 
 for(const role of ['chef','buyer']){
@@ -166,3 +180,64 @@ for(const role of ['chef','buyer']){
   assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals,[]);
  });
 }
+
+const attr=(el,name,value)=>walk(el).find(x=>value===undefined?x.attrs[name]!==undefined:x.attrs[name]===value);
+const weeklyItems=el=>walk(el).filter(x=>x.attrs['data-weekly-key']!==undefined).map(x=>{let n=x;while(n&&n.attrs?.['data-weekly-slot']===undefined)n=n.parentNode;
+ return {key:x.attrs['data-weekly-key'],role:x.attrs['data-weekly-item'],source:x.attrs['data-weekly-source'],slot:n?.attrs?.['data-weekly-slot']};});
+
+test('chef: the weekly preview checks each placed version on the Worker; a standard ingredient renamed before adopting is refused before anything is written; checked again, the week adopts and saves',async t=>{
+ const k=await knowledgeBase(t);
+ // A standard ingredient bound to the beef row: the beef's fixed snapshot depends on its revision.
+ const shank=await k.call('POST','/ingredients',{name:{zh:'牛腱'}},{'x-kb-client':'web'});
+ const r=(zh,extra={})=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'},...extra}),step=zh=>({id:randomUUID(),text:{zh}});
+ const saveRecipe=recipe=>k.call('POST','/recipes',recipe,{'x-kb-client':'web'});
+ const made={
+  beef:await saveRecipe({title:{zh:'工程夹具·韭菜土豆拌牛肉'},ingredients:[r('牛腱',{ingredientId:shank.id,preparation:{zh:'卤熟切片'}}),r('土豆'),r('韭菜')],steps:[step('牛腱卤熟切片，与韭菜土豆拌匀。')]}),
+  cucumber:await saveRecipe({title:{zh:'工程夹具·凉拌黄瓜'},ingredients:[r('黄瓜'),r('蒜')],steps:[step('黄瓜拍碎，加蒜拌匀。')]}),
+  spinach:await saveRecipe({title:{zh:'工程夹具·虾皮拌菠菜'},ingredients:[r('菠菜'),r('虾皮')],steps:[step('菠菜焯水，加虾皮拌匀。')]}),
+  soup:await saveRecipe({title:{zh:'工程夹具·番茄蛋花汤'},ingredients:[r('番茄'),r('鸡蛋')],steps:[step('番茄煮开，淋入蛋液。')]}),
+ };
+ const none={role:'main',animal:'none'};
+ const judged={
+  beef:await k.judge(made.beef,{course:'side',composition:'meat',standalone:true,containsAnimalIngredients:true,animalBasis:'牛腱为主料'},{牛腱:{role:'main',animal:'flesh'},土豆:none,韭菜:none}),
+  cucumber:await k.judge(made.cucumber,{course:'side',composition:'vegetable',standalone:true,containsAnimalIngredients:false,animalBasis:'用料与步骤均无动物配料'},{黄瓜:none,蒜:{role:'seasoning',animal:'none'}}),
+  spinach:await k.judge(made.spinach,{course:'side',composition:'mixed',standalone:true,containsAnimalIngredients:true,animalBasis:'虾皮'},{菠菜:none,虾皮:{role:'seasoning',animal:'flesh'}}),
+  soup:await k.judge(made.soup,{course:'soup',composition:'mixed',standalone:true,containsAnimalIngredients:true,animalBasis:'鸡蛋'},{番茄:none,鸡蛋:{role:'main',animal:'other'}}),
+ };
+ const f=await planPage(t,'chef',k),el=await f.mount();
+ attr(el,'data-focus','weekly-open').click();await f.flush();
+ for(const day of ['2026-12-15','2026-12-16','2026-12-17','2026-12-18'])attr(el,'data-weekly-day',day).click();
+ await f.flush();
+ attr(el,'data-focus','weekly-generate').click();await f.flush();
+ const key=name=>`recipe:${made[name].id}`,monday=weeklyItems(el).filter(item=>item.slot==='2026-12-14|lunch');
+ assert.deepEqual(Object.fromEntries(monday.map(item=>[item.key,item.role])),{[key('beef')]:'meat',[key('cucumber')]:'vegetable',[key('spinach')]:'any',[key('soup')]:'soup'});
+ const checks=f.answers.filter(a=>a.method==='GET');
+ assert.deepEqual(checks.map(a=>[a.status,a.body.state]).sort(),[[200,'new'],[200,'new'],[200,'new'],[200,'new']],'each placed version checked on the Worker, nothing written');
+ assert.equal(f.sent.length,0,'the preview wrote nothing');
+ const shown=Object.fromEntries(checks.map(a=>[a.body.recipeId,a.body.snapshotHash]));
+ for(const name of Object.keys(made))t.diagnostic(`${name} v${judged[name].version} snapshot ${shown[made[name].id]}`);
+ // The standard ingredient is renamed after the preview: fixing the beef now would pin its revision 2.
+ const ingredient=await k.call('GET',`/ingredients/${shank.id}`);
+ await k.call('PUT',`/ingredients/${shank.id}`,{...ingredient.ingredient,name:{zh:'牛腱子'}},{'x-kb-client':'web','if-match':`"v${ingredient.version}"`});
+ attr(el,'data-focus','weekly-adopt').click();await f.flush();
+ const beefRef=dishRefOf(made.beef.id,judged.beef.version);
+ const refused=f.answers.find(a=>a.method==='POST'&&a.path.endsWith(made.beef.id));
+ assert.deepEqual([refused.status,refused.body.errors[0].code],[409,'snapshot_changed']);
+ assert.equal(f.sent.find(w=>w.path.endsWith(made.beef.id)).body.expectedSnapshotHash,shown[made.beef.id],'the fix named the snapshot shown');
+ assert.equal(f.has(`data/dishes/${beefRef}.json`),false,'nothing was written for the beef');
+ assert.ok(['cucumber','spinach','soup'].every(name=>f.has(`data/dishes/${dishRefOf(made[name].id,judged[name].version)}.json`)),'the others were fixed exactly as checked');
+ assert.equal(rows(el).length,0,'the draft is unchanged');
+ assert.deepEqual(walk(el).filter(x=>x.attrs['data-weekly-change']!==undefined).map(x=>x.attrs['data-weekly-change']),['basis']);
+ // Checked again, the beef shows the snapshot with the renamed ingredient; adopting now fixes exactly that.
+ const recheck=f.answers.filter(a=>a.method==='GET'&&a.path.includes(made.beef.id)).at(-1);
+ assert.notEqual(recheck.body.snapshotHash,shown[made.beef.id]);
+ attr(el,'data-focus','weekly-adopt').click();await f.flush();
+ assert.equal(attr(el,'data-weekly','panel'),undefined,'adopted');
+ assert.equal(rows(el).length,4);
+ const beef=f.json(`data/dishes/${beefRef}.json`);
+ assert.equal(beef.provenance.snapshotHash,recheck.body.snapshotHash);
+ assert.equal(beef.components[0].canonicalIngredientVersion,2,'fixed with the ingredient revision the cook saw on the second check');
+ save(el).click();await f.flush();
+ assert.equal(f.json(`data/menu-plans/${PLAN}.json`).meals.length,4);
+ t.diagnostic(`beef fixed ${beefRef} snapshot ${beef.provenance.snapshotHash}`);
+});

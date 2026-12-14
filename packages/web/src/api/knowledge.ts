@@ -66,7 +66,9 @@ export function createKnowledgeApi(options: { base: string; fetch?: typeof fetch
   }
   return { request, send,
     getAdoption:(id:string,version:number)=>request<Adoption>(`/recipes/${id}/revisions/${version}/adoption`),
-    materializationAttempt:(id:string,version:number)=>createAttempt(`/materializations/recipes/${id}`,'POST',{recipeVersion:version}),
+    // The weekly adoption names the snapshot it checked; the Worker refuses before writing anything else.
+    materializationAttempt:(id:string,version:number,expectedSnapshotHash?:string)=>createAttempt(`/materializations/recipes/${id}`,'POST',
+      {recipeVersion:version,...(expectedSnapshotHash?{expectedSnapshotHash}:{})}),
     materializeRecipe:(attempt:Attempt)=>send<Materialization>(attempt),
     async galleryPage(work:string,page:number,signal:AbortSignal) {
       if (!/^\d{1,24}$/.test(work) || !Number.isSafeInteger(page) || page<1) throw new KnowledgeError('Invalid page',400);
