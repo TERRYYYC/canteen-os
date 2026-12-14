@@ -21,6 +21,21 @@ async function load(contents, name, resolveDir = root) {
   const file = join(temp, `${name}.mjs`); await writeFile(file, bundle.outputFiles[0].text); return import(pathToFileURL(file).href);
 }
 const { createPublishedData } = await load("export * from './src/view-models/published';", 'reader');
+// Minimal DOM transport, as in prep-list.test.mjs.
+class NodeDouble {
+  constructor(tag = '', text = '') { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; this.text = text; this.listeners = {}; }
+  setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return this.attrs[k] ?? null; }
+  appendChild(c) { if (typeof c === 'string') c = new NodeDouble('', c); this.children.push(c); return c; }
+  append(...cs) { cs.forEach(c => this.appendChild(c)); }
+  get textContent() { return this.text + this.children.map(c => c.textContent).join(''); } set textContent(v) { this.children = []; this.text = String(v); }
+  addEventListener(t, f) { (this.listeners[t] ??= []).push(f); }
+}
+globalThis.document = { body: new NodeDouble('body'), createElement: t => new NodeDouble(t), createElementNS: (n, t) => new NodeDouble(t), createTextNode: t => new NodeDouble('', t) };
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const all = n => [n, ...n.children.flatMap(all)];
+// Every page module is bundled before any test is registered: the temporary directory is removed after the tests.
+const { renderPrepList } = await load(await readFile(join(root, 'src/pages/prep-list.ts'), 'utf8'), 'prep-list', join(root, 'src/pages'));
+const { createCatalogNames } = await load(await readFile(join(root, 'src/pages/catalog-names.ts'), 'utf8'), 'catalog-names', join(root, 'src/pages'));
 
 // The lunch shape: a legacy KB revision frozen as v1, rows with recorded words and an original preparation.
 const RECIPE = '7a1c0de5-0000-4000-8000-00000000c0de', ROW = n => `0b6e1d1e-1111-4111-8111-00000000000${n}`;
@@ -77,19 +92,7 @@ test('publishing carries only matching same-version entries and the reader shows
   assert.deepEqual(plain.projection.dishes[dishRef].name, { zh: '汤咖喱' });
 });
 
-// Minimal DOM transport, as in prep-list.test.mjs.
-class NodeDouble {
-  constructor(tag = '', text = '') { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; this.text = text; this.listeners = {}; }
-  setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return this.attrs[k] ?? null; }
-  appendChild(c) { if (typeof c === 'string') c = new NodeDouble('', c); this.children.push(c); return c; }
-  append(...cs) { cs.forEach(c => this.appendChild(c)); }
-  get textContent() { return this.text + this.children.map(c => c.textContent).join(''); } set textContent(v) { this.children = []; this.text = String(v); }
-  addEventListener(t, f) { (this.listeners[t] ??= []).push(f); }
-}
-globalThis.document = { body: new NodeDouble('body'), createElement: t => new NodeDouble(t), createElementNS: (n, t) => new NodeDouble(t), createTextNode: t => new NodeDouble('', t) };
-globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-const all = n => [n, ...n.children.flatMap(all)];
-const { renderPrepList } = await load(await readFile(join(root, 'src/pages/prep-list.ts'), 'utf8'), 'prep-list', join(root, 'src/pages'));
+
 
 test('the prep list shows the lunch in English and Ukrainian, keeps ids as keys and marks what is still Chinese', () => {
   const ingredients = Object.fromEntries(files.filter(f => f.path.startsWith('data/ingredients/')).map(f => [f.path.slice(17, -5), JSON.parse(f.text)]));
@@ -114,4 +117,25 @@ test('the prep list shows the lunch in English and Ukrainian, keeps ids as keys 
   const keys = view => all(view).flatMap(n => n.getAttribute('data-prep-done') ?? []);
   assert.deepEqual(keys(render('en')), keys(render('zh', frozen)), 'prep-check keys do not depend on language or translations');
   assert.equal(all(render('zh')).some(n => n.getAttribute('data-untranslated') !== null), false, 'Chinese pages mark nothing');
+});
+
+test('the plan editor reads frozen dish names from same-version packs only, once per catalog revision', async () => {
+  const dish = JSON.parse(files.find(f => f.path === `data/dishes/${dishRef}.json`).text);
+  const ingredients = Object.fromEntries(files.filter(f => f.path.startsWith('data/ingredients/')).map(f => [f.path.slice(17, -5), JSON.parse(f.text)]));
+  const catalog = { commit: 'c'.repeat(40), dishes: { [dishRef]: dish, 'plain-dish': { name: { zh: '番茄炒蛋' } } }, ingredients };
+  const calls = []; let repaints = 0;
+  const api = { getTranslationPacks: async (revision, refs) => { calls.push([revision, refs]); return { [dishRef]: pack }; } };
+  const names = createCatalogNames(api, () => repaints++);
+  assert.deepEqual(names.name(dishRef, dish), { zh: '汤咖喱' });
+  names.load(catalog); names.load(catalog);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(calls, [['c'.repeat(40), [dishRef]]], 'only frozen KB dishes, once per revision');
+  assert.equal(repaints, 1);
+  assert.deepEqual(names.name(dishRef, dish), { zh: '汤咖喱', en: 'Soup curry', uk: 'Суп-карі' });
+  const other = createCatalogNames({ getTranslationPacks: async () => ({ [dishRef]: { ...pack, snapshotHash: 'd'.repeat(64) } }) }, () => repaints++);
+  other.load(catalog); await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(other.name(dishRef, dish), { zh: '汤咖喱' }, 'another snapshot changes nothing');
+  const failing = createCatalogNames({ getTranslationPacks: async () => { throw new Error('offline'); } }, () => repaints++);
+  failing.load(catalog); await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(failing.name(dishRef, dish), { zh: '汤咖喱' }, 'no translations, no error');
 });
