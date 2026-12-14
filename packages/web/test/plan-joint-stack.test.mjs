@@ -1,6 +1,6 @@
 // 05 → 08 on real code end to end: the production plan page (plan.ts, with the weekly panel it loads) talks to the real
 // Worker (packages/worker/dist, menu repository faked as in the Worker tests), which talks to 05's real knowledge base at
-// 9b8d138 (merged here). Checked: what the page sent, what the Worker fixed and what the plan saved.
+// 17c1ae5 (merged here). Checked: what the page sent, what the Worker fixed and what the plan saved.
 // Adding a dish from the inbox: sources, candidates and their classification go through 05's own favorites and batch
 // flows (services/knowledge-base/tests/api/kitchen-transfer.test.mjs), for the chef and for the Mac purchase account
 // allowed to transfer (the Worker's local-team extension). v1 is saved and v2 classified in the same transaction; the
@@ -713,7 +713,9 @@ test('chef: a weekly request still on its way when Add in week 52 confirms the s
 // so its judgment counts only on a version inside that cut. A cucumber whose 31st step adds minced meat, or whose one step
 // names the meat past 240 characters, judged vegetable by that job, takes no place and gets no read-only check; the planned
 // original of 30 steps keeps the vegetable place. Judged by a job that sends every step, the same dish counts as it is.
-test('05 9b8d138: a vegetable judgment from the older job that saw only 30 steps of 240 characters places nothing; the planned 30-step original keeps the vegetable place; judged with every step the dish counts as what it is',async t=>{
+// 9b8d138 kept such an answer and read it stale; since 17c1ae5 (c62c651) 05 does not record it at all, so the version
+// reads missing. Either way there is no usable judgment, and that is what 08 relies on.
+test('05 since 9b8d138: a vegetable judgment from the older job that saw only 30 steps of 240 characters places nothing; the planned 30-step original keeps the vegetable place; judged with every step the dish counts as what it is',async t=>{
  const k=await knowledgeBase(t);
  const r=zh=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'}}),step=zh=>({id:randomUUID(),text:{zh}});
  const thirty=()=>Array.from({length:30},(_,i)=>step(`第 ${i+1} 步：黄瓜拍碎，加蒜和醋拌匀。`));
@@ -726,7 +728,10 @@ test('05 9b8d138: a vegetable judgment from the older job that saw only 30 steps
  const judged={original:await k.judge(original,vegetable,rows),longer:await k.judge(longer,vegetable,rows),wordy:await k.judge(wordy,vegetable,rows)};
  const answer=async key=>k.call('GET',`/recipes/${judged[key].id}/revisions/${judged[key].version}/eligibility`);
  assert.equal((await answer('original')).status,'valid','30 short steps fit the older job’s cut');
- for(const key of ['longer','wordy'])assert.equal((await answer(key)).status,'stale',`${key}: 05 does not count a judgment made on a cut input`);
+ for(const key of ['longer','wordy']){
+  const {status}=await answer(key);t.diagnostic(`${key}: 05 reads ${status}`);
+  assert.ok(['stale','missing'].includes(status),`${key}: 05 does not count a judgment made on a cut input (${status})`);
+ }
  // The original planned for Monday, fixed on the Worker.
  const f=await planPage(t,'chef',k);
  assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${original.id}`,{recipeVersion:judged.original.version})).status,200);
@@ -744,8 +749,8 @@ test('05 9b8d138: a vegetable judgment from the older job that saw only 30 steps
  assert.ok(!items.some(item=>item.key===key('longer')||item.key===key('wordy')),'neither cut judgment takes any place');
  const tuesday=walk(el).find(x=>x.attrs['data-weekly-slot']==='2026-12-15|lunch');
  assert.ok(walk(tuesday).some(x=>x.attrs['data-weekly-gap']==='vegetable'),'Tuesday’s vegetable place stays open');
- const stale=walk(el).filter(x=>x.attrs['data-weekly-reason']==='stale').map(x=>x.textContent).join(' ');
- for(const title of ['三十一步凉拌黄瓜','长步骤凉拌黄瓜'])assert.match(stale,new RegExp(title),`${title} is listed as judged on older content`);
+ const unused=walk(el).filter(x=>['stale','missing'].includes(x.attrs['data-weekly-reason'])).map(x=>x.textContent).join(' ');
+ for(const title of ['三十一步凉拌黄瓜','长步骤凉拌黄瓜'])assert.match(unused,new RegExp(title),`${title} is listed as having no usable judgment`);
  assert.ok(!f.answers.some(a=>a.method==='GET'&&(a.path.includes(longer.id)||a.path.includes(wordy.id))),'no read-only check for them');
  // Judged again by a job that sends every step: the minced meat is seen, so it counts, but never as the vegetable dish.
  judged.longer=await k.judge(longer,{course:'side',composition:'mixed',standalone:true,containsAnimalIngredients:true,animalBasis:'第 31 步加入猪肉末'},
