@@ -31,9 +31,11 @@ export function recipeLanguage(language: Lang, t: Words, choose: (next: Lang) =>
 }
 /**
  * `hint` holds machine translations of the saved text (ADR-0013 §3). They appear only as grey hints in an empty
- * field and are saved only if a person adopts them; nothing is filled in automatically.
+ * field and are saved only if a person adopts them; nothing is filled in automatically. `valid` is asked again at
+ * the moment of adoption: once the source text (or, for a row's other fields, the row name) has changed since the
+ * hint was made, the hint is removed instead of adopted.
  */
-export function multilingual(title: string, value: I18n | undefined, change: (value: I18n) => void, multiline = false, language?: Lang, hint?: I18n): HTMLElement {
+export function multilingual(title: string, value: I18n | undefined, change: (value: I18n) => void, multiline = false, language?: Lang, hint?: I18n, valid?: () => boolean): HTMLElement {
   const local = { ...value };
   const languages = language ? [language] : entryLanguages;
   return h('fieldset', { class: language ? 'kb-languages kb-one-language' : 'kb-languages' }, h('legend', {}, title), ...languages.map(lang => {
@@ -52,13 +54,23 @@ export function multilingual(title: string, value: I18n | undefined, change: (va
     } else if (machine) { control.setAttribute('placeholder', machine); control.setAttribute('data-machine-hint', ''); }
     if (!machine) return field(name, control);
     const t = words(getLang());
+    const note = h('small', { class: 'kb-muted' }, t('灰字是 AI 译文，采用后才保存', 'The grey text is an AI translation; it is saved only if you use it', 'Сірий текст — переклад ШІ; він зберігається, лише якщо ви його використаєте'));
     const adopt = button(t('采用 AI 译文', 'Use AI translation', 'Використати переклад ШІ'), () => {
+      if (valid && !valid()) {
+        // The text it translated has changed in this editor: the hint no longer describes it.
+        if (control.getAttribute('placeholder') === machine) control.removeAttribute('placeholder');
+        control.removeAttribute('data-machine-hint');
+        note.textContent = t('原文已改，AI 译文不再适用', 'The source changed; the AI translation no longer applies', 'Оригінал змінено; переклад ШІ більше не підходить');
+        note.setAttribute('data-machine-stale', '');
+        adopt.remove();
+        return;
+      }
       (control as HTMLInputElement).value = machine;
       local[lang] = machine; change({ ...local });
       adopt.remove();
     });
     adopt.setAttribute('data-adopt-machine', lang);
-    return h('div', { class: 'kb-machine-field' }, field(name, control), h('small', { class: 'kb-muted' }, t('灰字是 AI 译文，采用后才保存', 'The grey text is an AI translation; it is saved only if you use it', 'Сірий текст — переклад ШІ; він зберігається, лише якщо ви його використаєте')), adopt);
+    return h('div', { class: 'kb-machine-field' }, field(name, control), note, adopt);
   }));
 }
 export function section(title: string, ...children: HTMLElement[]): HTMLElement { return h('section', { class: 'kb-panel' }, h('h3', {}, title), ...children); }

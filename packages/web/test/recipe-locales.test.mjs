@@ -73,6 +73,17 @@ test('publishing carries only matching same-version entries and the reader shows
   assert.ok(sheet.issues.some(i => i.code === 'translation-mismatch' && i.dishRef === dishRef && i.dropped === 1));
   assert.equal(built.sheets['week-41'].teamMeals.translations, undefined, 'other plans carry no pack');
   assert.equal(JSON.stringify(sheet.dishes[dishRef].name), '{"zh":"汤咖喱"}', 'the frozen projection keeps its recorded text');
+  // The publication manifest names the exact pack version (its Git blob); a later pack change does not reach it.
+  const packBlob = git(['rev-parse', `${revision}:data/translations/${dishRef}.json`]);
+  assert.deepEqual(built.build.translationPacks, { [dishRef]: packBlob });
+  const changedPack = { ...pack, entries: pack.entries.map(e => e.path === '/name' ? { ...e, en: 'Japanese soup curry' } : e) };
+  await writeFile(join(fixture.root, `data/translations/${dishRef}.json`), JSON.stringify(changedPack));
+  git(['add', 'data']); git(['-c', 'user.name=Locales fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Newer pack']);
+  const newer = runBuild({ root: fixture.root, commit: git(['rev-parse', 'HEAD']), target: 'team-meals', at: 'December 14, 2026 00:00:00 GMT', write: false });
+  assert.notEqual(newer.build.translationPacks[dishRef], packBlob);
+  assert.equal(newer.sheets['week-2026-51'].teamMeals.translations[dishRef].entries[0].en, 'Japanese soup curry');
+  const again = runBuild({ root: fixture.root, commit: revision, target: 'team-meals', at: 'December 14, 2026 00:00:00 GMT', write: false });
+  assert.deepEqual([again.build.translationPacks[dishRef], again.sheets['week-2026-51'].teamMeals.translations[dishRef].entries[0].en], [packBlob, 'Soup curry'], 'the older publication keeps its own pack');
 
   const manifest = { builtAt: '2026-12-14T00:00:00.000Z', commit: revision, plans: Object.keys(built.sheets).sort(), target: 'team-meals', projectionVersion: '1' };
   const served = { 'build.json': manifest, 'team-meals/week-2026-51.json': JSON.parse(JSON.stringify(sheet)) };
@@ -117,6 +128,24 @@ test('the prep list shows the lunch in English and Ukrainian, keeps ids as keys 
   const keys = view => all(view).flatMap(n => n.getAttribute('data-prep-done') ?? []);
   assert.deepEqual(keys(render('en')), keys(render('zh', frozen)), 'prep-check keys do not depend on language or translations');
   assert.equal(all(render('zh')).some(n => n.getAttribute('data-untranslated') !== null), false, 'Chinese pages mark nothing');
+});
+
+test('a recorded cut size shows its same-version translation on the prep list and is marked while still Chinese', () => {
+  const ingredients = Object.fromEntries(files.filter(f => f.path.startsWith('data/ingredients/')).map(f => [f.path.slice(17, -5), JSON.parse(f.text)]));
+  const dish = JSON.parse(files.find(f => f.path === `data/dishes/${dishRef}.json`).text);
+  dish.components[1].prep = { ...dish.components[1].prep, size: '两指宽' };
+  const inputs = { menuPlans: { 'week-2026-51': plan }, dishes: { [dishRef]: dish }, ingredients, techniques: [] };
+  const selection = [{ menuPlanRef: 'week-2026-51', date: '2026-12-14', mealType: 'lunch' }];
+  const frozen = projectTeamMeals(inputs, { sourceRevision: 'a'.repeat(40), selection }, { identity: 'canonical' });
+  const sized = { ...pack, entries: [...pack.entries, { path: '/components/1/prep/size', source: '两指宽', en: 'two fingers wide', uk: 'завширшки у два пальці' }] };
+  const render = (lang, p) => renderPrepList({ lang, projection: p, rows: [{ menuPlanRef: 'week-2026-51', mealIndex: 0, meal: plan.meals[0], dish: p.dishes[dishRef] }], planId: 'week-2026-51', timing: 'all', ingredientHref: ref => `#/prep/${ref}`, now: () => new Date('2026-12-14T08:00:00Z') });
+  const sizes = node => all(node).filter(n => n.getAttribute('data-prep-size') !== null);
+  const translated = localizeProjection(frozen, { [dishRef]: sized });
+  assert.deepEqual(sizes(render('en', translated)).map(n => n.textContent), ['two fingers wide']);
+  assert.deepEqual(sizes(render('uk', translated)).map(n => n.textContent), ['завширшки у два пальці']);
+  assert.deepEqual(sizes(render('zh', translated)).map(n => n.textContent), ['两指宽'], 'Chinese pages keep the recorded words');
+  const untranslated = sizes(render('en', localizeProjection(frozen, { [dishRef]: pack })));
+  assert.deepEqual(untranslated.map(n => [n.textContent, n.getAttribute('data-untranslated'), n.getAttribute('lang')]), [['两指宽', '', 'zh-Hans']], 'without a translation the size is shown as recorded and marked');
 });
 
 test('the plan editor reads frozen dish names from same-version packs only, once per catalog revision', async () => {

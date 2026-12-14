@@ -2,7 +2,7 @@ import { favoriteDouyinUrl } from '@canteenos/core';
 import { douyinWorkLink } from '../../douyin-work';
 import { contractErrorText } from '../../../admin/kit';
 import { onAuthSessionChange } from '../../../admin/token';
-import { displayRecipe, getKnowledgeApi, KnowledgeError, machineAmount, withMachine, type ContentTranslations, type I18n, type Ingredient, type Recipe } from '../../../api/knowledge';
+import { displayRecipe, getKnowledgeApi, KnowledgeError, withMachine, type ContentTranslations, type I18n, type Recipe } from '../../../api/knowledge';
 import { markContent } from '../../content-language';
 import { h, replace } from '../../../dom';
 import { pick } from '../../../i18n';
@@ -12,6 +12,7 @@ import { createFoodPreviews } from '../../local-food-preview';
 import { inboxBuffer, writeInbox } from './inbox-state';
 import { SYSTEM_REVIEWER, SYSTEM_NOTE } from './review-label';
 import { button, words, type Words } from './ui';
+import { recipeGrid } from './recipe-view';
 import './inbox.css';
 import './catalog-table.css';
 
@@ -33,15 +34,6 @@ function detach() {
 }
 onRoute(detach,false);
 onAuthSessionChange(() => { pending.clear(); detach(); });
-
-function amount(row:Ingredient,t:Words):string {
-  if (row.amount?.kind==='exact') return row.amount.value+' '+row.amount.unit;
-  if (row.amount?.raw) return row.amount.raw;
-  if (row.originalAmount) return row.originalAmount;
-  const qty=row.originalQty;
-  if (qty) return qty.unit==='to-taste'?t('适量','To taste','За смаком'):[qty.value,qty.unit].filter(Boolean).join(' ');
-  return t('用量未说明','Amount not specified','Кількість не вказано');
-}
 
 export function recipeTable(t:Words,draftsOnly:boolean,...sections:HTMLTableSectionElement[]) {
   const columns=draftsOnly
@@ -152,7 +144,6 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
         if(!current()||!row.isConnected)return;
         if(data.id!==id)throw new Error('Candidate changed');
         const recipe=displayRecipe(data.recipe,data.translations);
-        const shown=(text:string)=>markContent(h('span',{},text),text,ctx.lang);
         const action=data.recipeId?open(data.recipeId):data.status==='needs_review'
           ?button(t('存为菜谱','Save as recipe','Зберегти як рецепт'),()=>{
             if(!current()||!row.isConnected||pending.has(id))return;
@@ -163,12 +154,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
         replace(panel,douyinWorkLink(workUrl,t),recipe.description&&h('p',{},name(recipe.description)),
           h('p',{class:'kb-muted'},recipe.baseServings?t(`原方 ${recipe.baseServings} 份`,`Original servings · ${recipe.baseServings}`,`Порцій у рецепті · ${recipe.baseServings}`)
             :t('原方没说几份','Servings not specified','Кількість порцій не вказана')),
-          h('div',{class:'kb-full-recipe-grid'},
-            h('section',{},h('h4',{},t('食材','Ingredients','Інгредієнти')),
-              h('ul',{class:'kb-recipe-ingredients'},...(recipe.ingredients??[]).map(r=>h('li',{class:'kb-recipe-ingredient'},
-                markContent(h('strong',{},name(r.name)),name(r.name),ctx.lang),shown(machineAmount(r,data.translations,ctx.lang)??amount(r,t)),r.preparation&&markContent(h('small',{},name(r.preparation)),name(r.preparation),ctx.lang))))),
-            h('section',{},h('h4',{},t('做法','Method','Приготування')),
-              h('ol',{class:'kb-recipe-steps'},...(recipe.steps??[]).map(r=>markContent(h('li',{class:'kb-recipe-step'},name(r.text)),name(r.text),ctx.lang))))),
+          // Structured amounts and the recorded words stay side by side (ADR-0013 §3); see recipe-view.ts.
+          recipeGrid(data.recipe,data.translations,ctx.lang,t),
           h('div',{class:'kb-actions'},action));
       } catch(error) {
         if(current()&&row.isConnected)replace(panel,failure(error,()=>{loaded=false;void details();}));

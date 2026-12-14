@@ -14,7 +14,7 @@ import { word } from './record-display';
 import { publishedPlanPicker } from './published-plan-picker';
 import { onDetached } from './team-ui';
 import { rawQuantityText, recordedAmountText } from './prep';
-import { kitchenRecipeLabel, originalQuantity, localRecordedAmount } from './quantity-text';
+import { kitchenRecipeLabel, originalQuantity, localPrepSize, localRecordedAmount } from './quantity-text';
 import { markContent } from './content-language';
 import { ALL_KINDS, dishUnknownLine, unknownLine, unknownsAt } from './recipe-unknowns';
 
@@ -207,7 +207,7 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
         const unsaid = unknownLine(unknownsAt(dish, { component: componentIndex }, ALL_KINDS, unrecorded ? ['amount'] : []), lang);
         // How to cut: technique and size; a technique id with no record says so; the recorded size and
         // the recipe's own preparation words stay visible either way.
-        const prep = component.prep, technique = techniqueOf(prep?.techniqueRef), size = prep?.size?.trim();
+        const prep = component.prep, technique = techniqueOf(prep?.techniqueRef), size = localPrepSize(projection.localized, id, componentIndex, prep?.size, lang);
         const cut = technique ? `${pick(technique.name, lang)}${size ? `${sizeSep(lang)}${size}` : ''}` : prep?.techniqueRef ? t('techniqueMissing') : '';
         const originalPrep = 'originalPreparation' in component && component.originalPreparation ? pick(component.originalPreparation, lang) : '';
         const note = pick(prep?.note, lang);
@@ -216,7 +216,7 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
             h('span', { class: 'dishes-row-qty' }, markContent(h('b', { class: 'num' }, amount), amount, lang),
               wording ? markContent(h('span', { class: 'dishes-row-wording muted' }, lang === 'zh' ? `（${wording}）` : ` (${wording})`), wording, lang) : null)),
           cut ? h('span', { class: technique ? 'dishes-row-cut' : 'dishes-row-cut missing' }, cut) : null,
-          !technique && size ? h('span', { class: 'dishes-row-note' }, `${t('size')}: ${size}`) : null,
+          !technique && size ? h('span', { class: 'dishes-row-note' }, `${t('size')}: `, markContent(h('span', {}, size), size, lang)) : null,
           originalPrep ? h('span', { class: 'dishes-row-note' }, `${t('original')}: `, markContent(h('span', {}, originalPrep), originalPrep, lang)) : null,
           note ? h('span', { class: 'dishes-row-note muted' }, `${t('note')}: ${note}`) : null,
           unsaid ? h('span', { class: 'dishes-row-note', 'data-unknowns': 'component' }, unsaid) : null);

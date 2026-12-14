@@ -17,6 +17,11 @@ export function localRecordedAmount(localized: LocalizedStrings | undefined, dis
  const recorded=recordedAmountText(value);
  return recorded===undefined ? undefined : localizedString({localized},dishRef,`/components/${componentIndex}/originalAmount`,recorded,lang);
 }
+/** A recorded cut size ("两指宽") in the page language when the dish's same-version translation still matches it. */
+export function localPrepSize(localized: LocalizedStrings | undefined, dishRef: string, componentIndex: number, value: string | undefined, lang: Lang): string | undefined {
+ const recorded=value?.trim();
+ return recorded ? localizedString({localized},dishRef,`/components/${componentIndex}/prep/size`,recorded,lang) : undefined;
+}
 /** Format 3 separates the original from the chef's quantity. Older recipes used qty for the original. */
 export function originalQuantity(component: NonNullable<AnyDish['components']>[number]): Quantity | undefined {
  if ('originalQty' in component && component.originalQty) return component.originalQty;

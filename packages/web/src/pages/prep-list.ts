@@ -6,7 +6,7 @@ import type { I18nString, Quantity, TeamMealsProjection } from '@canteenos/core'
 import { h } from '../dom';
 import { LANG_TAG, pick, type Lang } from '../i18n';
 import { prepAmounts, rawQuantityText, type FrozenMealRow } from './prep';
-import { kitchenRecipeLabel } from './quantity-text';
+import { kitchenRecipeLabel, localPrepSize } from './quantity-text';
 import { markContent, untranslated } from './content-language';
 import { word } from './record-display';
 import { PREP_LIST_KINDS, PREP_LIST_SEASONING_KINDS, prepAheadLine, prepAheadOf, servingsUnrecordedLine, unknownLine, unknownsAt, type PageHint } from './recipe-unknowns';
@@ -192,19 +192,22 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
 
       // How to cut: technique and size, or plain words when nothing is recorded; the recorded size and
       // original preparation stay visible either way.
-      const size = prep?.size?.trim();
-      const withSize = (text: string, l: Lang) => size ? `${text}${sizeSep(l)}${size}` : text;
+      // ADR-0013 §3: the size in the page language when the same-version translation matches the recorded words.
+      const sizeIn = (l: Lang) => localPrepSize(projection.localized, row.meal.dishRef, componentIndex, prep?.size, l);
+      const size = sizeIn(lang);
+      const withSize = (text: string, l: Lang) => { const shown = sizeIn(l); return shown ? `${text}${sizeSep(l)}${shown}` : text; };
       const originalPrep = 'originalPreparation' in component && component.originalPreparation ? pick(component.originalPreparation, lang) : '';
       const cut: (HTMLElement | null)[] = [];
       if (technique) {
         const shape = cutShape(technique), cutMain = pick(technique.name, lang);
-        cut.push(h('p', { class: 'prep-list-cut' }, shape ? drawing(shape) : null, withSize(cutMain, lang)));
+        cut.push(h('p', { class: 'prep-list-cut' }, shape ? drawing(shape) : null, cutMain,
+          size ? sizeSep(lang) : null, size ? markContent(h('span', { 'data-prep-size': '' }, size), size, lang) : null));
         const cutOther = other(technique.name, cutMain);
         cut.push(partnerLine(cutOther ? withSize(cutOther, partner) : undefined));
       } else {
         // Seasonings are kept at hand with a rough amount: with no cut recorded there is nothing to ask the chef.
         if (prep?.techniqueRef || section !== 'seasoning') cut.push(h('p', { class: 'prep-list-cut missing' }, prep?.techniqueRef ? w('技法资料未找到', 'Technique information unavailable', 'Дані техніки недоступні') : w('还没写怎么切 · 问师傅', 'No cut written yet · ask the chef', 'Як нарізати — ще не записано · спитайте шефа')));
-        if (size) cut.push(h('p', { class: 'prep-list-note' }, `${w('大小', 'Size', 'Розмір')}: ${size}`));
+        if (size) cut.push(h('p', { class: 'prep-list-note' }, `${w('大小', 'Size', 'Розмір')}: `, markContent(h('span', { 'data-prep-size': '' }, size), size, lang)));
       }
       if (originalPrep) cut.push(h('p', { class: 'prep-list-note' }, `${w('原方', 'Original', 'За рецептом')}: `, markContent(h('span', {}, originalPrep), originalPrep, lang)));
       const note = prep?.note ? pick(prep.note, lang) : '';

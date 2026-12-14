@@ -49,7 +49,7 @@ import { LANG_TAG, pick, type Lang } from "../i18n";
 import { displayDate } from "../display-date";
 import { hrefOf } from "../router";
 import type { PageCtx } from "../types";
-import { displayQuantity, formatNumber, kitchenRecipeLabel, localRecordedAmount, originalAmountText, originalQuantity, quantityParts, recordedAmountText } from "./quantity-text";
+import { displayQuantity, formatNumber, kitchenRecipeLabel, localPrepSize, localRecordedAmount, originalAmountText, originalQuantity, quantityParts, recordedAmountText } from "./quantity-text";
 export { recordedAmountText };
 
 // ---------------------------------------------------------------------------
@@ -618,7 +618,7 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       (cooking ? ingredientRecord : card).append(purchase);
       if (prep) {
         (cooking && !prep.techniqueRef ? ingredientRecord : card).append(technique(prep.techniqueRef, meal.dishRef, cooking?ingredientRecord:undefined,`${rowKey}/components/${componentIndex}`));
-        (cooking && !prep.size ? ingredientRecord : card).append(fact(t("size"), prep.size));
+        (cooking && !prep.size ? ingredientRecord : card).append(fact(t("size"), localPrepSize(projection.localized, meal.dishRef, componentIndex, prep.size, lang)));
         (cooking && !prep.timing ? ingredientRecord : card).append(fact(t("timing"), recordValue(prep.timing, lang)));
         (cooking && !prep.note ? ingredientRecord : card).append(cooking&&prep.note?originalNote(pick(prep.note,lang),`${rowKey}/components/${componentIndex}/prep-note`):fact(t("note"), prep.note ? pick(prep.note, lang) : undefined));
         (cooking && !prep.image ? ingredientRecord : card).append(image(prep.image, owner, `/components/${componentIndex}/prep/image`,undefined,cooking?ingredientRecord:undefined));

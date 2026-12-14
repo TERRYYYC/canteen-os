@@ -8,7 +8,7 @@ import { chefOnly } from './chef-only';
 import { pick, type Lang } from '../i18n';
 import { action, onDetached, text } from './team-ui';
 import {componentAmounts} from './purchase-amounts';
-import {displayQuantity,localRecordedAmount,quantityText,unitName} from './quantity-text';
+import {displayQuantity,localPrepSize,localRecordedAmount,quantityText,unitName} from './quantity-text';
 import {knowledgeCoverState,type KnowledgeCoverState} from './knowledge-cover-status';
 export {quantityText} from './quantity-text';
 const copy={
@@ -118,7 +118,7 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
         kitchen?h('p',{},`${word(lang,'食堂配方','Kitchen recipe','Рецепт кухні')}: ${kitchen}`):null,
         !original&&!kitchen?h('p',{},quantityText(undefined,lang)):null,
         h('p',{class:'muted'},`${t('role')}: ${ingredient?.role?t(ingredient.role):t('missing')}`));
-      if(prep)card.append(technique(prep.techniqueRef),h('dl',{class:'tm-facts'},fact(t('size'),prep.size),fact(t('timing'),recordValue(prep.timing,lang)),fact(t('note'),prep.note?pick(prep.note,lang):undefined)),image(prep.image,owner,`/components/${index}/prep/image`));
+      if(prep)card.append(technique(prep.techniqueRef),h('dl',{class:'tm-facts'},fact(t('size'),localPrepSize(projection.localized,id,index,prep.size,lang)),fact(t('timing'),recordValue(prep.timing,lang)),fact(t('note'),prep.note?pick(prep.note,lang):undefined)),image(prep.image,owner,`/components/${index}/prep/image`));
       if('originalPreparation' in component&&component.originalPreparation)card.append(h('p',{},`${word(lang,'原方预处理','Original preparation','Підготовка')}: ${pick(component.originalPreparation,lang)}`));
       if(component.confidence)card.append(supportDetails(lang,h('small',{},`${t('confidence')}: ${component.confidence.value} · ${component.confidence.source}`)));
       el.append(card);

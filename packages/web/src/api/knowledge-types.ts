@@ -37,7 +37,8 @@ export const label = (value?: I18n) => value?.zh || value?.en || value?.uk || ''
  * pages merge them into display copies only, and the editor shows them as hints a person may adopt.
  */
 export type MachineLangs = Partial<Record<'en' | 'uk', { text: string; origin: 'machine' }>>;
-export type MachineRowField = 'name' | 'preparation' | 'amount' | 'kitchenNote' | 'size';
+/** Row fields as the shared kitchen locator names them (services/knowledge-base/apps/api/kitchen-locator.mjs). */
+export type MachineRowField = 'name' | 'preparation' | 'original' | 'rawText' | 'kitchenPrep.note' | 'kitchenPrep.size';
 export interface ContentTranslations {
   title?: MachineLangs; description?: MachineLangs;
   ingredients?: Record<string, Partial<Record<MachineRowField, MachineLangs>>>;
@@ -61,12 +62,33 @@ export function displayRecipe(recipe: Recipe, translations: ContentTranslations 
     ...(recipe.description ? { description: withMachine(recipe.description, translations.description) } : {}),
     ingredients: recipe.ingredients?.map(row => ({ ...row, name: withMachine(row.name, rows[row.id]?.name) ?? row.name,
       ...(row.preparation ? { preparation: withMachine(row.preparation, rows[row.id]?.preparation) } : {}),
-      ...(row.kitchenPrep?.note ? { kitchenPrep: { ...row.kitchenPrep, note: withMachine(row.kitchenPrep.note, rows[row.id]?.kitchenNote) } } : {}) })),
+      ...(row.kitchenPrep?.note ? { kitchenPrep: { ...row.kitchenPrep, note: withMachine(row.kitchenPrep.note, rows[row.id]?.['kitchenPrep.note']) } } : {}) })),
     steps: recipe.steps?.map(step => ({ ...step, text: withMachine(step.text, steps[step.id]?.text) ?? step.text })) };
+}
+/** Machine translation of one plain row field (recorded amount words, kitchen size) in the page language, if any. */
+export function machineRowText(row: Ingredient, translations: ContentTranslations | undefined, field: MachineRowField, lang: Lang): string | undefined {
+  return lang === 'zh' ? undefined : translations?.ingredients?.[row.id]?.[field]?.[lang]?.text;
 }
 /** Machine translation of a row's recorded amount words in the page language, if any. */
 export function machineAmount(row: Ingredient, translations: ContentTranslations | undefined, lang: Lang): string | undefined {
-  return lang === 'zh' ? undefined : translations?.ingredients?.[row.id]?.amount?.[lang]?.text;
+  return machineRowText(row, translations, 'original', lang);
+}
+/**
+ * The source text a machine translation was made from, as the KB locator reads it: the first language present in
+ * zh → en → uk, trimmed. A hint is valid only while this is unchanged.
+ */
+export function sourceText(value: I18n | undefined): string {
+  for (const lang of ['zh', 'en', 'uk'] as const) { const text = value?.[lang]?.trim(); if (text) return text; }
+  return '';
+}
+/** The recorded original amount words, as the KB locator reads them for the `original` field. */
+export function originalWords(row: Ingredient | undefined): string {
+  if (!row) return '';
+  if (typeof row.originalAmount === 'string') return row.originalAmount.trim();
+  const amount = row.amount;
+  if (!amount) return '';
+  if (amount.raw?.trim()) return amount.raw.trim();
+  return amount.kind === 'exact' ? `${amount.value} ${amount.unit}` : '';
 }
 export const newRecipe = (): Recipe => ({ title: {}, tags: [], ingredients: [], steps: [], sources: [], assets: [] });
 export function localized(value: I18n | undefined, lang: Lang, text: string): I18n {
