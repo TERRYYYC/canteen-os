@@ -556,3 +556,34 @@ test('suspected synonyms are wordings shared across identities, not repeats of a
   const shared = (await ok(await call(f.app, 'GET', '/kitchen/proposals'))).suspectedSynonyms.find(item => item.name === '青葱');
   assert.deepEqual(shared.groups.map(group => [group.standardName, group.attributes.base]).sort(), [['分葱', '分葱'], ['韭葱', '韭葱']], 'listed with each identity\'s attributes');
 });
+
+// Astra's check of 510c615: a role a person set when creating the recipe (or on a row added in an edit) read as
+// classified/ai once a job answered the same value, and after a basis change a later answer overwrote it. A role is
+// AI's own only if the AI job actually wrote it into the recipe; one that merely agrees stays the person's.
+test('a role a person set is never claimed by an AI answer that agrees; only a role AI filled in is judged again', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, { title: { zh: '工程夹具·姜汁菠菜' }, ingredients: [row('生姜', { role: 'seasoning' }), row('菠菜')], steps: [{ id: randomUUID(), text: { zh: '菠菜焯水，淋姜汁。' } }] });
+  const read = async () => ok(await call(f.app, 'GET', `/recipes/${a.id}`));
+  const put = async (detail, change) => ok(await call(f.app, 'PUT', `/recipes/${a.id}`, change(structuredClone(detail.recipe)), { 'x-kb-client': 'web', 'if-match': `"v${detail.version}"` }));
+  const rowOf = (recipe, name) => recipe.ingredients.find(r => r.name.zh === name);
+  const role = async name => (await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === a.id).rows.find(r => r.name.zh === name).role;
+  const answer = (detail, roles) => batch([recipeItem(detail, { rows: Object.entries(roles).map(([name, value]) => rowResult(detail.recipe, name, value, undetermined('工程夹具'))) })]);
+  const first = await ok(await call(f.app, 'POST', '/kitchen/batches', answer(a, { 生姜: 'seasoning', 菠菜: 'main' })), 201);
+  assert.deepEqual(first.items[0].rows.map(r => r.role), ['kept', 'applied']);
+  assert.deepEqual([(await role('生姜')).status, (await role('菠菜')).status], ['kept', 'classified'], 'agreeing does not make the person\'s role AI\'s');
+
+  // Both rows' preparation changes: only the role AI wrote is queued again, and only it takes the new answer.
+  let current = await put(await read(), recipe => { rowOf(recipe, '生姜').preparation = { zh: '拍碎取汁' }; rowOf(recipe, '菠菜').preparation = { zh: '焯水切段' }; return recipe; });
+  assert.deepEqual([(await role('生姜')).status, (await role('菠菜')).status], ['kept', 'stale']);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 生姜: 'main', 菠菜: 'seasoning' })), 201);
+  current = await read();
+  assert.deepEqual([rowOf(current.recipe, '生姜').role, rowOf(current.recipe, '菠菜').role], ['seasoning', 'seasoning'], 'the person\'s 调料 stays; AI replaces its own');
+
+  // A row a person adds in an edit, with its role filled in, is the person's as well.
+  current = await put(current, recipe => { recipe.ingredients.push(row('香油', { role: 'seasoning' })); return recipe; });
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 香油: 'seasoning' })), 201);
+  current = await put(await read(), recipe => { rowOf(recipe, '香油').preparation = { zh: '出锅前淋' }; return recipe; });
+  assert.equal((await role('香油')).status, 'kept');
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 香油: 'main' })), 201);
+  assert.equal(rowOf((await read()).recipe, '香油').role, 'seasoning');
+});
