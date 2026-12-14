@@ -32,7 +32,10 @@ export interface ReferenceTemplateRow {
   dish: string;
   /** Ingredient name as the list shows it; a reading aid. */
   label: string;
-  /** The original recipe amount as text; read only. */
+  /**
+   * The original recipe amounts as text; read only. A row used in one place is its amount alone; one used in several
+   * places says each place, its dish and its amount.
+   */
   original: string;
   ingredientRef: Id;
   /** Version 2 only: the member snapshots behind the row key. */
@@ -177,7 +180,7 @@ export function exportReferenceTemplate(list: ShoppingList, projection: TeamMeal
       row: index + 1,
       dish: dish.join('、'),
       label: label || item.ingredientRef,
-      original: originalText(sources[0]),
+      original: originalsText(sources, projection.dishes),
       ingredientRef: item.ingredientRef,
       ...(item.snapshotRefs ? { snapshotRefs: [...item.snapshotRefs].sort() } : {}),
       operation: 'keep' as const,
@@ -210,6 +213,24 @@ export function referenceUses(projection: TeamMealsProjection): ReferenceUses {
 function originalText(source: IngredientSource | undefined): string {
   const raw = source?.originalAmount?.trim();
   return raw && raw !== NOT_RECORDED_AMOUNT ? raw : NOT_RECORDED;
+}
+
+const MEAL_NAMES: Record<MealType, string> = { breakfast: '早餐', lunch: '午餐', dinner: '晚餐' };
+/** "12 月 14 日", said the way the Skill's readback says a date. */
+const dayText = (iso: string): string => `${Number(iso.slice(5, 7))} 月 ${Number(iso.slice(8, 10))} 日`;
+
+/**
+ * The originals of one row as text, read only. A row used in one place is its amount alone. A row used in several
+ * places (a dish with two rows of the same ingredient, or two dishes sharing it) says each place: where it is used,
+ * its dish and its amount, in the order the list collects them. The first is not the whole of it, a place where nothing
+ * was recorded says so next to the places that have an amount, and the amounts are never added up: they belong to their
+ * dishes, and the reference of the row is one number the cook gives, not their sum.
+ */
+function originalsText(sources: IngredientSource[], dishes: TeamMealsProjection['dishes']): string {
+  if (sources.length <= 1) return originalText(sources[0]);
+  return sources
+    .map(source => `${dayText(source.date)}${MEAL_NAMES[source.mealType]} ${display(own(dishes, source.dishRef)?.name)}：${originalText(source)}`)
+    .join('；');
 }
 
 export const REFERENCE_CSV_SOURCE_COLUMN = '导出来源（只读）';

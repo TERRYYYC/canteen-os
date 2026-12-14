@@ -32,21 +32,31 @@ let serial=0;
 const rowId=()=>`r${(++serial).toString(16).padStart(4,'0')}`;
 /**
  * `meals` lists [recipe, date, mealType]; `sharedGarlic` binds both garlic rows to one standard identity,
- * which is how a saved list groups them. Each call is a fresh world with its template already exported.
+ * which is how a saved list groups them. `ginger` lists [recipe, original amount or undefined] and binds every ginger
+ * row to one standard identity: the first entry of a recipe takes the place of its recorded ginger row (or is added at
+ * the end when it has none), a second one becomes a second row of that dish. Each call is a fresh world with its
+ * template already exported.
  */
-function world({meals=[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'2026-12-14','lunch']],sharedGarlic=false}={}){
+function world({meals=[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'2026-12-14','lunch']],sharedGarlic=false,ginger=null}={}){
   const dishes={},ingredients={};
+  const withGinger=(id,rows)=>{
+    const amounts=(ginger??[]).filter(([recipe])=>recipe===id).map(([,amount])=>amount);
+    if(!amounts.length)return rows;
+    const at=rows.findIndex(([zh])=>zh==='姜'),extra=amounts.map(amount=>['姜',amount]);
+    return at===-1?[...rows,...extra]:rows.flatMap((row,i)=>i===at?extra:[row]);
+  };
   const recipe=(id,name,rows)=>{
     const components=rows.map(([zh,originalAmount])=>{
       const key=`kbi-${hex(id)}-v1-${rowId()}`,row={knowledgeIngredientId:rowId()};
       ingredients[key]={schemaVersion:'3',name:{zh},trackStock:false};
-      if(sharedGarlic&&zh.startsWith('蒜'))Object.assign(ingredients[key],{canonicalIngredientId:'c4a7d1b0-6b2e-4a5b-9f3f-2d1e0a9b7c66',canonicalIngredientVersion:1});
+      const standard=sharedGarlic&&zh.startsWith('蒜')?'c4a7d1b0-6b2e-4a5b-9f3f-2d1e0a9b7c66':ginger&&zh==='姜'?'c0a5e2f1-9b3d-4c7a-8e6f-5d4c3b2a1908':null;
+      if(standard)Object.assign(ingredients[key],{canonicalIngredientId:standard,canonicalIngredientVersion:1});
       if(originalAmount!==undefined){row.qty={value:1,unit:'g'};row.qtySource={kind:'specified',by:'chef',date:'2026-12-01'};row.originalAmount=originalAmount;}
       return {ingredientRef:key,...row};
     });
     dishes[`kb-${hex(id)}-v1`]={schemaVersion:'3',name:{zh:name},status:'active',provenance:{source:'knowledge',recipeId:id,recipeVersion:1},components,steps:[]};
   };
-  recipe(R1,'古法羊腩煲',LAMB_ROWS);recipe(R2,'土豆咖喱鸡',CURRY_ROWS);recipe(R3,'南瓜饼',DESSERT_ROWS);
+  recipe(R1,'古法羊腩煲',withGinger(R1,LAMB_ROWS));recipe(R2,'土豆咖喱鸡',withGinger(R2,CURRY_ROWS));recipe(R3,'南瓜饼',DESSERT_ROWS);
   const slots=meals.map(([dishRef,date,mealType])=>({dishRef:`kb-${hex(dishRef)}-v1`,date,mealType}));
   const inputs={menuPlans:{'menu-week-fixture':{schemaVersion:'3',meals:slots}},dishes,ingredients,techniques:[]};
   const selection=[...new Map(slots.map(s=>[JSON.stringify([s.date,s.mealType]),{menuPlanRef:'menu-week-fixture',date:s.date,mealType:s.mealType}])).values()];
@@ -99,6 +109,48 @@ test('a row shared by two dishes names both dishes and keeps every member snapsh
   assert.equal(garlic.dish,'古法羊腩煲、土豆咖喱鸡');assert.equal(garlic.snapshotRefs.length,2);assert.equal(garlic.ingredientRef,'kbci-c4a7d1b06b2e4a5b9f3f2d1e0a9b7c66');
   assert.deepEqual(shared.uses[garlic.ingredientRef].map(u=>u.dish),['古法羊腩煲','土豆咖喱鸡']);
   assert.equal(shared.preview('蒜来三个').ready,true,'one list row needs no dish name');
+});
+
+test('a row with several sources shows every original: where each is used, its dish and its amount; the first is not the whole of it and they are never added up',()=>{
+  const gingerIn=t=>t.items.find(i=>i.label==='姜'),gingerOf=w=>gingerIn(w.template),at='12 月 14 日午餐 ',curry=`${at}土豆咖喱鸡`;
+  // One dish with two rows of ginger, grouped into one row by one standard identity. Swapping the two changes the order and nothing else.
+  const twin=world({ginger:[[R2,'40克'],[R2,'90克']]}),row=gingerOf(twin);
+  assert.deepEqual([row.dish,row.snapshotRefs.length],[ '土豆咖喱鸡',2]);
+  assert.equal(row.original,`${curry}：40克；${curry}：90克`);
+  assert.equal(gingerOf(world({ginger:[[R2,'90克'],[R2,'40克']]})).original,`${curry}：90克；${curry}：40克`);
+  // Two dishes sharing one row: the place where nothing was recorded stays visible next to the place with an amount.
+  const dishes=`${at}古法羊腩煲`;
+  assert.equal(gingerOf(world({ginger:[[R1,undefined],[R2,'90克']]})).original,`${dishes}：未录；${curry}：90克`);
+  assert.equal(gingerOf(world({ginger:[[R1,'90克'],[R2,undefined]]})).original,`${dishes}：90克；${curry}：未录`);
+  // The same dish on two days: the date tells the two places apart.
+  const days=world({meals:[[R2,'2026-12-14','lunch'],[R2,'2026-12-15','dinner']],ginger:[[R2,'40克']]});
+  assert.equal(gingerOf(days).original,`${curry}：40克；12 月 15 日晚餐 土豆咖喱鸡：40克`);
+  // A control: one source reads as it always did, the amount alone.
+  assert.equal(gingerOf(world({ginger:[[R2,'40克']]})).original,'40克');
+  assert.equal(gingerOf(world()).original,'姜片若干');assert.equal(world().row(GARLIC).original,'未录');
+  // The CSV carries the same text in its read-only column, with every member snapshot.
+  const source=`ref1-${'a'.repeat(64)}`,lines=core.referenceTemplateCsv(twin.template,source).slice(0,-1).split('\n');
+  assert.equal(lines[row.row],`"${row.row}","土豆咖喱鸡","姜","","","keep","${row.original}","${row.ingredientRef}","${row.snapshotRefs.join('|')}","${source}"`);
+  // Typing on such a row saves the typed amount and nothing else. What the read-only column says in the sheet, even
+  // a sum someone wrote over it, takes no part: the server's own text is what the merged sheet and the saved list keep.
+  const cells=lines.map(l=>l.slice(1,-1).split('","')),sheet=rows=>rows.map(c=>c.map(x=>`"${x}"`).join(',')).join('\n');
+  const typed=structuredClone(cells);typed[row.row][3]='3';typed[row.row][4]='kg';typed[row.row][5]='set';
+  const merged=core.mergeReferenceCsv(twin.template,sheet(typed),source),kept=merged.items.find(i=>i.label==='姜');
+  assert.deepEqual([kept.original,kept.operation,kept.quantity],[row.original,'set',{value:3,unit:'kg'}]);
+  typed[row.row][6]='130克';
+  const summed=core.mergeReferenceCsv(twin.template,sheet(typed),source);
+  assert.deepEqual([summed.items.find(i=>i.label==='姜').original,summed.items.filter(i=>i.operation!=='keep').length],[row.original,1]);
+  const preview=twin.preview(undefined,summed);
+  assert.deepEqual([preview.ready,preview.changes.length,preview.changes[0].origin,preview.changes[0].quantity,preview.changes[0].ingredientRef],[true,1,'manual',{value:3,unit:'kg'},row.ingredientRef]);
+  const said=twin.preview('姜参考三公斤');
+  assert.deepEqual([said.ready,said.changes[0].origin,said.changes[0].quantity],[true,'dictation',{value:3,unit:'kg'}]);
+  for(const [name,p] of [['typed',preview],['spoken',said]]){
+    const saved=core.applyReferenceChanges(twin.list,p.changes,`req-ginger-${name}`,RECEIPT),was=twin.list.items.find(i=>i.ingredientRef===row.ingredientRef);
+    const {reference,...rest}=saved.items.find(i=>i.ingredientRef===row.ingredientRef);
+    assert.deepEqual(reference,{revision:1,requestId:`req-ginger-${name}`,quantity:{value:3,unit:'kg'}},name);
+    assert.deepEqual(rest,was,`${name}: the row itself is as it was`);
+    assert.equal(gingerIn(twin.reopen(saved)).original,row.original,`${name}: reopened, the sources read the same`);
+  }
 });
 
 test('CSV is the blank entry sheet: quoted cells, three fill columns, the source in every row, and a filled copy merges back by identity',()=>{
