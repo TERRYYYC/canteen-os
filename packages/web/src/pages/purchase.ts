@@ -18,7 +18,7 @@ import {adminHref} from './admin';
 import {action,field,onDetached,status,text} from './team-ui';
 import {createPurchaseForm,type PurchaseConflict} from './purchase-form';
 import {shoppingText,renderCandidates,type ShoppingWord} from './purchase-list';
-import {createReferencePanelState,referencePending,REFERENCE_OUTCOME_UNKNOWN,referenceSheet,referencePendingConfirm,renderReferencePanel,referencePanelTitle,referencesClearedTitle} from './purchase-reference';
+import {createReferencePanelState,referencePending,REFERENCE_OUTCOME_UNKNOWN,referenceSheet,referencePendingConfirm,renderReferencePanel,referencePanelTitle,referencesClearedTitle,referenceScope,referencePicks} from './purchase-reference';
 import {shoppingCopy} from './shopping-copy';
 import type {SupplierSection} from './supplier-copy';
 import type {ReferenceFill,ReferencePanelState} from './purchase-reference';
@@ -241,13 +241,33 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    next?.focus({preventScroll:true});
    if(next&&caret)next.setSelectionRange(caret[0]!,caret[1]!);
   }
-  /** The sheet as the service cuts it from the list saved now. Typed rows belong to rows, so they follow into a fresh sheet. */
+  /**
+   * A typed row or a chosen row is the cook's answer on the sheet as it stands. The answer is remembered with that
+   * sheet's scope; with no answer there is no scope to remember.
+   */
+  function answered(){
+   if(!reference.fills.size&&!Object.keys(reference.picks).length)reference.answeredOn=null;
+   else if(reference.answeredOn===null&&reference.template)reference.answeredOn=referenceScope(reference.template.basis);
+  }
+  /**
+   * The sheet as the service cuts it from the list saved now. Typed rows and chosen rows were given on the sheet as it
+   * was cut. On a list saved again with the same scope they follow into the fresh sheet: the rows are the same, and a
+   * chosen row is kept only while its number on the sheet is still that row. On a list saved with another scope they
+   * say nothing about its rows: the same row may stand for more meals now, and the same number may be another row.
+   * They are dropped, and the page says so.
+   */
   async function referenceSheetNow(){
    const {template,fills}=reference,blob=form.session.getState().source?.blobSha;
    if(template&&template.expectedBlobSha===blob)return template;
    const fresh=await form.referenceTemplate(live);
    if(!fresh)throw new ApiError(0,'session_changed','');
-   for(const ref of fills.keys())if(!fresh.items.some(item=>item.ingredientRef===ref))fills.delete(ref);
+   if(reference.answeredOn!==null&&reference.answeredOn!==referenceScope(fresh.basis)){
+    fills.clear();reference.picks={};reference.answeredOn=null;reference.scopeChanged=true;
+   }else{
+    for(const [name,pick] of Object.entries(reference.picks))if(fresh.items.find(item=>item.row===pick.row)?.ingredientRef!==pick.ingredientRef)delete reference.picks[name];
+    for(const ref of fills.keys())if(!fresh.items.some(item=>item.ingredientRef===ref))fills.delete(ref);
+    answered();
+   }
    reference.template=fresh;return fresh;
   }
   /**
@@ -257,20 +277,23 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   function editDraft(words=false){
    reference.revision++;
    // A pick is for a name in the words: new words may not hold that name any more.
-   if(words)reference.picks={};
+   if(words){reference.picks={};answered();}
    if(reference.pending)return;
    Object.assign(reference,{preview:null,previewOf:null,requestId:null,error:null});
   }
   /** A typed row joins the draft or leaves it. */
   function fill(ingredientRef:string,fill:ReferenceFill|null){
    if(fill)reference.fills.set(ingredientRef,fill);else reference.fills.delete(ingredientRef);
-   reference.invalid=false;editDraft();
+   reference.invalid=false;reference.scopeChanged=false;answered();editDraft();
   }
-  /** The cook picks, for a name that several rows share, which row was meant; null takes the choice back. The service judges the pick. */
-  function pickRow(name:string,row:number|null){
+  /**
+   * The cook picks, for a name that several rows share, which row was meant; null takes the choice back. The service
+   * judges the pick. The row is remembered as the row it is, not only as the number it had.
+   */
+  function pickRow(name:string,row:number|null,ingredientRef?:string){
    const picks={...reference.picks};
-   if(row===null)delete picks[name];else picks[name]=row;
-   reference.picks=picks;editDraft();
+   if(row===null||!ingredientRef)delete picks[name];else picks[name]={row,ingredientRef};
+   reference.picks=picks;reference.scopeChanged=false;answered();editDraft();
    void run(previewReference,'read',false,'reference');
   }
   /** Read only. The service judges the words and the typed rows against the saved list. */
@@ -285,7 +308,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    const asked=reference.revision;
    try{
     const template=await referenceSheetNow();
-    const result=await form.previewReference(referenceSheet({...reference,template})!,transcript,live,reference.picks);
+    const result=await form.previewReference(referenceSheet({...reference,template})!,transcript,live,referencePicks(reference));
     // The answer is of the draft it was asked for. If the cook has typed since, it describes what is no longer there.
     if(!live()||reference.revision!==asked)return;
     // A preview is one content; confirmed, it gets a request ID of its own. What the service did with the request
@@ -311,7 +334,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     // Nothing was sent, or the list this page holds moved on before it could be.
     if(!outcome){reference.error=new ApiError(409,'stale_template','');Object.assign(reference,{preview:null,previewOf:null});return;}
     // The service saved what was sent. The draft goes only if the cook has not changed it since.
-    if(sent.revision===reference.revision)Object.assign(reference,{transcript:'',fills:new Map(),picks:{},preview:null,previewOf:null,invalid:false});
+    if(sent.revision===reference.revision)Object.assign(reference,{transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,preview:null,previewOf:null,invalid:false});
     else Object.assign(reference,{preview:null,previewOf:null});
     reference.requestId=null;reference.error=null;
     reference.saved={count:sent.confirm.changes.length,replayed:outcome.replayed};
@@ -346,6 +369,9 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   }
   function referenceEntry(){
    const busy=view.active>0;
+   // The preview was cut from the list as this page held it. Once the page holds another saved list, it is the preview of
+   // a list that is no longer: it confirms nothing, and the cook asks again.
+   if(reference.preview&&reference.template&&reference.template.expectedBlobSha!==form.session.getState().source?.blobSha)Object.assign(reference,{preview:null,previewOf:null});
    const node=panel('reference',{class:'tm-purchase-advanced'},referencePanelTitle(lang),renderReferencePanel({
     lang,state:reference,busy,canConfirm:!busy&&form.canReference,saved:!!form.session.getState().source,
     // New words end the preview they no longer match, unless a confirm of it is still unanswered.

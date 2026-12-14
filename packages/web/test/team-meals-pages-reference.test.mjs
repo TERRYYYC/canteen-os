@@ -64,6 +64,8 @@ function referenceService({catalog=()=>inputs(A)}={}){
  return {serve,served,
   /** The next call to `route` answers with this status and code instead. */
   refuse(route,status,code){behavior=r=>r===route?({failure})=>failure(status,code):null;},
+  /** The next call to `route` answers with this status and code instead, once. */
+  refuseOnce(route,status,code){let once=true;behavior=r=>r===route&&once?(once=false,({failure})=>failure(status,code)):null;},
   /** The next confirm is saved, but its answer never arrives. */
   loseConfirm(){let once=true;behavior=r=>r==='/reference'&&once?(once=false,({sources,history,id,list,body})=>{land(list,sources,history,id,body);throw new TypeError('lost response');}):null;},
  /** The next confirm never reaches the service: nothing is saved, and no answer comes back. */
@@ -526,6 +528,69 @@ test('after a saved confirm this page could not read back, words typed or cancel
  await click(el,action(el,'reread'),'read the list again');
  assert.equal(node(el,'data-reference-reread','true'),undefined);
  assert.match(el.textContent,/本次参考 3 千克/,'the row shows what was saved');
+ w.cleanup();
+});
+
+/** The page with the list's scope saved again, with the other meal of the later catalog. */
+const rebase=async(el,world)=>{
+ world.current(B);
+ await click(el,btn(el,'Read latest saved plans'),'read latest saved plans');
+ await click(el,btn(el,'Apply scope and review again'),'apply the new basis');
+ await click(el,btn(el,'Save list'),'save the list with the other meal');
+};
+const twinPatch=data=>{
+ data.ingredients['tomato-twin']={schemaVersion:'2',name:{zh:'番茄'},baseUnit:'g',trackStock:false};
+ data.dishes['ribs-dish'].components.push({ingredientRef:'tomato-twin',qty:{value:200,unit:'g'}});
+};
+
+test('typed rows and chosen rows are the cook’s answer on the sheet as it was cut; a list saved with another scope asks again',async()=>{
+ // Review round 2, item 2. Three kilograms are typed for one row of the lunch sheet; the scope is then saved with another meal.
+ const w=await withReference({lang:'en'}),tomato=rowNamed('番茄');let el=await w.mount();
+ referencePanel(el).open=true;await flush();node(el,'data-panel','reference-manual').open=true;await flush();
+ await typed(el,'row',tomato.ingredientRef,'change');await typed(el,'value','3');await typed(el,'unit','kg','change');await click(el,action(el,'fill'),'fill');
+ assert.equal(action(el,'confirm').disabled,false,'the typed row is previewed on the sheet as it stands');
+ await rebase(el,w);
+ assert.equal(action(el,'confirm').disabled,true,'the preview of the lunch sheet confirms nothing on the list as saved now');
+ await preview(el);
+ assert.equal(node(el,'data-reference-fill',tomato.ingredientRef),undefined,'the row typed on the lunch sheet is not carried onto the list as saved now');
+ assert.ok(node(el,'data-reference-blocked','scope'),'the page says that the scope changed, and asks again');
+ assert.equal(action(el,'confirm').disabled,true,'and nothing typed before can be confirmed');
+ assert.equal(confirms(w).length,0);
+ w.cleanup();
+
+ // A chosen row of a name two rows share is a choice on that sheet too, whoever stands under its number now.
+ const twin=await withReference({lang:'en',patch:twinPatch});
+ el=await twin.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ await click(el,actions(el,'pick').find(n=>n.attrs['data-ref']==='tomato-twin'),'pick');
+ assert.equal(action(el,'confirm').disabled,false,'on the sheet as it stands, the pick is enough');
+ await rebase(el,twin);
+ await preview(el);
+ assert.equal(actions(el,'pick').length,2,'the choice of rows is offered again');
+ assert.equal(action(el,'confirm').disabled,true,'the pick made on the lunch sheet confirms nothing on the list as saved now');
+ assert.ok(node(el,'data-reference-blocked','scope'));
+ assert.equal(confirms(twin).length,0);
+ twin.cleanup();
+});
+
+test('a list saved again with the same scope keeps the typed row and the chosen row: the same rows under other content',async()=>{
+ // Review round 2, item 2, the other side. Only the saved content moved, a decision from another window; the rows are the same.
+ const w=await withReference({lang:'zh',patch:twinPatch}),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ referencePanel(el).open=true;await flush();node(el,'data-panel','reference-manual').open=true;await flush();
+ await typed(el,'row','scallion','change');await typed(el,'value','200');await typed(el,'unit','g','change');await click(el,action(el,'fill'),'fill');
+ await click(el,actions(el,'pick').find(n=>n.attrs['data-ref']==='tomato-twin'),'pick');
+ assert.equal(action(el,'confirm').disabled,false);
+ w.sources.get('team-shop').blobSha='saved-elsewhere';
+ w.service.refuseOnce('/reference/preview',409,'conflict');
+ await preview(el);
+ await preview(el);
+ const asked=previews(w).at(-1).body;
+ assert.deepEqual(asked.picks,{'番茄':asked.template.items.find(item=>item.ingredientRef==='tomato-twin').row},'the chosen row follows by the row it is');
+ assert.equal(asked.template.items.find(item=>item.ingredientRef==='scallion').operation,'set','and so does the typed row');
+ assert.equal(action(el,'confirm').disabled,false);
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual([confirms(w)[0].match,confirms(w)[0].body.changes.map(c=>c.ingredientRef).sort()],['saved-elsewhere',['scallion','tomato-twin'].sort()]);
  w.cleanup();
 });
 

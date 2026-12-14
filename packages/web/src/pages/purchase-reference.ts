@@ -3,7 +3,7 @@
  * service judges, and the confirm that follows it. Page memory only. The words are never stored, logged or
  * copied; a reference reaches the list only through the service's confirm, row by row.
  */
-import type { Quantity, ReferenceChange, ReferenceTemplate } from '@canteenos/core';
+import type { Quantity, ReferenceChange, ReferenceTemplate, ShoppingBasis } from '@canteenos/core';
 import type { ShoppingReferenceConfirm, ShoppingReferencePreviewResult } from '../api/team-meals';
 import { ApiError } from '../api/types';
 import { apiMessage } from '../admin/kit';
@@ -36,6 +36,7 @@ const words={
  unknown:['结果还不确定。重试会沿用同一个请求编号，不会重复保存。','The result is not known yet. A retry keeps the same request ID and cannot save twice.','Результат ще невідомий. Повторний запит збереже той самий ідентифікатор і не збереже двічі.'],
  saveFirst:['清单有未保存的修改；先保存清单，再确认参考量。','The list has unsaved changes. Save the list before confirming references.','У списку є незбережені зміни. Збережіть список, а потім підтверджуйте значення.'],
  resolveFirst:['上一次确认还没有结果。先重试那一次；它保存了，这份预览要重新预览才能确认。','The last confirm has no answer yet. Retry that one first; once it is saved, preview this again before confirming it.','Попереднє підтвердження ще без відповіді. Спершу повторіть його; коли воно збережеться, зробіть цей перегляд ще раз, перш ніж підтверджувати.'],
+ scopeChanged:['清单保存时改了范围。之前手填的行和选的同名行是按原来的清单填的，已经清掉；请重新填写或重新选择。','The list was saved with another scope. The rows typed and the rows chosen before were for the list as it was, and are cleared. Type or choose them again.','Список збережено з іншою областю. Введені та вибрані раніше рядки були для списку таким, яким він був; їх очищено. Введіть або виберіть їх знову.'],
  // The input has changed under a preview, or the page could not read back what the service saved.
  stale:['输入改过了，这份预览对应的是之前的输入。请重新预览。','The input changed; this preview is of what was there before. Preview again.','Вхідні дані змінилися; цей перегляд показує те, що було раніше. Перегляньте ще раз.'],
  noRow:['没有说是哪一行','No row was named','Не вказано, який рядок'],
@@ -92,6 +93,8 @@ const bracket=(lang:Lang,text:string):string=>lang==='zh'?`（${text}）`:` (${t
 const mealName=(meal: string,lang:Lang):string=>({breakfast:['早餐','Breakfast','Сніданок'],lunch:['午餐','Lunch','Обід'],dinner:['晚餐','Dinner','Вечеря']} as Record<string,readonly[string,string,string]>)[meal]?.[lang==='zh'?0:lang==='en'?1:2]??meal;
 
 export interface ReferenceFill{operation:'set'|'clear';quantity?:Quantity}
+/** A row the cook picked for a name that several rows share: its number on the sheet, and the row itself. */
+export interface ReferencePick{row:number;ingredientRef:string}
 /** The typed row form as the cook is filling it. */
 export interface ReferenceManual{row:string;value:string;unit:string;operation:'set'|'clear'}
 export interface ReferencePanelState{
@@ -100,7 +103,14 @@ export interface ReferencePanelState{
  /** Typed rows of this draft, by list row. */
  fills:Map<string,ReferenceFill>;
  /** For a name that several rows share, the row the cook picked, by the name as it was heard. */
- picks:Record<string,number>;
+ picks:Record<string,ReferencePick>;
+ /**
+  * The scope of the list as the sheet was cut on which the typed rows and the chosen rows were given. They are the
+  * cook's answer about those rows; on a list saved with another scope they are not an answer at all. null: there are none.
+  */
+ answeredOn:string|null;
+ /** Typed rows or chosen rows were dropped because the list was saved with another scope. Said until the cook answers again. */
+ scopeChanged:boolean;
  manual:ReferenceManual;
  /** Whether the cook has the typed form open. Every paint rebuilds the form this way. */
  manualOpen:boolean;
@@ -125,7 +135,11 @@ export interface ReferencePanelState{
 }
 /** A confirm on its way or unanswered, with the revision of the draft it was cut from. */
 export interface ReferencePendingConfirm{confirm:ShoppingReferenceConfirm;revision:number}
-export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),picks:{},manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,saved:null,unread:null,manualOpen:false});
+export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,saved:null,unread:null,manualOpen:false});
+/** The scope of a list as its sheet states it: the revision and the slots, whatever order the slots are written in. */
+export const referenceScope=(basis:ShoppingBasis):string=>JSON.stringify([basis.sourceRevision,[...basis.selection].map(slot=>`${slot.menuPlanRef}|${slot.date}|${slot.mealType}`).sort()]);
+/** What the service is asked about a shared name: for each picked name, the number of its row on the sheet. */
+export const referencePicks=(state:ReferencePanelState):Record<string,number>=>Object.fromEntries(Object.entries(state.picks).map(([name,pick])=>[name,pick.row]));
 /** An unconfirmed draft that a whole-page update would lose. */
 export const referencePending=(state:ReferencePanelState):boolean=>state.transcript.trim()!==''||state.fills.size>0||state.preview!==null||state.pending!==null;
 /** Whether the preview shown answers the draft as it stands. One asked for other words or other typed rows confirms nothing. */
@@ -184,9 +198,9 @@ export interface ReferencePanelOptions{
  /** A typed row joins the draft; null takes it out again. */
  onFill(ingredientRef:string,fill:ReferenceFill|null):void;
  /** The cook picks, for a name that several rows share, which row was meant; null takes the choice back. */
- onPick(name:string,row:number|null):void;
+ onPick(name:string,row:number|null,ingredientRef?:string):void;
  /** The rows picked so far, by the name they were picked for. */
- picks:Record<string,number>;
+ picks:Record<string,ReferencePick>;
 }
 /** The panel of one saved list. Every control is rebuilt on each paint from `state`; nothing else is kept. */
 export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
@@ -265,6 +279,8 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
   }
   box.append(h('h3',{},t('fills')),list);
  }
+ // Typed rows or chosen rows given on a sheet of another scope were dropped when the list was read as saved now.
+ if(state.scopeChanged)box.append(h('p',{class:'muted',role:'status','data-reference-blocked':'scope'},t('scopeChanged')));
 
  // The preview: every requested change with its verdict, and what was said that is not a change.
  const verdict=h('section',{class:'tm-reference-verdict','data-reference-preview':!preview?'empty':stale?'stale':!preview.changes.length?'empty':ready?'ready':'blocked'});
@@ -316,7 +332,7 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  for(const candidate of change.status==='needs-input'?(change.candidates??[]):[]){
   // The request itself names no row yet; the button of each offered row does. It is a choice, not a typed answer: the
   // service judges the chosen row under the scope the words stated, so a row that stands for more meals is still held.
-  const pick=button(`${candidate.label} · ${candidate.dish}`,()=>options.onPick(change.label,candidate.row),'pick');
+  const pick=button(`${candidate.label} · ${candidate.dish}`,()=>options.onPick(change.label,candidate.row,candidate.ingredientRef),'pick');
   pick.setAttribute('data-ref',candidate.ingredientRef);fixes.push(pick);
  }
  // The row picked for a shared name can be taken back while the words stay; the choice of rows is offered again.
