@@ -420,7 +420,12 @@ async function main() {
       if (planned.batches.length) log(`retrying ${planned.batches.flat().length} dishes with name conflicts`);
     } else if (state.retry.batches.length) log(`resuming the name-conflict retry: ${state.retry.batches.length} batches`);
     if (state.retry.batches.length) {
-      const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches };
+      // The retry records what each of its calls cost in its own state file the moment the call returns, carrying on from
+      // the plan's total when it began. A retry resumed after an interruption carries on from that file, so its finished
+      // batches still count, and once: a batch with its receipt is not asked again (Sol's review of 79859b7).
+      const retryPath = join(opts.dir, 'retry', 'state.json'), saved = existsSync(retryPath) ? await readJson(retryPath) : null;
+      const carried = saved?.id === `${state.id}-retry` ? { cost: saved.cost ?? 0, costUnknownCalls: saved.costUnknownCalls ?? 0 } : {};
+      const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches, ...carried };
       second = await execute({ ...opts, dir: join(opts.dir, 'retry'), pass: 'retry' }, retryState, instructions);
       state.cost = retryState.cost;
       state.costUnknownCalls = retryState.costUnknownCalls;
