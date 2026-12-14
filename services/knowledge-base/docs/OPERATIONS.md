@@ -77,20 +77,51 @@ KB_DEPLOY_USER="$(id -un)" \
 
 prepare 只创建独立目录并复制 runtime，不启动服务。构建和测试通过后，在一个全新仓外 staging 中复制 `package.json`、`package-lock.json`、`apps/`、`contracts/`、`db/`、`infra/`、`scripts/`；保留已构建 `apps/web/dist`，排除 `node_modules`、`.env`、数据库、上传、凭据和私有运行证据。不要把源目录或持久目录直接打包。
 
+### 生成清单并演练升级
+
+从**已核准目标提交的干净源码**进入 `services/knowledge-base/` 执行下例。当前目录的 `db/` 提供独立的目标版本，staging 是另一个目录。准备好上文已验证的旧版备份，使用不含符号链接的绝对路径。先核对两边每份迁移的文件名和 SHA-256。仅凭包内编号连续会漏掉末尾缺件，例如少了 009 的包也能以版本 8 通过自身校验。
+
+只在一次性包副本中按锁文件安装生产依赖。直接从未装依赖的包运行迁移可能找不到 `ajv`。恢复与迁移也只用新建的演练目录，保留原包、备份和运行库。
+
 ```sh
-stage=/absolute/staging/kb-example-001
-schema=$(node -e '
-  const files = require("node:fs").readdirSync(process.argv[1])
-    .filter(name => /^\d{3}_[a-z0-9_]+\.sql$/.test(name)).sort()
-  if (!files.length || files.some((name, i) => Number(name.slice(0, 3)) !== i + 1))
-    throw new Error("Expected consecutive migrations from 001")
-  console.log(files.length)
-' "$stage/db") &&
-  node scripts/release-manifest.mjs create "$stage" kb-example-001 "$schema" &&
+(
+  set -eu
+  stage=/absolute/staging/kb-example-001
+  backup=/absolute/backups/new-backup
+  expected=$(node -e '
+    const { readdirSync, readFileSync } = require("node:fs")
+    const { createHash } = require("node:crypto")
+    const files = dir => readdirSync(dir).filter(n => /^\d{3}_[a-z0-9_]+\.sql$/.test(n)).sort()
+    const sha = file => createHash("sha256").update(readFileSync(file)).digest("hex")
+    const target = files("db"), packaged = files(process.argv[1])
+    if (!target.length || target.some((name, i) => Number(name.slice(0, 3)) !== i + 1))
+      throw new Error("Expected consecutive target migrations from 001")
+    if (target.length !== packaged.length || target.some((name, i) =>
+      name !== packaged[i] || sha("db/" + name) !== sha(process.argv[1] + "/" + name)))
+      throw new Error("Packaged migrations differ from the target commit")
+    console.log(target.length)
+  ' "$stage/db")
+  node scripts/release-manifest.mjs create "$stage" kb-example-001 "$expected"
   node scripts/release-manifest.mjs verify "$stage" kb-example-001
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/kb-rehearsal.XXXXXXXX")
+  work=$(cd "$work" && pwd -P)
+  restore="$work/restored-data"
+  printf 'Rehearsal directory %s\n' "$work"
+  cp -R "$stage" "$work/package"
+  node scripts/release-manifest.mjs verify "$work/package" kb-example-001
+  cd "$work/package"
+  npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+  node scripts/release-manifest.mjs verify "$PWD" kb-example-001
+  node scripts/sqlite-ops.mjs restore --backup "$backup" --into "$restore"
+  test -s "$restore/knowledge.sqlite"
+  node scripts/migrate-database.mjs "$restore" "$expected"
+)
 ```
 
-核对输出的 `schemaVersion` 与目标提交的迁移清单。示例从 staging 的 `db/` 读取连续编号。迁入基线到 006，包含厨房目录和两次附译迁移的包到 009，对应版本分别为 6 和 9。打包前还要对照目标提交逐个核对文件名和散列，避免漏掉末尾迁移。仅通过 `verify` 不能证明数据库可以升级。用目标包的 `scripts/migrate-database.mjs` 在隔离副本演练，核对返回版本。
+任一步失败都应停止发布。重试时使用新目录，已有清单的包不重复创建清单。迁移的第一个参数是恢复后的**数据目录**。传空目录可能只建出一个新库。对照恢复输出中的旧版本和记录数，确认迁移返回 `migrated: true`，且 `schemaVersion` 与目标提交一致（迁入基线为 6，含 007 至 009 的厨房版本为 9）。用装好依赖的副本按上文的回环方式重读升级后的同一份数据，核实原菜谱、历史修订、回执和图片仍可用。演练目录含恢复数据，不随包上传。
+
+### 部署已核验的原包
 
 manifest 拒绝秘密文件、数据库和符号链接，只校验内容完整性，发布者身份仍须单独核实。经受信通道上传整个 staging 到目标 `incoming/kb-example-001` 后，核对该具体 release 并运行：
 
