@@ -14,9 +14,9 @@
  * 回执和重读都晚一些才落地。落地时这份计划的视图可能已经被别的读取换过（师傅离开后重开这一页）：那时的回执不盖掉页面已经
  * 读到的新状态，冲突后的重读不换掉师傅重开时选的那一版菜单，都按页面此刻画着的再核对一次。这一笔写入的结论照常保留。
  * 再读的这一次又赶上视图被换（师傅接着重开），读回来的判不清先后，就不采用、再读，不设次数：到点硬采用，采用的正是判不清的那一次。
- * 地址点名了菜单版本时，这一页画的就是那一版：菜单被别人换过也不换成最新版，说明并请师傅回到最新版。
- * 回执不带「已不在这版菜单里」的列表。对账的那次读取读不出来、只能照回执更新时，这一笔新确认的菜又不在页面此刻画的菜单里，
- * 列表里就缺它：格子照回执显示，状态栏如实说明并给「重试读取」，读出来才补齐。
+ * 地址点名了菜单版本时，这一页画的就是那一版：成功回执、对账重读和下一笔点击都遵守它，不换成最新版；菜单被别人换过就说明并请师傅回到最新版。
+ * 回执不带「已不在这版菜单里」的列表。每一笔成功回执都核这份列表齐不齐，缺了按页面此刻画的这一版补读一次；补读也读不出来时，
+ * 这一笔新确认的菜又不在菜单里，列表里就缺它：格子照回执显示，状态栏如实说明并给「重试读取」，读出来才补齐，别的提示不遮掉它。
  *
  * 排队中的写入、它们的结果和这份计划的最新视图记在会话里（PlanLog），不记在页面上。换周、后退、换语言都会卸载这一页，
  * 排队中的照常发完，结果还是送到正在画着这份计划的页面；没有页面的时候，没存下的原因留到下一次打开这份计划时说明。
@@ -223,13 +223,15 @@ function download(blob: Blob, name: string): void {
  * 「已不在这版菜单里」按页面正画着的这一版菜单算：原来在列表里的换成回执里的新记录，撤销了的去掉。
  * 回执不带这份列表——Worker 不知道页面画的是哪一版菜单，撤销历史菜时它手里的只是那一版旧菜单。
  * 原本看的就是最新版、且这次提交之前菜单没被别人改过，格子依据就跟着提交前进，仍是最新版。
+ * 地址点名了版本（pinned）时不跟着提交前进：格子依据停在点名的那一版，下一笔照它落盘；原本是最新就仍当地它是最新。
  * older：原本看的是最新版，但提交之前菜单被别人改过，现在画的已经是较早的一版。
  */
-function fromWrite(before: CookingLogView, result: CookingWriteResult): { view: CookingLogView; older: boolean } {
+function fromWrite(before: CookingLogView, result: CookingWriteResult, pinned = false): { view: CookingLogView; older: boolean } {
   const wasLatest = before.revision === before.commit;
   const menuSame = result.planBlobSha === before.planBlobSha;
-  return { older: wasLatest && !menuSame, view: withRecords({ ...before, commit: result.commit, blobSha: result.blobSha, leaderboard: result.leaderboard,
-    revision: wasLatest && menuSame ? result.commit : before.revision }, result.records) };
+  const stays = wasLatest && menuSame;
+  return { older: wasLatest && !menuSame, view: withRecords({ ...before, commit: stays && pinned ? before.revision : result.commit, blobSha: result.blobSha, leaderboard: result.leaderboard,
+    revision: stays && !pinned ? result.commit : before.revision }, result.records) };
 }
 /** 记录换了之后，「已不在这版菜单里」按页面正画着的这一版菜单重算：原来在列表里的换成新记录，撤销了的去掉。 */
 function withRecords(view: CookingLogView, records: CookingRecord[]): CookingLogView {
@@ -238,6 +240,11 @@ function withRecords(view: CookingLogView, records: CookingRecord[]): CookingLog
     return record?.status === 'done' ? [{ record, planBlobSha: entry.planBlobSha }] : [];
   }) };
 }
+/** 「已不在这版菜单里」齐不齐：记下了、却不在这版菜单格子里的记录，每一条都得在列表里。回执带不来这份列表，照回执更新的视图要问这一句。 */
+const offMenuComplete = (view: CookingLogView): boolean => {
+  const listed = new Set(view.offMenu.map((entry) => recordKey(entry.record))), painted = new Set(view.slots.map(cellKey));
+  return view.records.every((record) => record.status !== 'done' || painted.has(recordKey(record)) || listed.has(recordKey(record)));
+};
 function revisionFromHash(): string | null {
   const query = location.hash.split('?')[1];
   const revision = query === undefined ? null : new URLSearchParams(query).get('revision');
@@ -267,14 +274,25 @@ const reread = async (plan: PlanLog, at: string | null): Promise<CookingLogView 
  * 回执对账用的重读：按页面此刻画的这一版读——是最新的就读最新的，否则读那一版。
  * 读取在途时这份计划的视图又被换过，读回来的可能比已经知道的旧：不采用，再读。不设次数——到点硬采用，采用的正是判不清先后的那一次；
  * 换视图的只有师傅自己的重开、换周，停下来就有判得清的一次。读不出来返回 null。
- * 地址点名了版本时这一页画的就是那一版：读回的最新菜单已经不是这一页画着的那一版（提交之后被别人换过），就不换成它，读点名的那一版。
- * menuMoved：最新菜单已知换过（菜单冲突），不必先读最新版比对，直接读这一页画着的那一版。
+ * 地址点名了版本时这一页画的就是那一版，读回的也是它，不换成最新菜单：成功回执、对账重读和下一笔点击都遵守地址给出的修订。
+ * 它原是最新时另读一次最新菜单，只作比对、不采用：Worker 按提交读菜单和菜谱，计划文件的指纹相同只说明计划没变，菜名等仍以点名的那一版为准。
+ * 菜单文件没换，页面仍当地它是最新；换了，读回的提交号如实留着，页面知道自己已是较早的一版。
+ * menuMoved：最新菜单已知换过（菜单冲突），不必比对，直接读这一页画着的那一版。
  */
 async function rereadPainted(plan: PlanLog, menuMoved = false): Promise<CookingLogView | null> {
   for (;;) {
-    const before = plan.changed, view = plan.view!, latest = view.revision === view.commit && !menuMoved;
-    let fresh = await reread(plan, latest ? null : view.revision);
-    if (fresh && latest && pinnedOf(plan) !== null && fresh.planBlobSha !== view.planBlobSha) fresh = await reread(plan, view.revision);
+    const before = plan.changed, view = plan.view!, latest = view.revision === view.commit && !menuMoved, pinned = pinnedOf(plan);
+    if (pinned !== null) {
+      const fresh = await reread(plan, pinned);
+      if (!fresh) return null;
+      if (plan.changed !== before) continue;
+      if (!latest) return fresh;
+      // 和页面此刻画着的计划指纹比。比对的那次读取在途视图又换过：重来。读不出来就无从比对，维持页面原本的看法。
+      const head = await reread(plan, null);
+      if (plan.changed !== before) continue;
+      return head && head.planBlobSha !== view.planBlobSha ? fresh : { ...fresh, commit: fresh.revision };
+    }
+    const fresh = await reread(plan, latest ? null : view.revision);
     if (!fresh || plan.changed === before) return fresh;
   }
 }
@@ -300,24 +318,34 @@ async function attempt(plan: PlanLog, write: Write, guard: AuxiliaryEditHandle, 
   const condition = (blobSha: string | null): WriteCondition => blobSha === null ? { ifNoneMatch: '*' } : { ifMatch: blobSha };
   const conflict = (failure: unknown): failure is ApiError => isApiError(failure) && failure.code === 'conflict';
   const planMoved = (failure: unknown): boolean => conflict(failure) && failure.errors[0]?.path === '/planBlobSha';
-  const apply = (result: CookingWriteResult): void => { const next = fromWrite(plan.view!, result); swap(plan, next.view); write.older = next.older; };
+  const apply = (result: CookingWriteResult): void => { const next = fromWrite(plan.view!, result, pinnedOf(plan) !== null); swap(plan, next.view); write.older = next.older; };
   /**
    * 发这一笔并等回执。发出那一刻记下这份计划的代数。回执落地时视图已经被别的读取换过（师傅离开后重开这一页，读到了更新的
    * 记录，或别的计划带来的榜单），回执和那次读取无法判序：回执里的榜单用的是提交之前读到的别的计划，记录文件的指纹判不出
    * 全库榜单的新旧。所以这一笔照常记为存好了，但不拿回执盖掉页面已经读到的：按页面此刻画的这一版再读一次，这次读取在提交之后，以它为准。
    * 再读也读不出来（断线）才按指纹退一步：重开读到的那份还带着发出时的指纹，它在这次提交之前，回执更新，照回执；
    * 否则页面读到的在提交之后（或这次没有改动），已经包含这一笔，留着不动。
+   * 视图没换过就照回执更新。回执带不来「已不在这版菜单里」的列表：每一笔成功回执都核一遍这份列表齐不齐——这一笔新确认的菜
+   * 可能不在页面此刻画的菜单里（排队的前一笔把菜单换成历史版本时就是这样），缺了按页面此刻画的这一版补读一次；读不出来才如实说明并给重试读取。
    */
   const send = async (): Promise<void> => {
     const before = plan.view!, sent = plan.changed, wasLatest = before.revision === before.commit;
     const result = await api.setRecord(plan.id, change(), condition(before.blobSha));
-    if (plan.changed === sent) { apply(result); return; }
-    const fresh = await rereadPainted(plan);
-    if (fresh) { adopt(plan, fresh); write.older = wasLatest && fresh.revision !== fresh.commit; return; }
-    if (plan.view!.blobSha !== before.blobSha || result.blobSha === before.blobSha) { write.older = wasLatest && plan.view!.revision !== plan.view!.commit; return; }
+    /** 读回来了就以读回的为准：记录、次数榜和「已不在这版菜单里」都是按页面此刻画的这一版、在这次提交之后读的。 */
+    const adoptRead = (fresh: CookingLogView | null): boolean => {
+      if (!fresh) return false;
+      adopt(plan, fresh); write.older = wasLatest && fresh.revision !== fresh.commit; return true;
+    };
+    if (plan.changed !== sent) {
+      if (adoptRead(await rereadPainted(plan))) return;
+      if (plan.view!.blobSha !== before.blobSha || result.blobSha === before.blobSha) { write.older = wasLatest && plan.view!.revision !== plan.view!.commit; return; }
+    } else {
+      apply(result);
+      if (offMenuComplete(plan.view!) || adoptRead(await rereadPainted(plan))) return;
+      plan.unsynced = !offMenuComplete(plan.view!); return;
+    }
     apply(result);
-    // 照回执更新的这份视图只缺一处：这一笔新确认的菜不在页面此刻画的菜单里，回执又带不来「已不在这版菜单里」的列表。
-    plan.unsynced = status === 'done' && !plan.view!.slots.some((slot) => cellKey(slot) === target.key);
+    plan.unsynced = !offMenuComplete(plan.view!);
   };
   try {
     await send();
@@ -466,6 +494,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   const describe = (write: Write): string => `${write.stranded ? t('stranded', { n: write.stranded }) : ''}${where(write.target)}：${reason(write.failure!)}`;
   /**
    * 状态栏：没存下的提示（按格子）最优先，其次是「有一处没跟着读回来」（带着重试读取），再其次是临时的一条说明。
+   * 没存下的提示和「重试读取」同时在时各占一行，互不相遮。
    * rendered 记着现在画的是什么，同一份内容不重画。还没给师傅看过的原因在第一次说明时带上「离开这一页时有 n 下没有存下」。
    */
   let rendered: unknown = 'loading';
@@ -475,8 +504,9 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   const renderStatus = (): void => {
     if (rendered === 'error') return;
     const failures = failed(plan);
-    // 有一处没跟着读回来：照这一页的地址再读一次就是重试（load 自带先后判断）。
-    let content: StatusLine | null = plan.unsynced ? { kind: 'warn', text: t('unsynced'), action: { label: t('readAgain'), onClick: () => void load() } } : transient;
+    // 有一处没跟着读回来：照这一页的地址再读一次就是重试（load 自带先后判断）。它自己占一行，没存下的提示再多也不遮住「重试读取」。
+    const unread = plan.unsynced ? notice({ kind: 'warn', text: t('unsynced'), action: { label: t('readAgain'), onClick: () => void load() } }) : null;
+    let content: StatusLine | null = plan.unsynced ? null : transient;
     if (failures.length) {
       const reasons = failures.map((write) => write.failure!);
       if (reasons.some((failure) => 'failure' in failure && isApiError(failure.failure) && failure.failure.status === 401)) { sessionExpired(el, lang); return; }
@@ -486,10 +516,10 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
       for (const write of fresh) write.shown = true;
       content = { kind: 'warn', text: failures.map(describe).join(' '), action: reasons.some((failure) => 'key' in failure && failure.latest) ? latest() : undefined };
     }
-    if (!content) { if (rendered !== 'none') replace(statusBox); rendered = 'none'; return; }
-    const stamp = JSON.stringify(content);
+    if (!content && !unread) { if (rendered !== 'none') replace(statusBox); rendered = 'none'; return; }
+    const stamp = JSON.stringify([content, Boolean(unread)]);
     if (stamp === rendered) return;
-    replace(statusBox, notice(content));
+    replace(statusBox, ...(content ? [notice(content)] : []), ...(unread ? [unread] : []));
     rendered = stamp;
   };
   /** 要师傅留意并重新操作的说明：拦下的跳转不再自动前往；下一次保存成功就清掉，免得他照着重新勾过之后还挂着「没有记下」。 */

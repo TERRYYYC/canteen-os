@@ -1328,3 +1328,98 @@ test('保存途中重开到历史版本、对账的那次读取失败：这一�
   await until(() => w.posts.length === 2 && back.el.querySelector('[data-cooking-undo]') === null, '撤销存好');
   assert.deepEqual([w.posts[1].body.status, w.posts[1].body.planRevision, w.records[0].status], ['undone', R, 'undone'], '带记录自己那版计划的坐标');
 });
+
+test('地址点名的那一版原是最新，连着确认两格：两笔都照地址点名的这一版落盘，页面不跟着回执的提交往前走，也不误报「较早的一版」', async () => {
+  const w = worker(); const dinnerCell = ['2026-12-14', 'dinner', kbB];
+  w.menus.set(R, structuredClone(w.slots));
+  const hash = `#/admin/cooking-log?plan=${PLAN}&revision=${R}`;
+  const { el } = await open(w, { hash });
+  await loaded(w, el);
+  shown(el, LUNCH_A).click();
+  await until(() => w.posts.length === 1 && state(shown(el, LUNCH_A)) === 'done' && pages.inspectReloadSafety().reason === 'clear', '第一笔落定');
+  shown(el, dinnerCell).click();
+  await until(() => w.posts.length === 2 && state(shown(el, dinnerCell)) === 'done' && pages.inspectReloadSafety().reason === 'clear', '第二笔落定');
+  for (let i = 0; i < 5; i++) await turn();
+  assert.deepEqual(w.posts.map(c => c.body.planRevision), [R, R], '第二笔的坐标仍是地址点名的那一版，不是第一笔回执带来的提交');
+  assert.deepEqual(w.records.map(r => [r.mealType, r.status, r.planRevision]), [['lunch', 'done', R], ['dinner', 'done', R]]);
+  assert.equal(location.hash, hash, '地址没变');
+  const version = el.querySelector('.adm-cooking-version').textContent;
+  assert.ok(version.includes(R) && !version.includes('正在看较早的一版菜单'), '格子依据仍是指名的版本；菜单没被别人换过，不误报较早的一版');
+  assert.deepEqual([alerts(el), count(el, KEY_A), count(el, KEY_B)], [[], '1', '1'], '没有要师傅留意的说明；次数榜照常');
+});
+
+test('点名的那一版原是最新，保存途中重开，另一端只改了菜名（菜单文件没换）：迟到的回执对账后仍照点名的那一版画，不换成新菜名', async () => {
+  const w = worker();
+  w.menus.set(R, structuredClone(w.slots));
+  const hash = `#/admin/cooking-log?plan=${PLAN}&revision=${R}`;
+  const first = await open(w, { hash });
+  await loaded(w, first.el);
+  let land; const held = new Promise(resolve => { land = resolve; });
+  w.onPost = async (call) => { w.onPost = null; await held; return w.post(call.body, call.headers); };
+  shown(first.el, LUNCH_A).click();
+  await until(() => w.posts.length === 1, '确认在途，还没落地');
+  first.el.remove();
+  const back = await open(w, { sameSession: true, hash });
+  await until(() => box(back.el, ...LUNCH_A), '重开读出点名的那一版');
+  // 对账读取之前，另一端只改了晚餐那道菜的名字：计划文件没动，指纹不变，提交往前走了。
+  w.onView = () => { w.onView = null; w.slots = w.slots.map(s => s.dishRef === kbB ? { ...s, name: { zh: '新式羊腩煲' } } : s); w.head = 'f'.repeat(40); };
+  land();
+  await until(() => state(shown(back.el, LUNCH_A)) === 'done' && pages.inspectReloadSafety().reason === 'clear', '存好了，对账也读过了');
+  for (let i = 0; i < 5; i++) await turn();
+  assert.equal(w.planBlobSha, PLAN_BLOB, '菜单文件没换');
+  assert.ok(box(back.el, '2026-12-14', 'dinner', kbB), '晚餐的格子还在');
+  assert.ok(back.el.textContent.includes('古法羊腩煲') && !back.el.textContent.includes('新式羊腩煲'), '菜名仍是指名的那一版的，没换成最新提交里的新名字');
+  assert.deepEqual([w.records[0].status, w.records[0].planRevision, location.hash], ['done', R, hash], '这一笔照点名的版本落盘，地址没变');
+});
+
+test('新版上排队勾两道菜，首笔回执前重开到不含这两道菜的历史菜单：两笔都存好，历史菜单上两个撤销入口都在，不用师傅点重试读取', async () => {
+  const w = worker(); const dinnerCell = ['2026-12-14', 'dinner', kbB], tomatoCell = ['2026-12-14', 'lunch', TOMATO];
+  w.menus.set(OLD, w.slots.filter(s => s.dishRef !== kbB && s.dishRef !== TOMATO)); w.planBlobs.set(OLD, '8'.repeat(40));
+  const first = await open(w);
+  await loaded(w, first.el);
+  let land; const held = new Promise(resolve => { land = resolve; });
+  w.onPost = async (call) => { w.onPost = null; await held; return w.post(call.body, call.headers); };
+  shown(first.el, dinnerCell).click();
+  shown(first.el, tomatoCell).click();
+  await until(() => w.posts.length === 1, '第一笔在途，第二笔排队');
+  first.el.remove();
+  const back = await open(w, { sameSession: true, hash: `#/admin/cooking-log?plan=${PLAN}&revision=${OLD}` });
+  await until(() => box(back.el, ...LUNCH_A), '重开在历史版本上，此时还没有历史记录');
+  land();
+  await until(() => w.posts.length === 2 && pages.inspectReloadSafety().reason === 'clear', '两笔都落定');
+  for (let i = 0; i < 5; i++) await turn();
+  assert.deepEqual([w.records.length, w.view(OLD).offMenu.length], [2, 2], '两笔都存好；Worker 的历史视图有两个撤销项');
+  assert.equal(back.el.querySelectorAll('[data-cooking-undo]').length, 2, '页面画出两个撤销入口，不是只有一个');
+  assert.deepEqual([back.el.querySelector('.adm-cooking-status').querySelector('button'), alerts(back.el)], [null, []], '列表已补齐：没有「重试读取」，也没有别的提示');
+});
+
+test('首笔对账读取失败、列表没补齐，排队的后一笔又被拒：「重试读取」不被后一笔的原因遮掉，读出来才有撤销入口', async () => {
+  const w = worker(); const dinnerCell = ['2026-12-14', 'dinner', kbB];
+  w.menus.set(OLD, w.slots.filter(s => s.dishRef !== kbB)); w.planBlobs.set(OLD, '8'.repeat(40));
+  const first = await open(w);
+  await loaded(w, first.el);
+  let land; const held = new Promise(resolve => { land = resolve; });
+  w.onPost = async (call) => w.posts.length === 1 ? (await held, w.post(call.body, call.headers))
+    : { status: 413, body: { ok: false, errors: [{ path: '/status', code: 'too_large', message: 'x' }] } };
+  shown(first.el, dinnerCell).click();
+  await until(() => w.posts.length === 1, '第一笔在途');
+  first.el.remove();
+  const back = await open(w, { sameSession: true, hash: `#/admin/cooking-log?plan=${PLAN}&revision=${OLD}` });
+  await until(() => box(back.el, ...LUNCH_A), '重开在历史版本上');
+  shown(back.el, LUNCH_A).click(); // 排在第一笔后面
+  w.onView = () => ({ message: 'unavailable' }); w.onViewStatus = 503;
+  land();
+  await until(() => w.posts.length === 2 && pages.inspectReloadSafety().reason === 'clear', '第一笔存好、对账没读到；后一笔被拒');
+  for (let i = 0; i < 5; i++) await turn();
+  const status = () => back.el.querySelector('.adm-cooking-status');
+  assert.deepEqual([w.records.length, back.el.querySelectorAll('[data-cooking-undo]').length], [1, 0], '第一笔已记下；回执带不来这份列表，页面上还没有撤销入口');
+  assert.match(status().textContent, /到了保存上限/, '后一笔被拒的原因在');
+  assert.match(status().textContent, /已经保存/, '第一笔「已保存、列表可能不全」的说明也在');
+  const retry = status().querySelector('button');
+  assert.ok(retry, '仍给「重试读取」，没被后一笔的原因遮掉');
+  w.onView = null; w.onViewStatus = undefined;
+  retry.click();
+  await until(() => back.el.querySelector('[data-cooking-undo]'), '重试读到历史记录');
+  assert.doesNotMatch(status().textContent, /已经保存/);
+  assert.match(status().textContent, /到了保存上限/, '没存下的那一下照旧说明');
+});
