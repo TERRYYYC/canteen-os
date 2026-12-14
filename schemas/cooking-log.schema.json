@@ -37,7 +37,7 @@
     },
     "CookingRecord": {
       "type": "object",
-      "description": "一格一次。recipeKey 是跨版本不变的菜谱身份：知识库菜为 recipe:<recipeId>，缺身份的旧菜为 dish:<dishRef>。dishRef、recipeVersion 和 planRevision 记确认时计划与菜谱的版本；updatedAt 和 revision 记这一格最近一次改动的时刻与序号。不含菜名、凭据、来源或个人说明",
+      "description": "一格一次。recipeKey 是跨版本不变的菜谱身份：知识库菜为 recipe:<recipeId>，缺身份的旧菜为 dish:<dishRef>。refs 是确认时这一餐里指向同一道菜的各个固定引用（同餐重复行、同一菜谱的几个版本），只计一次；planRevision 是确认时读到的计划提交。撤销只改 status、updatedAt 和 revision，不改确认时的依据。不含菜名、凭据、来源或个人说明",
       "properties": {
         "date": {
           "type": "string",
@@ -51,17 +51,13 @@
           "type": "string",
           "pattern": "^(?:recipe:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|dish:[a-z][a-z0-9-]*)$"
         },
-        "dishRef": {
-          "$ref": "common.schema.json#/$defs/Id",
-          "description": "确认时计划指向的菜谱文件 id"
-        },
-        "recipeVersion": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "minimum": 1,
-          "description": "确认时的菜谱版本；旧菜没有版本，为 null"
+        "refs": {
+          "type": "array",
+          "minItems": 1,
+          "description": "确认时这一格的各个固定引用，至少一个，文件 id 不重复",
+          "items": {
+            "$ref": "#/$defs/CookingRef"
+          }
         },
         "planRevision": {
           "type": "string",
@@ -86,12 +82,34 @@
         "date",
         "mealType",
         "recipeKey",
-        "dishRef",
-        "recipeVersion",
+        "refs",
         "planRevision",
         "status",
         "updatedAt",
         "revision"
+      ],
+      "additionalProperties": false
+    },
+    "CookingRef": {
+      "type": "object",
+      "description": "确认时这一格指向菜谱文件的一个固定引用",
+      "properties": {
+        "dishRef": {
+          "$ref": "common.schema.json#/$defs/Id",
+          "description": "菜谱文件 id：kb-<recipeId 去横线>-v<版本>，或旧菜 id"
+        },
+        "recipeVersion": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "这一份引用的菜谱版本；旧菜没有版本，为 null"
+        }
+      },
+      "required": [
+        "dishRef",
+        "recipeVersion"
       ],
       "additionalProperties": false
     }

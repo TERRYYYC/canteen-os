@@ -23,7 +23,19 @@ const bundle = await esbuild.build({
   define: { 'import.meta.env': JSON.stringify({ BASE_URL: '/', VITE_LOCAL_MODE: '1', VITE_WORKER_URL: 'https://fixture.invalid' }) },
 });
 await writeFile(join(temp, 'menu.mjs'), bundle.outputFiles[0].text);
+// 托管模式的构建（没有 VITE_LOCAL_MODE）：托管部署没有私有存储，Worker 对谁都关闭实做记录。
+const hostedBundle = await esbuild.build({
+  stdin: { contents: `export {render as menu} from './src/pages/menu';
+    export {projectTeamMeals} from '@canteenos/core';
+    export {ensureKitchenAccess, canRecordCooking, kitchenAccess} from './src/admin/local-access';
+    export {clearToken} from './src/admin/token';
+    export {render as cookingLog} from './src/pages/admin/cooking-log';`, resolveDir: web },
+  bundle: true, write: false, format: 'esm', platform: 'browser', loader: { '.css': 'empty' },
+  define: { 'import.meta.env': JSON.stringify({ BASE_URL: '/', VITE_WORKER_URL: 'https://fixture.invalid' }) },
+});
+await writeFile(join(temp, 'hosted.mjs'), hostedBundle.outputFiles[0].text);
 const pages = await import(pathToFileURL(join(temp, 'menu.mjs')));
+const hosted = await import(pathToFileURL(join(temp, 'hosted.mjs')));
 
 const session = new Map();
 globalThis.sessionStorage = { getItem: k => session.get(k) ?? null, removeItem: k => session.delete(k), setItem: (k, v) => session.set(k, String(v)) };
@@ -139,4 +151,40 @@ test('菜单回看入口：访客和本机采购账户看不到；会话结束�
   assert.deepEqual(entries(saved.el), [], '退出后入口消失');
   assert.doesNotMatch(saved.el.textContent, /酸辣白菜|团队菜单/, '退出后私有菜单内容也清掉');
   saved.el.remove();
+});
+
+test('托管模式（非本机构建）：没有私有存储，菜单页没有实做记录入口；直接打开这一页也一次都不读', async () => {
+  // 托管的服务不分角色，持令牌者能管厨房；但没有本机仓库绑定，实做记录对谁都关闭。
+  hosted.clearToken();
+  assert.deepEqual([hosted.canRecordCooking(), hosted.kitchenAccess()], [false, false], '没有令牌');
+  session.set('canteenos.token', 'T'.repeat(43));
+  const calls = [];
+  serve = async (raw) => {
+    const url = new URL(raw); calls.push(url.pathname);
+    if (url.pathname === '/source/plan/' + planId) return Response.json({ commit: revision, blobSha: 'b'.repeat(40), content: plan });
+    if (url.pathname === '/catalog') return Response.json(catalog);
+    if (url.pathname === '/asset') return new Response('image', { headers: { 'X-Source-Revision': revision, 'Content-Type': 'image/png' } });
+    return Response.json({}, { status: 404 });
+  };
+  await hosted.ensureKitchenAccess();
+  assert.deepEqual([hosted.canRecordCooking(), hosted.kitchenAccess()], [false, true], '持令牌者能管厨房，但不能记实做');
+  const el = new Element('section'); document.body.append(el);
+  await hosted.menu(el, {
+    lang: 'zh', t: k => k, route: 'menu', rest: '', planId, refreshLocalPublication: async () => {},
+    publication: { kind: 'team-meals', manifest: { plans: [planId] } }, publicationError: null,
+    planSelection: { id: planId, choices: [], href },
+    data: { loadPublishedTeamPlan() { return { kind: 'team-meals', planId, sourceRevision: publishedRevision, issues: [], projection: published() }; } },
+  });
+  for (let i = 0; i < 4; i++) await turn();
+  assert.match(el.textContent, /酸辣白菜/, '托管下菜单照常');
+  assert.deepEqual(entries(el), [], '托管下没有实做记录入口');
+  // 直接打开这一页：守卫拦下、说明原因，一次都不读
+  const page = new Element('section'); document.body.append(page);
+  location.hash = `#/admin/cooking-log?plan=${planId}`;
+  await hosted.cookingLog(page, { lang: 'zh', t: k => k, route: 'admin', rest: '', planId, setReloadCoverage() {} }, '');
+  assert.match(page.textContent, /只有师傅和管理员能查看和勾选实做记录/);
+  assert.equal(page.querySelectorAll('input[data-cooking-cell]').length, 0);
+  assert.ok(!calls.some(path => path.startsWith('/cooking-logs')), '一次实做记录的请求都没发');
+  assert.ok(!calls.includes('/local/capabilities'), '托管下不读本机能力');
+  el.remove(); page.remove();
 });

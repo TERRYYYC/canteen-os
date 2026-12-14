@@ -4,19 +4,22 @@
  * 按周、日、餐次画勾选表：一格 = 日期 + 餐次 + 稳定菜谱身份。勾上是「那一次做过」，再点是撤销；
  * 没有记录的格就是未确认。备料勾选和计划行数量都不经过这里。换菜后留下的记录单独列出，仍计次、可撤销。
  *
- * 写入只发目标状态，带勾选时看到的那一版计划（提交号和计划文件指纹）和记录修订（新建 If-None-Match、
- * 更新 If-Match）。结果不确定（409、断线、5xx）时先 GET 重读比较：已是目标状态就完成；没到才带新条件
- * 重放一次。所以连点、重试、刷新、换版本都不会多记。
+ * 写入只发目标状态，带点的时候看到的那一版计划（提交号和计划文件指纹）和记录修订（新建 If-None-Match、
+ * 更新 If-Match）。同一时间只有一笔未落定的写入，后点的排队，轮到它时仍按点的时候看到的那一版发出。
+ * 结果不确定（409、断线、5xx）时先 GET 重读比较：已是目标状态就是完成；菜单被别人改了就按最新菜单重画、
+ * 由师傅重新点，不替他确认没看过的菜单；记录被别人写过时，只有这一格自己从点的时候起没被动过才带新修订重发一次。
+ * 所以连点、重试、刷新、换版本都不会多记，也不会盖掉别人更新的改动。
  *
- * 应用内只显示次数，不做趋势、评分或经营分析。只有师傅和管理员能到这里：Worker 的权限矩阵是最终一道，
- * 菜单入口和这里的守卫看的是服务给的「能记实做」标志——本机采购账户共享排菜和发布，但不继承它。
+ * 应用内只显示次数，不做趋势、评分或经营分析。只有师傅和管理员能到这里，而且只在本机模式（私有存储）下有入口：
+ * Worker 的权限矩阵是最终一道，菜单入口和这里的守卫看的是服务给的「能记实做」标志——本机采购账户共享排菜和发布，
+ * 但不继承它；托管部署没有私有存储，Worker 对谁都关闭。
  */
 import './cooking-log.css';
 import { cookingCsv, cookingWeekDays, cookingWeekStart, shiftIsoDate } from '@canteenos/core';
 import type { CookingRecord, CookingStatus, MealType } from '@canteenos/core';
 import { getCookingLogApi } from '../../api/cooking-log';
 import type { CookingChange, CookingLogView, CookingRank, CookingSlot, CookingWriteResult } from '../../api/cooking-log';
-import { isApiError } from '../../api/types';
+import { ApiError, isApiError } from '../../api/types';
 import type { WriteCondition } from '../../api/types';
 import { canRecordCooking } from '../../admin/local-access';
 import { apiMessage, busy, errorCard, notice, sessionExpired, topBar } from '../../admin/kit';
@@ -69,6 +72,17 @@ const copy = {
   latest: ['回到最新版', 'Back to the latest menu', 'До актуальної версії'],
   gone: ['菜单计划已更新：这一格已不在最新菜单里，没有记下。', 'The menu plan changed: this dish is no longer on the current menu, so it was not marked.',
     'План меню змінився: цієї страви вже немає в актуальному меню, тому її не відмічено.'],
+  changed: ['菜单计划已更新，已换成最新菜单。刚才那一下没有记下，请看过新菜单后再勾。',
+    'The menu plan changed and the latest menu is now shown. That click was not saved; check the new menu and mark again.',
+    'План меню змінився, тепер показано актуальне меню. Ту позначку не збережено; перегляньте нове меню й відмітьте знову.'],
+  changedUndo: ['菜单计划已更新，已换成最新菜单。刚才的撤销没有保存，看过之后再点一次。',
+    'The menu plan changed and the latest menu is now shown. That undo was not saved; check it and click again.',
+    'План меню змінився, тепер показано актуальне меню. Скасування не збережено; перегляньте й натисніть ще раз.'],
+  raced: ['这一格刚被别人改过，已显示最新状态。确认无误后再点一次。', 'Someone else just changed this cell; the latest state is now shown. Click again once you have checked it.',
+    'Хтось щойно змінив цю клітинку; тепер показано актуальний стан. Перевірте й натисніть ще раз.'],
+  tooLarge: ['实做记录到了保存上限，这次操作没有生效，已存的记录不受影响。请联系管理员处理。',
+    'The cooking log has reached its storage limit; this action did not take effect and existing records are untouched. Ask an admin to look at it.',
+    'Журнал досяг межі зберігання; ця дія не виконана, наявні записи не змінені. Попросіть адміністратора розібратися.'],
   forbidden: ['只有师傅和管理员能查看和勾选实做记录。', 'Only chefs and admins can view and mark the cooking log.', 'Лише шеф і адміністратори можуть переглядати й відмічати журнал.'],
   badResponse: ['后台回的实做记录读不懂，这一下没有记。请刷新页面再看。', "The back office returned a cooking log that can't be read; nothing was marked. Reload the page and check.",
     'Журнал із сервера не читається; нічого не відмічено. Оновіть сторінку й перевірте.'],
@@ -81,20 +95,28 @@ const text = (lang: Lang, key: Key, params: Record<string, string | number> = {}
 };
 const MEALS: readonly MealType[] = ['breakfast', 'lunch', 'dinner'];
 const REVISION = /^[0-9a-f]{40}$/;
-/** 这些状态码是明确拒绝：请求没有落盘的可能，不需要重读核实。 */
-const DEFINITE = new Set([400, 401, 403, 404, 422, 428]);
+/** 这些状态码是明确拒绝：请求没有落盘的可能，不需要重读核实。413 是保存会让记录越过读取上限，Worker 零提交。 */
+const DEFINITE = new Set([400, 401, 403, 404, 413, 422, 428]);
 
-/** 一格的键：日期 + 餐次 + 稳定身份，与 Worker 的格子一一对应。读不到身份的菜各算各的。 */
+/** 一次写入在整页更新把关那里的票据：发出时领，落定时销。 */
+type Ticket = Parameters<AuxiliaryEditHandle['markUnknown']>[0];
+
+/** 一格的键：日期 + 餐次 + 稳定身份，与 Worker 的格子一一对应。读不到身份的菜各算各的，用它的引用区分。 */
 const cellKey = (cell: { date: string; mealType: MealType; recipeKey: string | null; dishRef: string }): string =>
   `${cell.date}|${cell.mealType}|${cell.recipeKey ?? `unreadable:${cell.dishRef}`}`;
-const recordOf = (records: CookingRecord[], key: string): CookingRecord | undefined => records.find((record) => cellKey(record) === key);
+/** 记录一定有身份：它的键就是它所在那一格的键。 */
+const recordKey = (record: CookingRecord): string => `${record.date}|${record.mealType}|${record.recipeKey}`;
+const recordOf = (records: CookingRecord[], key: string): CookingRecord | undefined => records.find((record) => recordKey(record) === key);
 
 /** 导出文件名用本地日期，不用时间戳：师傅找的是「哪一天导出的那份」。 */
 export function exportFileName(kind: 'json' | 'csv', isoDate: string): string {
   return `cooking-log${/^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? `-${isoDate}` : ''}.${kind}`;
 }
 
-/** 一次要写的目标：菜单上的某一格，或已离开菜单的一条记录（coordinates 是它自己那一版计划）。 */
+/**
+ * 一次要写的目标：菜单上的某一格，或已离开菜单的一条记录。coordinates 是这次点击所依据的那一版计划——点的时候画着的菜单，
+ * 或记录自己那一版；排队等前一笔的时候页面换了菜单，这一笔也不跟着换。
+ */
 interface Target { key: string; date: string; mealType: MealType; dishRef: string; onMenu: boolean; coordinates: { revision: string; planBlobSha: string } }
 
 function download(blob: Blob, name: string): void {
@@ -136,6 +158,12 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   let monday = week;
   /** 保存中的格：键 → 目标状态。保存中不能再点，也不多记。 */
   const pending = new Map<string, CookingStatus>();
+  /**
+   * 排队等着保存的点击，seen 是点的时候这一格的修订。同一时间只有一笔未落定的写入：后点的等前一笔落定再发，
+   * 响应就总是按先后到达，较早的响应盖不掉新状态。
+   */
+  const queue: { target: Target; status: CookingStatus; seen: number }[] = [];
+  let draining = false;
 
   const exportButtons = (['json', 'csv'] as const).map((kind) => {
     const button = h('button', { type: 'button', class: 'adm-btn', 'data-cooking-export': kind }, t(kind === 'json' ? 'exportJson' : 'exportCsv'));
@@ -158,16 +186,33 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   const stopAuth = onAuthSessionChange(() => { if (!canRecordCooking()) replace(root); });
   onDetached(el, () => { stopAuth(); reload.dispose(); });
 
-  const warn = (message: string, action?: { label: string; href: string }): void => replace(statusBox, notice({ kind: 'warn', text: message, action }));
+  /** 状态栏里如果是「要师傅留意并重新操作」的提示（warned），下一次保存成功就清掉，免得他照提示重新勾过之后还挂着「没有记下」。 */
+  let warned = false;
+  const warn = (message: string, action?: { label: string; href: string }): void => { warned = true; replace(statusBox, notice({ kind: 'warn', text: message, action })); };
   const inform = (message: string): void => replace(statusBox, notice({ kind: 'info', text: message }));
-  /** 保存成功后的视图。实做记录不改计划：原本看的就是最新版时，格子依据跟着提交前进，仍是最新版；原本看的是旧版就还是旧版。 */
-  const fromWrite = (result: CookingWriteResult): void => {
-    const current = view!.revision === view!.commit;
-    view = { ...view!, commit: result.commit, revision: current ? result.commit : view!.revision, blobSha: result.blobSha,
-      records: result.records, leaderboard: result.leaderboard, offMenu: result.offMenu };
+  /**
+   * 保存成功后的视图。实做记录不改计划，格子照旧；记录和榜单换成回执里的。
+   * 「已不在这版菜单里」按页面正画着的这一版菜单算：原来在列表里的换成回执里的新记录，撤销了的去掉。
+   * 回执不带这份列表——Worker 不知道页面画的是哪一版菜单，撤销历史菜时它手里的只是那一版旧菜单。
+   * 原本看的就是最新版、且这次提交之前菜单没被别人改过，格子依据就跟着提交前进，仍是最新版。
+   * 返回 true：原本看的是最新版，但提交之前菜单被别人改过，现在画的已经是较早的一版。
+   */
+  const fromWrite = (result: CookingWriteResult): boolean => {
+    const wasLatest = view!.revision === view!.commit;
+    const menuSame = result.planBlobSha === view!.planBlobSha;
+    view = { ...view!, commit: result.commit, blobSha: result.blobSha, records: result.records, leaderboard: result.leaderboard,
+      revision: wasLatest && menuSame ? result.commit : view!.revision,
+      offMenu: view!.offMenu.flatMap((entry) => {
+        const record = recordOf(result.records, recordKey(entry.record));
+        return record?.status === 'done' ? [{ record, planBlobSha: entry.planBlobSha }] : [];
+      }) };
+    return wasLatest && !menuSame;
   };
-  /** bad_response 在共用文案表里没有条目，落到「连不上后台」并不属实：这里如实说。 */
-  const messageOf = (failure: unknown): string => isApiError(failure) && failure.code === 'bad_response' ? t('badResponse') : apiMessage(failure, lang);
+  /** bad_response 和 too_large 在共用文案表里没有对的条目（前者落到「连不上后台」，后者说的是照片）：这里如实说。读取、保存、导出都走它。 */
+  const messageOf = (failure: unknown): string => {
+    if (!isApiError(failure)) return apiMessage(failure, lang);
+    return failure.code === 'bad_response' ? t('badResponse') : failure.code === 'too_large' ? t('tooLarge') : apiMessage(failure, lang);
+  };
   const weekday = (date: string): string => new Intl.DateTimeFormat(LANG_TAG[lang], { weekday: 'short', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`));
   /** 榜单里有这道菜的名字；不在榜单（从没做过）就退回它的引用。 */
   const nameOf = (recipeKey: string, fallback: string): string => pick(view!.leaderboard.find((rank) => rank.recipeKey === recipeKey)?.name, lang) || fallback;
@@ -186,7 +231,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     if (slot.recipeKey) {
       input.addEventListener('click', () => {
         const current = view && recordOf(view.records, key);
-        void save({ key, date: slot.date, mealType: slot.mealType, dishRef: slot.dishRef, onMenu: true,
+        save({ key, date: slot.date, mealType: slot.mealType, dishRef: slot.dishRef, onMenu: true,
           coordinates: { revision: view!.revision, planBlobSha: view!.planBlobSha } }, current?.status === 'done' ? 'undone' : 'done');
       });
     }
@@ -227,12 +272,13 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     const offMenu = h('section', { class: 'adm-cooking-off-menu', 'data-cooking-off-menu': '', 'aria-labelledby': 'adm-cooking-off-title' },
       h('h3', { id: 'adm-cooking-off-title' }, t('offMenu')));
     for (const { record, planBlobSha } of view.offMenu) {
+      const first = record.refs[0]!;
       const row = h('div', { class: 'adm-cooking-off-row' },
-        h('span', {}, `${mealName(record.mealType)} · ${displayDate(record.date, lang)} · ${nameOf(record.recipeKey, record.dishRef)}`));
+        h('span', {}, `${mealName(record.mealType)} · ${displayDate(record.date, lang)} · ${nameOf(record.recipeKey, first.dishRef)}`));
       if (planBlobSha !== null) {
         const undo = h('button', { type: 'button', class: 'adm-btn adm-btn-ghost adm-cooking-undo', 'data-cooking-undo': '',
-          disabled: pending.has(cellKey(record)) }, t('undo'));
-        undo.addEventListener('click', () => void save({ key: cellKey(record), date: record.date, mealType: record.mealType, dishRef: record.dishRef, onMenu: false,
+          disabled: pending.has(recordKey(record)) }, t('undo'));
+        undo.addEventListener('click', () => save({ key: recordKey(record), date: record.date, mealType: record.mealType, dishRef: first.dishRef, onMenu: false,
           coordinates: { revision: record.planRevision, planBlobSha } }, 'undone'));
         row.append(undo);
       }
@@ -264,7 +310,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     } catch (failure) {
       if (!live()) return;
       if (isApiError(failure) && failure.status === 401) { sessionExpired(el, lang); return; }
-      replace(statusBox, errorCard(apiMessage(failure, lang), () => void load()));
+      replace(statusBox, errorCard(messageOf(failure), () => void load()));
       ctx.setReloadCoverage?.('read-only');
     }
   }
@@ -276,52 +322,86 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     } catch { return null; }
   }
 
-  /**
-   * 把一格写成目标状态。结果不确定时先重读比较，不用无锁重试：
-   *  - 已是目标状态：完成（那一次其实已经生效）。
-   *  - 菜单已改：这一格还在最新菜单里就按最新坐标重放一次；已被换走就按最新菜单重画并说明。
-   *  - 记录被别人写过：带重读到的修订重放一次。断线或服务故障不自动重发，等下一次点击。
-   */
-  async function save(target: Target, status: CookingStatus): Promise<void> {
+  /** 点一下：记下目标状态和当时这一格的修订，排进队列。这一格已在保存或已排队就不再记，也不多发请求。 */
+  function save(target: Target, status: CookingStatus): void {
     if (!view || !live() || pending.has(target.key)) return;
-    const ticket = reload.beginOperation('write');
     pending.set(target.key, status); generation++; paint();
+    queue.push({ target, status, seen: recordOf(view.records, target.key)?.revision ?? 0 });
+    if (!draining) { draining = true; void drain(); }
+  }
+
+  /** 一笔落定（保存成功，或者已经查清没存下并说明原因）才发下一笔。 */
+  async function drain(): Promise<void> {
+    try {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        try { await writeOne(next.target, next.status, next.seen); }
+        finally { pending.delete(next.target.key); generation++; if (live()) paint(); }
+      }
+    } finally { draining = false; }
+  }
+
+  /**
+   * 发出这一笔并等它有结论。seen 是师傅点的时候这一格的修订。结果不确定时先重读比较，不用无锁重试：
+   *  - 已是目标状态：完成（那一次其实已经生效）。
+   *  - 菜单已改（409 `/planBlobSha`）：按最新菜单重画并说明，不替师傅确认没看过的菜单——要记就重新点。
+   *    正在看较早的一版时不重读，提示回到最新版。
+   *  - 记录被别人写过：只有这一格自己从点的时候起没被动过（冲突来自别的格）才带重读到的修订重发一次；
+   *    这一格也被改过就显示最新状态，由师傅看过再点。
+   *  - 断线或服务故障不自动重发，如实提示，等下一次点击。
+   * 正常返回＝这一笔有了结论（存好了，或者查清没存下并说明了原因）；抛出＝没存下、要显示原因。
+   */
+  async function attempt(target: Target, status: CookingStatus, seen: number, ticket: Ticket): Promise<void> {
+    // 勾选所依据的那一版计划是师傅点的时候看到的那一版：菜单上的格子是当时画着的菜单，离开菜单的记录是它自己那一版。
+    // 排队等前一笔的时候页面可能已经换成别的菜单，这一笔不跟着换。
     const change = (): CookingChange => ({ date: target.date, mealType: target.mealType, dishRef: target.dishRef, status,
-      planRevision: target.onMenu ? view!.revision : target.coordinates.revision, planBlobSha: target.onMenu ? view!.planBlobSha : target.coordinates.planBlobSha });
+      planRevision: target.coordinates.revision, planBlobSha: target.coordinates.planBlobSha });
     const condition = (blobSha: string | null): WriteCondition => blobSha === null ? { ifNoneMatch: '*' } : { ifMatch: blobSha };
-    const stalePlan = (failure: unknown): boolean => isApiError(failure) && failure.code === 'conflict' && failure.errors[0]?.path === '/planBlobSha';
-    const settle = async (failure: unknown): Promise<void> => {
-      const conflict = isApiError(failure) && failure.code === 'conflict';
-      const planChanged = stalePlan(failure);
-      const latest = { label: t('latest'), href: cookingLogHref(planId, monday, null) };
-      // 较早那一版里的勾选永远落不到当前菜单上：不重读、不重放，请师傅回到最新版。
-      if (planChanged && view!.revision !== view!.commit) { warn(t('older'), latest); return; }
-      // 当前视图下计划改了就重读最新版；其余情况重读正在看的那一版。
-      const fresh = await reread(planChanged ? null : view!.revision);
-      if (!fresh) throw failure;                                      // 重读也失败：按没存下处理，如实提示
-      view = fresh;
-      if ((recordOf(fresh.records, target.key)?.status ?? 'undone') === status) return;
-      if (!conflict) throw failure;
-      if (target.onMenu && !fresh.slots.some((slot) => cellKey(slot) === target.key)) { warn(t('gone'), latest); return; }
-      fromWrite(await api.setRecord(planId, change(), condition(fresh.blobSha)));
+    const conflict = (failure: unknown): failure is ApiError => isApiError(failure) && failure.code === 'conflict';
+    const planMoved = (failure: unknown): boolean => conflict(failure) && failure.errors[0]?.path === '/planBlobSha';
+    const latest = { label: t('latest'), href: cookingLogHref(planId, monday, null) };
+    const apply = (result: CookingWriteResult): void => {
+      if (warned) { replace(statusBox); warned = false; }
+      if (fromWrite(result) && live()) warn(t('older'), latest);
     };
     try {
-      try { fromWrite(await api.setRecord(planId, change(), condition(view.blobSha))); }
-      catch (caught) {
-        if (isApiError(caught) && DEFINITE.has(caught.status)) throw caught;
-        reload.markUnknown(ticket);
-        await settle(caught);
-      }
-      reload.settleOperation(ticket, 'completed');
+      apply(await api.setRecord(planId, change(), condition(view!.blobSha)));
     } catch (caught) {
+      if (isApiError(caught) && DEFINITE.has(caught.status)) throw caught;
+      reload.markUnknown(ticket);
+      const moved = planMoved(caught);
+      // 较早那一版里的勾选永远落不到当前菜单上：不重读、不重发，请师傅回到最新版。
+      if (moved && view!.revision !== view!.commit) { warn(t('older'), latest); return; }
+      // 菜单改了就重读最新版；其余情况重读正在看的那一版。
+      const fresh = await reread(moved ? null : view!.revision);
+      if (!fresh) throw caught;                                      // 重读也失败：按没存下处理，如实提示
+      view = fresh;
+      if ((recordOf(fresh.records, target.key)?.status ?? 'undone') === status) return;   // 已是目标状态：那一次其实已经生效
+      if (!conflict(caught)) throw caught;
+      if (moved) {
+        // 菜单改了：已按最新菜单重画。勾选没有记下；撤销历史记录不受当前菜单限制，已经保存。
+        const kept = target.onMenu && fresh.slots.some((slot) => cellKey(slot) === target.key);
+        warn(t(target.onMenu ? (kept ? 'changed' : 'gone') : 'changedUndo'));
+        return;
+      }
+      // 记录冲突，而这一格从点的时候起被别人改过：不重发，免得旧的一次点击盖掉对方更新的改动。
+      if ((recordOf(fresh.records, target.key)?.revision ?? 0) !== seen) { warn(t('raced')); return; }
+      apply(await api.setRecord(planId, change(), condition(fresh.blobSha)));
+    }
+  }
+
+  /** 把一格写成目标状态并等它落定。无论哪种结局都落定这张票据：留着不落定，这一页的整页更新会一直被拦。 */
+  async function writeOne(target: Target, status: CookingStatus, seen: number): Promise<void> {
+    if (!view || !live()) return;
+    const ticket = reload.beginOperation('write');
+    try { await attempt(target, status, seen, ticket); }
+    catch (caught) {
       reload.settleOperation(ticket, 'failed');
       if (!live()) return;
       if (isApiError(caught) && caught.status === 401) sessionExpired(el, lang);
-      else if (!stalePlan(caught)) warn(messageOf(caught));
-    } finally {
-      pending.delete(target.key); generation++;
-      if (live()) paint();
+      else warn(messageOf(caught));
+      return;
     }
+    reload.settleOperation(ticket, 'completed');
   }
 
   async function exportAs(kind: 'json' | 'csv', button: HTMLButtonElement): Promise<void> {

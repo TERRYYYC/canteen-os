@@ -515,17 +515,20 @@ export interface ShoppingList {
 }
 /** 实做记录（ADR-0013 §5）：done=那一次做过；undone=撤销了之前的确认。没有记录即未确认。 */
 export type CookingStatus = "done" | "undone";
+/** 确认时这一格指向菜谱文件的一个固定引用：文件 id 和它的版本。旧菜没有版本，为 null。 */
+export interface CookingRef {
+  dishRef: Id;
+  recipeVersion: number | null;
+}
 /** 一格一次：本地日期 + 餐次 + 菜谱稳定身份最多一条。不含菜名、凭据、来源或个人说明。 */
 export interface CookingRecord {
   date: string; // ISO date，计划里的本地日期
   mealType: MealType;
   /** recipe:<recipeId>（知识库菜，跨版本不变）或 dish:<dishRef>（缺身份的旧菜）。 */
   recipeKey: string;
-  /** 确认时计划指向的菜谱文件 id。 */
-  dishRef: Id;
-  /** 确认时的菜谱版本；旧菜没有版本，为 null。 */
-  recipeVersion: number | null;
-  /** 确认时读到的计划提交（40 位）。 */
+  /** 确认时这一餐里指向同一道菜的各个固定引用（同餐重复行、同一菜谱的几个版本），只计一次。撤销不改它。 */
+  refs: CookingRef[];
+  /** 确认时读到的计划提交（40 位）。撤销不改它。 */
   planRevision: string;
   status: CookingStatus;
   /** 这一格最近一次改动的时间（ISO 瞬时）。 */

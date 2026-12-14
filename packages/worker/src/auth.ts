@@ -90,7 +90,9 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   "GET /asset": ["chef", "buyer", "admin"],
   "GET /catalog": ["chef", "buyer", "admin"],
   "GET /shopping-lists": ["chef", "buyer", "admin"],
-  // Cooking logs are private kitchen records (ADR-0013 §5): chefs and admins only, deliberately absent from LOCAL_TEAM.
+  // Cooking logs are private kitchen records (ADR-0013 §5). They live only in the trusted local
+  // repository binding (the Mac's own store); a hosted deployment commits to a repository others can
+  // read, so there they are closed for every role. Chefs and admins only, deliberately absent from LOCAL_TEAM.
   "GET /cooking-logs": ["chef", "admin"],
   "GET /cooking-logs/:planId": ["chef", "admin"],
   "POST /cooking-logs/:planId": ["chef", "admin"],
@@ -115,7 +117,13 @@ const LOCAL_TEAM = new Set([
   "POST /knowledge/favorites/candidates/:id/review",
 ]);
 
+/** Endpoints whose records must stay private: allowed only where the trusted local repository binding is present. */
+const PRIVATE_STORE = new Set([
+  "GET /cooking-logs", "GET /cooking-logs/:planId", "POST /cooking-logs/:planId",
+]);
+
 export function isAllowed(endpoint: string, role: Role, env?: Env): boolean {
+  if (PRIVATE_STORE.has(endpoint) && !env?.LOCAL_REPOSITORY) return false;
   if (env?.LOCAL_REPOSITORY && role === "buyer" && LOCAL_TEAM.has(endpoint)) return true;
   const allowed = PERMISSIONS[endpoint];
   return allowed !== undefined && allowed.includes(role);

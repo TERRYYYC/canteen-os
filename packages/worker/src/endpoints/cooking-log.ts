@@ -10,12 +10,18 @@
  * 请求带着勾选时看到的那一版计划（planRevision 与计划文件的 planBlobSha）：版本不可达、内容对不上都拒绝；
  * 新确认（done）还要求当前保存的计划仍是这一份，计划后来改过的迟到勾选一律 409。撤销历史记录
  * （undone）只受记录自身修订（If-Match）控制。目标状态由 core 判定：已是目标状态就零写入，所以
- * 同一次的连点、重试、刷新、重新发布都只计一次。权限在 auth.ts 的矩阵里：仅 chef / admin，
- * 不进本机团队绑定对采购的放宽名单。
+ * 同一次的连点、重试、刷新、重新发布都只计一次。
+ *
+ * 读取上限同时是写入上限：读不出来的文件（单个超过 256 KiB，或文件多于 500 个）写入也不许造出来，
+ * 越界就零提交。写入的回执只由提交之前读到的内容和这次提交的结果组成，不在提交之后再读一遍全库：
+ * 全库读不了（别的计划的文件数越界）不会把一次已经落盘的保存说成失败。
+ *
+ * 权限在 auth.ts 的矩阵里：仅 chef / admin，不进本机团队绑定对采购的放宽名单；而且只在本机仓库绑定
+ * （私有存储）下开放，托管部署对任何角色都是关闭的，一次仓库都不读。
  *
  * 备料勾选住在采购清单里，排菜和发布写的是计划与发布资料，都不经过这里，也不会生成记录。
  */
-import type { AnyDish, AnyMenuPlan, CookingChange, CookingLog, CookingRecord, CookingStatus, I18nString, MealType } from '@canteenos/core';
+import type { AnyDish, AnyMenuPlan, CookingLog, CookingRecord, CookingStatus, I18nString, MealType } from '@canteenos/core';
 import {
   applyCookingState, cookingExport, cookingLeaderboard, cookingLogError, cookingWeekStart, cookingWeeksOf,
   emptyCookingLog, recipeKeyOf, recipeVersionOf,
@@ -25,7 +31,7 @@ import { githubClient } from '../context.js';
 import type { Repository, TreeEntry } from '../github.js';
 import { fail, HttpError, validationFailure } from '../http.js';
 import { ID_RE } from '../paths.js';
-import { checkPrecondition, writePrecondition } from '../preconditions.js';
+import { writePrecondition } from '../preconditions.js';
 import { FULL_REVISION, resolveRevision } from '../revision.js';
 import { stableSerialize } from '../serialize.js';
 import { parseSource } from '../source.js';
@@ -38,8 +44,11 @@ const DIR = 'data/cooking-logs';
 const LOG_FILE_RE = /^data\/cooking-logs\/([a-z][a-z0-9-]*)\.json$/;
 const MEALS: readonly MealType[] = ['breakfast', 'lunch', 'dinner'];
 const CHANGE_KEYS: readonly string[] = ['date', 'mealType', 'dishRef', 'planRevision', 'planBlobSha', 'status'];
+/** 读取和写入共用的上限。读：超过的文件不读；写：会越界的保存不提交。 */
 const MAX_LOG_FILES = 500;
 const MAX_LOG_BYTES = 256 * 1024;
+const TOO_MANY_FILES = '实做记录的文件太多了，这次没有保存';
+const TOO_LARGE_FILE = '这份计划的实做记录太大了，这次没有保存';
 
 /**
  * 一次确认请求：这一格是哪天哪餐的哪个菜谱文件，依据勾选时看到的那一版计划（提交号和计划文件的 blobSha），
@@ -101,7 +110,7 @@ function createSnapshots(gh: Repository) {
       }
     });
   };
-  return { tree, entry, dish };
+  return { tree, entry, dish, gh };
 }
 
 function parseLogText(text: string): CookingLog {
@@ -115,11 +124,14 @@ function parseLogText(text: string): CookingLog {
   return parsed as CookingLog;
 }
 
-async function readStoredLog(gh: Repository, item: TreeEntry): Promise<CookingLog | null> {
+/** 一份已存的记录文件；'too_large' 是超过读取上限，读不出来，但不是数据坏了。 */
+type StoredText = CookingLog | 'too_large' | null;
+
+async function readStoredLog(gh: Repository, item: TreeEntry): Promise<StoredText> {
   if (item.type !== 'blob' || item.mode !== '100644') return null;
-  return remember(item.sha, async () => {
+  return remember(item.sha, async (): Promise<CookingLog | 'too_large' | null> => {
     const bytes = await gh.getBlobBytes(item.sha);
-    if (bytes.length > MAX_LOG_BYTES) return null;
+    if (bytes.length > MAX_LOG_BYTES) return 'too_large';
     try { return parseLogText(new TextDecoder().decode(bytes)); }
     catch (error) {
       if (error instanceof HttpError && error.errors.every((one) => one.code === 'invalid_source')) return null;
@@ -129,18 +141,22 @@ async function readStoredLog(gh: Repository, item: TreeEntry): Promise<CookingLo
 }
 
 /**
- * head 上的全部实做记录。strictPlanId 是本次请求自己那份计划：它坏了必须报错，不能在坏数据上继续写；
- * 别的计划的坏文件不进榜单，记入 skipped 让页面如实说明。
+ * head 上的全部实做记录，以及记录文件的个数。strictPlanId 是本次请求自己那份计划：它坏了或读不出来
+ * 必须报错，不能在坏数据上继续写；别的计划的坏文件不进榜单，记入 skipped 让页面如实说明。
  */
-async function readLogs(gh: Repository, head: string, strictPlanId: string | null) {
-  const tree = await gh.getTree(head, true);
-  const files = tree.filter((item) => LOG_FILE_RE.test(item.path));
-  if (files.length > MAX_LOG_FILES) throw fail('too_large', { message: '实做记录的文件数超过单次读取上限' });
+async function readLogs(snapshots: ReturnType<typeof createSnapshots>, head: string, strictPlanId: string | null) {
+  const files = (await snapshots.tree(head)).filter((item) => LOG_FILE_RE.test(item.path));
+  if (files.length > MAX_LOG_FILES) throw fail('too_large', { message: TOO_MANY_FILES });
   const stored: StoredLog[] = [];
   let skipped = 0;
   for (const item of files) {
     const planId = LOG_FILE_RE.exec(item.path)![1]!;
-    const log = await readStoredLog(gh, item);
+    const log = await readStoredLog(snapshots.gh, item);
+    if (log === 'too_large') {
+      if (planId === strictPlanId) throw fail('too_large', { path: item.path, message: TOO_LARGE_FILE });
+      skipped += 1;
+      continue;
+    }
     if (!log || log.planId !== planId) {
       if (planId === strictPlanId) throw fail('invalid_source', { path: item.path });
       skipped += 1;
@@ -148,24 +164,45 @@ async function readLogs(gh: Repository, head: string, strictPlanId: string | nul
     }
     stored.push({ planId, sha: item.sha, log });
   }
-  return { stored, tree, skipped };
+  return { stored, count: files.length, skipped };
 }
 
-/** 次数榜带上菜名：菜名只用于显示，读不到就是 null，不影响次数。 */
-async function namedLeaderboard(
-  gh: Repository, head: string, records: readonly CookingRecord[],
-): Promise<{ recipeKey: string; count: number; name: I18nString | null }[]> {
-  const snapshots = createSnapshots(gh);
-  await snapshots.tree(head);
+/** 一条记录的菜名：按它各个固定引用依次找，先找 head 上的，再找它那一版计划的。菜名只用于显示，读不到不影响次数。 */
+async function recordName(
+  snapshots: ReturnType<typeof createSnapshots>, head: string, record: CookingRecord,
+): Promise<I18nString | null> {
+  for (const ref of record.refs) {
+    const dish = await snapshots.dish(head, ref.dishRef) ?? await snapshots.dish(record.planRevision, ref.dishRef);
+    if (dish) return dish.name;
+  }
+  return null;
+}
+
+/** 榜上每一道菜最近一次改动的那条记录：菜名取它的。 */
+function newestPerRecipe(records: readonly CookingRecord[]): Map<string, CookingRecord> {
   const latest = new Map<string, CookingRecord>();
   for (const record of records) {
     const seen = latest.get(record.recipeKey);
     if (!seen || record.updatedAt > seen.updatedAt) latest.set(record.recipeKey, record);
   }
+  return latest;
+}
+
+/**
+ * 次数榜带上菜名。菜名只用于显示：读视图和导出里读不到的错照常抛出（strict）；
+ * 保存回执里读不到就是 null，一次已经落盘的保存不因为取名失败而报错。
+ */
+async function namedLeaderboard(
+  snapshots: ReturnType<typeof createSnapshots>, head: string, records: readonly CookingRecord[], strict: boolean,
+): Promise<{ recipeKey: string; count: number; name: I18nString | null }[]> {
+  if (strict) await snapshots.tree(head);
+  const latest = newestPerRecipe(records);
   return Promise.all(cookingLeaderboard(records).map(async (rank) => {
-    const record = latest.get(rank.recipeKey)!;
-    const name = await snapshots.dish(head, record.dishRef) ?? await snapshots.dish(record.planRevision, record.dishRef);
-    return { ...rank, name: name?.name ?? null };
+    const found = await recordName(snapshots, head, latest.get(rank.recipeKey)!).catch((error: unknown) => {
+      if (strict) throw error;
+      return null;
+    });
+    return { ...rank, name: found };
   }));
 }
 
@@ -209,7 +246,8 @@ async function offMenuRecords(
 ): Promise<OffMenuRecord[]> {
   const offMenu: OffMenuRecord[] = [];
   for (const record of records) {
-    if (record.status !== 'done' || cells.has(cellKey(record.date, record.mealType, record.recipeKey, record.dishRef))) continue;
+    const onMenu = cells.has(cellKey(record.date, record.mealType, record.recipeKey, record.refs[0]!.dishRef));
+    if (record.status !== 'done' || onMenu) continue;
     let planBlobSha: string | null = null;
     try {
       const at = await resolveRevision(gh, head, record.planRevision);
@@ -240,10 +278,10 @@ export async function handleCookingLogView(ctx: Ctx): Promise<unknown> {
   const cells = await buildCells(snapshots, revision, plan);
   const slots = [...cells.values()].sort(slotOrder);
 
-  const { stored, skipped } = await readLogs(gh, head, planId);
+  const { stored, skipped } = await readLogs(snapshots, head, planId);
   const own = stored.find((item) => item.planId === planId);
   const records = own?.log.records ?? [];
-  const leaderboard = await namedLeaderboard(gh, head, stored.flatMap((item) => item.log.records));
+  const leaderboard = await namedLeaderboard(snapshots, head, stored.flatMap((item) => item.log.records), true);
   return {
     ok: true, commit: head, revision, planBlobSha: planEntry?.sha ?? null,
     plan: { id: planId, name: plan.name ?? null, weeks: cookingWeeksOf(plan.meals.map((meal) => meal.date)) },
@@ -259,17 +297,13 @@ export async function handleCookingLogView(ctx: Ctx): Promise<unknown> {
 export async function handleCookingLogExport(ctx: Ctx): Promise<unknown> {
   const gh = githubClient(ctx);
   const head = await gh.getHeadSha();
-  const { stored, skipped } = await readLogs(gh, head, null);
   const snapshots = createSnapshots(gh);
+  const { stored, skipped } = await readLogs(snapshots, head, null);
   await snapshots.tree(head);
   const rows = [];
   for (const { planId, log } of stored) {
-    for (const record of log.records) {
-      const dish = await snapshots.dish(head, record.dishRef) ?? await snapshots.dish(record.planRevision, record.dishRef);
-      rows.push({ ...record, planId, name: dish?.name ?? null });
-    }
-  }
-  return { ok: true, ...cookingExport({ generatedAt: new Date(ctx.rt.now()).toISOString(), commit: head, rows }), skipped };
+    for (const record of log.records) rows.push({ ...record, planId, name: await recordName(snapshots, head, record) });
+  }  return { ok: true, ...cookingExport({ generatedAt: new Date(ctx.rt.now()).toISOString(), commit: head, rows }), skipped };
 }
 
 const field = (path: string, code: string, message: string): FieldError => ({ path, code, message });
@@ -293,13 +327,15 @@ function readChange(body: unknown): ChangeRequest {
   return { date, mealType: mealType as MealType, dishRef, status, planRevision: seen(planRevision, '/planRevision', '菜单版本'), planBlobSha: seen(planBlobSha, '/planBlobSha', '菜单内容指纹') };
 }
 
-/** 这一格必须在那个版本的计划里，且能读到菜谱、建立稳定身份；否则不能确认。 */
-async function resolveSlot(
+/**
+ * 请求指的那一行必须在那个版本的计划里；它所在的格子要能读到菜谱、建立稳定身份，否则不能确认。
+ * 返回整个格子：确认记下的是这一餐当时的各个固定引用，不只是被点到的那一行。
+ */
+async function resolveCell(
   gh: Repository, snapshots: ReturnType<typeof createSnapshots>, revision: string, planId: string, change: ChangeRequest,
-): Promise<Pick<CookingChange, 'recipeKey' | 'recipeVersion'>> {
+): Promise<GridSlot & { recipeKey: string }> {
   const plan = await readPlan(gh, await snapshots.entry(revision, planFile(planId)));
-  const row = plan.meals.find((meal) => meal.date === change.date && meal.mealType === change.mealType && meal.dishRef === change.dishRef);
-  if (!row) {
+  if (!plan.meals.some((meal) => meal.date === change.date && meal.mealType === change.mealType && meal.dishRef === change.dishRef)) {
     const day = plan.meals.some((meal) => meal.date === change.date);
     const meal = day && plan.meals.some((item) => item.date === change.date && item.mealType === change.mealType);
     throw fail('invalid_selection', { path: day ? (meal ? '/dishRef' : '/mealType') : '/date', message: '这一格不在这版菜单计划里，请刷新后重试' });
@@ -307,7 +343,8 @@ async function resolveSlot(
   const dish = await snapshots.dish(revision, change.dishRef);
   const recipeKey = dish ? recipeKeyOf(dish, change.dishRef) : null;
   if (!recipeKey) throw fail('unresolved_reference', { path: '/dishRef', message: '这道菜的菜谱资料不可用，暂时不能确认' });
-  return { recipeKey, recipeVersion: dish ? recipeVersionOf(dish) : null };
+  const cells = await buildCells(snapshots, revision, plan);
+  return cells.get(cellKey(change.date, change.mealType, recipeKey, change.dishRef)) as GridSlot & { recipeKey: string };
 }
 
 /** POST /cooking-logs/:planId */
@@ -317,17 +354,6 @@ export async function handleCookingLogWrite(ctx: Ctx): Promise<unknown> {
   const precondition = writePrecondition(ctx.request.headers);
   const gh = githubClient(ctx);
   const path = logFile(planId);
-
-  // 在保存条件下读出当前记录，据此算出目标内容；提交时同一个条件会再核一次。
-  const head = await gh.getHeadSha();
-  const current = await gh.getFile(path, head);
-  checkPrecondition(precondition, current);
-  let base = emptyCookingLog(planId);
-  if (current) {
-    const stored = parseLogText(current.text);
-    if (stored.planId !== planId) throw fail('invalid_source', { path: `${path}#/planId` });
-    base = stored;
-  }
   const snapshots = createSnapshots(gh);
   const planBlobAt = async (at: string): Promise<string | null> => (await snapshots.entry(at, planFile(planId)))?.sha ?? null;
   const stale = () => fail('conflict', { path: '/planBlobSha', message: '菜单计划已更新，请按最新菜单重新勾选' });
@@ -343,37 +369,73 @@ export async function handleCookingLogWrite(ctx: Ctx): Promise<unknown> {
     if (await planBlobAt(revision) !== change.planBlobSha) throw stale();
     return revision;
   };
+  // 写入所依据的那个提交上，计划文件的指纹。写入不动计划文件，所以它也是提交之后的指纹。
+  let currentPlanBlob: string | null = null;
   // 新确认只落在当前保存的菜单上：计划后来改过，迟到的旧勾选一律拒绝。撤销历史记录不受此限。
-  const onCurrentMenu = async (at: string): Promise<void> => {
-    if (change.status === 'done' && await planBlobAt(at) !== change.planBlobSha) throw stale();
+  const onCurrentMenu = (): void => {
+    if (change.status === 'done' && currentPlanBlob !== change.planBlobSha) throw stale();
   };
-  const revision = await seenPlan(head);
-  await onCurrentMenu(head);
-  const identity = await resolveSlot(gh, snapshots, revision, planId, change);
-  const applied = applyCookingState(base, { ...change, ...identity, planRevision: revision }, change.status, new Date(ctx.rt.now()).toISOString());
+
+  // 当前记录和全库都在这一个提交上读出来：保存条件、文件数上限和回执里的次数榜都据此。
+  const head = await gh.getHeadSha();
+  let { stored, count } = await readLogs(snapshots, head, planId);
+  const own = stored.find((item) => item.planId === planId);
+  // 与 commitSingleFile 同一条保存条件：先在这里核，核不过就不往下读计划。
+  if ('create' in precondition ? own !== undefined : own?.sha !== precondition.match) throw fail('conflict');
+
+  /** 对着提交 at 把勾选依据核一遍。basisHead 记最后一次核对所在的提交：回执里的全库和计划指纹都按它。 */
+  let basisHead = head;
+  const check = async (at: string): Promise<string> => {
+    basisHead = at;
+    currentPlanBlob = await planBlobAt(at);
+    const revision = await seenPlan(at);
+    onCurrentMenu();
+    return revision;
+  };
+  const revision = await check(head);
+  const cell = await resolveCell(gh, snapshots, revision, planId, change);
+  const applied = applyCookingState(own?.log ?? emptyCookingLog(planId),
+    { date: cell.date, mealType: cell.mealType, recipeKey: cell.recipeKey, refs: cell.refs, planRevision: revision },
+    change.status, new Date(ctx.rt.now()).toISOString());
   const error = cookingLogError(applied.log);
   if (error !== null) throw fail('invalid_source', { path: error });
 
   let outcome: { commit: string; blobSha: string | null; unchanged: boolean };
-  if (applied.changed) {
+  if (!applied.changed) {
+    outcome = { commit: head, blobSha: own?.sha ?? null, unchanged: true };
+  } else {
+    const bytes = new TextEncoder().encode(stableSerialize(applied.log));
+    // 写入和读取用同一条上限：这次保存会让文件超过读取上限，就不提交。
+    const withinLimits = (): void => {
+      if (bytes.length > MAX_LOG_BYTES) throw fail('too_large', { path: '/status', message: TOO_LARGE_FILE });
+      if (count + (own ? 0 : 1) > MAX_LOG_FILES) throw fail('too_large', { path: '/status', message: TOO_MANY_FILES });
+    };
+    withinLimits();
     outcome = await commitSingleFile(gh, {
-      path, bytes: new TextEncoder().encode(stableSerialize(applied.log)),
+      path, bytes,
       subject: (exists) => `data(cooking-log): ${exists ? '更新' : '新增'} ${planId}`,
       role: ctx.role, endpoint: ctx.endpointConcrete, ifMatch: null, precondition,
-      // 并发落后时换了提交：计划版本是否仍可达、内容是否仍是这一份、当前菜单是否没变，都对着新提交再核一次。
-      verify: async (attemptHead) => { await seenPlan(attemptHead); await onCurrentMenu(attemptHead); },
+      // 并发落后时换了提交：全库换成新提交上的（同一份计划只会由本请求推进，保存条件已保证），文件数、
+      // 计划版本是否仍可达、内容是否仍是这一份、当前菜单是否没变，都对着新提交再核一次。
+      verify: async (attemptHead) => {
+        if (attemptHead !== head) {
+          const again = await readLogs(snapshots, attemptHead, planId);
+          stored = again.stored;
+          count = again.count;
+        }
+        withinLimits();
+        await check(attemptHead);
+      },
     });
-  } else {
-    outcome = { commit: head, blobSha: current?.sha ?? null, unchanged: true };
   }
-  const { stored } = await readLogs(gh, outcome.commit, planId);
-  const leaderboard = await namedLeaderboard(gh, outcome.commit, stored.flatMap((item) => item.log.records));
-  const log = { blobSha: outcome.blobSha, records: applied.log.records };
-  // 页面按请求里的那一版计划画格子，离开菜单的记录也按它算。
-  const cells = await buildCells(snapshots, revision, await readPlan(gh, await snapshots.entry(revision, planFile(planId))));
+
+  // 回执只由提交之前读到的内容和这次提交的结果组成：别的计划的记录是提交之前读到的，这一份换成刚写的。
+  const others = stored.filter((item) => item.planId !== planId).flatMap((item) => item.log.records);
   return {
     ok: true, commit: outcome.commit, blobSha: outcome.blobSha, unchanged: outcome.unchanged, warnings: ctx.warnings,
-    revision, record: applied.record, log, records: log.records, leaderboard,
-    offMenu: await offMenuRecords(gh, snapshots, outcome.commit, planId, log.records, cells),
+    record: applied.record, records: applied.log.records,
+    leaderboard: await namedLeaderboard(snapshots, basisHead, [...others, ...applied.log.records], false),
+    // 页面据此判断它画着的那一版菜单在这次提交之后是不是仍是最新。
+    planBlobSha: currentPlanBlob,
   };
 }

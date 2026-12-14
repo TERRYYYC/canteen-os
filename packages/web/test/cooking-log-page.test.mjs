@@ -50,13 +50,18 @@ const SLOTS = [
   cell('2026-12-14', 'lunch', kbA, '汤咖喱'), cell('2026-12-14', 'lunch', TOMATO, '番茄炒蛋'), cell('2026-12-14', 'dinner', kbB, '古法羊腩煲'),
   cell('2026-12-15', 'lunch', kbA, '汤咖喱'), cell('2026-12-16', 'breakfast', 'ghost', null, { recipeKey: null, recipeVersion: null }),
 ].map(s => ({ ...s, refs: [{ dishRef: s.dishRef, recipeVersion: s.recipeVersion }]}));
-const done = (date, mealType, recipeKey, dishRef, over = {}) => ({ date, mealType, recipeKey, dishRef, recipeVersion: dishRef in KEY ? 1 : null,
-  planRevision: R, status: 'done', updatedAt: '2026-12-14T09:14:00.000Z', revision: 1, ...over });
+const ref = (dishRef) => ({ dishRef, recipeVersion: dishRef in KEY ? 1 : null });
+const done = (date, mealType, recipeKey, dishRef, over = {}) => ({ date, mealType, recipeKey, refs: [ref(dishRef)], planRevision: R,
+  status: 'done', updatedAt: '2026-12-14T09:14:00.000Z', revision: 1, ...over });
 const keyOf = (r) => JSON.stringify([r.date, r.mealType, r.recipeKey]);
 
-/** Same three endpoints as the Worker, in memory: save conditions, target-state writes, stale-plan refusal. */
+/**
+ * Same three endpoints as the Worker, in memory: save conditions, target-state writes, stale-plan refusal.
+ * w.menus 记各个菜单版本上的格子（默认只有 R 这一版）；w.slots 是当前这一版。
+ */
 function worker() {
-  const w = { head: R, planBlobSha: PLAN_BLOB, slots: structuredClone(SLOTS), records: [], blobSha: null, skipped: 0, calls: [], posts: [], gets: 0, onPost: null, onView: null };
+  const w = { head: R, planBlobSha: PLAN_BLOB, slots: structuredClone(SLOTS), menus: new Map(), records: [], blobSha: null, skipped: 0, calls: [], posts: [], gets: 0, onPost: null, onView: null };
+  const slotsAt = (revision) => w.menus.get(revision) ?? w.slots;
   const nameOf = (recipeKey) => w.slots.find(s => s.recipeKey === recipeKey)?.name ?? null;
   const board = () => {
     const counts = new Map();
@@ -64,27 +69,39 @@ function worker() {
     return [...counts].map(([recipeKey, count]) => ({ recipeKey, count, name: nameOf(recipeKey) }))
       .sort((a, b) => b.count - a.count || a.recipeKey.localeCompare(b.recipeKey));
   };
-  const offMenu = () => w.records.filter(r => r.status === 'done' && !w.slots.some(s => keyOf(s) === keyOf(r))).map(record => ({ record, planBlobSha: PLAN_BLOB }));
-  const result = (unchanged, record = null) => ({ ok: true, commit: w.head, blobSha: w.blobSha, unchanged, warnings: [], revision: R, record,
-    log: { blobSha: w.blobSha, records: structuredClone(w.records) }, records: structuredClone(w.records), leaderboard: board(), offMenu: offMenu() });
+  const offMenuAt = (slots) => w.records.filter(r => r.status === 'done' && !slots.some(s => keyOf(s) === keyOf(r))).map(record => ({ record, planBlobSha: PLAN_BLOB }));
+  /**
+   * 与 Worker 的回执一致：只由提交之前的读取和这次提交的结果组成。revision / log / offMenu 是上一版 Worker 会带、
+   * 现在不再带的字段：那份 offMenu 按请求里的那一版菜单算，撤销历史菜时就是一版旧菜单，和页面画的对不上。
+   * 这里照旧带着，证明页面不靠它。
+   */
+  const result = (unchanged, record = null, seen = R) => ({ ok: true, commit: w.head, blobSha: w.blobSha, unchanged, warnings: [], planBlobSha: w.planBlobSha, record,
+    records: structuredClone(w.records), leaderboard: board(),
+    revision: seen, log: { blobSha: w.blobSha, records: structuredClone(w.records) }, offMenu: offMenuAt(slotsAt(seen)) });
   // 与 Worker 一致：没指定版本时格子依据当前提交，所以 revision 就是 commit
   w.view = (revision = w.head) => ({ ok: true, commit: w.head, revision, planBlobSha: w.planBlobSha, plan: { id: PLAN, name: { zh: '第 50 周菜单' }, weeks: ['2026-12-14'] },
-    slots: w.slots, log: { blobSha: w.blobSha, records: structuredClone(w.records) }, leaderboard: board(), offMenu: offMenu(), skipped: w.skipped });
+    slots: w.slots, log: { blobSha: w.blobSha, records: structuredClone(w.records) }, leaderboard: board(), offMenu: offMenuAt(w.slots), skipped: w.skipped });
   w.export = () => ({ ok: true, format: 'canteenos-cooking-log', version: 1, generatedAt: '2026-12-14T09:14:00.000Z', commit: w.head,
     records: w.records.map(r => ({ ...r, planId: PLAN, name: nameOf(r.recipeKey) })), leaderboard: board(), skipped: w.skipped });
   w.post = (change, headers) => {
     const conflict = (path = '') => ({ status: 409, body: { ok: false, errors: [{ path, code: 'conflict', message: 'changed' }] } });
     if (headers.get('If-None-Match') === '*' ? w.blobSha !== null : headers.get('If-Match') !== w.blobSha) return conflict();
-    if (change.planBlobSha !== w.planBlobSha) return conflict('/planBlobSha');
-    const current = w.records.find(r => r.date === change.date && r.mealType === change.mealType && r.dishRef === change.dishRef);
-    if (current?.status === change.status || (!current && change.status === 'undone')) return { status: 200, body: result(true) };
+    // 与 Worker 一致：只有新确认要求菜单仍是看到的这一份；撤销历史记录不受此限。
+    if (change.status === 'done' && change.planBlobSha !== w.planBlobSha) return conflict('/planBlobSha');
+    // 与 Worker 一致：一格 = 日期 + 餐次 + 稳定身份。在菜单上的按格子找；已离开菜单的按它的引用找。
     const slot = w.slots.find(s => s.date === change.date && s.mealType === change.mealType && s.dishRef === change.dishRef);
+    const current = w.records.find(r => r.date === change.date && r.mealType === change.mealType
+      && (slot ? r.recipeKey === slot.recipeKey : r.refs.some(x => x.dishRef === change.dishRef)));
+    if (current?.status === change.status || (!current && change.status === 'undone')) return { status: 200, body: result(true, current ?? null, change.planRevision) };
     // 换走的菜没有格子了，撤销按已有记录自己的身份写；Worker 另外核它那一版计划的指纹。
     if (!slot && !(current && change.status === 'undone')) return { status: 422, body: { ok: false, errors: [{ path: '/dishRef', code: 'unresolved_reference', message: 'x' }] } };
-    const record = { ...done(change.date, change.mealType, slot?.recipeKey ?? current.recipeKey, change.dishRef), status: change.status, revision: (current?.revision ?? 0) + 1 };
+    // 确认记下这一餐当时的各个固定引用和计划提交；撤销只改状态、时间和修订，依据不变。
+    const record = current && change.status === 'undone'
+      ? { ...current, status: 'undone', revision: current.revision + 1 }
+      : { ...done(change.date, change.mealType, slot.recipeKey, change.dishRef, { refs: structuredClone(slot.refs), planRevision: change.planRevision }), status: change.status, revision: (current?.revision ?? 0) + 1 };
     w.records = current ? w.records.map(r => r === current ? record : r) : [...w.records, record];
     w.blobSha = 'c'.repeat(39) + String(w.records.length); w.head = 'e'.repeat(40);
-    return { status: 200, body: result(false, record) };
+    return { status: 200, body: result(false, record, change.planRevision) };
   };
   return w;
 }
@@ -98,7 +115,7 @@ function connect(w, role) {
     w.calls.push(call);
     // 与真实本机服务一致：采购账户也共享厨房（能排菜），只是没有「能记实做」这个标志。
     if (url.pathname === '/local/capabilities') return Response.json({ canManageKitchen: true, ...(role === 'legacy' ? {} : { canRecordCooking: role !== 'buyer' }) });
-    if (url.pathname === `/cooking-logs/${PLAN}` && method === 'GET') { w.gets++; const custom = await w.onView?.(call); return Response.json(custom ?? w.view(url.searchParams.get('revision') ?? undefined)); }
+    if (url.pathname === `/cooking-logs/${PLAN}` && method === 'GET') { w.gets++; const custom = await w.onView?.(call); return Response.json(custom ?? w.view(url.searchParams.get('revision') ?? undefined), custom && w.onViewStatus ? { status: w.onViewStatus } : undefined); }
     if (url.pathname === `/cooking-logs/${PLAN}` && method === 'POST') {
       w.posts.push(call);
       const custom = await w.onPost?.(call);
@@ -174,7 +191,7 @@ test('勾选：第一次带 If-None-Match 和所见的计划版本与 blobSha；
   assert.equal(w.gets, 1, '顺利的保存不用重读');
 });
 
-test('保存成功后页面仍是最新版：不误报「较早的一版」，下一次勾选带新的提交号；之后菜单被改才按最新菜单重读', async () => {
+test('保存成功后页面仍是最新版：不误报「较早的一版」，下一次勾选带新的提交号', async () => {
   const w = worker(); const { el } = await open(w);
   await loaded(w, el);
   const version = () => el.querySelector('.adm-cooking-version');
@@ -184,16 +201,35 @@ test('保存成功后页面仍是最新版：不误报「较早的一版」，�
   await until(() => w.posts.length === 1 && state(shown(el, LUNCH_A)) === 'done', '第一格存好');
   assert.equal(current(), false, '保存一次后仍是最新版，不误报');
   assert.ok(version().textContent.includes('e'.repeat(40)), '版本栏显示保存后的提交');
-  // 之后别处改了计划：这一格还在，应重读最新菜单后带最新坐标重放，而不是请师傅「回到最新版」
-  w.onPost = () => { w.onPost = null; w.planBlobSha = 'd'.repeat(40); return { status: 409, body: { ok: false, errors: [{ path: '/planBlobSha', code: 'conflict', message: 'stale' }] } }; };
-  shown(el, tomatoCell()).click();
-  await until(() => w.posts.length === 3 && state(shown(el, tomatoCell())) === 'done', '带最新坐标重放成功');
-  assert.deepEqual([w.posts[1].body.planRevision, w.posts[1].body.planBlobSha], ['e'.repeat(40), 'b'.repeat(40)], '勾选带保存后的提交号');
-  assert.deepEqual([w.posts[2].body.planRevision, w.posts[2].body.planBlobSha], ['e'.repeat(40), 'd'.repeat(40)], '重放带重读到的最新菜单坐标');
-  assert.equal(w.gets, 2, '只重读一次');
+  shown(el, ['2026-12-14', 'lunch', TOMATO]).click();
+  await until(() => w.posts.length === 2 && state(shown(el, ['2026-12-14', 'lunch', TOMATO])) === 'done', '第二格存好');
+  assert.deepEqual([w.posts[1].body.planRevision, w.posts[1].body.planBlobSha], ['e'.repeat(40), 'b'.repeat(40)], '勾选带保存后的提交号：菜单没变，格子依据跟着提交前进');
+  assert.equal(w.gets, 1, '顺利的保存不重读');
   assert.deepEqual(alerts(el), []);
   assert.equal(current(), false);
-  function tomatoCell() { return ['2026-12-14', 'lunch', TOMATO]; }
+});
+
+test('连着勾两格：后点的等前一笔落定再发，带前一笔之后的记录修订；响应按先后应用，较早的响应盖不掉新状态', async () => {
+  const w = worker(); const { el } = await open(w);
+  await loaded(w, el);
+  const dinner = ['2026-12-14', 'dinner', kbB];
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  // 第一格的响应故意拖住：第二格已经点了，它还没回来
+  w.onPost = async (call) => { if (call.body.dishRef === kbA) await gate; return w.post(call.body, call.headers); };
+  shown(el, LUNCH_A).click();
+  await until(() => w.posts.length === 1, '第一笔发出');
+  shown(el, dinner).click();
+  await until(() => state(shown(el, dinner)) === 'pending', '第二格显示保存中');
+  await turn(); await turn();
+  assert.equal(w.posts.length, 1, '第二笔在排队：前一笔还没落定就不发');
+  assert.equal(pages.inspectReloadSafety().reason, 'saving');
+  release();
+  await until(() => w.posts.length === 2 && state(shown(el, dinner)) === 'done', '第二笔在前一笔落定后发出并存好');
+  assert.deepEqual([state(shown(el, LUNCH_A)), shown(el, LUNCH_A).checked, shown(el, dinner).checked], ['done', true, true], '两格都是已确认');
+  assert.deepEqual([count(el, KEY_A), count(el, KEY_B)], ['1', '1']);
+  assert.equal(w.posts[1].headers.get('If-Match'), 'c'.repeat(39) + '1', '第二笔带前一笔之后的记录修订');
+  assert.equal(w.gets, 1, '两笔都顺利，不用重读');
+  assert.equal(pages.inspectReloadSafety().reason, 'clear');
 });
 
 test('同一次连点只发一个请求：保存中这一格不能再点、也不多记；保存期间整页更新被拦下', async () => {
@@ -249,6 +285,51 @@ test('409 后先重读比较：那一格已是目标状态就完成；没到目�
   assert.deepEqual([state(shown(third.el, LUNCH_A)), count(third.el, KEY_B)], ['unconfirmed', '1']);
   assert.match(alerts(third.el)[0], /有人改过/);
   assert.equal(pages.inspectReloadSafety().reason, 'clear');
+  // (d) 两台设备：对方在这一格先勾了又撤销（修订 2），我这一下是按「还没确认」的样子点的。
+  //     重读后这一格已被别人改过、且不是目标状态：不重发，免得旧的一次点击盖掉对方更新的撤销。
+  const d = worker();
+  const mine = { date: '2026-12-14', mealType: 'lunch', dishRef: kbA, planRevision: R, planBlobSha: PLAN_BLOB, status: 'done' };
+  d.onPost = () => { d.onPost = null; d.post(mine, new Headers({ 'If-None-Match': '*' })); d.post({ ...mine, status: 'undone' }, new Headers({ 'If-Match': d.blobSha })); return conflict; };
+  const fourth = await open(d);
+  await loaded(d, fourth.el);
+  shown(fourth.el, LUNCH_A).click();
+  await until(() => d.posts.length === 1 && alerts(fourth.el).length === 1 && state(shown(fourth.el, LUNCH_A)) === 'undone', '说明这一格刚被别人改过');
+  await turn();
+  assert.equal(d.posts.length, 1, '不重发：师傅那一下没有盖掉对方的撤销');
+  assert.equal(d.records[0].status, 'undone');
+  assert.match(alerts(fourth.el)[0], /这一格刚被别人改过/);
+  assert.equal(count(fourth.el, KEY_A), null);
+  // (e) 「当时」指点击的时候，不是发出的时候。师傅先点午餐（在途），再点撤销晚餐（排队，那时晚餐是修订 1）。
+  //     午餐那一笔等回执时，对方把晚餐撤销又勾回（修订 3），午餐因此冲突、重读、重放成功；页面这时已经知道晚餐是修订 3。
+  //     轮到晚餐发出时对方又动了别的格：再冲突。晚餐在自己点击之后被别人改过，师傅那一下撤销不能重发去盖掉它。
+  const e = worker();
+  const dinnerCell = ['2026-12-14', 'dinner', kbB];
+  const theirs = (status) => ({ date: '2026-12-14', mealType: 'dinner', dishRef: kbB, planRevision: R, planBlobSha: PLAN_BLOB, status });
+  e.records = [done(...dinnerCell.slice(0, 2), KEY_B, kbB)]; e.blobSha = 'f'.repeat(40);
+  let letGo; const held = new Promise(resolve => { letGo = resolve; });
+  e.onPost = async (call) => {
+    e.onPost = (mine) => { e.onPost = null; e.post({ ...theirs('done'), dishRef: TOMATO, mealType: 'lunch', date: '2026-12-14' }, new Headers({ 'If-Match': e.blobSha })); return conflict; };
+    await letGo;
+    e.post(theirs('undone'), new Headers({ 'If-Match': e.blobSha }));
+    e.post(theirs('done'), new Headers({ 'If-Match': e.blobSha }));
+    return conflict;
+  };
+  const fifth = await open(e);
+  await loaded(e, fifth.el);
+  shown(fifth.el, LUNCH_A).click();
+  await until(() => e.posts.length === 1, '午餐那一笔发出');
+  shown(fifth.el, dinnerCell).click();
+  await until(() => state(shown(fifth.el, dinnerCell)) === 'pending', '晚餐的撤销在排队');
+  letGo();
+  await until(() => e.posts.length === 3 && alerts(fifth.el).length === 1 && state(shown(fifth.el, dinnerCell)) !== 'pending', '晚餐那一笔有了结论');
+  await turn();
+  assert.equal(e.posts.length, 3, '午餐重放一次；晚餐只发它那一次，不重发');
+  assert.deepEqual([e.posts[1].body.dishRef, e.posts[2].body.dishRef, e.posts[2].body.status], [kbA, kbB, 'undone']);
+  assert.deepEqual([e.records.find(r => r.recipeKey === KEY_B).status, e.records.find(r => r.recipeKey === KEY_B).revision], ['done', 3], '对方勾回的那一次没被盖掉');
+  assert.deepEqual([state(shown(fifth.el, dinnerCell)), shown(fifth.el, dinnerCell).checked], ['done', true], '如实显示对方改过的样子');
+  assert.match(alerts(fifth.el)[0], /这一格刚被别人改过/);
+  assert.equal(e.gets, 3, '两笔各重读一次');
+  assert.equal(pages.inspectReloadSafety().reason, 'clear');
 });
 
 test('请求断线：先重读核实。服务端已记下就按已记下处理；没记下就恢复原状并提示，不多发请求', async () => {
@@ -287,6 +368,24 @@ test('明确被拒的保存不改样子：显示原因，不重读、不重试�
   await until(() => alerts(el).length === 1, '显示原因');
   assert.match(alerts(el)[0], /资料不可用/);
   assert.deepEqual([state(shown(el, LUNCH_A)), refused.posts.length, refused.gets, shown(el, LUNCH_A).disabled], ['unconfirmed', 1, 1, false]);
+  // 到了保存上限（413）：Worker 零提交。共用文案里 too_large 说的是照片，这里如实说实做记录。
+  const capped = worker();
+  capped.onPost = () => ({ status: 413, body: { ok: false, errors: [{ path: '/status', code: 'too_large', message: '照片太大了，从后台页面正常上传' }] } });
+  const full = await open(capped);
+  await loaded(capped, full.el);
+  shown(full.el, LUNCH_A).click();
+  await until(() => alerts(full.el).length === 1, '显示到了上限');
+  assert.match(alerts(full.el)[0], /实做记录到了保存上限[\s\S]*没有生效/);
+  assert.doesNotMatch(alerts(full.el)[0], /照片/);
+  assert.deepEqual([state(shown(full.el, LUNCH_A)), capped.gets, capped.posts.length], ['unconfirmed', 1, 1], '明确被拒：不重读、不重试');
+  // 文件数越界之后读取也被拒（413）：错误卡片同样如实说，不说成照片
+  const overflow = worker();
+  overflow.onViewStatus = 413; overflow.onView = () => ({ ok: false, errors: [{ path: '', code: 'too_large', message: '照片太大了，从后台页面正常上传' }] });
+  const flooded = await open(overflow);
+  await until(() => alerts(flooded.el).length === 1, '读不出来时说明原因');
+  assert.match(alerts(flooded.el)[0], /实做记录到了保存上限[\s\S]*没有生效/);
+  assert.doesNotMatch(alerts(flooded.el)[0], /照片|连不上后台/);
+  assert.equal(flooded.el.querySelectorAll('input[data-cooking-cell]').length, 0);
   const buyer = worker();
   buyer.onPost = () => ({ status: 403, body: { ok: false, errors: [{ path: '', code: 'forbidden', message: '' }] } });
   const denied = await open(buyer);
@@ -304,18 +403,26 @@ test('明确被拒的保存不改样子：显示原因，不重读、不重试�
   assert.equal(stale.el.querySelectorAll('input[data-cooking-cell]').length, 0, '私有内容不再显示');
 });
 
-test('迟到的旧勾选：菜单已改。这道菜还在就重读后带最新坐标重放一次；已被换走就按最新菜单重画并说明', async () => {
+test('迟到的旧勾选：菜单已改。按最新菜单重画并说明，不替师傅确认没看过的菜单；重新点击才带最新坐标；已被换走就说明没有记下', async () => {
   const stale = () => ({ status: 409, body: { ok: false, errors: [{ path: '/planBlobSha', code: 'conflict', message: 'stale' }] } });
-  // (a) 别处改了计划，这一格还在
+  // (a) 别处改了计划，这一格还在：师傅只点过一次，就只发这一个请求
   const kept = worker();
   kept.onPost = () => { kept.onPost = null; kept.planBlobSha = 'd'.repeat(40); return stale(); };
   const first = await open(kept);
   await loaded(kept, first.el);
   shown(first.el, LUNCH_A).click();
-  await until(() => kept.posts.length === 2 && state(shown(first.el, LUNCH_A)) === 'done', '带最新坐标重放成功');
-  assert.deepEqual([kept.posts[1].body.planRevision, kept.posts[1].body.planBlobSha], [R, 'd'.repeat(40)]);
-  assert.equal(kept.posts[1].headers.get('If-None-Match'), '*', '记录文件还没建，重放仍是新建');
-  assert.deepEqual([kept.gets, alerts(first.el)], [2, []]);
+  await until(() => kept.posts.length === 1 && alerts(first.el).length === 1 && state(shown(first.el, LUNCH_A)) === 'unconfirmed', '按最新菜单重画并说明');
+  await turn();
+  assert.equal(kept.posts.length, 1, '收到菜单冲突不自动重发');
+  assert.match(alerts(first.el)[0], /菜单计划已更新[\s\S]*没有记下/);
+  assert.equal(kept.gets, 2, '只重读一次');
+  assert.ok(box(first.el, ...LUNCH_A), '这道菜还在最新菜单里，格子照旧');
+  // 师傅看过新菜单再点一次：这时才带最新坐标
+  shown(first.el, LUNCH_A).click();
+  await until(() => kept.posts.length === 2 && state(shown(first.el, LUNCH_A)) === 'done', '重新点击后存好');
+  assert.deepEqual([kept.posts[1].body.planRevision, kept.posts[1].body.planBlobSha], [R, 'd'.repeat(40)], '重新点击带最新菜单坐标');
+  assert.equal(kept.posts[1].headers.get('If-None-Match'), '*', '记录文件还没建，仍是新建');
+  assert.deepEqual([alerts(first.el), kept.gets], [[], 2], '照提示重新勾过之后提示清掉，不用再重读');
   // (b) 这一格已被换走
   const w = worker();
   w.onPost = () => {
@@ -332,6 +439,32 @@ test('迟到的旧勾选：菜单已改。这道菜还在就重读后带最新�
   assert.match(alerts(el)[0], /菜单计划已更新/);
   assert.equal(el.querySelectorAll('input[data-cooking-cell]').length, 4);
   assert.ok(box(el, '2026-12-14', 'lunch', TOMATO), '别的格子还在');
+  // (c) 师傅看着旧菜单连点两格，第一笔的 409 还没回来。前一笔因菜单已改重读之后页面换成了新菜单，
+  //     排队中的后一笔仍带点击时看到的那版菜单发出：Worker 照样拒绝，页面不替他确认没看过的菜单。
+  const queued = worker();
+  const dinner = ['2026-12-14', 'dinner', kbB];
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  queued.onPost = async () => { queued.onPost = null; queued.planBlobSha = 'd'.repeat(40); queued.head = 'f'.repeat(40); await gate; return stale(); };
+  const third = await open(queued);
+  await loaded(queued, third.el);
+  shown(third.el, LUNCH_A).click();
+  await until(() => queued.posts.length === 1, '第一笔发出');
+  shown(third.el, dinner).click();
+  await until(() => state(shown(third.el, dinner)) === 'pending', '第二格在排队');
+  release();
+  await until(() => queued.posts.length === 2 && state(shown(third.el, dinner)) !== 'pending', '第二笔有了结论');
+  await turn();
+  assert.deepEqual([queued.posts[1].body.planRevision, queued.posts[1].body.planBlobSha], [R, PLAN_BLOB], '后一笔带的是点击时看到的那版菜单，不是重读之后的新菜单');
+  assert.equal(queued.posts.length, 2, '两笔各发一次：菜单冲突都不自动重发');
+  assert.deepEqual([state(shown(third.el, dinner)), shown(third.el, dinner).checked, count(third.el, KEY_B)], ['unconfirmed', false, null], '后一笔没有记下');
+  assert.match(alerts(third.el)[0], /菜单计划已更新[\s\S]*没有记下/, '说明的是后一笔');
+  assert.ok(third.el.querySelector('.adm-cooking-version').textContent.includes('f'.repeat(40)), '页面画的是最新菜单');
+  assert.equal(queued.gets, 3, '两笔各重读一次');
+  // 看过新菜单之后再点，才带新菜单的坐标
+  shown(third.el, dinner).click();
+  await until(() => queued.posts.length === 3 && state(shown(third.el, dinner)) === 'done', '重新点击后存好');
+  assert.deepEqual([queued.posts[2].body.planRevision, queued.posts[2].body.planBlobSha], ['f'.repeat(40), 'd'.repeat(40)]);
+  assert.deepEqual([alerts(third.el), pages.inspectReloadSafety().reason], [[], 'clear']);
 });
 
 test('换菜后可撤销历史：不在这一版菜单里的实做记录单独列出，带它自己的计划坐标撤销', async () => {
@@ -362,6 +495,44 @@ test('在旧版视图里撤销历史记录：带记录自己那版计划的坐�
   assert.deepEqual([w.posts[0].body.planRevision, w.posts[0].body.planBlobSha, w.posts[0].body.status], [OLD, PLAN_BLOB, 'undone']);
   assert.deepEqual([w.gets, alerts(el)], [1, []]);
   assert.ok(el.querySelector('.adm-cooking-version').textContent.includes('正在看较早的一版菜单'), '撤销之后看的仍是旧版');
+});
+
+test('两条历史记录：撤销其中一条，另一条仍列着、仍计次（回执里按旧菜单算的列表不采信）', async () => {
+  const w = worker();
+  // OLD 那一版菜单上午餐的汤咖喱和晚餐的羊腩煲都确认过；现在的菜单把这两格换走了
+  w.menus.set(OLD, structuredClone(SLOTS));
+  w.slots = w.slots.filter(s => !((s.date === '2026-12-14' && s.mealType === 'lunch' && s.dishRef === kbA) || s.dishRef === kbB));
+  w.records = [done('2026-12-14', 'lunch', KEY_A, kbA, { planRevision: OLD }), done('2026-12-14', 'dinner', KEY_B, kbB, { planRevision: OLD })];
+  w.blobSha = 'f'.repeat(40);
+  const { el } = await open(w);
+  await until(() => el.querySelectorAll('[data-cooking-undo]').length === 2, '两条历史记录都列着');
+  assert.deepEqual([count(el, KEY_A), count(el, KEY_B)], ['1', '1']);
+  el.querySelectorAll('[data-cooking-undo]')[0].click();
+  await until(() => w.posts.length === 1 && el.querySelectorAll('[data-cooking-undo]').length === 1, '撤销一条存好');
+  assert.deepEqual([w.posts[0].body.planRevision, w.posts[0].body.dishRef, w.posts[0].body.status], [OLD, kbA, 'undone']);
+  assert.deepEqual([count(el, KEY_A), count(el, KEY_B)], [null, '1'], '只减被撤销的那一次');
+  const listed = el.querySelector('[data-cooking-off-menu]').textContent;
+  assert.match(listed, /晚餐/, '撤销汤咖喱之后，羊腩煲那一条（晚餐）还在页面上');
+  assert.doesNotMatch(listed, /午餐/);
+  assert.deepEqual([w.gets, alerts(el)], [1, []], '不用刷新，也不用重读');
+});
+
+test('撤销历史记录时菜单已被别人改过：撤销照常保存，页面如实说明现在看的是较早的一版', async () => {
+  const w = worker();
+  w.slots = w.slots.filter(s => !(s.date === '2026-12-14' && s.mealType === 'lunch' && s.dishRef === kbA));
+  w.records = [done('2026-12-14', 'lunch', KEY_A, kbA, { planRevision: OLD })]; w.blobSha = 'f'.repeat(40);
+  // 在这次提交之前，别处改了菜单。撤销历史记录不受当前菜单限制，所以照常保存。
+  w.onPost = () => { w.onPost = null; w.planBlobSha = 'd'.repeat(40); };
+  const { el } = await open(w);
+  await until(() => el.querySelector('[data-cooking-undo]'), '列出离开菜单的记录');
+  el.querySelector('[data-cooking-undo]').click();
+  await until(() => w.posts.length === 1 && el.querySelector('[data-cooking-off-menu]') === null, '撤销存好');
+  assert.equal(w.records[0].status, 'undone');
+  assert.equal(count(el, KEY_A), null);
+  assert.equal(alerts(el).length, 1);
+  assert.match(alerts(el)[0], /^正在看较早的一版菜单/);
+  assert.ok(el.querySelector('.adm-cooking-version').textContent.includes(R), '格子依据仍是打开时那一版，没有假装成最新');
+  assert.deepEqual([w.gets, el.querySelectorAll('[data-cooking-undo]').length], [1, 0]);
 });
 
 test('换周：上一周、下一周的链接带着计划和菜单版本；没排菜的一周如实说明；地址不对就不发请求', async () => {
@@ -418,7 +589,7 @@ test('导出：JSON 与 CSV 来自同一份明细，CSV 用 core 的同一个函
   assert.deepEqual([...new Uint8Array(await downloads[1].arrayBuffer()).slice(0, 3)], [0xEF, 0xBB, 0xBF]);
   const csv = await downloads[1].text();
   assert.equal(`\uFEFF${csv}`, pages.cookingCsv(document.records), 'CSV 由刚导出的同一份明细生成');
-  assert.ok(csv.startsWith('planId,date,mealType,recipeKey,dishRef,recipeVersion,planRevision,status,updatedAt,revision,name\r\n'));
+  assert.ok(csv.startsWith('planId,date,mealType,recipeKey,refs,planRevision,status,updatedAt,revision,name\r\n'), csv.slice(0, 80));
   assert.equal(cookingCalls(w).filter(c => c.url.pathname === '/cooking-logs').length, 2, '每次导出读一次');
   const denied = worker();
   const refused = await open(denied);

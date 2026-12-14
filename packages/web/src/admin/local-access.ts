@@ -20,9 +20,12 @@ export function canAccessFavorites():boolean {
   return import.meta.env?.VITE_LOCAL_MODE !== '1' || (kitchenAccess() === true && current?.canAccessFavorites === true);
 }
 
-/** 实做记录只给师傅和管理员：本机采购账户共享排菜和发布，但不继承它。服务没给这个标志时按不能处理。 */
+/**
+ * 实做记录只给师傅和管理员，而且只在本机模式（私有存储）下提供：本机采购账户共享排菜和发布，但不继承它；
+ * 托管部署没有私有存储，Worker 对任何角色都关闭这几个端点，所以入口也不给。服务没给这个标志时按不能处理。
+ */
 export function canRecordCooking():boolean {
-  return import.meta.env?.VITE_LOCAL_MODE !== '1' || (kitchenAccess() === true && current?.canRecordCooking === true);
+  return import.meta.env?.VITE_LOCAL_MODE === '1' && kitchenAccess() === true && current?.canRecordCooking === true;
 }
 
 async function localRead<T>(path:string,session:number):Promise<T|undefined> {

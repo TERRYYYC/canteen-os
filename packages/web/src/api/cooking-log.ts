@@ -39,9 +39,13 @@ export interface CookingLogView {
 }
 /** 一次勾选：这一格，加上勾选时看到的那一版计划，和目标状态。 */
 export interface CookingChange { date: string; mealType: MealType; dishRef: string; planRevision: string; planBlobSha: string; status: CookingStatus }
+/**
+ * 一次保存的回执：这次提交、记录文件现在的修订、这份计划现在的记录和次数榜。它只由提交之前的读取和这次提交
+ * 的结果组成。planBlobSha 是这次提交之后计划文件的指纹：写入不动计划，它和页面画着的那一版不同，就是别人改了菜单。
+ */
 export interface CookingWriteResult {
-  commit: string; blobSha: string | null; unchanged: boolean; warnings: string[]; revision: string;
-  records: CookingRecord[]; leaderboard: CookingRank[]; offMenu: OffMenuCookingRecord[];
+  commit: string; blobSha: string | null; unchanged: boolean; warnings: string[]; planBlobSha: string | null;
+  records: CookingRecord[]; leaderboard: CookingRank[];
 }
 export interface CookingExportResult extends CookingExport { skipped: number }
 export interface CookingViewOptions { revision?: string }
@@ -107,11 +111,12 @@ function readOffMenu(value: unknown, planId: string): OffMenuCookingRecord[] {
   });
 }
 function readResult(body: unknown, planId: string): CookingWriteResult {
-  if (!isObject(body) || body.ok !== true || !isSha(body.commit) || !isSha(body.revision) || typeof body.unchanged !== 'boolean'
-    || !(body.blobSha === null || isSha(body.blobSha)) || !Array.isArray(body.warnings) || !body.warnings.every((w) => typeof w === 'string')) throw invalid();
+  if (!isObject(body) || body.ok !== true || !isSha(body.commit) || typeof body.unchanged !== 'boolean'
+    || !(body.blobSha === null || isSha(body.blobSha)) || !(body.planBlobSha === null || isSha(body.planBlobSha))
+    || !Array.isArray(body.warnings) || !body.warnings.every((w) => typeof w === 'string')) throw invalid();
   return {
-    commit: body.commit, blobSha: body.blobSha, unchanged: body.unchanged, warnings: body.warnings as string[], revision: body.revision,
-    records: readRecords(body.records, planId), leaderboard: readRanks(body.leaderboard), offMenu: readOffMenu(body.offMenu, planId),
+    commit: body.commit, blobSha: body.blobSha, unchanged: body.unchanged, warnings: body.warnings as string[], planBlobSha: body.planBlobSha,
+    records: readRecords(body.records, planId), leaderboard: readRanks(body.leaderboard),
   };
 }
 

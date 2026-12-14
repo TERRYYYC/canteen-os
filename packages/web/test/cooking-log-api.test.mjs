@@ -20,14 +20,15 @@ const PLAN = 'week-2026-50';
 const A = '009eb043-5f32-4720-a1ae-ba796bf496eb', B = '3709289a-7bf0-4ff3-9f78-0b517755a254';
 const KEY_A = `recipe:${A}`, KEY_B = `recipe:${B}`;
 const kbA = `kb-${A.replaceAll('-', '')}-v1`, kbB = `kb-${B.replaceAll('-', '')}-v1`;
-const record = (over = {}) => ({date:'2026-12-14', mealType:'lunch', recipeKey:KEY_A, dishRef:kbA, recipeVersion:1, planRevision:R, status:'done',
+const record = (over = {}) => ({date:'2026-12-14', mealType:'lunch', recipeKey:KEY_A, refs:[{dishRef:kbA, recipeVersion:1}], planRevision:R, status:'done',
   updatedAt:'2026-12-14T09:14:00.000Z', revision:1, ...over});
 const slot = (over = {}) => ({date:'2026-12-14', mealType:'lunch', dishRef:kbA, recipeKey:KEY_A, recipeVersion:1, name:{zh:'汤咖喱', en:'Soup curry'},
   mealIndex:0, refs:[{dishRef:kbA, recipeVersion:1}], ...over});
 const view = (over = {}) => ({ok:true, commit:R, revision:R, planBlobSha:PLAN_BLOB, plan:{id:PLAN, name:{zh:'第 50 周菜单'}, weeks:['2026-12-14']},
   slots:[slot()], log:{blobSha:null, records:[]}, leaderboard:[], offMenu:[], skipped:0, ...over});
-const written = (over = {}) => ({ok:true, commit:'c'.repeat(40), blobSha:'d'.repeat(40), unchanged:false, warnings:[], revision:R, record:record(),
-  log:{blobSha:'d'.repeat(40), records:[record()]}, records:[record()], leaderboard:[{recipeKey:KEY_A, count:1, name:{zh:'汤咖喱'}}], offMenu:[], ...over});
+/** 保存的回执只由提交之前的读取和这次提交的结果组成，不带按别的菜单版本算的「已不在菜单里」列表。 */
+const written = (over = {}) => ({ok:true, commit:'c'.repeat(40), blobSha:'d'.repeat(40), unchanged:false, warnings:[], planBlobSha:PLAN_BLOB, record:record(),
+  records:[record()], leaderboard:[{recipeKey:KEY_A, count:1, name:{zh:'汤咖喱'}}], ...over});
 const change = {date:'2026-12-14', mealType:'lunch', dishRef:kbA, planRevision:R, planBlobSha:PLAN_BLOB, status:'done'};
 const json = (body, status = 200) => new Response(JSON.stringify(body), {status});
 function create(respond = () => json(view()), options = {}) {
@@ -68,7 +69,11 @@ test('cooking log client: a malformed view never becomes a usable grid', async (
     view({slots:[slot({mealType:'snack'})]}), view({slots:[slot({recipeKey:''})]}), view({slots:[slot({date:'2026-02-30'})]}), view({slots:[slot({date:'20261214'})]}),
     view({slots:[slot({refs:[{dishRef:'Bad', recipeVersion:1}]})]}),
     view({log:{blobSha:'abc', records:[]}}), view({log:{blobSha:null, records:[record(), record()]}}),
-    view({log:{blobSha:'d'.repeat(40), records:[record({recipeVersion:null})]}}),
+    view({log:{blobSha:'d'.repeat(40), records:[record({refs:[{dishRef:kbA, recipeVersion:null}]})]}}),
+    // 记录里各固定引用与身份、版本对不上，或者同一个文件出现两次，都读不懂
+    view({log:{blobSha:'d'.repeat(40), records:[record({refs:[]})]}}), view({log:{blobSha:'d'.repeat(40), records:[record({refs:[{dishRef:kbA, recipeVersion:2}]})]}}),
+    view({log:{blobSha:'d'.repeat(40), records:[record({refs:[{dishRef:kbA, recipeVersion:1}, {dishRef:kbA, recipeVersion:1}]})]}}),
+    view({log:{blobSha:'d'.repeat(40), records:[record({refs:[{dishRef:kbB, recipeVersion:1}]})]}}),
     view({leaderboard:[{recipeKey:KEY_A, count:0, name:null}]}), view({leaderboard:[{recipeKey:'anything', count:1, name:null}]}),
     view({offMenu:[{record:record({status:'undone', revision:2}), planBlobSha:PLAN_BLOB}]}),
     view({offMenu:[{record:record(), planBlobSha:'abc'}]}),
@@ -91,15 +96,21 @@ test('cooking log client: a write sends exactly the change under its save condit
   assert.equal(new Headers(calls[0].init.headers).get('If-Match'), null);
   assert.equal(calls[0].init.method, 'POST');
   assert.deepEqual(JSON.parse(calls[0].init.body), change, '请求体原样是这一格的变更，不多不少');
-  assert.deepEqual([done.unchanged, done.blobSha, done.records.length, done.leaderboard[0].count, done.offMenu.length, done.commit], [false, 'd'.repeat(40), 1, 1, 0, 'c'.repeat(40)]);
+  assert.deepEqual([done.unchanged, done.blobSha, done.records.length, done.leaderboard[0].count, done.planBlobSha, done.commit], [false, 'd'.repeat(40), 1, 1, PLAN_BLOB, 'c'.repeat(40)]);
   const undone = await api.setRecord(PLAN, {...change, status:'undone'}, {ifMatch:'d'.repeat(40)});
   assert.equal(new Headers(calls[1].init.headers).get('If-Match'), 'd'.repeat(40));
   assert.equal(new Headers(calls[1].init.headers).get('If-None-Match'), null);
   assert.deepEqual([undone.unchanged, undone.records[0].status, undone.leaderboard.length], [true, 'undone', 0]);
   // 撤销一个没确认过的格：服务端什么都不写，记录文件也还不存在
-  const absent = create(() => json(written({unchanged:true, blobSha:null, record:null, records:[], log:{blobSha:null, records:[]}, leaderboard:[]})));
+  const absent = create(() => json(written({unchanged:true, blobSha:null, record:null, records:[], leaderboard:[]})));
   const nothing = await absent.api.setRecord(PLAN, {...change, status:'undone'}, {ifNoneMatch:'*'});
-  assert.deepEqual([nothing.unchanged, nothing.blobSha, nothing.records, nothing.leaderboard, nothing.offMenu], [true, null, [], [], []]);
+  assert.deepEqual([nothing.unchanged, nothing.blobSha, nothing.records, nothing.leaderboard, nothing.planBlobSha], [true, null, [], [], PLAN_BLOB]);
+  // 读不懂的回执不交给页面：缺提交之后计划指纹的、记录还是旧形状（单一个引用、没有 refs）的
+  const {dishRef:_old, recipeVersion:_oldVersion, ...oldRest} = record();
+  for (const body of [written({planBlobSha:undefined}), written({planBlobSha:'abc'}), written({records:[{...oldRest, dishRef:kbA, recipeVersion:1}]})]) {
+    const broken = create(() => json(body));
+    await assert.rejects(broken.api.setRecord(PLAN, change, {ifNoneMatch:'*'}), {code:'bad_response'}, JSON.stringify(body));
+  }
 });
 
 test('cooking log client: bad conditions and a missing session never reach the Worker; refusals pass through', async () => {
@@ -125,7 +136,7 @@ test('cooking log client: bad conditions and a missing session never reach the W
 
 test('cooking log client: the export is the Worker document with its board recomputable from its own detail', async () => {
   const row = (over) => ({...record(over), planId:PLAN, name:{zh:'汤咖喱'}});
-  const records = [row({}), row({date:'2026-12-15'}), {...record({date:'2026-12-21', recipeKey:KEY_B, dishRef:kbB}), planId:'week-2026-51', name:null}];
+  const records = [row({}), row({date:'2026-12-15'}), {...record({date:'2026-12-21', recipeKey:KEY_B, refs:[{dishRef:kbB, recipeVersion:1}]}), planId:'week-2026-51', name:null}];
   const exported = (over = {}) => ({ok:true, format:'canteenos-cooking-log', version:1, generatedAt:'2026-12-14T09:14:00.000Z', commit:R,
     records, leaderboard:[{recipeKey:KEY_A, count:2}, {recipeKey:KEY_B, count:1}], skipped:0, ...over});
   const {api, calls} = create(() => json(exported()));

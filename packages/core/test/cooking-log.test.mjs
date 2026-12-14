@@ -18,13 +18,15 @@ const knowledge = (id, version) => ({
   provenance: { source: 'knowledge', recipeId: id, recipeVersion: version, snapshotHash: 'a'.repeat(64) },
 });
 const legacy = () => ({ name: { zh: '番茄炒蛋' }, provenance: { source: 'video', videoUrl: 'https://example.org/private' } });
-const change = (over = {}) => ({
-  date: '2026-12-14', mealType: 'lunch', recipeKey: KEY_A, dishRef: kb(A, 1), recipeVersion: 1, planRevision: R1, ...over,
+const ref = (dishRef, recipeVersion) => ({ dishRef, recipeVersion });
+/** 一次确认：默认是周一午餐的 A v1。给 dishRef / recipeVersion 就是只有一个引用；给 refs 就是这一餐里有几个版本。 */
+const change = ({ dishRef = kb(A, 1), recipeVersion = 1, refs, ...over } = {}) => ({
+  date: '2026-12-14', mealType: 'lunch', recipeKey: KEY_A, refs: refs ?? [ref(dishRef, recipeVersion)], planRevision: R1, ...over,
 });
 const at = (minute) => `2026-12-14T12:${String(minute).padStart(2, '0')}:00.000Z`;
 const mark = (log, over, status = 'done', minute = 0) => core.applyCookingState(log, change(over), status, at(minute));
-const row = (over = {}) => ({
-  planId: 'week-2026-50', date: '2026-12-14', mealType: 'lunch', recipeKey: KEY_A, dishRef: kb(A, 1), recipeVersion: 1,
+const row = ({ dishRef = kb(A, 1), recipeVersion = 1, ...over } = {}) => ({
+  planId: 'week-2026-50', date: '2026-12-14', mealType: 'lunch', recipeKey: KEY_A, refs: [ref(dishRef, recipeVersion)],
   planRevision: R1, status: 'done', updatedAt: at(0), revision: 1, name: { zh: '汤咖喱' }, ...over,
 });
 
@@ -180,32 +182,60 @@ test('记录自检：重复格、坏修订、身份与引用不一致、未知�
     [{ ...good, records: [{ ...good.records[0], date: '2026-02-30' }] }, '/records/0/date'],
     [{ ...good, records: [{ ...good.records[0], mealType: 'snack' }] }, '/records/0/mealType'],
     [{ ...good, records: [{ ...good.records[0], recipeKey: 'name:汤咖喱' }] }, '/records/0/recipeKey'],
-    [{ ...good, records: [{ ...good.records[0], dishRef: '../etc' }] }, '/records/0/dishRef'],
     [{ ...good, records: [{ ...good.records[0], planRevision: 'abc' }] }, '/records/0/planRevision'],
     [{ ...good, records: [{ ...good.records[0], status: 'maybe' }] }, '/records/0/status'],
     [{ ...good, records: [{ ...good.records[0], updatedAt: '2026-12-14 12:00' }] }, '/records/0/updatedAt'],
     [{ ...good, records: [{ ...good.records[0], revision: 0 }] }, '/records/0/revision'],
-    [{ ...good, records: [{ ...good.records[0], recipeVersion: 0 }] }, '/records/0/recipeVersion'],
-    [{ ...good, records: [{ ...good.records[0], recipeVersion: 2 }] }, '/records/0/recipeVersion'],
-    [{ ...good, records: [{ ...good.records[0], recipeVersion: null }] }, '/records/0/recipeVersion'],
-    [{ ...good, records: [{ ...good.records[0], recipeKey: KEY_B }] }, '/records/0/recipeKey'],
-    [{ ...good, records: [{ ...good.records[0], dishRef: kb(B, 1) }] }, '/records/0/recipeKey'],
-    [{ ...good, records: [{ ...good.records[0], recipeKey: 'dish:tomato-egg-stir-fry', recipeVersion: null }] }, '/records/0/recipeKey'],
+    [{ ...good, records: [{ ...good.records[0], refs: [] }] }, '/records/0/refs'],
+    [{ ...good, records: [{ ...good.records[0], refs: '../etc' }] }, '/records/0/refs'],
+    [{ ...good, records: [{ ...good.records[0], refs: [{ dishRef: '../etc', recipeVersion: 1 }] }] }, '/records/0/refs/0/dishRef'],
+    [{ ...good, records: [{ ...good.records[0], refs: [{ dishRef: kb(A, 1), recipeVersion: 1, note: '私人备注' }] }] }, '/records/0/refs/0'],
+    [{ ...good, records: [{ ...good.records[0], refs: [ref(kb(A, 1), 1), ref(kb(A, 1), 1)] }] }, '/records/0/refs/1'],
+    [{ ...good, records: [{ ...good.records[0], refs: [{ dishRef: kb(A, 1), recipeVersion: 0 }] }] }, '/records/0/refs/0/recipeVersion'],
+    [{ ...good, records: [{ ...good.records[0], refs: [{ dishRef: kb(A, 1), recipeVersion: 2 }] }] }, '/records/0/refs/0/recipeVersion'],
+    [{ ...good, records: [{ ...good.records[0], refs: [{ dishRef: kb(A, 1), recipeVersion: null }] }] }, '/records/0/refs/0/recipeVersion'],
+    [{ ...good, records: [{ ...good.records[0], refs: [{ dishRef: kb(B, 1), recipeVersion: 1 }] }] }, '/records/0/refs/0/dishRef'],
+    [{ ...good, records: [{ ...good.records[0], recipeKey: KEY_B }] }, '/records/0/refs/0/dishRef'],
+    [{ ...good, records: [{ ...good.records[0], recipeKey: 'dish:tomato-egg-stir-fry' }] }, '/records/0/refs/0/dishRef'],
     [{ ...good, records: [{ ...good.records[0], note: '私人备注' }] }, '/records/0'],
     [{ ...good, records: [good.records[0], good.records[0]] }, '/records/1'],
-    // 旧菜引用：recipeKey 指向自己，版本为空
-    [{ ...good, records: [{ ...good.records[0], recipeKey: 'dish:tomato-egg-stir-fry', dishRef: 'tomato-egg-stir-fry' }] }, '/records/0/recipeVersion'],
-    [{ ...good, records: [{ ...good.records[0], recipeKey: 'dish:other-dish', dishRef: 'tomato-egg-stir-fry', recipeVersion: null }] }, '/records/0/recipeKey'],
+    // 旧菜引用：recipeKey 指向自己，只有这一个引用，版本为空
+    [{ ...good, records: [{ ...good.records[0], recipeKey: 'dish:tomato-egg-stir-fry', refs: [ref('tomato-egg-stir-fry', 1)] }] }, '/records/0/refs/0/recipeVersion'],
+    [{ ...good, records: [{ ...good.records[0], recipeKey: 'dish:other-dish', refs: [ref('tomato-egg-stir-fry', null)] }] }, '/records/0/refs/0/dishRef'],
+    [{ ...good, records: [{ ...good.records[0], recipeKey: 'dish:tomato-egg-stir-fry', refs: [ref('tomato-egg-stir-fry', null), ref(kb(A, 1), 1)] }] }, '/records/0/refs'],
   ];
   for (const [value, path] of cases) {
     const error = core.cookingLogError(value);
     assert.equal(typeof error, 'string', `应当报错：${JSON.stringify(value).slice(0, 90)}`);
     assert.equal(error, path, JSON.stringify(value).slice(0, 90));
   }
-  const legacyRecord = { ...good.records[0], recipeKey: 'dish:tomato-egg-stir-fry', dishRef: 'tomato-egg-stir-fry', recipeVersion: null };
+  const legacyRecord = { ...good.records[0], recipeKey: 'dish:tomato-egg-stir-fry', refs: [ref('tomato-egg-stir-fry', null)] };
   assert.equal(core.cookingLogError({ ...good, records: [legacyRecord] }), null);
   // 知识库菜也可以存在别的文件名下：没有菜文件就核不了对应关系，只要键和版本各自成形就接受，由写入端点对着真实菜谱核对
-  assert.equal(core.cookingLogError({ ...good, records: [{ ...good.records[0], dishRef: 'custom-knowledge-dish' }] }), null);
+  assert.equal(core.cookingLogError({ ...good, records: [{ ...good.records[0], refs: [ref('custom-knowledge-dish', 1)] }] }), null);
+  // 同餐里同一菜谱的两个版本各留一个引用，是合法的一格
+  assert.equal(core.cookingLogError({ ...good, records: [{ ...good.records[0], refs: [ref(kb(A, 1), 1), ref(kb(A, 2), 2)] }] }), null);
+});
+
+test('确认保留当时各固定引用；撤销沿用原确认依据，不换成撤销时的版本和菜单提交', () => {
+  const both = [ref(kb(A, 1), 1), ref(kb(A, 2), 2)];
+  const done = core.applyCookingState(core.emptyCookingLog('week-2026-50'), change({ refs: both, planRevision: R1 }), 'done', at(0));
+  assert.deepEqual(done.record.refs, both, '同餐的 v1、v2 都留在这一格里');
+  both.push(ref(kb(A, 3), 3));
+  assert.deepEqual(done.log.records[0].refs, [ref(kb(A, 1), 1), ref(kb(A, 2), 2)], '存下的是副本，改传入的引用不影响记录');
+  both.splice(2, 1);
+  // 菜单后来把这道菜切到只剩 v2，师傅在这一版上撤销：请求带的是 v2 和新的计划提交
+  const undone = core.applyCookingState(done.log, change({ refs: [ref(kb(A, 2), 2)], planRevision: R2 }), 'undone', at(10));
+  assert.equal(undone.changed, true);
+  assert.deepEqual(undone.record, { ...done.log.records[0], status: 'undone', updatedAt: at(10), revision: 2 },
+    '撤销只改状态、时间和修订');
+  assert.deepEqual(undone.record.refs, both);
+  assert.equal(undone.record.planRevision, R1);
+  assert.deepEqual(core.cookingLeaderboard(undone.log.records), []);
+  // 撤销之后重新确认是一次新的确认：依据换成这一次看到的
+  const redone = core.applyCookingState(undone.log, change({ refs: [ref(kb(A, 2), 2)], planRevision: R2 }), 'done', at(20));
+  assert.deepEqual(redone.record, { ...done.record, refs: [ref(kb(A, 2), 2)], planRevision: R2, updatedAt: at(20), revision: 3 });
+  assert.equal(core.cookingLogError(redone.log), null);
 });
 
 test('规范化：按键稳定排序，重复格只留修订最高的一条', () => {
@@ -241,18 +271,22 @@ test('周：周一起始的七天，跨年周不断', () => {
   assert.deepEqual(core.cookingWeeksOf(['bad', '2026-12-14']), ['2026-12-14'], '坏日期跳过');
 });
 
-test('CSV：UTF-8 BOM、固定表头、CRLF、含逗号引号换行的字段加引号', () => {
-  const csv = core.cookingCsv([row(), row({ status: 'undone', revision: 2, name: { zh: '番茄, 鸡蛋 "炒"\n第二行' } })]);
+test('CSV：UTF-8 BOM、固定表头、CRLF、含逗号引号换行的字段加引号；一格一行，各固定引用放在一格', () => {
+  const both = row({ refs: [ref(kb(A, 1), 1), ref(kb(A, 2), 2)] });
+  const csv = core.cookingCsv([row(), both, row({ status: 'undone', revision: 2, name: { zh: '番茄, 鸡蛋 "炒"\n第二行' } })]);
   assert.equal(csv.charCodeAt(0), 0xfeff, 'BOM 让表格软件按 UTF-8 读中文');
   const lines = csv.slice(1).split('\r\n');
   assert.equal(lines.at(-1), '', '末行也有 CRLF');
   assert.equal(lines[0], core.COOKING_CSV_HEADER);
-  assert.equal(lines[0], 'planId,date,mealType,recipeKey,dishRef,recipeVersion,planRevision,status,updatedAt,revision,name');
-  assert.equal(lines[1], `week-2026-50,2026-12-14,lunch,${KEY_A},${kb(A, 1)},1,${R1},done,${at(0)},1,汤咖喱`);
-  assert.equal(lines[2], `week-2026-50,2026-12-14,lunch,${KEY_A},${kb(A, 1)},1,${R1},undone,${at(0)},2,"番茄, 鸡蛋 ""炒""\n第二行"`);
+  assert.equal(lines[0], 'planId,date,mealType,recipeKey,refs,planRevision,status,updatedAt,revision,name');
+  assert.equal(lines[1], `week-2026-50,2026-12-14,lunch,${KEY_A},${kb(A, 1)}@1,${R1},done,${at(0)},1,汤咖喱`);
+  assert.equal(lines[2], `week-2026-50,2026-12-14,lunch,${KEY_A},${kb(A, 1)}@1;${kb(A, 2)}@2,${R1},done,${at(0)},1,汤咖喱`,
+    '同餐的 v1、v2 在同一行里都留着，不拆成两行');
+  assert.equal(lines[3], `week-2026-50,2026-12-14,lunch,${KEY_A},${kb(A, 1)}@1,${R1},undone,${at(0)},2,"番茄, 鸡蛋 ""炒""\n第二行"`);
   assert.equal(core.cookingCsv([]), `\ufeff${core.COOKING_CSV_HEADER}\r\n`, '没有记录只有表头');
-  assert.equal(core.cookingCsv([row({ recipeVersion: null, name: null })]).split('\r\n')[1],
-    `week-2026-50,2026-12-14,lunch,${KEY_A},${kb(A, 1)},,${R1},done,${at(0)},1,`, '空值留空，不写 null');
+  assert.equal(core.cookingCsv([row({ recipeKey: 'dish:tomato-egg-stir-fry', dishRef: 'tomato-egg-stir-fry', recipeVersion: null, name: null })]).split('\r\n')[1],
+    `week-2026-50,2026-12-14,lunch,dish:tomato-egg-stir-fry,tomato-egg-stir-fry,${R1},done,${at(0)},1,`, '旧菜没有版本就只有文件 id；空值留空，不写 null');
+  assert.equal(core.cookingRefsCell([ref(kb(A, 1), 1)]), `${kb(A, 1)}@1`);
   // CSV 一列放不下三语：按应用的回退链取中文，缺中文依次取英文、乌克兰文
   assert.deepEqual([row({ name: { zh: '汤', en: 'Soup' } }), row({ name: { en: 'Soup' } }), row({ name: { en: 'Soup', uk: 'Суп' } }), row({ name: { uk: 'Суп' } })]
     .map((item) => core.cookingCsv([item]).split('\r\n')[1].split(',').at(-1)), ['汤', 'Soup', 'Soup', 'Суп']);
@@ -260,12 +294,16 @@ test('CSV：UTF-8 BOM、固定表头、CRLF、含逗号引号换行的字段加�
 });
 
 test('CSV 防公式注入：以 = + - @ 或控制字符开头的值前面加单引号，普通值不动', () => {
-  for (const value of ['=1+1', '+1', '-1', '@SUM(A1)', '\t=1', '\r=1', '\n=1', ' =1+1', '\t@cmd']) {
+  for (const value of ['=1+1', '+1', '-1', '@SUM(A1)', '\t=1', '\r=1', '\n=1', ' =1+1', '\t@cmd', '\t番茄炒蛋', '\n番茄炒蛋', '\r番茄炒蛋']) {
     // 含控制字符的值按 RFC 4180 整格加引号，单引号在引号里面
     const text = core.csvCell(value).replace(/^"/, '').replace(/"$/, '').replaceAll('""', '"');
     assert.ok(text.startsWith(`'`), `${JSON.stringify(value)} → ${JSON.stringify(core.csvCell(value))}`);
     assert.equal(text, `'${value}`, '只加一个单引号，内容不变');
   }
+  // 合同说的「以制表、换行开头」按原值判断：普通文字前面带一个制表符或换行，也要加单引号
+  assert.equal(core.csvCell('\t番茄炒蛋'), `"'${'\t'}番茄炒蛋"`);
+  assert.equal(core.csvCell('\r\n番茄炒蛋'), `"'${'\r\n'}番茄炒蛋"`);
+  assert.equal(core.csvCell('番茄炒蛋\t'), `"番茄炒蛋${'\t'}"`, '不在开头的制表符不当公式，只因为含制表符而加引号');
   assert.equal(core.csvCell('=1+1'), "'=1+1");
   assert.equal(core.csvCell('a,b'), '"a,b"');
   assert.equal(core.csvCell('say "hi"'), '"say ""hi"""');
@@ -359,8 +397,9 @@ test('JSON 导出：同一输入同一输出；只带稳定标识、日期、餐
     assert.ok(!text.includes(secret), `导出不带 ${secret}`);
   }
   assert.deepEqual(JSON.parse(text).records[0].name, { zh: '汤咖喱' }, '菜名对象只留三语本身');
+  assert.deepEqual(JSON.parse(text).records[0].refs, [ref(kb(A, 1), 1)], '各固定引用随记录导出');
   assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['commit', 'format', 'generatedAt', 'leaderboard', 'records', 'version']);
   assert.deepEqual(Object.keys(JSON.parse(text).records[0]).sort(),
-    ['date', 'dishRef', 'mealType', 'name', 'planId', 'planRevision', 'recipeKey', 'recipeVersion', 'revision', 'status', 'updatedAt']);
+    ['date', 'mealType', 'name', 'planId', 'planRevision', 'recipeKey', 'refs', 'revision', 'status', 'updatedAt']);
   assert.deepEqual(core.cookingExport({ generatedAt: at(0), commit: R1, rows: [] }).leaderboard, []);
 });
