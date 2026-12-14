@@ -43,7 +43,7 @@ JPEG/PNG/WebP 最大 8MiB，根据魔数判定 MIME，上传完整解析后才�
 `GET /api/v1/favorites/items` 的每条作品在存在候选时增加 `candidateSummary`：
 `{candidateId, title, status, ingredientCount, stepCount, illustrationCount, thumbnailAssetId, unresolvedCount}`。
 `title` 沿用菜谱的 `{zh?,en?,uk?}`，无参考图时 `thumbnailAssetId` 为 `null`；没有候选的旧作品不带这个字段。
-摘要选该作品按 `created_at DESC, id DESC` 排序的最新候选；缩略图优先取成品图、再取配料图、最后取步骤图，只返回内部素材 UUID，不改变图片 `rightsState: unknown`，也不把参考图放入 `recipe.assets`。
+摘要选该作品的最新候选：先按时间，同一毫秒建的两个按写入顺序（`created_at DESC, rowid DESC`）。这条规则只写在 `candidate-order.mjs` 一处，收藏列表、厨房目录（`/kitchen/subjects`、`/kitchen/catalog`）和翻译盘点（`/translations/inventory`）都从它读，先取最新再判状态；缩略图优先取成品图、再取配料图、最后取步骤图，只返回内部素材 UUID，不改变图片 `rightsState: unknown`，也不把参考图放入 `recipe.assets`。
 列表新增 `q`，按最新候选的中/英/乌菜名作字面子串搜索，最多 200 字符；仍可与 `folder`、`state`、`limit`、`cursor` 一起使用。搜索词属于游标筛选条件，旧无搜索词的游标保持可用。列表不推算本次分析批次数量；`/favorites/imports` 的数量仍是收藏清单导入口径。
 
 - `POST /api/v1/favorites/candidates/:id/illustrations`：已上传内部图片的不可变追加事件。请求字段为 `assetId, sourceMediaSha256, frameMs, role, stepId, caption, sourceUrl, author, rightsState`；`caption` 为至少一种语言的 `{zh,en,uk}`，`role` 为 `ingredient|step|finished`，当前只接收 `rightsState: unknown`。

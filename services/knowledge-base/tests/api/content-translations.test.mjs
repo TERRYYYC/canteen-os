@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../apps/api/app.mjs';
 import { fieldFingerprint } from '../../apps/api/kitchen-locator.mjs';
+import { createHash } from 'node:crypto';
 
 const LEG = '11111111-1111-4111-8111-111111111111', CURRY = '22222222-2222-4222-8222-222222222222', STEP = '33333333-3333-4333-8333-333333333333';
 const QUOTES = ['汤咖喱', '手枪腿 100%（原片配方基准）', '咖喱粉 腌鸡0.5%；汤料另加3克', '鸡腿腌制后煎香，汤料未定量'];
@@ -652,3 +653,89 @@ test('writes in the same millisecond keep the revision order: a higher revision 
   }
   t.mock.timers.reset();
 });
+
+/**
+ * The current candidate of a source is its latest: newest first, and two made in the same millisecond in the order they
+ * were made in. Candidate IDs are random UUIDs and say nothing about order. The translation inventory, the kitchen catalog
+ * and the favorites list all read that one definition (candidate-order.mjs) and judge the status only after picking the
+ * latest, exactly as approved 05 (5b0308a) does. The first seven cases are Astra's counterexample (candidate order
+ * 5b0308a / 7a50918). The last two are Sol's: an older candidate translated in both languages must not hide the missing
+ * title of a newer one that reads the same — once with the UUIDs the wrong way round (the counterexample) and once in
+ * write order (the control, which passes either way). Each case is its own test, so a failure names the case.
+ */
+const ORDER_HIGH = 'ffffffff-ffff-4fff-bfff-ffffffffffff', ORDER_LOW = '11111111-1111-4111-8111-111111111111';
+const ORDER_T0 = '2099-12-14T00:00:00.000Z', ORDER_T1 = '2099-12-14T00:00:00.001Z';   // both after the candidate the API makes
+// Approved 05 (5b0308a), kitchen catalog selection verbatim: the latest candidate of a source by time, then write order.
+const KITCHEN_05 = `SELECT c.id FROM favorite_source_items i
+  JOIN favorite_candidates c ON c.id=(SELECT n.id FROM favorite_candidates n WHERE n.source_item_id=i.id ORDER BY n.created_at DESC,n.rowid DESC LIMIT 1)
+  WHERE i.state<>'non_recipe' AND c.status='needs_review'`;
+const ORDER_CASES = [
+  ['both pending', 'needs_review', 'needs_review', {}, true],
+  ['first rejected', 'rejected', 'needs_review', {}, true],
+  ['second rejected', 'needs_review', 'rejected', {}, false],
+  ['second approved', 'needs_review', 'approved', {}, false],
+  ['different times', 'needs_review', 'needs_review', { later: true }, true],
+  ['ascending UUIDs', 'needs_review', 'needs_review', { ascending: true }, true],
+  ['non-recipe source', 'needs_review', 'needs_review', { nonRecipe: true }, false],
+  ['same title, the older translated in both languages', 'needs_review', 'needs_review', { sameTitle: true }, true],
+  ['same title, ascending UUIDs (control)', 'needs_review', 'needs_review', { sameTitle: true, ascending: true }, true],
+];
+for (const [name, firstStatus, secondStatus, { later, ascending, nonRecipe, sameTitle }, listed] of ORDER_CASES) {
+  test(`the inventory, the kitchen catalog and the favorites list take the same latest candidate of a source: ${name} (Astra, candidate order 5b0308a / 7a50918)`, async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+    const app = await buildApp({ dataDir });
+    try {
+      // A source, its capture and one candidate through the API; then two more candidates of that source written straight
+      // into SQLite, so their time and the order of their IDs are exact. The first one is created first.
+      const template = await candidate(app);
+      const recipeId = (await request(app, 'POST', '/recipes', { title: { zh: '工程验例·已转存' }, ingredients: [], steps: [] }, { 'idempotency-key': `saved-${name}` })).json().id;
+      const ids = ascending ? [ORDER_LOW, ORDER_HIGH] : [ORDER_HIGH, ORDER_LOW], titles = sameTitle ? ['黄瓜', '黄瓜'] : ['黄瓜', '黄瓜加姜'];
+      // With the same title the two documents still differ elsewhere, so their digests differ while the title's fingerprint is the same.
+      const docs = titles.map((zh, at) => JSON.stringify({ recipe: { title: { zh }, ingredients: [], steps: [] }, ...(at === 1 && sameTitle ? { source: 'second' } : {}) }));
+      const digests = docs.map(d => createHash('sha256').update(d).digest('hex'));
+      const db = new DatabaseSync(join(dataDir, 'knowledge.sqlite'));
+      let source;
+      try {
+        const row = db.prepare('SELECT source_item_id,capture_id FROM favorite_candidates WHERE id=?').get(template.id);
+        source = row.source_item_id;
+        const insert = db.prepare(`INSERT INTO favorite_candidates(id,source_item_id,capture_id,digest,document,status,reviewer,review_note,recipe_id,recipe_version,created_at,reviewed_at)
+          VALUES(?,?,?,?,?,?,?,NULL,?,?,?,?)`);
+        const put = (i, status, at) => insert.run(ids[i], source, row.capture_id, digests[i], docs[i], status, status === 'needs_review' ? null : '测试',
+          status === 'approved' ? recipeId : null, status === 'approved' ? 1 : null, at, status === 'needs_review' ? null : at);
+        put(0, firstStatus, ORDER_T0);
+        put(1, secondStatus, later ? ORDER_T1 : ORDER_T0);
+        if (nonRecipe) db.prepare("UPDATE favorite_source_items SET state='non_recipe' WHERE id=?").run(source);
+      } finally { db.close(); }
+      // The first candidate's title is translated. That must not cover the second candidate's missing title: the translation
+      // belongs to that candidate's own version of the document.
+      for (const lang of sameTitle ? ['uk', 'en'] : ['uk']) {
+        assert.deepEqual((await write(app, `first-${name}-${lang}`, { job: job('older'), entries: [{ subject: { kind: 'candidate', id: ids[0], version: digests[0] },
+          target: { kind: 'dish', id: '' }, field: 'title', lang, sourceHash: fieldFingerprint(titles[0]), text: lang === 'uk' ? 'Огірок' : 'Cucumber' }] })).json().counts, { written: 1 });
+      }
+
+      // Both inventory scopes list the second candidate exactly when it is the latest one still waiting, with its own digest and
+      // source text, both languages missing; an older candidate never comes back.
+      const want = listed ? [1] : [];
+      for (const scope of ['missing', 'all']) {
+        const items = (await request(app, 'GET', `/translations/inventory?scope=${scope}`)).json().items.filter(item => item.subject.kind === 'candidate');
+        assert.deepEqual(items.filter(item => ids.includes(item.subject.id)).map(item => ids.indexOf(item.subject.id)), want, `scope ${scope}: candidates listed`);
+        assert.equal(items.some(item => item.subject.id === template.id), false, `scope ${scope}: an older candidate never comes back`);
+        for (const item of items.filter(i => ids.includes(i.subject.id))) {
+          const title = item.fields.find(f => f.field === 'title');
+          assert.deepEqual([item.subject.version, title.source, title.status.uk, title.status.en], [digests[1], titles[1], 'missing', 'missing'], `scope ${scope}: the second candidate as it is`);
+        }
+      }
+      // This tree's kitchen catalog, asked for every subject, lists the same candidate, and approved 05's selection agrees.
+      const catalog = (await request(app, 'GET', '/kitchen/subjects?scope=all&limit=50')).json().items.map(item => item.subject.candidateId).filter(id => ids.includes(id) || id === template.id);
+      assert.deepEqual(catalog, listed ? [ids[1]] : [], 'the kitchen catalog lists the same candidate and no older one');
+      const check = new DatabaseSync(join(dataDir, 'knowledge.sqlite'), { readOnly: true });
+      try { assert.deepEqual(check.prepare(KITCHEN_05).all().map(r => r.id).filter(id => ids.includes(id)).map(id => ids.indexOf(id)), want, 'approved 05 agrees'); }
+      finally { check.close(); }
+      // The list shows that candidate with its own status and title; the source's own candidates are newest first.
+      const summary = (await request(app, 'GET', '/favorites/items')).json().items.find(item => item.id === source)?.candidateSummary;
+      assert.deepEqual([summary?.candidateId, summary?.status, summary?.title], [ids[1], secondStatus, { zh: titles[1] }], 'the list summary is the latest candidate, with its status and title');
+      assert.deepEqual((await request(app, 'GET', `/favorites/items/${source}/candidates`)).json().items.map(c => c.id), [ids[1], ids[0], template.id], 'newest first');
+    } finally { await app.close(); await rm(dataDir, { recursive: true, force: true }); }
+  });
+}

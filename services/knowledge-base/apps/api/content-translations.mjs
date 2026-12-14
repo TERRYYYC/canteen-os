@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from './errors.mjs';
 import { hash } from './validation.mjs';
 import { transaction } from './database.mjs';
+import { currentCandidateOf } from './candidate-order.mjs';
 import { ingredientFields, sourceText, translatableFields } from './kitchen-locator.mjs';
 import { checkTranslation } from './translation-checks.mjs';
 
@@ -175,7 +176,7 @@ export class ContentTranslations {
     const subjects = [];
     for (const row of this.all(`SELECT fc.id,fc.digest,fc.document FROM favorite_candidates fc
       WHERE fc.status='needs_review'
-        AND fc.id=(SELECT newer.id FROM favorite_candidates newer WHERE newer.source_item_id=fc.source_item_id ORDER BY newer.created_at DESC,newer.id DESC LIMIT 1)
+        AND fc.id=${currentCandidateOf('fc.source_item_id')}
         AND NOT EXISTS (SELECT 1 FROM favorite_source_items i WHERE i.id=fc.source_item_id AND i.state='non_recipe')
       ORDER BY fc.id`)) {
       const document = JSON.parse(row.document).recipe;

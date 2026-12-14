@@ -55,7 +55,7 @@ created: 2026-12-14
 
 - 带 `translations=1` 的读取：`GET /recipes`、`/recipes/:id`、`/recipes/:id/revisions/:v`、`/favorites/items`、`/favorites/candidates/:id`、`/ingredients/:id`、`/ingredients/:id/revisions/:v`。
 - 搜索：菜谱库按标题和食材名匹配；待整理按标题匹配，带 `scope` 时按全部已译字段匹配。匹配页面实际显示的那条译文：人工值会遮住机器词，以最新更正为准；各语言都不分大小写。
-- `GET /translations/inventory?scope=…&revision=<ID@v>&ingredient=<ID@v>`：盘点当前可见对象，以及点名的历史修订。知识库里没有的修订逐项列在 `missing`，其余对象照常盘点。
+- `GET /translations/inventory?scope=…&revision=<ID@v>&ingredient=<ID@v>`：盘点当前可见对象，以及点名的历史修订。知识库里没有的修订逐项列在 `missing`，其余对象照常盘点。可见的候选是每条来源的最新一个：先按时间，同一毫秒建的两个按写入顺序；先取最新再判状态。这条规则与厨房目录、收藏列表共用一处定义（`candidate-order.mjs`），和 05 的选择一致，旧候选上的译文不会遮住新候选的缺项。
 - `POST /translations`：只接受本机作业，即 `X-KB-Client: agent` 加 `Idempotency-Key`，逐条判定。
 - `POST /translations/batches/:job/:batch/disable {reason}`：整批停用。
 

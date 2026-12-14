@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from './errors.mjs';
 import { canonical, hash, recipeBody, uuid } from './validation.mjs';
 import { transaction } from './database.mjs';
+import { CANDIDATES_NEWEST_FIRST, currentCandidateOf } from './candidate-order.mjs';
 
 const ID = /^[0-9]{15,22}$/;
 const text = (value, max) => typeof value === 'string' && value.length <= max;
@@ -215,7 +216,7 @@ export class FavoritesRepository {
 
   candidates(id) {
     this.item(id);
-    return { items: this.all('SELECT * FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,id DESC',id).map(row => this.candidate(row.id)) };
+    return { items: this.all(`SELECT * FROM favorite_candidates WHERE source_item_id=? ORDER BY ${CANDIDATES_NEWEST_FIRST}`,id).map(row => this.candidate(row.id)) };
   }
 
   candidate(id) {
@@ -432,8 +433,7 @@ export class FavoritesRepository {
         ORDER BY CASE json_extract(ci.document,'$.role') WHEN 'finished' THEN 0 WHEN 'ingredient' THEN 1 ELSE 2 END,
           ci.created_at,ci.id LIMIT 1) AS thumbnail_asset_id
       FROM favorite_source_items AS i
-      LEFT JOIN favorite_candidates AS c ON c.id=(SELECT newer.id FROM favorite_candidates AS newer
-        WHERE newer.source_item_id=i.id ORDER BY newer.created_at DESC,newer.id DESC LIMIT 1)
+      LEFT JOIN favorite_candidates AS c ON c.id=${currentCandidateOf('i.id')}
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.first_index,i.id LIMIT ?`, ...args,limit+1);
     const page = rows.slice(0,limit), last = page.at(-1);
     return { items: page.map(row => ({ ...publicItem(row), ...(row.candidate_id ? {candidateSummary:{
