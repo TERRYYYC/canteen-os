@@ -10,8 +10,9 @@
  */
 import type { Ctx } from "../context.js";
 import { addWarning, githubClient } from "../context.js";
-import type { Repository } from "../github.js";
-import { fail, validationFailure } from "../http.js";
+import type { FileContent, Repository } from "../github.js";
+import { fail, HttpError, refusal, validationFailure, type Words } from "../http.js";
+import { recipeArchivedNow } from "./knowledge-materializations.js";
 import { ID_RE, entityPath, looksLikeTraversal } from "../paths.js";
 import { parseSource } from "../source.js";
 import { planRangeError } from "../plan-range.js";
@@ -96,7 +97,7 @@ export async function handlePlan(ctx: Ctx): Promise<WriteResponse> {
   return writeEntity(ctx, gh, {
     path: entityPath("plan", planId),
     value: body,
-    verify: async (head) => {
+    verify: async (head, current) => {
       if (dishRefs.size > 0) {
         const paths = await repoPaths(gh, head);
         for (const ref of dishRefs) {
@@ -106,9 +107,57 @@ export async function handlePlan(ctx: Ctx): Promise<WriteResponse> {
           }
         }
       }
+      await refuseArchivedPlacements(ctx, current, meals);
     },
     subject: () => `data(plan): 排 ${start} 那周（${meals.length} 道菜）`,
   });
+}
+
+const KB_DISH = /^kb-([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})-v([1-9]\d{0,8})$/;
+const ARCHIVED_WORDS: Words = {
+  zh: "这道菜所属的菜谱已归档，只能留在原有的计划行里，不能新排进来；计划没有保存",
+  en: "This dish's recipe is archived: it stays in the plan rows that already had it but cannot be placed anew; the plan was not saved",
+  uk: "Рецепт цієї страви заархівовано: він лишається в рядках плану, де вже був, але його не можна додати заново; план не збережено",
+};
+const UNREADABLE_WORDS: Words = {
+  zh: "现在读不到这道菜所属的菜谱是否已归档，计划没有保存；能读到后再保存",
+  en: "Whether this dish's recipe is archived cannot be read now; the plan was not saved; save again once it can be read",
+  uk: "Зараз не вдається прочитати, чи заархівовано рецепт цієї страви; план не збережено; збережіть знову, коли це стане можливим",
+};
+/**
+ * knowledge-base.md 394f8d0: an archived recipe only replays its full history; it is no ground to place it anew. Every way
+ * a dish comes into a plan (import, Add, a swapped row, the weekly panel, any client) meets here. A row is new when its
+ * date, meal and dish occur more often than in the plan saved at this head; each new dish fixed from the knowledge base
+ * (only the fix writes `kb-<recipe>-v<version>`) is read now. Archived refuses the save; unreadable too (the base not set
+ * up, unreachable or answering incompletely), as for the fix. Saved rows, archived history included, and edits that keep a
+ * row's date, meal and dish (servings) are not read. Both refusals are a definite 422: nothing was written.
+ */
+async function refuseArchivedPlacements(ctx: Ctx, current: FileContent | null, meals: Array<Record<string, unknown>>): Promise<void> {
+  const slot = (m: Record<string, unknown>) => `${String(m.date)}|${String(m.mealType)}|${String(m.dishRef)}`;
+  const saved = new Map<string, number>();
+  let previous: unknown = null;
+  // An unreadable saved plan: every row counts as new.
+  if (current) try { previous = JSON.parse(current.text); } catch { previous = null; }
+  const rows = previous && typeof previous === "object" && Array.isArray((previous as { meals?: unknown }).meals) ? (previous as { meals: unknown[] }).meals : [];
+  for (const m of rows) if (m && typeof m === "object") { const k = slot(m as Record<string, unknown>); saved.set(k, (saved.get(k) ?? 0) + 1); }
+  const seen = new Map<string, number>(), fresh = new Map<string, number>();
+  meals.forEach((m, index) => {
+    const k = slot(m), n = (seen.get(k) ?? 0) + 1, ref = String(m.dishRef);
+    seen.set(k, n);
+    if (n > (saved.get(k) ?? 0) && KB_DISH.test(ref) && !fresh.has(ref)) fresh.set(ref, index);
+  });
+  if (!fresh.size) return;
+  const read = await Promise.all([...fresh].map(async ([ref, index]) => {
+    const [, a, b, c, d, e, version] = KB_DISH.exec(ref)!;
+    try { return { ref, index, archived: await recipeArchivedNow(ctx, `${a}-${b}-${c}-${d}-${e}`, Number(version)) }; }
+    catch { return { ref, index, archived: null }; }
+  }));
+  const item = (words: Words) => ({ ref, index }: { ref: string; index: number }) => ({ path: `/meals/${index}/dishRef`, words, detail: ref });
+  const errors = [
+    ...refusal("recipe_archived", read.filter(r => r.archived === true).map(item(ARCHIVED_WORDS))).errors,
+    ...refusal("recipe_archive_unreadable", read.filter(r => r.archived === null).map(item(UNREADABLE_WORDS))).errors,
+  ];
+  if (errors.length) throw new HttpError(422, errors);
 }
 
 export async function handleIngredient(ctx: Ctx): Promise<WriteResponse> {
@@ -204,7 +253,7 @@ async function dishWrite(ctx: Ctx, forceDraft: boolean): Promise<WriteResponse> 
 async function writeEntity(
   ctx: Ctx,
   gh: Repository,
-  params: { path: string; value: unknown; subject: (exists: boolean) => string; verify?: (head: string) => Promise<void> },
+  params: { path: string; value: unknown; subject: (exists: boolean) => string; verify?: (head: string, current: FileContent | null) => Promise<void> },
 ): Promise<WriteResponse> {
   const content = stableSerialize(params.value);
   const outcome = await commitSingleFile(gh, {
@@ -233,7 +282,7 @@ async function writeEntity(
         }
       }
       ctx.warnings = ctx.warnings.filter(w => w !== "dangling-ref");
-      await params.verify?.(head);
+      await params.verify?.(head, current);
     },
   });
 

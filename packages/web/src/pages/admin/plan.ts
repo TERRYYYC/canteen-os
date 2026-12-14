@@ -75,6 +75,14 @@ const knowledgeChoice=(value:string)=>/^(?:recipe|candidate):/.test(value);
 const rawPending=(view:View)=>view.invalid.size>0||addPending(view);
 const planRange=(plan:AnyMenuPlan|null|undefined)=>plan?.schemaVersion==='3'?plan.dateRange:undefined;
 const inPlanRange=(date:string,range:NonNullable<ReturnType<typeof planRange>>)=>range.start<=range.end&&date>=range.start&&date<=range.end;
+type Placement={date:string;mealType:string;dishRef:string};
+/** Dishes of the rows a draft holds more often than the saved plan, counted by date, meal and dish, as the Worker's plan guard counts. */
+const newPlacements=(saved:readonly Placement[]|undefined,draft:readonly Placement[]):string[]=>{
+  const slot=(m:Placement)=>`${m.date}|${m.mealType}|${m.dishRef}`,before=new Map<string,number>(),seen=new Map<string,number>(),refs:string[]=[];
+  for(const m of saved??[])before.set(slot(m),(before.get(slot(m))??0)+1);
+  for(const m of draft){const n=(seen.get(slot(m))??0)+1;seen.set(slot(m),n);if(n>(before.get(slot(m))??0))refs.push(m.dishRef);}
+  return refs;
+};
 
 /** An injected API changes transport only; browser fixtures still execute this production page. Without knowledge, Add offers catalog dishes only. */
 export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClient) {
@@ -166,6 +174,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       }
       const submitted=added?.submitted;
       const result=await owner.session[action](context);
+      if(action==='save')heldByWorker();
       if(!added||!submitted||added!==view.addedSelection||!selectedDish||added.dish!==selectedDish||
         !result.operationId||owner!==form||auth!==api.sessionKey())return;
       // A language redraw makes the original callback stale. Only the exact write
@@ -181,22 +190,31 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     /**
      * knowledge-base.md (394f8d0): a dish fixed from the knowledge base comes into a plan anew only while its recipe is not
      * archived now, whichever way it came (Add, the weekly panel, a swapped row, an import). The save is where every new
-     * reference meets: each fixed dish the draft holds more often than the saved plan is read now; the saved plan's own
-     * rows, archived or not, stay as they are. Null when the draft kept changing while it was read: nothing is saved.
+     * reference meets: a row is new when its date, meal and dish occur more often than in the saved plan (a row moved to
+     * another day or meal included), and each new fixed dish is read now; the saved plan's own rows, archived or not, and
+     * edits that keep them (servings) stay as they are. The Worker applies the same rule to every write, so a recipe
+     * archived after this read is still refused (422) and shown here. Null when the draft kept changing: nothing is saved.
      */
     async function newlyHeld(context:number):Promise<{dishRef:string;error:unknown}[]|null>{
       for(let round=0;round<3;round++){
         const s=owner.session.getState();
         if(s.contextId!==context||!s.draft)return [];
-        const count=(meals:readonly {dishRef:string}[]|undefined)=>{const m=new Map<string,number>();for(const meal of meals??[])m.set(meal.dishRef,(m.get(meal.dishRef)??0)+1);return m;};
-        const before=count(s.source?.content.meals as {dishRef:string}[]|undefined),after=count(s.draft.meals);
-        const fresh=[...after].filter(([ref,n])=>n>(before.get(ref)??0)&&knowledgeDish(ref)).map(([ref])=>ref);
+        const fresh=[...new Set(newPlacements(s.source?.content.meals as Placement[]|undefined,s.draft.meals))].filter(knowledgeDish);
         const held:{dishRef:string;error:unknown}[]=[];
         for(const ref of fresh){const error=await archiveCheck(ref);if(error!==undefined)held.push({dishRef:ref,error});}
         if(!isLive())return null;
         if(owner.session.getState().generation===s.generation)return held;
       }
       return null;
+    }
+    /** The Worker's refusal of new rows (archived, or the state unreadable), listed like the page's own check. */
+    function heldByWorker():void{
+      const s=owner.session.getState(),e=s.error;
+      if(!e||(e.code!=='recipe_archived'&&e.code!=='recipe_archive_unreadable'))return;
+      view.saveHeld={generation:s.generation,rows:e.errors.map(item=>{
+        const at=/^\/meals\/(\d+)\/dishRef$/.exec(item.path),said=(item as {messages?:{zh?:string;en?:string;uk?:string}}).messages;
+        return {dishRef:at?s.draft?.meals[Number(at[1])]?.dishRef??'':'',error:new KnowledgeError(item.message,e.status,item.code,undefined,said?[said]:[])};})};
+      paint();
     }
     function paint() {
       if(!isLive())return;
@@ -242,7 +260,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         if(view.invalid.size>0)documentStatus.append(h('div',{'data-plan-raw-pending':'true'},h('p',{},tr('invalidServings'))));
       }
       if(loadError)output.push(h('div',{class:'tm-error',role:'alert'},apiMessage(loadError,lang),action(tr('retry'),()=>void reloadCatalog())));
-      if(s.error)output.push(h('p',{class:'tm-error',role:'alert'},apiMessage(new ApiError(s.error.status,s.error.code,s.error.message,s.error.errors,s.error.retryAfter,s.error.reviewRequired),lang)));
+      const listedRefusal=!!s.error&&(s.error.code==='recipe_archived'||s.error.code==='recipe_archive_unreadable')&&view.saveHeld?.generation===s.generation;
+      if(s.error&&!listedRefusal)output.push(h('p',{class:'tm-error',role:'alert'},apiMessage(new ApiError(s.error.status,s.error.code,s.error.message,s.error.errors,s.error.retryAfter,s.error.reviewRequired),lang)));
       if(s.phase==='outcome-unknown'){
         const recover=action(tr('recover'),()=>void persist(s.contextId,'reconcileUnknown'));recover.disabled=s.recovering;output.push(recover);
       }

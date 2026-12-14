@@ -121,6 +121,8 @@ const MESSAGES: Record<ErrorCode, string> = {
   recipe_unknowns_conflicting: "同一处有几件要提前做的事，请在知识库里把它们分别指到要做的那样材料上，再存成新版本",
   fixed_snapshot_unverifiable: "这一版菜谱已经排进过菜单，但核实不了当时用的食材或技法，不能再次固定",
   snapshot_changed: "这一版要固定的内容和核对时不同，没有写入",
+  recipe_archived: "这道菜所属的菜谱已归档，不能新排进计划，计划没有保存",
+  recipe_archive_unreadable: "现在读不到这道菜所属菜谱是否已归档，计划没有保存",
 };
 
 const STATUS: Record<ErrorCode, number> = {
@@ -149,6 +151,9 @@ const STATUS: Record<ErrorCode, number> = {
   recipe_unknowns_conflicting: 422,
   fixed_snapshot_unverifiable: 409,
   snapshot_changed: 409,
+  // A plan refused before writing for a new row's recipe: a definite 4xx, never a conflict or an unknown outcome.
+  recipe_archived: 422,
+  recipe_archive_unreadable: 422,
 };
 
 export function fail(

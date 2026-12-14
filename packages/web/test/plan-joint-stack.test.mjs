@@ -104,7 +104,7 @@ async function planPage(t,role,k){
  // The Mac binding: the local repository enables the purchase account's local-team extension; it is the same fake repository.
  const local=new GitHubClient({repo:REPO,branch:'main',apiBase:API,token:'pat-not-a-real-token',fetch:makeFetch(repo)});
  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:k.fetch,LOCAL_REPOSITORY:local});
- const sent=[],reads=[],answers=[];let lose=null,drop=null,inflight=0;
+ const sent=[],reads=[],answers=[];let lose=null,drop=null,before=null,inflight=0;
  const transport=async(url,init={})=>{
   inflight++;try{
    const u=new URL(String(url)),method=init.method??'GET';
@@ -112,6 +112,8 @@ async function planPage(t,role,k){
    else reads.push(u.pathname+u.search);
    // Lost on the way out: the Worker never sees it.
    if(drop?.(u,method,init)){drop=null;throw new TypeError('Failed to fetch');}
+   // Something happens elsewhere just before this request reaches the Worker (one shot, once it acted).
+   if(before&&await before(u,method,init))before=null;
    const response=await worker.fetch(new Request(`https://worker.example${u.pathname}${u.search}`,{method,headers:init.headers,...(init.body==null?{}:{body:init.body})}),env);
    if(u.pathname.startsWith('/knowledge-materializations/'))answers.push({method,path:u.pathname,status:response.status,body:await response.clone().json().catch(()=>null)});
    if(lose?.(u,method)){lose=null;throw new TypeError('Failed to fetch');}
@@ -137,7 +139,7 @@ async function planPage(t,role,k){
   await page.renderImport(el,{lang:'zh',route:'admin',rest:planId,planId,setReloadCoverage:coverage.beginRender('admin',`plan/${planId}/import`)},planId,api);await flush();
   const area=cls(el,'adm-import-ta')[0];area.value=text;area.dispatch('input');cls(el,'adm-import-parse')[0].click();await flush();
   const submit=cls(el,'adm-import-submit')[0];assert.ok(submit&&!submit.disabled,`import ready: ${el.textContent.slice(0,300)}`);submit.click();await flush();return el;};
- return {repo,env,sent,reads,answers,mount,importRows,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},page,json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
+ return {repo,env,sent,reads,answers,mount,importRows,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},before(fn){before=fn;},page,json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
   // Another page or account acting on the same Worker.
   worker:(method,path,body,role='chef')=>worker.fetch(new Request(`https://worker.example${path}`,{method,headers:{Authorization:`Bearer ${TOKENS[role]}`,'Content-Type':'application/json','Idempotency-Key':randomUUID()},...(body?{body:JSON.stringify(body)}:{})}),env)};
 }
@@ -605,4 +607,75 @@ test('chef: a weekly request lost in week 51 is settled when Add in week 52 fixe
  save(el).click();await f.flush();
  assert.equal(f.json('data/menu-plans/week-2026-52.json').meals.length,1);
  assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','the week 51 request is settled by the version fixed in week 52');
+});
+
+// Sol's sixth review of 2c9e8a6, the supplement to item 1: rows are new by date, meal and dish against the saved plan, and
+// the Worker's plan write applies the same rule to every client, so what the page did not see is still refused there.
+test('chef: a dish added while its recipe was in use is held at the save once the recipe is archived; nothing is written',async t=>{
+ const k=await knowledgeBase(t);
+ const r=zh=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'}});
+ const made=await k.call('POST','/recipes',{title:{zh:'醋溜白菜'},ingredients:[r('白菜'),r('醋')],steps:[{id:randomUUID(),text:{zh:'白菜切片，加醋炒熟。'}}]},{'x-kb-client':'web'});
+ const f=await planPage(t,'chef',k);
+ assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${made.id}`,{recipeVersion:made.version})).status,200);
+ const ref=dishRefOf(made.id,made.version);
+ const el=await f.mount();
+ input(el,'add-date','2026-12-15');input(el,'add-dish',ref,'change');press(addButton(el));await f.flush();
+ assert.equal(rows(el).length,1,'added while the recipe is in use');
+ await k.call('POST',`/recipes/${made.id}/archive`,{},{'x-kb-client':'web','if-match':`"v${made.version}"`});
+ const writes=f.sent.filter(w=>w.path.startsWith('/plan/')).length;
+ save(el).click();await f.flush();
+ assert.equal(f.sent.filter(w=>w.path.startsWith('/plan/')).length,writes,'not saved');
+ const held=attr(el,'data-plan-save-held');
+ assert.ok(held,'listed');assert.match(held.textContent,/醋溜白菜/);assert.match(held.textContent,/archived/);
+ assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals,[]);
+});
+
+test('chef: an archived dish kept in its saved row cannot move to another day; the Worker refuses a new row the page did not see (archived after the page read it, or sent by another client) as a definite 422, listed on the page',async t=>{
+ const k=await knowledgeBase(t);
+ const r=zh=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'}});
+ const make=zh=>k.call('POST','/recipes',{title:{zh},ingredients:[r('土豆'),r('醋')],steps:[{id:randomUUID(),text:{zh:'切丝炒熟。'}}]},{'x-kb-client':'web'});
+ const gone=await make('醋溜土豆丝'),late=await make('炒土豆丝');
+ const f=await planPage(t,'chef',k);
+ for(const d of [gone,late])assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${d.id}`,{recipeVersion:d.version})).status,200);
+ const goneRef=dishRefOf(gone.id,gone.version),lateRef=dishRefOf(late.id,late.version),file=`data/menu-plans/${PLAN}.json`;
+ let el=await f.mount();
+ input(el,'add-date','2026-12-15');input(el,'add-dish',goneRef,'change');press(addButton(el));await f.flush();
+ save(el).click();await f.flush();
+ assert.deepEqual(f.json(file).meals.map(m=>[m.date,m.dishRef]),[['2026-12-15',goneRef]]);
+ await k.call('POST',`/recipes/${gone.id}/archive`,{},{'x-kb-client':'web','if-match':`"v${gone.version}"`});
+ const keep=f.repo.fileText(file);
+ // 1. Thursday gets the other dish; the page reads it in use, then it is archived before the write reaches the Worker.
+ input(el,'add-date','2026-12-17');input(el,'add-dish',lateRef,'change');press(addButton(el));await f.flush();
+ f.before(async(u,method)=>{if(method!=='POST'||!u.pathname.startsWith('/plan/'))return false;
+  await k.call('POST',`/recipes/${late.id}/archive`,{},{'x-kb-client':'web','if-match':`"v${late.version}"`});return true;});
+ let writes=f.sent.filter(w=>w.path.startsWith('/plan/')).length;
+ save(el).click();await f.flush();
+ assert.equal(f.sent.filter(w=>w.path.startsWith('/plan/')).length,writes+1,'sent once');
+ assert.equal(f.repo.fileText(file),keep,'the Worker wrote nothing');
+ let held=attr(el,'data-plan-save-held');
+ assert.ok(held,'the Worker’s refusal is listed');assert.match(held.textContent,/炒土豆丝/);assert.match(held.textContent,/archived/);
+ assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','a definite refusal, not an unknown outcome');
+ assert.ok(!/someone|有人刚改过/i.test(el.textContent),'not shown as someone else’s edit');
+ const thursday=walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).find(x=>x.textContent.includes('12-17'));
+ walk(thursday).find(x=>x.tagName==='BUTTON'&&/Remove|删除|Видалити/.test(x.textContent)).click();await f.flush();
+ // 2. Moved: the archived dish imported for Wednesday and its saved Tuesday row removed. Held by the page, nothing sent.
+ await f.importRows('2026-12-16 午 醋溜土豆丝 20');
+ el=await f.mount();
+ const tuesday=walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).find(x=>x.textContent.includes('12-15'));
+ walk(tuesday).find(x=>x.tagName==='BUTTON'&&/Remove|删除|Видалити/.test(x.textContent)).click();await f.flush();
+ assert.deepEqual(rows(el).map(x=>x.textContent.includes('12-16')),[true],'only the moved row is left');
+ writes=f.sent.filter(w=>w.path.startsWith('/plan/')).length;
+ save(el).click();await f.flush();
+ assert.equal(f.sent.filter(w=>w.path.startsWith('/plan/')).length,writes,'the move is not sent');
+ held=attr(el,'data-plan-save-held');
+ assert.ok(held);assert.match(held.textContent,/醋溜土豆丝/);
+ assert.deepEqual(f.json(file).meals.map(m=>[m.date,m.dishRef]),[['2026-12-15',goneRef]],'the saved row stays where it was');
+ // 3. Another client sends a new Friday row of the archived dish straight to the Worker: refused, nothing written.
+ const sha=f.repo.trees.get(f.repo.commits.get(f.repo.head).tree).get(file);
+ const direct=await worker.fetch(new Request(`https://worker.example/plan/${PLAN}`,{method:'POST',headers:{Authorization:`Bearer ${TOKENS.chef}`,'Content-Type':'application/json','Idempotency-Key':randomUUID(),'If-Match':`"${sha}"`},
+  body:JSON.stringify({...f.json(file),meals:[...f.json(file).meals,{date:'2026-12-18',mealType:'lunch',dishRef:goneRef}]})}),f.env);
+ const refused=await direct.json();
+ assert.equal(direct.status,422,JSON.stringify(refused));
+ assert.deepEqual(refused.errors.map(e=>[e.code,e.path]),[['recipe_archived','/meals/1/dishRef']]);
+ assert.equal(f.repo.fileText(file),keep);
 });

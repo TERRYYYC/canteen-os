@@ -35,7 +35,9 @@ export type ErrorCode =
   | "recipe_unknowns_misplaced"
   | "recipe_unknowns_conflicting"
   | "fixed_snapshot_unverifiable"
-  | "snapshot_changed";
+  | "snapshot_changed"
+  | "recipe_archived"
+  | "recipe_archive_unreadable";
 
 export interface FieldError {
   /** JSON Pointer；非字段级错误为 ""。 */

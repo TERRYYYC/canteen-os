@@ -98,6 +98,10 @@ export async function handleRecipeMaterialization(ctx:Ctx){
   return materializeSavedRecipe(ctx,recipeId,version,undefined,false,expected);
 }
 
+/** Whether the recipe of one fixed dish is archived now, with the same read and refusals as the fix (the plan write's guard). */
+export async function recipeArchivedNow(ctx:Ctx,recipeId:string,version:number):Promise<boolean>{
+  return (await readRecipeState(ctx,recipeId,version)).current.archived;
+}
 /** Which version is current and whether the recipe is archived; any approval record in the reply is ignored (ADR-0011). */
 type RecipeState = {recipeId:string;recipeVersion:number;current:{version:number;archived:boolean}};
 async function readRecipeState(ctx:Ctx,recipeId:string,version:number):Promise<RecipeState>{

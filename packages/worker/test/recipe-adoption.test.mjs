@@ -351,3 +351,59 @@ test('the read-only check runs the same verdict as fixing and never writes: new,
   assert.equal(repo.writeCalls().length,writes,'no check wrote anything');
   assert.notEqual(head1,undefined);
 });
+
+// knowledge-base.md 394f8d0, Sol's sixth review of 08 (item 1 and its supplement): the plan write itself keeps an archived
+// recipe in the rows a saved plan already had. New rows are counted by date, meal and dish against the plan saved at that
+// head, so a row moved to another day, an extra row in the same meal or another day are new; servings edits are not.
+test('a plan keeps a dish whose recipe is archived now only in the rows it already had: a new day, meal or extra row is refused before writing (422) for the chef and the Mac purchase account; servings edits and menu-repository dishes save; an unreadable state holds only new rows',async()=>{
+  const { GitHubClient } = await import('../dist/github.js');
+  const { makeFetch, REPO, API } = await import('./helpers.mjs');
+  const repo=new FakeRepo();repo.commit({'data/techniques.json':'[]','data/dishes/tomato-egg.json':JSON.stringify({schemaVersion:'3',name:{zh:'番茄炒蛋'}})});
+  const seen=[],kb=knowledgeBase(seen);
+  const LOCAL_REPOSITORY=new GitHubClient({repo:REPO,branch:'main',apiBase:API,token:'pat-not-a-real-token',fetch:makeFetch(repo)});
+  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:kb.fetch,LOCAL_REPOSITORY});
+  const fixed=await call(worker,env,'POST',`/knowledge-materializations/recipes/${detail.id}`,{headers:bearer('chef'),body:{recipeVersion:1}});
+  assert.equal(fixed.status,200,JSON.stringify(fixed.body));
+  const ref=fixed.body.dishRef,PATH='data/menu-plans/week-2026-51.json';
+  const row=(date,dishRef=ref,extra={})=>({date,mealType:'lunch',dishRef,...extra});
+  let sha=null;
+  const save=async(meals,{role='chef',to=env}={})=>{
+    const r=await call(worker,to,'POST','/plan/week-2026-51',{headers:{...bearer(role),...(sha?{'If-Match':`"${sha}"`}:{'If-None-Match':'*'})},
+      body:{schemaVersion:'3',name:{zh:'第 51 周'},dateRange:{start:'2026-12-14',end:'2026-12-20'},meals}});
+    if(r.status===200)sha=r.body.blobSha;
+    return r;};
+  const reads=()=>seen.filter(path=>path.endsWith('/adoption')).length;
+  // Placed while the recipe is in use: the new row's recipe is read once.
+  let before=reads();
+  assert.equal((await save([row('2026-12-14')])).status,200);
+  assert.equal(reads(),before+1,'a new row of a fixed dish reads the archive state');
+  kb.archive();
+  // The saved row stays; its servings change without a read.
+  before=reads();
+  const kept=await save([row('2026-12-14',ref,{plannedServings:30})]);
+  assert.equal(kept.status,200,JSON.stringify(kept.body));
+  assert.equal(reads(),before,'rows already saved are not read');
+  // Moved to Tuesday, a second Monday row, or Wednesday added by the purchase account: refused, nothing written.
+  const text=repo.fileText(PATH);
+  for(const [meals,role,index] of [[[row('2026-12-15',ref,{plannedServings:30})],'chef',0],
+    [[row('2026-12-14',ref,{plannedServings:30}),row('2026-12-14')],'chef',1],
+    [[row('2026-12-14',ref,{plannedServings:30}),row('2026-12-16')],'buyer',1]]){
+    const refused=await save(meals,{role});
+    assert.equal(refused.status,422,`${role} ${JSON.stringify(refused.body)}`);
+    assert.deepEqual(refused.body.errors.map(e=>[e.code,e.path]),[['recipe_archived',`/meals/${index}/dishRef`]]);
+    const said=refused.body.errors[0].messages;
+    assert.ok(said.zh.includes('已归档')&&said.en.includes('archived')&&said.uk.includes('заархівовано'),'in three languages');
+    assert.equal(repo.fileText(PATH),text,'nothing written');
+  }
+  // A dish from the menu repository goes in as before.
+  assert.equal((await save([row('2026-12-14',ref,{plannedServings:30}),row('2026-12-16','tomato-egg')])).status,200);
+  // Without a knowledge base to read, only a new row of a fixed dish waits; saved rows and repository dishes save.
+  kb.archive(false);
+  const {env:bare}=makeEnv(repo,{});
+  const unread=await save([row('2026-12-14',ref,{plannedServings:30}),row('2026-12-16','tomato-egg'),row('2026-12-17')],{to:bare});
+  assert.equal(unread.status,422,JSON.stringify(unread.body));
+  assert.deepEqual(unread.body.errors.map(e=>[e.code,e.path]),[['recipe_archive_unreadable','/meals/2/dishRef']]);
+  assert.equal((await save([row('2026-12-14',ref,{plannedServings:25}),row('2026-12-16','tomato-egg')],{to:bare})).status,200);
+  // Readable and not archived: the new row saves.
+  assert.equal((await save([row('2026-12-14',ref,{plannedServings:25}),row('2026-12-16','tomato-egg'),row('2026-12-17')])).status,200);
+});
