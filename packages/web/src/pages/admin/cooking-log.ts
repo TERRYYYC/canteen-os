@@ -11,8 +11,9 @@
  * 由师傅重新点，不替他确认没看过的菜单；记录被别人写过时，只有这一格自己从点的时候起没被动过才带新修订重发一次。
  * 所以连点、重试、刷新、换版本都不会多记，也不会盖掉别人更新的改动。
  *
- * 保存还没落定时，这一页里的应用内跳转先不走，落定了再前往；页面被卸载（后退、换语言）时排队中的照常发完，
- * 没存下的回到这份计划时说明。
+ * 排队中的写入、它们的结果和这份计划的最新视图记在会话里（PlanLog），不记在页面上。换周、后退、换语言都会卸载这一页，
+ * 排队中的照常发完，结果还是送到正在画着这份计划的页面；没有页面的时候，没存下的原因留到下一次打开这份计划时说明。
+ * 保存还没落定时，这一页里的应用内跳转先不走：这批操作都存好了才前往，有没存下的就留在这一页，让他看到是哪一格、为什么。
  *
  * 应用内只显示次数，不做趋势、评分或经营分析。只有师傅和管理员能到这里，而且只在本机模式（私有存储）下有入口：
  * Worker 的权限矩阵是最终一道，菜单入口和这里的守卫看的是服务给的「能记实做」标志——本机采购账户共享排菜和发布，
@@ -78,7 +79,7 @@ const copy = {
     'План меню змінився: цієї страви вже немає в актуальному меню, тому її не відмічено.'],
   changed: ['菜单计划已更新，已换成最新菜单。刚才那一下没有记下，请看过新菜单后再勾。',
     'The menu plan changed and the latest menu is now shown. That click was not saved; check the new menu and mark again.',
-    'План меню змінився, тепер показано актуальне меню. Ту позначку не збережено; перегляньте нове меню й відмітьте знову.'],
+    'План меню змінився, тепер показано актуальне меню. Ту позначку не збережено; перегляньте нове меню й відмітьте знове.'],
   changedUndo: ['菜单计划已更新，已换成最新菜单。刚才的撤销没有保存，看过之后再点一次。',
     'The menu plan changed and the latest menu is now shown. That undo was not saved; check it and click again.',
     'План меню змінився, тепер показано актуальне меню. Скасування не збережено; перегляньте й натисніть ще раз.'],
@@ -116,26 +117,67 @@ const recordKey = (record: CookingRecord): string => `${record.date}|${record.me
 const recordOf = (records: CookingRecord[], key: string): CookingRecord | undefined => records.find((record) => recordKey(record) === key);
 
 /**
- * 离开页面之后才落定的写入里有没存下的：原因记在这里，按计划。换周、后退、换语言都会卸载这一页，排队中的写入照常发完，
- * 但那时候已经没有地方给师傅看原因了，所以下一次打开同一份计划的实做记录时说明。
+ * 一次要写的目标：菜单上的某一格，或已离开菜单的一条记录。coordinates 是这次点击所依据的那一版计划——点的时候画着的菜单，
+ * 或记录自己那一版；排队等前一笔的时候页面换了菜单，这一笔也不跟着换。
  */
-const stranded = new Map<string, string[]>();
-const strandedWatchers = new Set<(planId: string) => void>();
-const strand = (planId: string, message: string): void => {
-  stranded.set(planId, [...stranded.get(planId) ?? [], message]);
-  for (const watch of strandedWatchers) watch(planId);
-};
+interface Target { key: string; date: string; mealType: MealType; dishRef: string; onMenu: boolean; coordinates: { revision: string; planBlobSha: string } }
+
+/** 没存下的原因：合同里的一段文案（latest 带「回到最新版」），或者后台回的错误。说明的时候按页面当时的语言。 */
+type Failure = { key: Key; latest?: boolean } | { failure: unknown };
+
+/** 一次点击，从排进队列到有结论。 */
+interface Write {
+  target: Target;
+  status: CookingStatus;
+  /** 点的时候这一格的修订。 */
+  seen: number;
+  settled: boolean;
+  /** 没存下时的原因，按格子留着：同一格重新存好才去掉；师傅看过之后离开这一页，下一次打开也不再提。 */
+  failure?: Failure;
+  /** 存好了，但提交之前菜单被别人改过：原本看的是最新版，现在画的是较早的一版。 */
+  older?: boolean;
+  /** 已经在页面上给师傅看过。 */
+  shown?: boolean;
+  /** 落定的时候没有页面在画这份计划：没人当场看到，下一次打开时说明。 */
+  away?: boolean;
+  /** 说明时带上「离开这一页时有 n 下没有存下」：stranded 是当时一起没存下的条数。 */
+  stranded?: number;
+}
+/** 一笔有了结论，通知画着这份计划的页面。 */
+type Change = { write: Write };
+
+/**
+ * 一份计划在这次会话里的实做记录：最新知道的视图、没落定的写入和没存下的原因。换周、后退、换语言都会卸载页面，
+ * 这些不跟着走——师傅点过的那一下不能因为换了页面就没有了，结果也要送到他重开的那一页。页面只是它的一个视图。
+ * 换了会话（退出、重新登录）就是另一份：旧会话的点击不再发，原因也不再提。
+ */
+interface PlanLog {
+  id: string;
+  session: number;
+  view: CookingLogView | null;
+  /** 没落定的在前；落定后有原因的留在后面。 */
+  writes: Write[];
+  /** 这次会话里没存下的累计，只增不减：拦下的跳转按它判断等的时候有没有新的没存下。 */
+  failures: number;
+  /** 视图或写入每有变化加一。读取在途时它变了，读回来的可能比已经知道的旧，这份读取就不采用。 */
+  changed: number;
+  draining: boolean;
+  /** 整页更新把关那里的登记：写入的票据由这里领、这里销，页面卸载不影响。 */
+  guard: AuxiliaryEditHandle | null;
+  /** 正画着这份计划的页面，有变化就逐个叫一遍。 */
+  pages: Set<{ el: HTMLElement; sync: (change?: Change) => void }>;
+}
+const plans = new Map<string, PlanLog>();
+const unsettled = (plan: PlanLog): Write[] => plan.writes.filter((write) => !write.settled);
+const failed = (plan: PlanLog): Write[] => plan.writes.filter((write) => write.failure);
+const watched = (plan: PlanLog): boolean => [...plan.pages].some((page) => page.el.isConnected);
+const swap = (plan: PlanLog, view: CookingLogView): void => { plan.view = view; plan.changed++; };
+const touch = (plan: PlanLog, change?: Change): void => { plan.changed++; for (const page of plan.pages) page.sync(change); };
 
 /** 导出文件名用本地日期，不用时间戳：师傅找的是「哪一天导出的那份」。 */
 export function exportFileName(kind: 'json' | 'csv', isoDate: string): string {
   return `cooking-log${/^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? `-${isoDate}` : ''}.${kind}`;
 }
-
-/**
- * 一次要写的目标：菜单上的某一格，或已离开菜单的一条记录。coordinates 是这次点击所依据的那一版计划——点的时候画着的菜单，
- * 或记录自己那一版；排队等前一笔的时候页面换了菜单，这一笔也不跟着换。
- */
-interface Target { key: string; date: string; mealType: MealType; dishRef: string; onMenu: boolean; coordinates: { revision: string; planBlobSha: string } }
 
 function download(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
@@ -145,10 +187,136 @@ function download(blob: Blob, name: string): void {
   link.remove();
   URL.revokeObjectURL(url);
 }
+
+/**
+ * 保存成功后的视图。实做记录不改计划，格子照旧；记录和榜单换成回执里的。
+ * 「已不在这版菜单里」按页面正画着的这一版菜单算：原来在列表里的换成回执里的新记录，撤销了的去掉。
+ * 回执不带这份列表——Worker 不知道页面画的是哪一版菜单，撤销历史菜时它手里的只是那一版旧菜单。
+ * 原本看的就是最新版、且这次提交之前菜单没被别人改过，格子依据就跟着提交前进，仍是最新版。
+ * older：原本看的是最新版，但提交之前菜单被别人改过，现在画的已经是较早的一版。
+ */
+function fromWrite(before: CookingLogView, result: CookingWriteResult): { view: CookingLogView; older: boolean } {
+  const wasLatest = before.revision === before.commit;
+  const menuSame = result.planBlobSha === before.planBlobSha;
+  return { older: wasLatest && !menuSame, view: { ...before, commit: result.commit, blobSha: result.blobSha, records: result.records, leaderboard: result.leaderboard,
+    revision: wasLatest && menuSame ? result.commit : before.revision,
+    offMenu: before.offMenu.flatMap((entry) => {
+      const record = recordOf(result.records, recordKey(entry.record));
+      return record?.status === 'done' ? [{ record, planBlobSha: entry.planBlobSha }] : [];
+    }) } };
+}
 function revisionFromHash(): string | null {
   const query = location.hash.split('?')[1];
   const revision = query === undefined ? null : new URLSearchParams(query).get('revision');
   return typeof revision === 'string' && REVISION.test(revision) ? revision : null;
+}
+
+/** 给整页更新把关的登记：写入的票据由这里领、这里销，页面卸载不影响。 */
+const guardOf = (plan: PlanLog): AuxiliaryEditHandle => plan.guard ??= registerAuxiliaryEdits({
+  ownerId: `cooking-log/${plan.id}/${crypto.randomUUID()}`, identity: { kind: 'cooking-log', id: plan.id },
+  boundary: getCookingLogApi(), operationTracking: 'tickets', read: () => ({ generation: plan.changed, dirty: false, phase: 'idle' }),
+});
+/** 没有页面也没有没落定的写入，这份登记就不必留着。 */
+const retireGuard = (plan: PlanLog): void => {
+  if (!plan.guard || plan.pages.size || unsettled(plan).length) return;
+  plan.guard.dispose(); plan.guard = null;
+};
+
+/** 重读一份视图。读取在途时会话换了，读回来的就不作数。 */
+const reread = async (plan: PlanLog, at: string | null): Promise<CookingLogView | null> => {
+  try {
+    const fresh = await getCookingLogApi().view(plan.id, at === null ? undefined : { revision: at });
+    return peekAuthSessionVersion() === plan.session ? fresh : null;
+  } catch { return null; }
+};
+
+/**
+ * 发出这一笔并等它有结论，结论记在 write 上（older：存好了但画的已是较早的一版；failure：没存下的原因）。
+ * seen 是师傅点的时候这一格的修订。结果不确定时先重读比较，不用无锁重试：
+ *  - 已是目标状态：完成（那一次其实已经生效）。
+ *  - 菜单已改（409 `/planBlobSha`）：按最新菜单重画并说明，不替师傅确认没看过的菜单——要记就重新点。
+ *    正在看较早的一版时不重读，提示回到最新版。
+ *  - 记录被别人写过：只有这一格自己从点的时候起没被动过（冲突来自别的格）才带重读到的修订重发一次；
+ *    这一格也被改过就显示最新状态，由师傅看过再点。
+ *  - 断线或服务故障不自动重发，如实提示，等下一次点击。
+ * 正常返回＝这一笔有了结论；抛出＝没存下，原因就是抛出的那个错误。
+ */
+async function attempt(plan: PlanLog, write: Write, guard: AuxiliaryEditHandle, ticket: Ticket): Promise<void> {
+  const { target, status, seen } = write;
+  const api = getCookingLogApi();
+  // 勾选所依据的那一版计划是师傅点的时候看到的那一版：菜单上的格子是当时画着的菜单，离开菜单的记录是它自己那一版。
+  // 排队等前一笔的时候页面可能已经换成别的菜单，这一笔不跟着换。
+  const change = (): CookingChange => ({ date: target.date, mealType: target.mealType, dishRef: target.dishRef, status,
+    planRevision: target.coordinates.revision, planBlobSha: target.coordinates.planBlobSha });
+  const condition = (blobSha: string | null): WriteCondition => blobSha === null ? { ifNoneMatch: '*' } : { ifMatch: blobSha };
+  const conflict = (failure: unknown): failure is ApiError => isApiError(failure) && failure.code === 'conflict';
+  const planMoved = (failure: unknown): boolean => conflict(failure) && failure.errors[0]?.path === '/planBlobSha';
+  const apply = (result: CookingWriteResult): void => { const next = fromWrite(plan.view!, result); swap(plan, next.view); write.older = next.older; };
+  try {
+    apply(await api.setRecord(plan.id, change(), condition(plan.view!.blobSha)));
+  } catch (caught) {
+    if (isApiError(caught) && DEFINITE.has(caught.status)) throw caught;
+    guard.markUnknown(ticket);
+    const moved = planMoved(caught);
+    // 较早那一版里的勾选永远落不到当前菜单上：不重读、不重发，请师傅回到最新版。
+    if (moved && plan.view!.revision !== plan.view!.commit) { write.failure = { key: 'older', latest: true }; return; }
+    // 菜单改了就重读最新版；其余情况重读正在看的那一版。
+    const fresh = await reread(plan, moved ? null : plan.view!.revision);
+    if (!fresh) throw caught;                                      // 重读也失败：按没存下处理，如实提示
+    swap(plan, fresh);
+    if ((recordOf(fresh.records, target.key)?.status ?? 'undone') === status) return;   // 已是目标状态：那一次其实已经生效
+    if (!conflict(caught)) throw caught;
+    if (moved) {
+      // 菜单改了：已按最新菜单重画。勾选没有记下；撤销历史记录不受当前菜单限制，已经保存。
+      const kept = target.onMenu && fresh.slots.some((slot) => cellKey(slot) === target.key);
+      write.failure = { key: target.onMenu ? (kept ? 'changed' : 'gone') : 'changedUndo' };
+      return;
+    }
+    // 记录冲突，而这一格从点的时候起被别人改过：不重发，免得旧的一次点击盖掉对方更新的改动。
+    if ((recordOf(fresh.records, target.key)?.revision ?? 0) !== seen) { write.failure = { key: 'raced' }; return; }
+    apply(await api.setRecord(plan.id, change(), condition(fresh.blobSha)));
+  }
+}
+
+/**
+ * 把一格写成目标状态并等它落定。页面已经卸载也照常发完：师傅点过的那一下不能因为换了页面就没有了，同一会话才发。
+ * 票据由 PlanLog 领、PlanLog 销：页面卸载了，在途的写入照样拦着整页更新。
+ */
+async function writeOne(plan: PlanLog, write: Write): Promise<void> {
+  const { target, status, seen } = write;
+  if (!plan.view || peekAuthSessionVersion() !== plan.session) return;
+  // 出队了，发出之前先核这一格。排队等前一笔的时候，前一笔的重读可能已经让页面知道这一格被别人动过：
+  // 已是目标状态就是完成，不发；从点的时候起被别人改过就不发，免得带着新指纹盖掉对方更新的改动。
+  const now = recordOf(plan.view.records, target.key);
+  if ((now?.status ?? 'undone') === status) return;
+  if ((now?.revision ?? 0) !== seen) { write.failure = { key: 'raced' }; return; }
+  let guard: AuxiliaryEditHandle, ticket: Ticket;
+  try { guard = guardOf(plan); ticket = guard.beginOperation('write'); }
+  catch { return; }                         // 会话或后台连接已经变了：这一下不再属于当前会话，不发
+  try { await attempt(plan, write, guard, ticket); }
+  catch (caught) { guard.settleOperation(ticket, 'failed'); write.failure = { failure: caught }; return; }
+  guard.settleOperation(ticket, 'completed');
+  // 同一格上一次没存下的原因：这一次存好了，不用再提。
+  plan.writes = plan.writes.filter((other) => other === write || !other.settled || other.target.key !== target.key);
+}
+
+/** 一笔落定（存好了，或者查清没存下并记下原因）才发下一笔。没有页面也把队列走完。 */
+async function drain(plan: PlanLog): Promise<void> {
+  if (plan.draining) return;
+  plan.draining = true;
+  try {
+    for (let write = unsettled(plan)[0]; write; write = unsettled(plan)[0]) {
+      try { await writeOne(plan, write); }
+      finally {
+        write.settled = true;
+        // 没存下，而这时没有页面在画这份计划：没人当场看到，回到这份计划时说明。
+        if (write.failure) { plan.failures++; write.away = !watched(plan); }
+        // 存好了的这一笔不留；没存下的留在原因里，直到同一格重新存好，或者师傅看过后下一次打开这份计划。
+        if (!write.failure) plan.writes = plan.writes.filter((other) => other !== write);
+        touch(plan, { write });
+      }
+    }
+  } finally { plan.draining = false; retireGuard(plan); }
 }
 
 export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promise<void> {
@@ -171,19 +339,20 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   const revision = revisionFromHash();
   const api = getCookingLogApi();
   const session = getAuthSessionVersion();
-  /** 同一会话才继续发：换了会话，后面那一下就不是这位师傅点的了。页面卸载不拦，见 writeOne。 */
-  const sessionLive = (): boolean => peekAuthSessionVersion() === session;
-  const live = () => el.isConnected && sessionLive();
-  let view: CookingLogView | null = null;
-  let monday = week;
-  /** 保存中的格：键 → 目标状态。保存中不能再点，也不多记。 */
-  const pending = new Map<string, CookingStatus>();
+  /** 页面还在、会话没换才继续画：换了会话，后面那一下就不是这位师傅点的了。页面卸载不拦，见 writeOne。 */
+  const live = () => el.isConnected && peekAuthSessionVersion() === session;
   /**
-   * 排队等着保存的点击，seen 是点的时候这一格的修订。同一时间只有一笔未落定的写入：后点的等前一笔落定再发，
-   * 响应就总是按先后到达，较早的响应盖不掉新状态。
+   * 这份计划在这次会话里的实做记录：换周、后退、换语言重开的页面接的是同一份，在途的写入和没存下的原因都在；换了会话就换一份。
+   * 上一页离开时师傅已经看过的没存下的提示不再提；离开之后才落定的还没人看过，这次打开时说明。
    */
-  const queue: { target: Target; status: CookingStatus; seen: number }[] = [];
-  let draining = false;
+  const previous = plans.get(planId);
+  const plan: PlanLog = previous && previous.session === session ? previous
+    : { id: planId, session, view: null, writes: [], failures: 0, changed: 0, draining: false, guard: null, pages: new Set() };
+  if (plan !== previous) { previous?.guard?.dispose(); plans.set(planId, plan); }
+  else plan.writes = plan.writes.filter((write) => !write.settled || !write.shown);
+  /** 这一页自己的第一次读取采用了才画：刚重开时 PlanLog 里可能还是上一次的视图。 */
+  let ready = false;
+  let monday = week;
 
   const exportButtons = (['json', 'csv'] as const).map((kind) => {
     const button = h('button', { type: 'button', class: 'adm-btn', 'data-cooking-export': kind }, t(kind === 'json' ? 'exportJson' : 'exportCsv'));
@@ -196,84 +365,105 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     topBar({ back: planHref('menu', '', planId), backLabel: t('back'), title: t('title'), actions: exportButtons }), statusBox, body);
   el.append(root);
 
-  // 保存进行中或结果未核实的时候，整页更新会被拦下；这一页没有未保存的草稿，其余时候可以随时更新。
-  let generation = 0;
-  const reload: AuxiliaryEditHandle = registerAuxiliaryEdits({
-    ownerId: `cooking-log/${planId}/${crypto.randomUUID()}`, identity: { kind: 'cooking-log', id: planId }, boundary: api, operationTracking: 'tickets',
-    read: () => ({ generation, dirty: false, phase: 'idle' }),
-  });
+  // 保存进行中或结果未核实的时候，整页更新会被拦下（票据由 PlanLog 领，见 writeOne）；这一页没有未保存的草稿，其余时候可以随时更新。
   ctx.setReloadCoverage?.('tracked');
   const stopAuth = onAuthSessionChange(() => { if (!canRecordCooking()) replace(root); });
 
-  /** 状态栏里如果是「要师傅留意并重新操作」的提示（warned），下一次保存成功就清掉，免得他照提示重新勾过之后还挂着「没有记下」。 */
-  let warned = false;
-  const warn = (message: string, action?: { label: string; href: string }): void => { warned = true; replace(statusBox, notice({ kind: 'warn', text: message, action })); };
-  const inform = (message: string): void => replace(statusBox, notice({ kind: 'info', text: message }));
-  /** 离开这一页之后才落定的写入里有没存下的：回到这份计划时说明是哪一下没存下、为什么。 */
-  const reportStranded = (): void => {
-    const messages = stranded.get(planId);
-    if (!view || !messages?.length || !live()) return;
-    stranded.delete(planId);
-    warn(`${t('stranded', { n: messages.length })}${messages.join(' ')}`);
-  };
-  const watchStranded = (at: string): void => { if (at === planId) reportStranded(); };
-  strandedWatchers.add(watchStranded);
-  onDetached(el, () => { stopAuth(); reload.dispose(); strandedWatchers.delete(watchStranded); });
   /**
-   * 保存还没落定时，这一页里的应用内跳转先不走：页面一卸载，师傅看到的「正在保存」就没了。点了先记下地址，状态栏说明在等保存，
-   * 队列落定、都存好了再前往；有没存下的就留在这一页，让他看到是哪一下、为什么。
+   * 拦下的应用内跳转。heldFailures 是拦下那一刻这份计划没存下的累计；holdSpoiled：拦下之后出现过要师傅留意的说明。
+   * 新标签页打开不卸载这一页，不拦。
    */
   let held: string | null = null;
-  const hold = (event: Event, href: string): void => {
-    const mouse = event as MouseEvent;
-    // 新标签页打开不卸载这一页，不拦。
-    if (!pending.size || mouse.metaKey || mouse.ctrlKey || mouse.shiftKey || mouse.altKey || mouse.button) return;
-    event.preventDefault();
-    held = href;
-    inform(t('savingNav'));
-  };
-  const release = (): void => {
-    if (pending.size || held === null) return;
-    const href = warned ? null : held;
-    held = null;
-    if (href !== null) location.hash = href;
-  };
-  // 返回菜单这一类页面里的链接也这样处理：捕获阶段先于链接自己的跳转。换周链接另有直接的监听，两处做的是同一件事。
-  el.addEventListener('click', (event) => {
-    const href = (event.target as Element | null | undefined)?.closest?.('a[href]')?.getAttribute('href');
-    if (href?.startsWith('#/')) hold(event, href);
-  }, true);
-  /**
-   * 保存成功后的视图。实做记录不改计划，格子照旧；记录和榜单换成回执里的。
-   * 「已不在这版菜单里」按页面正画着的这一版菜单算：原来在列表里的换成回执里的新记录，撤销了的去掉。
-   * 回执不带这份列表——Worker 不知道页面画的是哪一版菜单，撤销历史菜时它手里的只是那一版旧菜单。
-   * 原本看的就是最新版、且这次提交之前菜单没被别人改过，格子依据就跟着提交前进，仍是最新版。
-   * 返回 true：原本看的是最新版，但提交之前菜单被别人改过，现在画的已经是较早的一版。
-   */
-  const fromWrite = (result: CookingWriteResult): boolean => {
-    const wasLatest = view!.revision === view!.commit;
-    const menuSame = result.planBlobSha === view!.planBlobSha;
-    view = { ...view!, commit: result.commit, blobSha: result.blobSha, records: result.records, leaderboard: result.leaderboard,
-      revision: wasLatest && menuSame ? result.commit : view!.revision,
-      offMenu: view!.offMenu.flatMap((entry) => {
-        const record = recordOf(result.records, recordKey(entry.record));
-        return record?.status === 'done' ? [{ record, planBlobSha: entry.planBlobSha }] : [];
-      }) };
-    return wasLatest && !menuSame;
-  };
+  let heldFailures = 0;
+  let holdSpoiled = false;
   /** bad_response 和 too_large 在共用文案表里没有对的条目（前者落到「连不上后台」，后者说的是照片）：这里如实说。读取、保存、导出都走它。 */
   const messageOf = (failure: unknown): string => {
     if (!isApiError(failure)) return apiMessage(failure, lang);
     return failure.code === 'bad_response' ? t('badResponse') : failure.code === 'too_large' ? t('tooLarge') : apiMessage(failure, lang);
   };
+  const latest = (): { label: string; href: string } => ({ label: t('latest'), href: cookingLogHref(planId, monday || null, null) });
+  const where = (target: Target): string => `${mealName(target.mealType)} · ${displayDate(target.date, lang)}`;
+  const reason = (failure: Failure): string => 'key' in failure ? text(lang, failure.key) : messageOf(failure.failure);
+  const describe = (write: Write): string => `${write.stranded ? t('stranded', { n: write.stranded }) : ''}${where(write.target)}：${reason(write.failure!)}`;
+  /**
+   * 状态栏：没存下的提示（按格子）最优先，其次是临时的一条说明。rendered 记着现在画的是什么，同一份内容不重画。
+   * 还没给师傅看过的原因在第一次说明时带上「离开这一页时有 n 下没有存下」。
+   */
+  let rendered: unknown = 'loading';
+  let transient: { kind: 'warn' | 'info'; text: string; action?: { label: string; href: string } } | null = null;
+  const renderStatus = (): void => {
+    if (rendered === 'error') return;
+    const failures = failed(plan);
+    let content = transient;
+    if (failures.length) {
+      const reasons = failures.map((write) => write.failure!);
+      if (reasons.some((failure) => 'failure' in failure && isApiError(failure.failure) && failure.failure.status === 401)) { sessionExpired(el, lang); return; }
+      const fresh = failures.filter((write) => !write.shown);
+      const away = fresh.filter((write) => write.away);
+      if (away.length) away[0]!.stranded = away.length;
+      for (const write of fresh) write.shown = true;
+      content = { kind: 'warn', text: failures.map(describe).join(' '), action: reasons.some((failure) => 'key' in failure && failure.latest) ? latest() : undefined };
+    }
+    if (!content) { if (rendered !== 'none') replace(statusBox); rendered = 'none'; return; }
+    const stamp = JSON.stringify(content);
+    if (stamp === rendered) return;
+    replace(statusBox, notice(content));
+    rendered = stamp;
+  };
+  /** 要师傅留意并重新操作的说明：拦下的跳转不再自动前往；下一次保存成功就清掉，免得他照着重新勾过之后还挂着「没有记下」。 */
+  const warn = (message: string, action?: { label: string; href: string }): void => {
+    if (held !== null) holdSpoiled = true;
+    transient = { kind: 'warn', text: message, action };
+    renderStatus();
+  };
+  const inform = (message: string): void => { transient = { kind: 'info', text: message }; renderStatus(); };
+  /**
+   * 保存还没落定时，这一页里的应用内跳转先不走：页面一卸载，师傅看到的「正在保存」就没了。点了先记下地址，状态栏说明在等保存。
+   * 等这批操作逐笔有了结论再决定去不去：都存好了才前往；这批里有没存下的就留在这一页，状态栏正说明是哪一格、为什么。
+   */
+  const hold = (event: Event, href: string): void => {
+    const mouse = event as MouseEvent;
+    if (!unsettled(plan).length || mouse.metaKey || mouse.ctrlKey || mouse.shiftKey || mouse.altKey || mouse.button) return;
+    event.preventDefault();
+    held = href; heldFailures = plan.failures; holdSpoiled = false;
+    inform(t('savingNav'));
+  };
+  const syncHold = (): void => {
+    if (held === null) return;
+    if (unsettled(plan).length) { if (!holdSpoiled && plan.failures === heldFailures) inform(t('savingNav')); return; }
+    const href = holdSpoiled || plan.failures !== heldFailures ? null : held;
+    held = null;
+    if (href !== null) location.hash = href;
+  };
+  /** 这份计划有变化（保存中的格子、有了结论）：重画，状态栏跟着变，拦下的跳转再看能不能放行。 */
+  const sync = (change?: Change): void => {
+    if (!live()) return;
+    // 保存成功就清掉上一条要师傅留意的说明（师傅照着重新勾过了）；存好了但画的已是较早的一版，如实说明。
+    if (change && !change.write.failure) { if (transient?.kind === 'warn') transient = null; if (change.write.older) warn(t('older'), latest()); }
+    paint(); renderStatus(); syncHold();
+  };
+  const page = { el, sync };
+  plan.pages.add(page);
+  onDetached(el, () => {
+    stopAuth(); plan.pages.delete(page);
+    if (!plan.pages.size && !plan.writes.length) plans.delete(planId);
+    retireGuard(plan);
+  });
+  // 返回菜单这一类页面里的链接也拦：捕获阶段先于链接自己的跳转。换周链接另有直接的监听，两处做的是同一件事。
+  el.addEventListener('click', (event) => {
+    const href = (event.target as Element | null | undefined)?.closest?.('a[href]')?.getAttribute('href');
+    if (href?.startsWith('#/')) hold(event, href);
+  }, true);
   const weekday = (date: string): string => new Intl.DateTimeFormat(LANG_TAG[lang], { weekday: 'short', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`));
   /** 榜单里有这道菜的名字；不在榜单（从没做过）就退回它的引用。 */
-  const nameOf = (recipeKey: string, fallback: string): string => pick(view!.leaderboard.find((rank) => rank.recipeKey === recipeKey)?.name, lang) || fallback;
+  const nameOf = (recipeKey: string, fallback: string): string => pick(plan.view!.leaderboard.find((rank) => rank.recipeKey === recipeKey)?.name, lang) || fallback;
+  /** 这一格排队中或在途的写入要写成的状态；没有就是 undefined。 */
+  const savingStatus = (key: string): CookingStatus | undefined => unsettled(plan).find((write) => write.target.key === key)?.status;
 
   function slotNode(slot: CookingSlot): HTMLElement {
     const key = cellKey(slot);
-    const record = recordOf(view!.records, key);
-    const saving = pending.get(key);
+    const record = recordOf(plan.view!.records, key);
+    const saving = savingStatus(key);
     const state = !slot.recipeKey ? 'unavailable' : saving ? 'pending' : record?.status ?? 'unconfirmed';
     const input = h('input', {
       type: 'checkbox', 'data-cooking-cell': key, 'data-date': slot.date, 'data-meal': slot.mealType, 'data-dish': slot.dishRef,
@@ -283,9 +473,9 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     input.checked = (saving ?? record?.status) === 'done';
     if (slot.recipeKey) {
       input.addEventListener('click', () => {
-        const current = view && recordOf(view.records, key);
+        const current = plan.view && recordOf(plan.view.records, key);
         save({ key, date: slot.date, mealType: slot.mealType, dishRef: slot.dishRef, onMenu: true,
-          coordinates: { revision: view!.revision, planBlobSha: view!.planBlobSha } }, current?.status === 'done' ? 'undone' : 'done');
+          coordinates: { revision: plan.view!.revision, planBlobSha: plan.view!.planBlobSha } }, current?.status === 'done' ? 'undone' : 'done');
       });
     }
     const note = state === 'undone' ? t('undone') : state === 'unavailable' ? t('unavailable') : state === 'pending' ? t('saving') : null;
@@ -294,7 +484,8 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   }
 
   function paint(): void {
-    if (!view) return;
+    if (!ready || !plan.view) return;
+    const view = plan.view;
     // 整表重画后把焦点放回原来那一格，键盘连着勾不会掉到页面顶部。
     const focused = (document.activeElement as { dataset?: { cookingCell?: string } } | null)?.dataset?.cookingCell;
     root.setAttribute('data-cooking-week', monday);
@@ -336,7 +527,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
         h('span', {}, `${mealName(record.mealType)} · ${displayDate(record.date, lang)} · ${nameOf(record.recipeKey, first.dishRef)}`));
       if (planBlobSha !== null) {
         const undo = h('button', { type: 'button', class: 'adm-btn adm-btn-ghost adm-cooking-undo', 'data-cooking-undo': '',
-          disabled: pending.has(recordKey(record)) }, t('undo'));
+          disabled: savingStatus(recordKey(record)) !== undefined }, t('undo'));
         undo.addEventListener('click', () => save({ key: recordKey(record), date: record.date, mealType: record.mealType, dishRef: first.dishRef, onMenu: false,
           coordinates: { revision: record.planRevision, planBlobSha } }, 'undone'));
         row.append(undo);
@@ -356,133 +547,36 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
 
   async function load(): Promise<void> {
     try {
+      const before = plan.changed;
       const next = await api.view(planId, revision === null ? undefined : { revision });
       if (!live()) return;
-      view = next;
+      // 读取在途时这份计划有写入落定或重读过：读回来的可能比已经知道的旧（比如重开时上一页的在途写入刚好存好了），重读。
+      if (plan.changed !== before) { void load(); return; }
+      swap(plan, next);
       // 默认看计划里正在过的这一周；计划不含本周就看排菜的第一周。
       const current = cookingWeekStart(localDateIso());
       monday = week || next.plan.weeks.find((start) => start === current) || next.plan.weeks[0] || current!;
-      replace(statusBox);
+      ready = true;
+      transient = null;
       ctx.setReloadCoverage?.('tracked');
-      paint();
+      paint(); renderStatus();
       if (next.skipped > 0) inform(t('skipped', { n: next.skipped }));
     } catch (failure) {
       if (!live()) return;
       if (isApiError(failure) && failure.status === 401) { sessionExpired(el, lang); return; }
+      transient = null;
       replace(statusBox, errorCard(messageOf(failure), () => void load()));
+      rendered = 'error';
       ctx.setReloadCoverage?.('read-only');
     }
   }
 
-  async function reread(at: string | null): Promise<CookingLogView | null> {
-    try {
-      const fresh = await api.view(planId, at === null ? undefined : { revision: at });
-      return sessionLive() ? fresh : null;
-    } catch { return null; }
-  }
-
-  /** 点一下：记下目标状态和当时这一格的修订，排进队列。这一格已在保存或已排队就不再记，也不多发请求。 */
+  /** 点一下：记下目标状态和当时这一格的修订，排进这份计划的队列。这一格已在保存或已排队就不再记，也不多发请求。 */
   function save(target: Target, status: CookingStatus): void {
-    if (!view || !live() || pending.has(target.key)) return;
-    pending.set(target.key, status); generation++; paint();
-    queue.push({ target, status, seen: recordOf(view.records, target.key)?.revision ?? 0 });
-    if (!draining) { draining = true; void drain(); }
-  }
-
-  /** 一笔落定（保存成功，或者已经查清没存下并说明原因）才发下一笔。页面卸载了也把队列走完，只是不再重画。 */
-  async function drain(): Promise<void> {
-    try {
-      for (let next = queue.shift(); next; next = queue.shift()) {
-        try { await writeOne(next.target, next.status, next.seen); }
-        finally {
-          pending.delete(next.target.key); generation++;
-          if (live()) { paint(); if (held !== null && !warned) inform(t('savingNav')); }
-        }
-      }
-    } finally {
-      draining = false;
-      // 拦下的跳转等队列落定再放行；页面已经卸载就不放了，那时放行会把师傅带到他早已离开的地方。
-      if (live()) release(); else held = null;
-    }
-  }
-
-  /**
-   * 发出这一笔并等它有结论。seen 是师傅点的时候这一格的修订。结果不确定时先重读比较，不用无锁重试：
-   *  - 已是目标状态：完成（那一次其实已经生效）。
-   *  - 菜单已改（409 `/planBlobSha`）：按最新菜单重画并说明，不替师傅确认没看过的菜单——要记就重新点。
-   *    正在看较早的一版时不重读，提示回到最新版。
-   *  - 记录被别人写过：只有这一格自己从点的时候起没被动过（冲突来自别的格）才带重读到的修订重发一次；
-   *    这一格也被改过就显示最新状态，由师傅看过再点。
-   *  - 断线或服务故障不自动重发，如实提示，等下一次点击。
-   * 正常返回＝这一笔有了结论（存好了，或者查清没存下并说明了原因）；抛出＝没存下、要显示原因。
-   */
-  async function attempt(target: Target, status: CookingStatus, seen: number, ticket: Ticket | null): Promise<void> {
-    // 勾选所依据的那一版计划是师傅点的时候看到的那一版：菜单上的格子是当时画着的菜单，离开菜单的记录是它自己那一版。
-    // 排队等前一笔的时候页面可能已经换成别的菜单，这一笔不跟着换。
-    const change = (): CookingChange => ({ date: target.date, mealType: target.mealType, dishRef: target.dishRef, status,
-      planRevision: target.coordinates.revision, planBlobSha: target.coordinates.planBlobSha });
-    const condition = (blobSha: string | null): WriteCondition => blobSha === null ? { ifNoneMatch: '*' } : { ifMatch: blobSha };
-    const conflict = (failure: unknown): failure is ApiError => isApiError(failure) && failure.code === 'conflict';
-    const planMoved = (failure: unknown): boolean => conflict(failure) && failure.errors[0]?.path === '/planBlobSha';
-    const latest = { label: t('latest'), href: cookingLogHref(planId, monday, null) };
-    const apply = (result: CookingWriteResult): void => {
-      if (warned) { replace(statusBox); warned = false; }
-      if (fromWrite(result) && live()) warn(t('older'), latest);
-    };
-    try {
-      apply(await api.setRecord(planId, change(), condition(view!.blobSha)));
-    } catch (caught) {
-      if (isApiError(caught) && DEFINITE.has(caught.status)) throw caught;
-      if (ticket) reload.markUnknown(ticket);
-      const moved = planMoved(caught);
-      // 较早那一版里的勾选永远落不到当前菜单上：不重读、不重发，请师傅回到最新版。
-      if (moved && view!.revision !== view!.commit) { warn(t('older'), latest); return; }
-      // 菜单改了就重读最新版；其余情况重读正在看的那一版。
-      const fresh = await reread(moved ? null : view!.revision);
-      if (!fresh) throw caught;                                      // 重读也失败：按没存下处理，如实提示
-      view = fresh;
-      if ((recordOf(fresh.records, target.key)?.status ?? 'undone') === status) return;   // 已是目标状态：那一次其实已经生效
-      if (!conflict(caught)) throw caught;
-      if (moved) {
-        // 菜单改了：已按最新菜单重画。勾选没有记下；撤销历史记录不受当前菜单限制，已经保存。
-        const kept = target.onMenu && fresh.slots.some((slot) => cellKey(slot) === target.key);
-        warn(t(target.onMenu ? (kept ? 'changed' : 'gone') : 'changedUndo'));
-        return;
-      }
-      // 记录冲突，而这一格从点的时候起被别人改过：不重发，免得旧的一次点击盖掉对方更新的改动。
-      if ((recordOf(fresh.records, target.key)?.revision ?? 0) !== seen) { warn(t('raced')); return; }
-      apply(await api.setRecord(planId, change(), condition(fresh.blobSha)));
-    }
-  }
-
-  /**
-   * 把一格写成目标状态并等它落定。页面已经卸载也照常发完：师傅点过的那一下不能因为换了页面就没有了，同一会话才发。
-   * 页面在的时候，无论哪种结局都落定这张票据：留着不落定，这一页的整页更新会一直被拦。
-   */
-  async function writeOne(target: Target, status: CookingStatus, seen: number): Promise<void> {
-    if (!view || !sessionLive()) return;
-    // 出队了，发出之前先核这一格。排队等前一笔的时候，前一笔的重读可能已经让页面知道这一格被别人动过：
-    // 已是目标状态就是完成，不发；从点的时候起被别人改过就不发，免得带着新指纹盖掉对方更新的改动。
-    const now = recordOf(view.records, target.key);
-    if ((now?.status ?? 'undone') === status) return;
-    if ((now?.revision ?? 0) !== seen) {
-      if (live()) warn(t('raced')); else strand(planId, t('raced'));
-      return;
-    }
-    const ticket = live() ? reload.beginOperation('write') : null;
-    try { await attempt(target, status, seen, ticket); }
-    catch (caught) {
-      if (ticket) reload.settleOperation(ticket, 'failed');
-      if (!live()) {
-        // 页面已经卸载：没有地方当场说明，记下来，回到这份计划时给师傅看。
-        if (sessionLive()) strand(planId, messageOf(caught));
-        return;
-      }
-      if (isApiError(caught) && caught.status === 401) sessionExpired(el, lang);
-      else warn(messageOf(caught));
-      return;
-    }
-    if (ticket) reload.settleOperation(ticket, 'completed');
+    if (!plan.view || !live() || unsettled(plan).some((write) => write.target.key === target.key)) return;
+    plan.writes.push({ target, status, seen: recordOf(plan.view.records, target.key)?.revision ?? 0, settled: false });
+    paint();
+    void drain(plan);
   }
 
   async function exportAs(kind: 'json' | 'csv', button: HTMLButtonElement): Promise<void> {
@@ -505,5 +599,4 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   }
 
   await load();
-  reportStranded();
 }

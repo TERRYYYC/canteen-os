@@ -130,8 +130,9 @@ function connect(w, role) {
 }
 const cookingCalls = (w) => w.calls.filter(c => c.url.pathname.startsWith('/cooking-logs'));
 
-async function open(w, { rest = '', lang = 'zh', hash = `#/admin/cooking-log?plan=${PLAN}`, role = 'chef', via = 'page', token = TOKEN } = {}) {
-  pages.clearToken(); downloads.length = 0;
+// sameSession：不碰令牌，就是同一次登录里重开这份计划（后退再回来、换语言）。默认每次 open 都清令牌再放回，会话版本会变。
+async function open(w, { rest = '', lang = 'zh', hash = `#/admin/cooking-log?plan=${PLAN}`, role = 'chef', via = 'page', token = TOKEN, sameSession = false } = {}) {
+  if (!sameSession) { pages.clearToken(); downloads.length = 0; }
   if (token) session.set('canteenos.token', token);
   connect(w, role); await pages.ensureKitchenAccess(); location.hash = hash;
   const el = new Element('section'); document.body.append(el); const coverage = [];
@@ -501,13 +502,16 @@ test('迟到的旧勾选：菜单已改。按最新菜单重画并说明，不�
   assert.deepEqual([queued.posts[1].body.planRevision, queued.posts[1].body.planBlobSha], [R, PLAN_BLOB], '后一笔带的是点击时看到的那版菜单，不是重读之后的新菜单');
   assert.equal(queued.posts.length, 2, '两笔各发一次：菜单冲突都不自动重发');
   assert.deepEqual([state(shown(third.el, dinner)), shown(third.el, dinner).checked, count(third.el, KEY_B)], ['unconfirmed', false, null], '后一笔没有记下');
-  assert.match(alerts(third.el)[0], /菜单计划已更新[\s\S]*没有记下/, '说明的是后一笔');
+  assert.match(alerts(third.el)[0], /午餐[\s\S]*没有记下[\s\S]*晚餐[\s\S]*没有记下/, '两格都说明了，各带是哪一格');
   assert.ok(third.el.querySelector('.adm-cooking-version').textContent.includes('f'.repeat(40)), '页面画的是最新菜单');
   assert.equal(queued.gets, 3, '两笔各重读一次');
-  // 看过新菜单之后再点，才带新菜单的坐标
+  // 看过新菜单之后再点，才带新菜单的坐标。晚餐存好了，它的提示去掉；午餐那一下还没纠正，仍留着，直到也重新勾好。
   shown(third.el, dinner).click();
   await until(() => queued.posts.length === 3 && state(shown(third.el, dinner)) === 'done', '重新点击后存好');
   assert.deepEqual([queued.posts[2].body.planRevision, queued.posts[2].body.planBlobSha], ['f'.repeat(40), 'd'.repeat(40)]);
+  assert.deepEqual(alerts(third.el).map(a => a.match(/午餐|晚餐/g)), [['午餐']], '只留还没纠正的那一格');
+  shown(third.el, LUNCH_A).click();
+  await until(() => queued.posts.length === 4 && state(shown(third.el, LUNCH_A)) === 'done', '午餐也重新勾好');
   assert.deepEqual([alerts(third.el), pages.inspectReloadSafety().reason], [[], 'clear']);
 });
 
@@ -663,12 +667,177 @@ test('保存没落定时页面被卸载（后退、换语言这类拦不住的�
   go();
   await until(() => v.posts.length === 2, '第二笔照常发出');
   for (let i = 0; i < 5; i++) await turn();
-  const back = await open(v);
+  // 回到这份计划不换会话。open() 默认清令牌再放回、会话版本就变了：那是退出重登，旧会话的原因不再提。
+  const back = await open(v, { sameSession: true });
   await until(() => box(back.el, '2026-12-14', 'lunch', kbA), '格子画出来');
   assert.deepEqual([state(shown(back.el, LUNCH_A)), state(shown(back.el, dinner))], ['done', 'unconfirmed'], '第一笔在；第二笔如实是未确认');
   assert.equal(alerts(back.el).length, 1);
   assert.match(alerts(back.el)[0], /离开这一页时有 1 下没有存下/);
   assert.match(alerts(back.el)[0], /保存上限/, '带着没存下的原因');
+});
+
+test('两笔都待保存时点了换周，其中一笔没存下、另一笔存好：留在这一页，没存下的那一格连同原因还在状态栏；重新勾好才清掉', async () => {
+  const dinner = ['2026-12-14', 'dinner', kbB];
+  const w = worker();
+  w.records = [done('2026-12-14', 'dinner', KEY_B, kbB)]; w.blobSha = 'f'.repeat(40);
+  const { el } = await open(w);
+  await loaded(w, el);
+  const status = () => el.querySelector('.adm-cooking-status')?.textContent ?? '';
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  w.onPost = async (call) => { if (call.body.dishRef === kbA) await gate; return w.post(call.body, call.headers); };
+  shown(el, LUNCH_A).click();
+  await until(() => w.posts.length === 1, '午餐的确认在途');
+  shown(el, dinner).click();
+  await until(() => state(shown(el, dinner)) === 'pending', '晚餐的撤销在排队');
+  const next = el.querySelector('[data-cooking-week-link="next"]');
+  const target = next.getAttribute('href');
+  const before = location.hash;
+  assert.notEqual(target, before);
+  next.click();
+  await turn();
+  assert.equal(location.hash, before, '保存还没落定：先不换周');
+  // 另一会话更新了菜单计划。午餐的确认是按旧画面发的，被拒回、没有记下；撤销不受当前菜单限制，照常存好。
+  w.planBlobSha = 'd'.repeat(40);
+  release();
+  await until(() => state(shown(el, dinner)) !== 'pending' && state(shown(el, LUNCH_A)) !== 'pending', '两笔都有了结论');
+  for (let i = 0; i < 3; i++) await turn();
+  assert.equal(location.hash, before, '这批操作里有一笔没存下：留在这一页，不自动前往');
+  assert.deepEqual([state(shown(el, LUNCH_A)), shown(el, LUNCH_A).checked], ['unconfirmed', false], '午餐如实是未确认');
+  assert.deepEqual([state(shown(el, dinner)), shown(el, dinner).checked], ['undone', false], '晚餐的撤销存好了');
+  assert.deepEqual(w.records.map(r => [r.recipeKey, r.status, r.revision]), [[KEY_B, 'undone', 2]], '只多了晚餐的撤销；午餐没有记下');
+  assert.deepEqual([w.posts.length, w.gets], [2, 2], '午餐被拒后重读一次，不替师傅重发');
+  assert.equal(alerts(el).length, 1);
+  assert.match(alerts(el)[0], /午餐/, '说明是哪一格');
+  assert.match(alerts(el)[0], /菜单计划已更新/);
+  assert.match(alerts(el)[0], /再勾/);
+  assert.doesNotMatch(status(), /自动前往/, '不再说「存好后自动前往」');
+  // 按提示重新勾午餐：存好了，这一格的提示清掉；没有待保存的点击了，再点换周就直接前往。
+  shown(el, LUNCH_A).click();
+  await until(() => state(shown(el, LUNCH_A)) === 'done', '重新勾好');
+  assert.deepEqual(alerts(el), []);
+  assert.equal(count(el, KEY_A), '1');
+  // 没有待保存的点击了：不拦，链接照常前往。
+  const click = { type: 'click', prevented: false, preventDefault() { this.prevented = true; } };
+  el.querySelector('[data-cooking-week-link="next"]').dispatchEvent(click);
+  assert.equal(click.prevented, false, '不拦');
+  assert.equal(location.hash, before, '夹具的链接点击不改地址：这里只验没有被拦下');
+  assert.equal(pages.inspectReloadSafety().reason, 'clear');
+  // 更早已看过、还没纠正的失败不拦路：午餐先没存下（师傅看到了），之后晚餐在保存时点换周，晚餐存好就前往。
+  const v = worker();
+  v.records = [done('2026-12-14', 'dinner', KEY_B, kbB)]; v.blobSha = 'f'.repeat(40);
+  const second = await open(v);
+  await loaded(v, second.el);
+  v.planBlobSha = 'd'.repeat(40);
+  shown(second.el, LUNCH_A).click();
+  await until(() => alerts(second.el).length === 1 && state(shown(second.el, LUNCH_A)) !== 'pending', '午餐没存下，师傅看到了');
+  let go; const wait = new Promise(resolve => { go = resolve; });
+  v.onPost = async (call) => { if (call.body.dishRef === kbB) await wait; return v.post(call.body, call.headers); };
+  shown(second.el, dinner).click();
+  await until(() => v.posts.length === 2, '晚餐的撤销在途');
+  const link = second.el.querySelector('[data-cooking-week-link="next"]');
+  const to = link.getAttribute('href');
+  link.click();
+  await turn();
+  go();
+  await until(() => location.hash === to, '这批操作都存好了：更早已看过的失败不拦路，照常前往');
+  second.el.remove();
+  const back = await open(v, { sameSession: true });
+  await loaded(v, back.el);
+  assert.deepEqual([state(shown(back.el, LUNCH_A)), state(shown(back.el, dinner))], ['unconfirmed', 'undone'], '午餐没记下、晚餐撤销了，都如实');
+  assert.deepEqual(alerts(back.el), [], '师傅看过、离开时没有纠正的提示，回到这份计划不再重提');
+});
+
+test('离开页面后才落定的结果要送到重开的同一份计划：重开在旧请求返回之前或之后都一样，存好了的显示勾上，没存下的按格子说明', async () => {
+  const conflict = { status: 409, body: { ok: false, errors: [{ path: '', code: 'conflict', message: 'changed' }] } };
+  const mine = { date: '2026-12-14', mealType: 'lunch', dishRef: kbA, planRevision: R, planBlobSha: PLAN_BLOB, status: 'done' };
+  // (a) 重开在旧请求返回之前，旧请求随后存好了：Worker 已记为做过，重开的页面跟着显示勾上，不用刷新。
+  const a = worker();
+  const first = await open(a);
+  await loaded(a, first.el);
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  a.onPost = async (call) => { if (call.body.dishRef === kbA) await gate; return a.post(call.body, call.headers); };
+  shown(first.el, LUNCH_A).click();
+  await until(() => a.posts.length === 1, '午餐的确认在途');
+  first.el.remove();
+  const again = await open(a, { sameSession: true });
+  await loaded(a, again.el);
+  // 重开的那一刻这一下还在保存：页面知道它（不能再点，也不多发请求），整页更新也拦着。
+  const tracked = state(shown(again.el, LUNCH_A)) === 'pending' && shown(again.el, LUNCH_A).checked && pages.inspectReloadSafety().reason === 'saving';
+  release();
+  await until(() => state(shown(again.el, LUNCH_A)) === 'done', '旧请求存好了，重开的视图跟着勾上');
+  assert.ok(tracked, '重开的页面知道这一下还在保存：不能再点，也不多发请求；整页更新也拦着');
+  assert.deepEqual([shown(again.el, LUNCH_A).checked, count(again.el, KEY_A), a.posts.length, a.records.length], [true, '1', 1, 1], '只发了那一下');
+  assert.deepEqual(alerts(again.el), []);
+  assert.equal(pages.inspectReloadSafety().reason, 'clear');
+  // (b) 重开在旧请求返回之前，旧请求随后没存下（这一格被别人改过）：重开的视图显示最新状态，按格子说明。
+  const b = worker();
+  const second = await open(b);
+  await loaded(b, second.el);
+  let go; const wait = new Promise(resolve => { go = resolve; });
+  b.onPost = async () => {
+    b.onPost = null;
+    await wait;
+    b.post(mine, new Headers({ 'If-None-Match': '*' }));
+    b.post({ ...mine, status: 'undone' }, new Headers({ 'If-Match': b.blobSha }));
+    return conflict;
+  };
+  shown(second.el, LUNCH_A).click();
+  await until(() => b.posts.length === 1, '午餐的确认在途');
+  second.el.remove();
+  const back = await open(b, { sameSession: true });
+  await loaded(b, back.el);
+  go();
+  await until(() => alerts(back.el).length === 1 && state(shown(back.el, LUNCH_A)) !== 'pending', '重开的页面收到没存下的结果');
+  for (let i = 0; i < 3; i++) await turn();
+  assert.deepEqual([state(shown(back.el, LUNCH_A)), shown(back.el, LUNCH_A).checked], ['undone', false], '如实显示别人改过的样子');
+  assert.equal(b.posts.length, 1, '不重发：师傅那一下没有盖掉对方的撤销');
+  assert.match(alerts(back.el)[0], /午餐/);
+  assert.match(alerts(back.el)[0], /这一格刚被别人改过/);
+  assert.doesNotMatch(alerts(back.el)[0], /离开这一页时有/, '师傅正看着这份计划：当场说明，不算「离开之后」');
+  assert.equal(pages.inspectReloadSafety().reason, 'clear');
+  // (c) 旧请求在离开之后返回：菜单被别人改了，那一下没有记下。重开时如实是未确认，并说明是哪一下、为什么。
+  const c = worker();
+  const third = await open(c);
+  await loaded(c, third.el);
+  let letGo; const held = new Promise(resolve => { letGo = resolve; });
+  c.onPost = async (call) => { if (call.body.dishRef === kbA) await held; return c.post(call.body, call.headers); };
+  shown(third.el, LUNCH_A).click();
+  await until(() => c.posts.length === 1, '午餐的确认在途');
+  third.el.remove();
+  c.planBlobSha = 'd'.repeat(40);
+  letGo();
+  await until(() => c.gets === 2, '离开之后，旧请求被拒并重读最新菜单');
+  for (let i = 0; i < 5; i++) await turn();
+  assert.deepEqual([c.posts.length, c.records.length], [1, 0], '那一下没有记下，也没有替师傅重发');
+  const reopened = await open(c, { sameSession: true });
+  await until(() => box(reopened.el, '2026-12-14', 'lunch', kbA), '格子画出来');
+  assert.equal(state(shown(reopened.el, LUNCH_A)), 'unconfirmed');
+  assert.equal(alerts(reopened.el).length, 1);
+  assert.match(alerts(reopened.el)[0], /离开这一页时有 1 下没有存下/);
+  assert.match(alerts(reopened.el)[0], /午餐/);
+  assert.match(alerts(reopened.el)[0], /菜单计划已更新/);
+  assert.equal(pages.inspectReloadSafety().reason, 'clear');
+});
+
+test('页面卸载后仍有写入在途（第二笔在途、第三笔待发）：整页更新照样被拦，直到都落定', async () => {
+  const dinner = ['2026-12-14', 'dinner', kbB], tomato = ['2026-12-14', 'lunch', TOMATO];
+  const w = worker(); const { el } = await open(w);
+  await loaded(w, el);
+  let releaseDinner, releaseTomato;
+  const dinnerGate = new Promise(resolve => { releaseDinner = resolve; }), tomatoGate = new Promise(resolve => { releaseTomato = resolve; });
+  w.onPost = async (call) => { if (call.body.dishRef === kbB) await dinnerGate; if (call.body.dishRef === TOMATO) await tomatoGate; return w.post(call.body, call.headers); };
+  shown(el, LUNCH_A).click(); shown(el, dinner).click(); shown(el, tomato).click();
+  await until(() => w.posts.length === 2 && state(shown(el, tomato)) === 'pending', '午餐存好，晚餐在途，番茄在排队');
+  el.remove();
+  assert.equal(pages.inspectReloadSafety().reason, 'saving');
+  releaseDinner();
+  await until(() => w.posts.length === 3, '卸载后排队的那一笔照常发出');
+  assert.equal(w.records.length, 2);
+  assert.equal(pages.inspectReloadSafety().reason, 'saving', '在途的那一笔已经没有页面了，整页更新仍要拦');
+  assert.equal(pages.inspectReloadSafety().records.filter(r => r.phase === 'busy').length, 1, '在途的那一笔有票据');
+  releaseTomato();
+  await until(() => w.records.length === 3, '三笔都存好');
+  assert.equal(pages.inspectReloadSafety().reason, 'clear');
 });
 
 test('切换语言：整页文案跟着换，格子内容不变', async () => {
