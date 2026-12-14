@@ -35,8 +35,11 @@ export interface CommitFileParams {
   endpoint: string;
   ifMatch: string | null;
   precondition?: WritePrecondition;
-  /** Runs on every attempt, before idempotence and any write; all reads use this head. */
-  verify?: (head: string, current: FileContent | null) => Promise<void>;
+  /**
+   * Runs on every attempt, before idempotence and any write; all reads use this head.
+   * May return the bytes to write instead of `bytes`, computed from what is stored at this head.
+   */
+  verify?: (head: string, current: FileContent | null) => Promise<void | Uint8Array>;
   /** 写入 commit 带 [skip ci]（ADR-0007 §3）；只有 publish 的触发 commit 不带。 */
   skipCi?: boolean;
 }
@@ -53,9 +56,6 @@ export async function commitSingleFile(
   gh: Repository,
   params: CommitFileParams,
 ): Promise<CommitFileResult> {
-  const nextBlobSha = await gitBlobSha(params.bytes);
-  const base64 = bytesToBase64(params.bytes);
-
   for (let attempt = 0; attempt < 2; attempt++) {
     const head = await gh.getHeadSha();
     const current = await gh.getFile(params.path, head);
@@ -67,7 +67,10 @@ export async function commitSingleFile(
       throw fail("conflict");
     }
 
-    await params.verify?.(head, current);
+    const verified = await params.verify?.(head, current);
+    const bytes = verified ?? params.bytes;
+    const nextBlobSha = await gitBlobSha(bytes);
+    const base64 = bytesToBase64(bytes);
 
     // 内容幂等：逐字节相同 → 不产生 commit，一次写 API 都不调。
     if (current && current.sha === nextBlobSha) {

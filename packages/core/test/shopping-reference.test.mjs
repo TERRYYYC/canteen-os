@@ -1,0 +1,333 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as core from '../dist/index.js';
+
+/**
+ * An invented kitchen shaped like a lunch list: three KB recipes, one lunch slot, list version 2. Nothing here is a
+ * real recipe, list, revision or key. 羊腩 is row 4 of the first dish, the word the drill sentences name; 蒜 is in two
+ * dishes (a bare "蒜" must ask which) and 姜 in one; some originals are vague and some were never recorded.
+ */
+const R1='11111111-1111-4111-8111-111111111111',R2='22222222-2222-4222-8222-222222222222',R3='33333333-3333-4333-8333-333333333333';
+const hex=id=>id.replaceAll('-','');
+const REV='a1b2c3d4e5f60718293a4b5c6d7e8f90abcdef12';
+const BLOB='b1b2b3b4b5b6b7b8b9b0c1c2c3c4c5c6c7c8c9b0';
+const LIST='shop-2026-12-14-fixture-lunch',PLAN='menu-week-fixture';
+const LAMB='羊腩（备注为带筋整块）',GARLIC='蒜（备注为青蒜）';
+/** [zh name, original amount or undefined], in list order; the lamb row is the fourth, as in the drill. */
+const LAMB_ROWS=[['冬菇（厨师称香菇）','100克'],[GARLIC,undefined],['炸制用油（种类未说明）',undefined],[LAMB,'4斤'],
+  ['裹粉（种类未说明）','一点点'],['老抽','来点'],['萝卜','750克'],['生抽','一点点'],['陈皮','1片'],['鸡粉','3勺']];
+const CURRY_ROWS=[['鸡腿肉','按原片配比'],['盐','适量'],['咖喱粉','3克'],['洋葱','半个'],['姜','姜片若干'],['蒜','蒜末若干'],['番茄','半个']];
+const DESSERT_ROWS=[['糯米粉',undefined],['南瓜',undefined]];
+let serial=0;
+const rowId=()=>`r${(++serial).toString(16).padStart(4,'0')}`;
+/**
+ * `meals` lists [recipe, date, mealType]; `sharedGarlic` binds both garlic rows to one standard identity,
+ * which is how a saved list groups them. Each call is a fresh world with its template already exported.
+ */
+function world({meals=[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'2026-12-14','lunch']],sharedGarlic=false}={}){
+  const dishes={},ingredients={};
+  const recipe=(id,name,rows)=>{
+    const components=rows.map(([zh,originalAmount])=>{
+      const key=`kbi-${hex(id)}-v1-${rowId()}`,row={knowledgeIngredientId:rowId()};
+      ingredients[key]={schemaVersion:'3',name:{zh},trackStock:false};
+      if(sharedGarlic&&zh.startsWith('蒜'))Object.assign(ingredients[key],{canonicalIngredientId:'c4a7d1b0-6b2e-4a5b-9f3f-2d1e0a9b7c66',canonicalIngredientVersion:1});
+      if(originalAmount!==undefined){row.qty={value:1,unit:'g'};row.qtySource={kind:'specified',by:'chef',date:'2026-12-01'};row.originalAmount=originalAmount;}
+      return {ingredientRef:key,...row};
+    });
+    dishes[`kb-${hex(id)}-v1`]={schemaVersion:'3',name:{zh:name},status:'active',provenance:{source:'knowledge',recipeId:id,recipeVersion:1},components,steps:[]};
+  };
+  recipe(R1,'古法羊腩煲',LAMB_ROWS);recipe(R2,'土豆咖喱鸡',CURRY_ROWS);recipe(R3,'南瓜饼',DESSERT_ROWS);
+  const slots=meals.map(([dishRef,date,mealType])=>({dishRef:`kb-${hex(dishRef)}-v1`,date,mealType}));
+  const inputs={menuPlans:{'menu-week-fixture':{schemaVersion:'3',meals:slots}},dishes,ingredients,techniques:[]};
+  const selection=[...new Map(slots.map(s=>[JSON.stringify([s.date,s.mealType]),{menuPlanRef:'menu-week-fixture',date:s.date,mealType:s.mealType}])).values()];
+  const basis={sourceRevision:REV,selection};
+  const list=core.createShoppingList(LIST,basis,inputs,'2');
+  const projection=core.projectTeamMeals(inputs,basis,{identity:'canonical'});
+  const uses=core.referenceUses(projection);
+  const template=core.exportReferenceTemplate(list,projection,BLOB);
+  const row=zh=>template.items.find(item=>item.label===zh);
+  /** Preview `text` against a template, knowing which saved list that template describes. */
+  const preview=(text,base=template,stored=list)=>core.previewReferenceChanges(base,text,{uses,stored});
+  /** A confirm row as the main thread's sheet has it: row key, snapshots, operation and amount, nothing else. */
+  const request=(operation,quantity)=>{const r=row(LAMB);return {ingredientRef:r.ingredientRef,snapshotRefs:r.snapshotRefs,operation,...(quantity?{quantity}:{})};};
+  /** The template as it would be exported again after `saved` was written. */
+  const reopen=saved=>core.exportReferenceTemplate(saved,projection,'f'.repeat(40));
+  return {inputs,basis,list,projection,uses,template,row,preview,request,reopen};
+}
+const see=w=>text=>{const p=w.preview(text);return {ready:p.ready,changes:p.changes.map(c=>[c.label,c.status,c.reasons,c.quantity,c.candidates?.map(x=>x.dish)]),notes:p.notes.map(n=>n.code)};};
+
+test('template export keeps the agreed draft fields, order and row identity',()=>{
+  const w=world();
+  assert.equal(w.template.format,'shopping-reference-draft/1');
+  assert.deepEqual(Object.keys(w.template),['format','listId','shoppingListVersion','expectedBlobSha','basis','requestId','items']);
+  assert.deepEqual(Object.keys(w.template.items[0]),['row','dish','label','original','ingredientRef','snapshotRefs','operation','quantity']);
+  assert.deepEqual([w.template.listId,w.template.shoppingListVersion,w.template.expectedBlobSha,w.template.requestId],[LIST,'2',BLOB,null]);
+  assert.deepEqual(w.template.basis,{selection:[{menuPlanRef:'menu-week-fixture',date:'2026-12-14',mealType:'lunch'}],sourceRevision:REV});
+  assert.equal(w.template.items.length,19);
+  assert.deepEqual(w.template.items.map(i=>i.row),Array.from({length:19},(_,i)=>i+1));
+  // Row order is the stored list order; identity is the list key plus its snapshots, never the number or names.
+  assert.deepEqual(w.template.items.map(i=>i.ingredientRef),w.list.items.map(i=>i.ingredientRef));
+  assert.equal(w.template.items.some(i=>i.operation!=='keep'||i.quantity!==null),false);
+  for(const [i,item] of w.template.items.entries()){
+    assert.deepEqual(item.snapshotRefs,w.list.items[i].snapshotRefs);
+    assert.equal(item.dish,w.projection.dishes[w.projection.collection.items[i].sources[0].dishRef].name.zh);
+  }
+  const lamb=w.row(LAMB);
+  assert.deepEqual([lamb.row,lamb.dish,lamb.original],[4,'古法羊腩煲','4斤']);
+  assert.equal(w.row('鸡腿肉').original,'按原片配比');assert.equal(w.row(GARLIC).original,'未录');
+  assert.match(lamb.ingredientRef,/^kbri-11111111111141118111111111111111-/);assert.match(lamb.snapshotRefs[0],/^kbi-11111111111141118111111111111111-v1-/);
+  // A version 1 list has no snapshot column at all.
+  const v1={...w.list,shoppingListVersion:'1',items:w.list.items.map(({snapshotRefs,...rest})=>rest)};
+  const old=core.exportReferenceTemplate(v1,w.projection,BLOB);
+  assert.equal(old.shoppingListVersion,'1');assert.equal(old.items.some(i=>'snapshotRefs' in i),false);
+});
+
+test('a row shared by two dishes names both dishes and keeps every member snapshot',()=>{
+  const plain=world(),shared=world({sharedGarlic:true});
+  assert.equal(shared.template.items.length,plain.template.items.length-1,'two garlic rows become one list row');
+  const garlic=shared.template.items.find(i=>i.dish.includes('土豆咖喱鸡')&&i.label.startsWith('蒜'));
+  assert.equal(garlic.dish,'古法羊腩煲、土豆咖喱鸡');assert.equal(garlic.snapshotRefs.length,2);assert.equal(garlic.ingredientRef,'kbci-c4a7d1b06b2e4a5b9f3f2d1e0a9b7c66');
+  assert.deepEqual(shared.uses[garlic.ingredientRef].map(u=>u.dish),['古法羊腩煲','土豆咖喱鸡']);
+  assert.equal(shared.preview('蒜来三个').ready,true,'one list row needs no dish name');
+});
+
+test('CSV is the blank entry sheet: quoted cells, three fill columns, and a filled copy merges back by identity',()=>{
+  const w=world(),csv=core.referenceTemplateCsv(w.template),lines=csv.slice(0,-1).split('\n');
+  assert.equal(lines[0],'"原单序号","菜谱","食材","本次参考数值","单位","操作","原方（只读）","清单行标识（只读）","快照（只读）"');
+  assert.equal(lines.length,w.template.items.length+1);assert.equal(csv.endsWith('\n'),true);assert.equal(csv.includes('\r'),false);
+  const lamb=w.row(LAMB);
+  assert.equal(lines[lamb.row],`"${lamb.row}","古法羊腩煲","${LAMB}","","","keep","4斤","${lamb.ingredientRef}","${lamb.snapshotRefs[0]}"`);
+  // Fill the lamb row in a spreadsheet copy, sort the sheet the other way round, then merge: identity finds the row.
+  const cells=lines.map(l=>l.slice(1,-1).split('","'));
+  cells[lamb.row][3]='3';cells[lamb.row][4]='kg';cells[lamb.row][5]='set';
+  const radish=w.row('萝卜');cells[radish.row][5]='clear';
+  const sheet=rows=>rows.map(c=>c.map(x=>`"${x}"`).join(',')).join('\n');
+  const filled=core.mergeReferenceCsv(w.template,sheet([cells[0],...cells.slice(1).reverse()]));
+  const byRef=ref=>filled.items.find(i=>i.ingredientRef===ref);
+  assert.deepEqual([byRef(lamb.ingredientRef).quantity,byRef(lamb.ingredientRef).operation,byRef(radish.ingredientRef).operation],[{value:3,unit:'kg'},'set','clear']);
+  assert.deepEqual(filled.items.filter(i=>i.operation!=='keep').map(i=>i.ingredientRef).sort(),[lamb.ingredientRef,radish.ingredientRef].sort(),'every other row is still keep');
+  assert.deepEqual(filled.items.map(i=>i.row),w.template.items.map(i=>i.row),'merging keeps the template rows and their order');
+  assert.equal(core.referenceTemplateCsv(core.mergeReferenceCsv(w.template,csv)),csv,'an untouched copy re-exports byte for byte');
+  assert.equal(core.referenceTemplateCsv(core.mergeReferenceCsv(w.template,'\uFEFF'+csv)),csv,'a spreadsheet BOM is harmless');
+  // A stale or damaged sheet stops here: unknown row, missing row, duplicated row, a unit that is not canonical.
+  const tampered=structuredClone(cells);tampered[lamb.row][7]='kbri-not-in-this-list';
+  assert.throws(()=>core.mergeReferenceCsv(w.template,sheet(tampered)),{code:'row-changed'});
+  assert.throws(()=>core.mergeReferenceCsv(w.template,sheet(cells.filter((_,i)=>i!==radish.row))),{code:'row-changed'});
+  assert.throws(()=>core.mergeReferenceCsv(w.template,sheet([...cells,cells[lamb.row]])),{code:'row-changed'});
+  const badUnit=structuredClone(cells);badUnit[lamb.row][3]='3';badUnit[lamb.row][4]='斤';badUnit[lamb.row][5]='set';
+  assert.throws(()=>core.mergeReferenceCsv(w.template,sheet(badUnit)),{code:'invalid-quantity'});
+  assert.throws(()=>core.mergeReferenceCsv(w.template,''),{code:'invalid-template'});
+});
+
+test('the two drill sentences set and clear only the named row; every other row is untouched',()=>{
+  const w=world();
+  const set=w.preview('十二月十四日午餐，古法羊腩煲的羊腩，这次参考三公斤。萝卜先不改。');
+  assert.equal(set.ready,true);assert.equal(set.changes.length,1);
+  const [change]=set.changes,lamb=w.row(LAMB);
+  assert.deepEqual([change.ingredientRef,change.snapshotRefs,change.operation,change.quantity,change.origin,change.status,change.reasons,change.before,change.row,change.label],
+    [lamb.ingredientRef,lamb.snapshotRefs,'set',{value:3,unit:'kg'},'dictation','ready',[],null,lamb.row,LAMB]);
+  assert.deepEqual(set.notes.map(n=>[n.code,n.ingredientRef,n.quote]),[['keep',w.row('萝卜').ingredientRef,'萝卜先不改']]);
+  assert.deepEqual(Object.keys(set),['format','listId','shoppingListVersion','expectedBlobSha','basis','ready','changes','notes']);
+  const short=w.preview('这次午餐羊腩参考三公斤');
+  assert.equal(short.ready,true);assert.deepEqual(short.changes[0].quantity,{value:3,unit:'kg'});assert.equal(short.notes.length,0);
+  const saved=core.applyReferenceChanges(w.list,short.changes,'req-0001');
+  const stored={revision:1,requestId:'req-0001',quantity:{value:3,unit:'kg'}};
+  assert.deepEqual(saved.items.find(i=>i.ingredientRef===lamb.ingredientRef).reference,stored);
+  // Only that one item differs: decisions, snapshots and every other row are the same, and the input list is not mutated.
+  assert.deepEqual(saved.basis,w.list.basis);assert.equal(saved.items.length,w.list.items.length);assert.equal(w.list.items.some(i=>i.reference),false);
+  for(const [i,item] of saved.items.entries()){const {reference,...rest}=item;assert.deepEqual(rest,w.list.items[i]);assert.equal(reference!==undefined,i===lamb.row-1);}
+  // Reopen from the saved list: the stored value is the before state, and the clear sentence removes it with a new revision.
+  const cleared=w.preview('清除羊腩本次参考量',w.reopen(saved),saved);
+  assert.equal(cleared.ready,true);assert.equal(cleared.changes[0].operation,'clear');assert.deepEqual(cleared.changes[0].before,stored);
+  assert.equal(w.preview('清掉刚才羊腩的本次参考量',w.reopen(saved),saved).ready,true);
+  const after=core.applyReferenceChanges(saved,cleared.changes,'req-0002');
+  assert.deepEqual(after.items.find(i=>i.ingredientRef===lamb.ingredientRef).reference,{revision:2,requestId:'req-0002'});
+  assert.deepEqual(after.items.filter(i=>i.ingredientRef!==lamb.ingredientRef),saved.items.filter(i=>i.ingredientRef!==lamb.ingredientRef));
+  // Clearing a blank row is not offered as a change.
+  const blank=w.preview('清除萝卜本次参考量');
+  assert.equal(blank.ready,false);assert.deepEqual(blank.changes,[]);assert.deepEqual(blank.notes.map(n=>n.code),['unchanged']);
+});
+
+test('same name, missing unit, per-serving nets, original amounts and buy instructions are routed, never written',()=>{
+  const w=world();
+  // 蒜 sits in two dishes: list the dish names, and a clove is not turned into grams.
+  assert.deepEqual(see(w)('蒜来三瓣'),{ready:false,changes:[['蒜','needs-input',['ambiguous-row','unit-unconfirmed'],undefined,['古法羊腩煲','土豆咖喱鸡']]],notes:[]});
+  // A definite amount heard for a shared name keeps its unit: once the cook chooses the row, it saves as heard.
+  const shared=w.preview('蒜参考三公斤').changes[0];
+  assert.deepEqual([shared.status,shared.reasons,shared.quantity,shared.candidates.length],['needs-input',['ambiguous-row'],{value:3,unit:'kg'},2]);
+  const named=w.preview('土豆咖喱鸡的蒜来三瓣');
+  assert.deepEqual(named.changes[0].reasons,['unit-unconfirmed']);assert.deepEqual(named.changes[0].suggestion,{value:3,unit:'pcs'});
+  assert.equal(named.ready,false,'a clove waits until its meaning as a count is confirmed');
+  assert.equal(w.preview('土豆咖喱鸡的蒜来三个').ready,true);assert.equal(w.preview('土豆咖喱鸡的蒜来三个').changes[0].quantity.unit,'pcs');
+  const ginger=w.preview('姜来两块');
+  assert.deepEqual([ginger.changes[0].label,ginger.changes[0].reasons,ginger.changes[0].suggestion],['姜',['unit-unconfirmed'],{value:2,unit:'pcs'}]);
+  assert.equal(w.preview('姜来两个').ready,true);
+  assert.deepEqual(see(w)('羊腩 3'),{ready:false,changes:[[LAMB,'needs-input',['missing-unit'],undefined,undefined]],notes:[]});
+  assert.deepEqual(see(w)('每份净料 80 克'),{ready:false,changes:[],notes:['recipe-quantity']});
+  assert.deepEqual(see(w)('片子里是 5 斤'),{ready:false,changes:[],notes:['original-recipe']});
+  // Quantity and purchase state are separate: the packs are offered, "already bought" never ticks the box.
+  const buy=w.preview('羊腩改成两包，已经买了');
+  assert.deepEqual([buy.ready,buy.changes[0].quantity,buy.changes[0].status,buy.notes.map(n=>n.code)],[true,{value:2,unit:'pack'},'ready',['purchase-status']]);
+  assert.equal('decision' in buy.changes[0],false);
+  assert.deepEqual(see(w)('改成两包，已经买了'),{ready:false,changes:[],notes:['missing-target','purchase-status']});
+  assert.deepEqual(see(w)('羊腩三斤').changes[0].slice(0,3),[LAMB,'needs-input',['unit-unconfirmed']]);
+  assert.deepEqual(w.preview('羊腩三斤').changes[0].suggestion,{value:1.5,unit:'kg'});
+  assert.deepEqual(see(w)('牛肉参考两公斤'),{ready:false,changes:[['牛肉','needs-input',['unknown-ingredient'],undefined,undefined]],notes:[]});
+  assert.deepEqual(see(w)('羊腩适量'),{ready:false,changes:[[LAMB,'rejected',['vague-amount'],undefined,undefined]],notes:[]});
+  for(const text of ['羊腩百分之五','羊腩 5%','羊腩 -3公斤','羊腩 0公斤'])assert.equal(see(w)(text).changes[0][1],'rejected',text);
+  // "不要改了" drops the unsubmitted preview only; nothing here says a stored value is deleted.
+  const cancel=w.preview('羊腩参考三公斤。这个不要改了。');
+  assert.equal(cancel.ready,false);assert.deepEqual(cancel.changes,[]);assert.deepEqual(cancel.notes.map(n=>n.code),['cancel']);
+  const all=w.preview('羊腩参考三公斤，萝卜 600 克。算了，都不要改。');
+  assert.deepEqual([all.changes,all.notes.map(n=>n.code)],[[],['cancel']]);
+});
+
+test('scope must match the list; a row wider than the spoken scope asks before it is used',()=>{
+  const w=world();
+  for(const text of ['晚餐羊腩参考三公斤','十二月二十日午餐羊腩参考三公斤','明天午餐羊腩参考三公斤'])
+    assert.deepEqual(w.preview(text).changes[0].reasons,['scope-mismatch'],text);
+  assert.equal(w.preview('十二月十四日午餐羊腩参考三公斤').ready,true);assert.equal(w.preview('12月14日午餐羊腩参考三公斤').ready,true);
+  const wide=world({meals:[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R1,'2026-12-14','dinner']]});
+  const lunch=wide.preview('这次午餐羊腩参考三公斤');
+  assert.deepEqual(lunch.changes[0].reasons,['row-scope-wider']);assert.equal(lunch.ready,false);
+  assert.deepEqual(lunch.changes[0].quantity,{value:3,unit:'kg'},'the heard amount stays with the row, so confirming the whole row saves it as heard');
+  // The row is opened up: every meal it stands for, and which of them the cook named.
+  const at=(mealType,covered)=>({date:'2026-12-14',mealType,dish:'古法羊腩煲',covered});
+  assert.deepEqual(lunch.changes[0].uses,[at('lunch',true),at('dinner',false)]);
+  assert.deepEqual(wide.preview('早餐羊腩参考三公斤').changes[0].uses,[at('lunch',false),at('dinner',false)]);
+  assert.equal(wide.preview('羊腩参考三公斤').changes[0].uses,undefined,'a row taken as a whole is not opened up');
+  assert.equal(wide.preview('十二月十四日午餐和晚餐羊腩参考三公斤').ready,true);
+  assert.equal(wide.preview('十二月十四日午餐和晚餐羊腩参考三公斤').changes[0].uses,undefined);
+  // Confirming the whole row is the cook typing that amount for the row; it then answers the narrower spoken request.
+  const whole=structuredClone(wide.template),lambRow=whole.items.find(item=>item.label===LAMB);
+  Object.assign(lambRow,{operation:'set',quantity:{value:3,unit:'kg'}});
+  const taken=wide.preview('这次午餐羊腩参考三公斤',whole);
+  assert.deepEqual([taken.ready,taken.changes.length,taken.changes[0].origin,taken.changes[0].quantity,taken.changes[0].uses],[true,1,'manual',{value:3,unit:'kg'},undefined]);
+  // Clearing is held to the same rule: "lunch only" must not take away what dinner stands for.
+  const stored=core.applyReferenceChanges(wide.list,[{ingredientRef:lambRow.ingredientRef,snapshotRefs:lambRow.snapshotRefs,operation:'set',quantity:{value:3,unit:'kg'}}],'req-whole-row-1');
+  const clearLunch=wide.preview('清除午餐羊腩本次参考量',wide.template,stored);
+  assert.deepEqual([clearLunch.ready,clearLunch.changes[0].operation,clearLunch.changes[0].reasons,clearLunch.changes[0].uses],[false,'clear',['row-scope-wider'],[at('lunch',true),at('dinner',false)]]);
+  const wholeClear=structuredClone(wide.template);Object.assign(wholeClear.items.find(item=>item.label===LAMB),{operation:'clear',quantity:null});
+  const cleared=wide.preview('清除午餐羊腩本次参考量',wholeClear,stored);
+  assert.deepEqual([cleared.ready,cleared.changes.length,cleared.changes[0].operation,cleared.changes[0].uses],[true,1,'clear',undefined]);
+  assert.equal(wide.preview('羊腩参考三公斤').ready,true,'the same row with no narrower scope is the whole row');
+  assert.equal(wide.preview('十二月十四日午餐和晚餐羊腩参考三公斤').ready,true);
+  // A weekday cannot be placed on this list, so it is a scope to confirm. The digit inside it is never the amount.
+  const tuesday=w.preview('周二午餐羊腩参考三公斤').changes[0];
+  assert.deepEqual([tuesday.status,tuesday.reasons,tuesday.quantity,tuesday.amount],['needs-input',['scope-mismatch'],{value:3,unit:'kg'},undefined]);
+  for(const day of ['周二','星期三','礼拜五','本周','这周','周末','大后天'])
+    assert.deepEqual(w.preview(`${day}午餐羊腩参考三公斤`).changes[0].quantity,{value:3,unit:'kg'},day);
+});
+
+test('numbers, row numbers and the read-me columns resolve deterministically; an equal value is not a change',()=>{
+  const w=world(),value=text=>{const p=w.preview(text);return p.ready?p.changes[0].quantity:p;};
+  assert.deepEqual(value('羊腩参考3kg'),{value:3,unit:'kg'});assert.deepEqual(value('羊腩参考 3.5 千克'),{value:3.5,unit:'kg'});
+  // 三千克 is said as 三·千克: the same weight as 三千·克, saved in the unit the cook used.
+  assert.deepEqual(value('羊腩参考三千克'),{value:3,unit:'kg'});assert.deepEqual(value('羊腩参考两千五百克'),{value:2500,unit:'g'});
+  assert.deepEqual(see(w)('羊腩参考千克'),{ready:false,changes:[[LAMB,'rejected',['invalid-quantity'],undefined,undefined]],notes:[]},'千克 with no number is pointed out, not read as a thousand');
+  assert.deepEqual(see(w)('羊腩 3 千克'),{ready:true,changes:[[LAMB,'ready',[],{value:3,unit:'kg'},undefined]],notes:[]});
+  assert.deepEqual(value('羊腩参考十公斤'),{value:10,unit:'kg'});assert.deepEqual(value('冬菇参考半公斤'),{value:0.5,unit:'kg'});
+  assert.deepEqual(value('香菇参考半公斤'),{value:0.5,unit:'kg'});assert.equal(w.preview('香菇参考半公斤').changes[0].label,'冬菇（厨师称香菇）');
+  assert.equal(w.preview('第4行参考三公斤').changes[0].ingredientRef,w.row(LAMB).ingredientRef);
+  assert.deepEqual(value('洋葱来三个'),{value:3,unit:'pcs'});assert.deepEqual(value('鸡粉来两茶匙'),{value:2,unit:'tsp'});
+  assert.equal(w.preview('鸡粉来三勺').ready,false,'a bare spoon is not a registered unit');
+  const two=w.preview('羊腩参考三公斤，萝卜600克');
+  assert.equal(two.ready,true);assert.deepEqual(two.changes.map(c=>c.quantity),[{value:3,unit:'kg'},{value:600,unit:'g'}]);
+  const saved=core.applyReferenceChanges(w.list,two.changes,'req-0003');
+  const same=w.preview('羊腩参考三公斤',w.reopen(saved),saved);
+  assert.deepEqual(same.changes,[]);assert.deepEqual(same.notes.map(n=>n.code),['unchanged']);
+});
+
+test('a filled sheet is the typed path with its own origin; a row both typed and spoken asks which one',()=>{
+  const w=world(),lamb=w.row(LAMB),withRow=(operation,quantity)=>w.template.items.map(i=>i.ingredientRef===lamb.ingredientRef?{...i,operation,quantity}:i);
+  const typed=w.preview(undefined,{...w.template,items:withRow('set',{value:2,unit:'kg'})});
+  assert.equal(typed.ready,true);assert.equal(typed.changes[0].origin,'manual');assert.equal(typed.changes[0].quote,'');
+  const both=w.preview('羊腩参考三公斤',{...w.template,items:withRow('set',{value:2,unit:'kg'})});
+  assert.equal(both.ready,false);assert.equal(both.changes.length,2);assert.ok(both.changes.every(c=>c.reasons.includes('duplicate-target')));
+  // A row answered by hand settles what the words could not save on their own (a unit to convert, a missing unit);
+  // what the words could save is never overwritten (the `both` case above).
+  const settled=w.preview('羊腩参考三斤',{...w.template,items:withRow('set',{value:1.5,unit:'kg'})});
+  assert.equal(settled.ready,true);assert.deepEqual(settled.changes.map(c=>[c.origin,c.quantity]),[['manual',{value:1.5,unit:'kg'}]]);
+  const unitless=w.preview('羊腩 3',{...w.template,items:withRow('set',{value:3,unit:'kg'})});
+  assert.equal(unitless.ready,true);assert.equal(unitless.changes.length,1);assert.equal(unitless.changes[0].origin,'manual');
+  // A typed row that is itself not valid answers nothing: the spoken request stays and still blocks.
+  const notAnAnswer=w.preview('羊腩 3',{...w.template,items:withRow('set',{value:0,unit:'kg'})});
+  assert.equal(notAnAnswer.ready,false);assert.equal(notAnAnswer.changes.length,2);
+  for(const bad of [{value:3},{value:0,unit:'kg'},{value:-1,unit:'kg'},{unit:'to-taste'},{value:3,unit:'斤'},null]){
+    const p=w.preview(undefined,{...w.template,items:withRow('set',bad)});
+    assert.equal(p.ready,false,JSON.stringify(bad));assert.ok(p.changes[0].reasons.includes('invalid-quantity'),JSON.stringify(bad));
+  }
+  const extra=w.preview(undefined,{...w.template,items:withRow('clear',{value:2,unit:'kg'})});
+  assert.ok(extra.changes[0].reasons.includes('invalid-quantity'),'clear leaves both cells empty');
+});
+
+test('ready means every requested change saves; the binding covers only the rows a confirm may write',()=>{
+  const w=world(),ready=w.preview('羊腩参考三公斤'),bind=p=>core.referencePreviewBinding(p);
+  assert.equal(typeof bind(ready),'string');assert.equal(bind(ready),bind(w.preview('羊腩参考三公斤')));
+  assert.notEqual(bind(ready),bind(w.preview('羊腩参考四公斤')));assert.notEqual(bind(ready),bind(w.preview('萝卜参考三公斤')));
+  assert.notEqual(bind(ready),bind({...ready,expectedBlobSha:'f'.repeat(40)}));assert.notEqual(bind(ready),bind({...ready,basis:{...ready.basis,sourceRevision:'f'.repeat(40)}}));
+  assert.notEqual(bind(ready),bind({...ready,shoppingListVersion:'1'}));
+  const blocked=w.preview('羊腩参考三公斤。羊腩 3');
+  assert.equal(blocked.ready,false);assert.deepEqual(blocked.changes.map(c=>c.status),['ready','needs-input']);
+  assert.equal(bind(blocked),bind(ready),'an unresolved row is outside what a confirm may write');
+  const manual=w.preview(undefined,{...w.template,items:w.template.items.map(i=>i.ingredientRef===w.row(LAMB).ingredientRef?{...i,operation:'set',quantity:{value:3,unit:'kg'}}:i)});
+  // What is confirmed is the content. How it was entered is the preview's to show and is neither sent nor saved.
+  assert.equal(bind(ready),bind(manual));
+  // The server rebuilds the same text from the saved list and the rows a confirm submits.
+  const rows=ready.changes.map(({ingredientRef,snapshotRefs,operation,quantity})=>({ingredientRef,snapshotRefs,operation,quantity}));
+  const lamb=w.row(LAMB);
+  assert.deepEqual(rows,[{ingredientRef:lamb.ingredientRef,snapshotRefs:lamb.snapshotRefs,operation:'set',quantity:{value:3,unit:'kg'}}],'the four fields of the main thread’s minimal change');
+  assert.equal(core.referenceConfirmBinding(w.list,rows,BLOB),bind(ready));
+  assert.notEqual(core.referenceConfirmBinding(w.list,[{...rows[0],quantity:{value:4,unit:'kg'}}],BLOB),bind(ready));
+  assert.notEqual(core.referenceConfirmBinding(w.list,rows,'f'.repeat(40)),bind(ready));
+});
+
+test('a reference belongs to its full basis: decisions keep it, a basis change does not carry it silently',()=>{
+  const w=world(),lamb=w.row(LAMB);
+  const saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0001');
+  const stored=saved.items.find(i=>i.ingredientRef===lamb.ingredientRef).reference;
+  assert.deepEqual(core.applyShoppingDecision(saved,lamb.ingredientRef,'buy',true).items.find(i=>i.ingredientRef===lamb.ingredientRef).reference,stored);
+  const moved=core.reconcileShoppingList(saved,w.inputs,{...w.basis,sourceRevision:'b'.repeat(40)},w.inputs);
+  assert.ok(moved.retained.includes(lamb.ingredientRef),'same scope and same demand: the decision itself is retained');
+  assert.equal(Object.hasOwn(moved.list.items.find(i=>i.ingredientRef===lamb.ingredientRef),'reference'),false);
+  assert.deepEqual(moved.referencesCleared,[{ingredientRef:lamb.ingredientRef,snapshotRefs:lamb.snapshotRefs,quantity:{value:3,unit:'kg'}}]);
+  // The same basis recomputed is not a basis change.
+  const same=core.reconcileShoppingList(saved,w.inputs,w.basis,w.inputs);
+  assert.deepEqual(same.list.items.find(i=>i.ingredientRef===lamb.ingredientRef).reference,stored);assert.deepEqual(same.referencesCleared,[]);
+  assert.deepEqual(core.reconcileShoppingList(w.list,w.inputs,{...w.basis,sourceRevision:'c'.repeat(40)},w.inputs).referencesCleared,[]);
+});
+
+test('applying refuses rows that moved, merged or split, bad quantities and a second write to one row',()=>{
+  const w=world(),lamb=w.row(LAMB),radish=w.row('萝卜'),key='req-000001';
+  assert.throws(()=>core.applyReferenceChanges(w.list,[{ingredientRef:'kbri-gone',operation:'set',quantity:{value:1,unit:'kg'}}],key),{code:'row-missing'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[{...w.request('set',{value:1,unit:'kg'}),snapshotRefs:[...lamb.snapshotRefs,radish.snapshotRefs[0]]}],key),{code:'row-changed'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:0,unit:'kg'})],key),{code:'invalid-quantity'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'to-taste'})],key),{code:'invalid-quantity'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',undefined)],key),{code:'invalid-quantity'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[{...w.request('clear'),quantity:{value:1,unit:'kg'}}],key),{code:'invalid-quantity'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'kg'}),w.request('set',{value:2,unit:'kg'})],key),{code:'duplicate-row'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[],key),{code:'empty-changes'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'kg'})],'short'),{code:'invalid-request'});
+  assert.equal(w.list.items.some(i=>i.reference),false);
+  // A version 1 list has no snapshots: its row identity is the ingredient key alone.
+  const v1={...w.list,shoppingListVersion:'1',items:w.list.items.map(({snapshotRefs,...rest})=>rest)};
+  const kept=core.applyReferenceChanges(v1,[{ingredientRef:lamb.ingredientRef,operation:'set',quantity:{value:1,unit:'kg'}}],key);
+  assert.deepEqual(kept.items.find(i=>i.ingredientRef===lamb.ingredientRef),{ingredientRef:lamb.ingredientRef,decision:'check',reference:{revision:1,requestId:key,quantity:{value:1,unit:'kg'}}});
+  assert.throws(()=>core.applyReferenceChanges(v1,[w.request('set',{value:1,unit:'kg'})],key),{code:'row-changed'});
+});
+
+test('a retried request replays; the same key with another value or another row is refused',()=>{
+  const w=world(),set=w.request('set',{value:3,unit:'kg'}),clear=w.request('clear'),key='req-000001';
+  const radish={ingredientRef:w.row('萝卜').ingredientRef,snapshotRefs:w.row('萝卜').snapshotRefs,operation:'set',quantity:{value:1,unit:'kg'}};
+  const kind=(list,changes,id=key)=>core.classifyReferenceRequest(list,changes,id);
+  assert.equal(kind(w.list,[set]),'fresh');
+  const saved=core.applyReferenceChanges(w.list,[set],key);
+  assert.equal(kind(saved,[set]),'replay');
+  assert.equal(kind(saved,[{...set,quantity:{value:4,unit:'kg'}}]),'mismatch');
+  assert.equal(kind(saved,[radish]),'mismatch','a key belongs to exactly the rows of its own request');
+  assert.equal(kind(saved,[set,radish]),'mismatch');
+  assert.equal(kind(saved,[radish],'req-000002'),'fresh');
+  const cleared=core.applyReferenceChanges(saved,[clear],key);
+  assert.equal(kind(cleared,[clear]),'replay');
+  assert.equal(kind(cleared,[set]),'mismatch');
+});

@@ -1,5 +1,8 @@
 /** Dual-format API for the new flow. Numeric legacy screens retain AdminApi's strict v2 boundary. */
-import type { AnyDish, AnyMenuPlan, AnyIngredient, ShoppingList } from '@canteenos/core';
+import type {
+  AnyDish, AnyMenuPlan, AnyIngredient, Quantity, ReferenceChangeInput, ReferencePreview, ReferenceTemplate,
+  ShoppingBasis, ShoppingList,
+} from '@canteenos/core';
 import { ApiError } from './types';
 import type { ApiMode, Catalog, Source, WriteCondition, WriteResult } from './types';
 import { HttpTransport, conditionHeaders } from './transport';
@@ -14,6 +17,20 @@ export interface ShoppingListIndex { commit: string; items: ShoppingListSummary[
 export interface ShoppingListIndexOptions { cursor?: string; force?: boolean }
 export interface AssetQuery { revision: string; owner: string; pointer: string; force?: boolean }
 export interface RevisionAsset { bytes: Blob; sourceRevision: string }
+/** What a preview answers: the list's commit, the judged preview, and the digest a confirm must carry back. */
+export interface ShoppingReferencePreviewResult { commit: string; preview: ReferencePreview; previewDigest: string }
+/** One confirmed request: the sheet's list, version, blob and full basis, the key of this content, and its ready rows. */
+export interface ShoppingReferenceConfirm {
+  listId: string;
+  shoppingListVersion: ShoppingList['shoppingListVersion'];
+  expectedBlobSha: string;
+  basis: ShoppingBasis;
+  requestId: string;
+  previewDigest: string;
+  changes: ReferenceChangeInput[];
+}
+export interface ReferenceWriteResult extends WriteResult { replayed: boolean }
+export type { ReferenceChangeInput, ReferencePreview, ReferenceTemplate };
 export interface TeamApiOptions extends HttpApiOptions { mode?: 'real' | 'mock' }
 export interface TeamMealsApi {
   readonly mode: ApiMode;
@@ -33,6 +50,12 @@ export interface TeamMealsApi {
   saveDish(id: string, dish: AnyDish, condition: WriteCondition): Promise<WriteResult>;
   saveDishDraft(id: string, dish: AnyDish, condition: WriteCondition): Promise<WriteResult>;
   saveShoppingList(id: string, list: ShoppingList, condition: WriteCondition): Promise<WriteResult>;
+  /** This list's fillable reference sheet, cut by the service from what is saved now. null: no such list. */
+  getShoppingReferenceTemplate(id: string): Promise<ReferenceTemplate | null>;
+  /** Judged by the service; reads the list and writes nothing. */
+  previewShoppingReference(id: string, request: { template: ReferenceTemplate; transcript?: string }): Promise<ShoppingReferencePreviewResult>;
+  /** One confirmed preview under the list's own lock. A retry carries the same requestId and content. */
+  confirmShoppingReference(id: string, confirm: ShoppingReferenceConfirm, condition: { ifMatch: string }): Promise<ReferenceWriteResult>;
   dispose(): void;
 }
 export function requireRevision(revision: string): void {
@@ -193,6 +216,70 @@ class TeamHttpApi implements TeamMealsApi {
   saveDish(id: string, dish: AnyDish, condition: WriteCondition): Promise<WriteResult> { return this.write(`/dish/${encodeURIComponent(id)}`,dish,condition); }
   saveDishDraft(id: string, dish: AnyDish, condition: WriteCondition): Promise<WriteResult> { return this.write(`/dish/${encodeURIComponent(id)}/draft`,dish,condition); }
   saveShoppingList(id: string, list: ShoppingList, condition: WriteCondition): Promise<WriteResult> { return this.write(`/shopping-list/${encodeURIComponent(id)}`,list,condition); }
+  async getShoppingReferenceTemplate(id: string): Promise<ReferenceTemplate | null> {
+    const path=`/shopping-list/${encodeURIComponent(id)}/reference-template`;
+    try { return readReferenceTemplate(await this.transport.request<unknown>({method:'GET',path}),id); }
+    catch (err) { if (err instanceof ApiError && err.status===404 && err.code==='not_found') return null; throw err; }
+  }
+  async previewShoppingReference(id: string, request: { template: ReferenceTemplate; transcript?: string }): Promise<ShoppingReferencePreviewResult> {
+    const path=`/shopping-list/${encodeURIComponent(id)}/reference/preview`;
+    return readReferencePreview(await this.transport.request<unknown>({method:'POST',path,json:request}),id);
+  }
+  async confirmShoppingReference(id: string, confirm: ShoppingReferenceConfirm, condition: { ifMatch: string }): Promise<ReferenceWriteResult> {
+    if (!REFERENCE_REQUEST.test(confirm.requestId) || condition.ifMatch!==confirm.expectedBlobSha) throw new ApiError(400,'invalid_selection','');
+    const result=await this.transport.request<ReferenceWriteResult>({method:'POST',path:`/shopping-list/${encodeURIComponent(id)}/reference`,json:confirm,headers:conditionHeaders(condition)});
+    checkRevision(result.commit);
+    if (typeof result.blobSha!=='string' || !result.blobSha || typeof result.unchanged!=='boolean' || typeof result.replayed!=='boolean') throw new ApiError(502,'bad_response','');
+    return {commit:result.commit,blobSha:result.blobSha,unchanged:result.unchanged,replayed:result.replayed,warnings:result.warnings ?? []};
+  }
+}
+const REFERENCE_SHEET='shopping-reference-draft/1',REFERENCE_JUDGEMENT='shopping-reference-preview/1';
+const REFERENCE_REQUEST=/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/,REFERENCE_UNITS=['g','kg','ml','l','pcs','pack','tbsp','tsp','pinch'];
+const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+/** A positive number in a canonical unit, or the "not yet" shape of an unconfirmed amount. */
+function referenceQuantity(value:unknown,strict=true):value is Quantity{
+  return isRecord(value)&&typeof value.unit==='string'&&REFERENCE_UNITS.includes(value.unit)&&(strict
+    ?typeof value.value==='number'&&Number.isFinite(value.value)&&value.value>0
+    :value.value===undefined||(typeof value.value==='number'&&Number.isFinite(value.value)));
+}
+const referenceStrings=(value:unknown):value is string[]=>Array.isArray(value)&&value.every(item=>typeof item==='string');
+/** The service's sheet, read strictly: the page types into these rows and must not crash on a bad answer. */
+function readReferenceTemplate(value:unknown,id:string):ReferenceTemplate{
+  const invalid=()=>new ApiError(502,'bad_response','');
+  if(!isRecord(value)||value.ok!==true||!isRecord(value.template))throw invalid();
+  checkRevision(value.commit);
+  const sheet=value.template;
+  if(sheet.format!==REFERENCE_SHEET||sheet.listId!==id||(sheet.shoppingListVersion!=='1'&&sheet.shoppingListVersion!=='2')
+    ||typeof sheet.expectedBlobSha!=='string'||!sheet.expectedBlobSha||sheet.requestId!==null||!isRecord(sheet.basis)||!Array.isArray(sheet.items))throw invalid();
+  for(const item of sheet.items){
+    if(!isRecord(item)||!Number.isSafeInteger(item.row)||typeof item.ingredientRef!=='string'||!referenceStrings(item.snapshotRefs)&&item.snapshotRefs!==undefined
+      ||!['keep','set','clear'].includes(String(item.operation))||(item.quantity!==null&&!referenceQuantity(item.quantity,false))
+      ||![item.dish,item.label,item.original].every(field=>typeof field==='string'))throw invalid();
+    if(item.operation==='set'&&!referenceQuantity(item.quantity))throw invalid();
+    if(item.operation!=='set'&&item.quantity!==null)throw invalid();
+  }
+  return sheet as unknown as ReferenceTemplate;
+}
+function readReferencePreview(value:unknown,id:string):ShoppingReferencePreviewResult{
+  const invalid=()=>new ApiError(502,'bad_response','');
+  if(!isRecord(value)||value.ok!==true||!isRecord(value.preview)||!/^[0-9a-f]{64}$/.test(String(value.previewDigest)))throw invalid();
+  checkRevision(value.commit);
+  const preview=value.preview;
+  if(preview.format!==REFERENCE_JUDGEMENT||preview.listId!==id||typeof preview.ready!=='boolean'||!isRecord(preview.basis)
+    ||!Array.isArray(preview.changes)||!Array.isArray(preview.notes))throw invalid();
+  const changes:unknown[]=preview.changes,notes:unknown[]=preview.notes;
+  const everyRow=(test:(change:Record<string,unknown>)=>boolean)=>changes.every((change:unknown)=>isRecord(change)&&test(change));
+  // "ready" is the service's whole verdict: at least one change and every one of them ready to save.
+  if(preview.ready!==(changes.length>0&&everyRow(change=>change.status==='ready')))throw invalid();
+  for(const change of changes){
+    if(!isRecord(change)||typeof change.ingredientRef!=='string'||!['set','clear'].includes(String(change.operation))||!['dictation','manual'].includes(String(change.origin))
+      ||!['ready','needs-input','rejected'].includes(String(change.status))||!referenceStrings(change.reasons)||typeof change.quote!=='string'
+      ||!Number.isSafeInteger(change.row)||typeof change.label!=='string'||typeof change.dish!=='string')throw invalid();
+    if(change.quantity!==undefined&&!referenceQuantity(change.quantity))throw invalid();
+    if(change.status==='ready'&&change.operation==='set'&&!referenceQuantity(change.quantity))throw invalid();
+  }
+  for(const note of notes)if(!isRecord(note)||typeof note.code!=='string'||typeof note.quote!=='string')throw invalid();
+  return value as unknown as ShoppingReferencePreviewResult;
 }
 /** Mock mode must be explicitly chosen and supply a mock network; unset Worker never creates a writable list. */
 export function createTeamMealsApi(base: string, opts: TeamApiOptions = {}): TeamMealsApi {

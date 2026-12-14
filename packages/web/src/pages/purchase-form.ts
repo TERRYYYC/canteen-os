@@ -1,6 +1,7 @@
 /** Page controller: C2 owns derivations and fixed handles; C1 is the only document store. */
-import { normalizeSelection, type ShoppingBasis, type ShoppingDecision, type ShoppingItem, type ShoppingList } from '@canteenos/core';
-import type { TeamMealsApi } from '../api/team-meals';
+import { normalizeSelection, type ClearedShoppingReference, type ReferenceTemplate, type ShoppingBasis, type ShoppingDecision, type ShoppingItem, type ShoppingList } from '@canteenos/core';
+import type { ShoppingReferenceConfirm, ShoppingReferencePreviewResult, TeamMealsApi } from '../api/team-meals';
+export type { ShoppingReferenceConfirm, ShoppingReferencePreviewResult, ReferenceTemplate as ShoppingReferenceTemplate };
 import { ApiError, type Source } from '../api/types';
 import { createEditSession } from '../view-models/edit-session';
 import { createTeamMealsViewModel, type SavedTeamMealsView, type SavedViewRequest, type ShoppingListView, type ShoppingReviewView } from '../view-models/team-meals';
@@ -12,13 +13,16 @@ export interface PurchaseReview {
   removed: ShoppingItem[];
   reviewRequired: string[];
   retained: string[];
+  /** References a basis change dropped from rows still in the list; the page names them instead of forgetting quietly. */
+  referencesCleared: ClearedShoppingReference[];
 }
 export type PurchaseConflict = ShoppingListView;
 const sameBasis = (a: ShoppingBasis, b: ShoppingBasis): boolean => a.sourceRevision === b.sourceRevision &&
   JSON.stringify(normalizeSelection(a.selection)) === JSON.stringify(normalizeSelection(b.selection));
 const handleBasis = (view: SavedTeamMealsView): ShoppingBasis => ({ sourceRevision: view.sourceRevision, selection: view.projection.selection });
 const reviewMetadata = (review: ShoppingReviewView): PurchaseReview => ({ previous: review.previous,
-  ...structuredClone({ added: review.result.added, removed: review.result.removed, reviewRequired: review.result.reviewRequired, retained: review.result.retained }),
+  ...structuredClone({ added: review.result.added, removed: review.result.removed, reviewRequired: review.result.reviewRequired, retained: review.result.retained,
+    referencesCleared: review.result.referencesCleared ?? [] }),
 });
 
 export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
@@ -78,15 +82,36 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
         state.source?.blobSha === start.source?.blobSha;
     };
   }
+  /**
+   * Re-read the saved list and adopt it, only while this document is clean and idle. False when it is not,
+   * when the page moved on, or when a newer local edit arrived meanwhile.
+   */
+  async function refreshSaved(isCurrent: () => boolean = () => true): Promise<boolean> {
+    if (!canRebase()) return false;
+    const { state, record } = current(), live = editTicket(isCurrent), id = state.identity!.id;
+    const loaded = await vm.loadList(id, { at, force: true });
+    if (!live() || !loaded) return false;
+    // The saved list may have been re-based by someone else; its saved basis comes with it.
+    const same = sameBasis(handleBasis(loaded.basis), handleBasis(record!.basis));
+    const priorBasis = record!.basis, priorReview = record!.review;
+    if (!same) { record!.basis = loaded.basis; record!.review = null; }
+    if (!session.replace(loaded.source.content, loaded.source, state.contextId)) {
+      record!.basis = priorBasis; record!.review = priorReview; return false;
+    }
+    return true;
+  }
   return {
     api, session,
     get basis(): SavedTeamMealsView | null { return current().record?.basis ?? null; },
     get review(): PurchaseReview | null {
       const value = current().record?.review;
-      return value ? { previous: value.previous, ...structuredClone({ added: value.added, removed: value.removed, reviewRequired: value.reviewRequired, retained: value.retained }) } : null;
+      return value ? { previous: value.previous, ...structuredClone({ added: value.added, removed: value.removed, reviewRequired: value.reviewRequired, retained: value.retained,
+        referencesCleared: value.referencesCleared }) } : null;
     },
     get canDecide(): boolean { return canDecide(); },
     get canRebase(): boolean { return canRebase(); },
+    /** A reference is confirmed against the saved blob: the same clean, idle, saved document a rebase needs. */
+    get canReference(): boolean { return canRebase(); },
     async load(id: string, isCurrent: () => boolean = () => true): Promise<SavedTeamMealsView | null> {
       guard();
       const live = loadTicket(isCurrent), known = metadata.get(id);
@@ -130,8 +155,40 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
       if (!session.edit(reviewed.result.list, state.contextId)) {
         record!.basis = oldBasis; record!.review = oldReview; return null;
       }
-      return { previous: reviewed.previous, ...structuredClone({ added: reviewed.result.added, removed: reviewed.result.removed, reviewRequired: reviewed.result.reviewRequired, retained: reviewed.result.retained }) };
+      return { previous: reviewed.previous, ...structuredClone({ added: reviewed.result.added, removed: reviewed.result.removed, reviewRequired: reviewed.result.reviewRequired, retained: reviewed.result.retained,
+        referencesCleared: reviewed.result.referencesCleared ?? [] }) };
     },
+    /** The sheet as the service cuts it from what is saved now. null: no saved list is open, or the page moved on. */
+    async referenceTemplate(isCurrent: () => boolean = () => true): Promise<ReferenceTemplate | null> {
+      guard();
+      const live = loadTicket(isCurrent), id = current().state.identity?.id;
+      if (!id) return null;
+      const template = await api.getShoppingReferenceTemplate(id);
+      return live() ? template : null;
+    },
+    /** The service judges the words and the typed rows; nothing is written. */
+    async previewReference(template: ReferenceTemplate, transcript: string | undefined, isCurrent: () => boolean = () => true): Promise<ShoppingReferencePreviewResult | null> {
+      guard();
+      const live = loadTicket(isCurrent), id = current().state.identity?.id;
+      if (!id) return null;
+      const result = await api.previewShoppingReference(id, { template, ...(transcript ? { transcript } : {}) });
+      // A preview of another list is not this document's, whatever the service meant to answer.
+      return live() && result.preview.listId === id ? result : null;
+    },
+    /**
+     * Save one confirmed preview under the list's lock, then adopt what is saved now through the validated
+     * reader. 'null': not allowed at the moment (unsaved or busy document, or the blob moved since the sheet
+     * was cut), the answer was lost, or the saved list could not be read back afterwards. A retry of the same
+     * request is the caller's: it keeps its own key, and the service answers a retry without writing again.
+     */
+    async confirmReference(confirm: ShoppingReferenceConfirm, isCurrent: () => boolean = () => true): Promise<'saved' | 'replayed' | null> {
+      if (!canRebase()) return null;
+      const { state, record } = current(), live = editTicket(isCurrent), id = state.identity!.id;
+      if (confirm.listId !== id || confirm.expectedBlobSha !== state.source!.blobSha) return null;
+      const result = await api.confirmShoppingReference(id, confirm, { ifMatch: confirm.expectedBlobSha });
+      return live() && await refreshSaved(isCurrent) ? (result.replayed ? 'replayed' : 'saved') : null;
+    },
+    refreshSaved,
     /** False means wait for creation/rebase acknowledgement or the unresolved save/conflict. */
     decide(ingredientRef: string, decision: ShoppingDecision, bought?: boolean, contextId = session.getState().contextId): boolean {
       if (!canDecide()) return false;

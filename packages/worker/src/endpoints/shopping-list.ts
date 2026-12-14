@@ -14,8 +14,12 @@ import { validateEntity } from '../validate.js';
 import { commitSingleFile } from '../write.js';
 import { asObject, assertId } from './entities.js';
 import type { WriteResponse } from './entities.js';
+import { REFERENCE_ONLY_MESSAGE, referenceStaleError } from './shopping-reference.js';
 
-/** A single locked blob owns both the source basis and every manual decision. */
+/** A reference belongs to one full basis (ADR-0013 §4) and is confirmed only through the reference route. */
+const withoutReferences = (list: ShoppingList): unknown => ({ ...list, items: list.items.map(({ reference, ...rest }) => rest) });
+
+/** A single locked blob owns the source basis, every manual decision and every this-list reference. */
 export async function handleShoppingList(ctx: Ctx): Promise<WriteResponse> {
   const id = assertId(ctx.params.id ?? '');
   const body = asObject(ctx.body);
@@ -42,6 +46,8 @@ export async function handleShoppingList(ctx: Ctx): Promise<WriteResponse> {
         for (const [index, item] of received.items.entries()) {
           if (item.decision !== 'check') throw fail('invalid_selection', { path: `/items/${index}/decision` });
           if (item.previous) throw fail('invalid_selection', { path: `/items/${index}/previous` });
+          // Nobody has confirmed a reference for a list that does not exist yet.
+          if (item.reference) throw fail('invalid_selection', { path: `/items/${index}/reference`, message: REFERENCE_ONLY_MESSAGE });
         }
         return;
       }
@@ -51,10 +57,20 @@ export async function handleShoppingList(ctx: Ctx): Promise<WriteResponse> {
       if(previous.shoppingListVersion!==next.shoppingListVersion)throw fail('format_downgrade',{message:'旧清单继续使用原格式；新标准身份请另建清单'});
       if (!sameValue(previous.basis, next.basis)) {
         const reconciled = reconcileShoppingList(previous, previousInputs, next.basis, inputs);
-        if (!sameValue(next, normalizeList(reconciled.list))) throw new ReviewRequiredError(reconciled.reviewRequired);
+        const expected = normalizeList(reconciled.list);
+        if (!sameValue(next, expected)) {
+          // References never survive a basis change. When they are the only difference, name their rows instead of
+          // asking for a review that has nothing left to review.
+          const stale = next.items.filter(item => item.reference && !expected.items.find(value => value.ingredientRef === item.ingredientRef)?.reference);
+          if (stale.length && sameValue(withoutReferences(next), withoutReferences(expected))) throw referenceStaleError(next, stale);
+          throw new ReviewRequiredError(reconciled.reviewRequired);
+        }
         return;
       }
       assertCandidates(received, fresh, 'invalid_selection');
+      // This route keeps whatever reference is saved. A document that leaves the field out keeps it too; a different
+      // value is refused on its own row, so clearing or changing one always goes through a confirmed preview.
+      let keepsReference = false;
       for (const [index, item] of received.items.entries()) {
         const normalized = next.items.find(value => value.ingredientRef === item.ingredientRef)!;
         const old = previous.items.find(value => value.ingredientRef === item.ingredientRef)!;
@@ -64,8 +80,17 @@ export async function handleShoppingList(ctx: Ctx): Promise<WriteResponse> {
         }
         const applied = applyShoppingDecision(previous, item.ingredientRef, item.decision, item.bought)
           .items.find(value => value.ingredientRef === item.ingredientRef)!;
-        if (!sameValue(applied, normalized)) throw fail('invalid_selection', { path: `/items/${index}/previous` });
+        if (sameValue(applied, normalized)) continue;
+        if (item.reference !== undefined && !sameValue(item.reference, applied.reference)) {
+          throw fail('invalid_selection', { path: `/items/${index}/reference`, message: REFERENCE_ONLY_MESSAGE });
+        }
+        const { reference, ...rest } = applied;
+        if (reference && item.reference === undefined && sameValue(rest, normalized)) {
+          normalized.reference = structuredClone(reference); keepsReference = true; continue;
+        }
+        throw fail('invalid_selection', { path: `/items/${index}/previous` });
       }
+      if (keepsReference) return new TextEncoder().encode(stableSerialize(next));
     },
   });
   return { ok: true, commit: outcome.commit, blobSha: outcome.blobSha, unchanged: outcome.unchanged, warnings: ctx.warnings };

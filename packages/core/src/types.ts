@@ -499,6 +499,17 @@ export interface ShoppingSelection { menuPlanRef: Id; date: string; mealType: Me
 export interface ShoppingBasis { sourceRevision: string; selection: ShoppingSelection[] }
 export type ShoppingDecision = "check" | "buy" | "available";
 export interface ShoppingPrevious { basis: ShoppingBasis; decision: ShoppingDecision; bought?: boolean }
+/**
+ * This list's own reference quantity for one row (ADR-0013 §4), saved beside the purchase decisions.
+ * Keyed by the full basis: a basis change or a split/merged row does not carry it over.
+ * No quantity means the row was cleared; the revision keeps counting. The requestId is the receipt of the
+ * confirm that wrote it, so a retry of that request is recognised and nothing is written twice.
+ */
+export interface ShoppingReference {
+  revision: number;
+  requestId: string;
+  quantity?: Quantity;
+}
 export interface ShoppingItem {
   ingredientRef: Id;
   decision: ShoppingDecision;
@@ -506,6 +517,7 @@ export interface ShoppingItem {
   previous?: ShoppingPrevious;
   /** List2 only: all immutable dependency files behind the stable grouping key. */
   snapshotRefs?: Id[];
+  reference?: ShoppingReference;
 }
 export interface ShoppingList {
   shoppingListVersion: "1" | "2";

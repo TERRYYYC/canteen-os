@@ -1,0 +1,784 @@
+/**
+ * This list's spoken or typed reference quantities (ADR-0013 §4).
+ *
+ * Pure: no storage, clock, network or hashing. The purchase page, the Worker and the dictation Skill
+ * all run these same functions, so one set of checks decides what may be saved. A reference belongs to
+ * one saved list, its full basis, one row key and that row's snapshots. It never changes a recipe, an
+ * estimate or a purchase decision, and the spoken words themselves are never part of anything stored.
+ */
+import type {
+  I18nString, Id, MealType, Quantity, ShoppingBasis, ShoppingItem, ShoppingList,
+  ShoppingReference, ShoppingSelection, Unit,
+} from './types.js';
+import { TeamMealsError, normalizeSelection } from './team-meals.js';
+import type { IngredientSource, TeamMealsProjection } from './team-meals.js';
+
+export const REFERENCE_DRAFT_FORMAT = 'shopping-reference-draft/1';
+export const REFERENCE_PREVIEW_FORMAT = 'shopping-reference-preview/1';
+const BINDING_FORMAT = 'shopping-reference-binding/1';
+/** The idempotency key of one confirmed request: long enough to be unique, safe in a commit trailer. */
+export const REFERENCE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
+/** Units a reference may be saved in. "to-taste" is a recipe fact, never a definite amount. */
+export const REFERENCE_UNITS: readonly Unit[] = ['g', 'kg', 'ml', 'l', 'pcs', 'pack', 'tbsp', 'tsp', 'pinch'];
+const NOT_RECORDED = '未录';
+const NOT_RECORDED_AMOUNT = '未录用量';
+
+export type ReferenceOperation = 'keep' | 'set' | 'clear';
+export interface ReferenceTemplateRow {
+  /** 1-based position in the stored list; a reading aid, never an identity. */
+  row: number;
+  /** Dish names that use this row; a reading aid. */
+  dish: string;
+  /** Ingredient name as the list shows it; a reading aid. */
+  label: string;
+  /** The original recipe amount as text; read only. */
+  original: string;
+  ingredientRef: Id;
+  /** Version 2 only: the member snapshots behind the row key. */
+  snapshotRefs?: Id[];
+  /** Fill column: keep, set or clear. */
+  operation: ReferenceOperation;
+  /** Fill columns: value and canonical unit; null unless set. */
+  quantity: Quantity | null;
+}
+/** The fillable sheet of one saved list, as exported and as filled in again. */
+export interface ReferenceTemplate {
+  format: typeof REFERENCE_DRAFT_FORMAT;
+  listId: Id;
+  shoppingListVersion: ShoppingList['shoppingListVersion'];
+  /** Blob of the saved list this sheet was cut from; a confirm must still meet exactly this blob. */
+  expectedBlobSha: string;
+  basis: ShoppingBasis;
+  /** null until a confirm: then the idempotency key of that request. */
+  requestId: string | null;
+  items: ReferenceTemplateRow[];
+}
+export type ReferenceReasonCode =
+  | 'ambiguous-row' | 'unknown-ingredient' | 'missing-target' | 'missing-unit' | 'unit-unconfirmed'
+  | 'scope-mismatch' | 'row-scope-wider' | 'duplicate-target'
+  | 'invalid-quantity' | 'vague-amount'
+  | 'keep' | 'cancel' | 'unchanged' | 'recipe-quantity' | 'original-recipe' | 'purchase-status';
+/** Reasons in the order a preview always lists them. */
+const REASON_ORDER: ReferenceReasonCode[] = [
+  'ambiguous-row', 'unknown-ingredient', 'scope-mismatch', 'row-scope-wider', 'missing-target',
+  'missing-unit', 'unit-unconfirmed', 'invalid-quantity', 'vague-amount', 'duplicate-target',
+];
+const NEEDS_INPUT: ReadonlySet<ReferenceReasonCode> = new Set([
+  'ambiguous-row', 'unknown-ingredient', 'missing-target', 'missing-unit', 'unit-unconfirmed',
+  'scope-mismatch', 'row-scope-wider', 'duplicate-target',
+]);
+const REJECTED: ReadonlySet<ReferenceReasonCode> = new Set(['invalid-quantity', 'vague-amount']);
+export type ReferenceChangeStatus = 'ready' | 'needs-input' | 'rejected';
+export interface ReferenceCandidate { row: number; dish: string; label: string; ingredientRef: Id; snapshotRefs?: Id[] }
+/** How a previewed change was entered: read from the transcript, or typed into the sheet. Shown in the preview, never saved. */
+export type ShoppingReferenceOrigin = 'dictation' | 'manual';
+/** One requested change. Rows that are not `ready` are shown and never written. */
+export interface ReferenceChange {
+  /** Empty when the spoken name is not in the list, or could mean several rows. */
+  ingredientRef: Id | '';
+  snapshotRefs?: Id[];
+  operation: 'set' | 'clear';
+  /** Only present when the amount is complete and in a canonical unit. */
+  quantity?: Quantity;
+  origin: ShoppingReferenceOrigin;
+  status: ReferenceChangeStatus;
+  reasons: ReferenceReasonCode[];
+  /** What the saved list holds for this row now. */
+  before: ShoppingReference | null;
+  row: number;
+  dish: string;
+  label: string;
+  /** A canonical reading of an unconfirmed unit, offered for confirmation only. */
+  suggestion?: Quantity;
+  /** The spoken number when its unit is missing or unconfirmed. */
+  amount?: number;
+  /** The rows a bare name could mean. */
+  candidates?: ReferenceCandidate[];
+  /** The sentence this came from: shown so it can be corrected, and never stored. */
+  quote: string;
+  /**
+   * Every place the row is used, opened up only when the spoken scope covers part of it: the cook then confirms
+   * the whole row or dictates again on a narrower saved list. Explanatory, so never part of a confirm.
+   */
+  uses?: ReferenceChangeUse[];
+}
+/** One source of a row that was spoken for more narrowly than it is used; `covered` says whether the cook meant this use. */
+export interface ReferenceChangeUse extends ReferenceUse { covered: boolean }
+/** Something said that is not a change to this list's references. */
+export interface ReferenceNote { code: ReferenceReasonCode; quote: string; ingredientRef?: Id }
+export interface ReferencePreview {
+  format: typeof REFERENCE_PREVIEW_FORMAT;
+  listId: Id;
+  shoppingListVersion: ShoppingList['shoppingListVersion'];
+  expectedBlobSha: string;
+  basis: ShoppingBasis;
+  /** True only when at least one row changes and nothing is waiting for an answer. */
+  ready: boolean;
+  changes: ReferenceChange[];
+  notes: ReferenceNote[];
+}
+/** Where a list row is used inside the list's own scope. */
+export interface ReferenceUse { date: string; mealType: MealType; dish: string }
+export type ReferenceUses = Record<Id, ReferenceUse[]>;
+export interface ReferenceContext { uses: ReferenceUses; stored: ShoppingList }
+/**
+ * The rows a confirm submits: only changed rows, and nothing on them but the row key, its snapshots, the
+ * operation and the amount. How the amount was entered (spoken or typed) is the preview's to say, never saved.
+ */
+export interface ReferenceChangeInput {
+  ingredientRef: Id;
+  snapshotRefs?: Id[];
+  operation: 'set' | 'clear';
+  quantity?: Quantity;
+}
+export type ReferenceRequestKind = 'fresh' | 'replay' | 'mismatch';
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const own = <T>(map: Record<string, T>, key: string): T | undefined => Object.hasOwn(map, key) ? map[key] : undefined;
+const display = (name: I18nString | undefined): string => (name?.zh ?? name?.en ?? name?.uk ?? '').trim();
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+const sortedRefs = (refs: Id[] | undefined): Id[] => [...(refs ?? [])].sort();
+const normalizedBasis = (basis: ShoppingBasis): ShoppingBasis => ({ sourceRevision: basis.sourceRevision, selection: normalizeSelection(basis.selection) });
+/** Key-sorted, compact JSON: the same meaning always gives the same text. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map(key => `${JSON.stringify(key)}:${canonical(record[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+const orderReasons = (reasons: ReferenceReasonCode[]): ReferenceReasonCode[] =>
+  [...new Set(reasons)].sort((a, b) => REASON_ORDER.indexOf(a) - REASON_ORDER.indexOf(b));
+const statusOf = (reasons: ReferenceReasonCode[]): ReferenceChangeStatus =>
+  reasons.some(reason => REJECTED.has(reason)) ? 'rejected' : reasons.some(reason => NEEDS_INPUT.has(reason)) ? 'needs-input' : 'ready';
+const UNIT_ZH: Record<Unit, string> = { g: '克', kg: '千克', ml: '毫升', l: '升', pcs: '个', pack: '包', tbsp: '汤匙', tsp: '茶匙', pinch: '撮', 'to-taste': '适量' };
+
+// ---------------------------------------------------------------------------
+// Template
+// ---------------------------------------------------------------------------
+
+/** Cut the blank sheet from a saved list. Names, dishes and row numbers only help a person read it. */
+export function exportReferenceTemplate(list: ShoppingList, projection: TeamMealsProjection, expectedBlobSha: string): ReferenceTemplate {
+  const items = list.items.map((item, index) => {
+    const sources = projection.collection.items.find(value => value.ingredientRef === item.ingredientRef)?.sources ?? [];
+    const label = display(own(projection.ingredients, item.snapshotRefs?.[0] ?? item.ingredientRef)?.name);
+    const dish = [...new Set(sources.map(source => display(own(projection.dishes, source.dishRef)?.name)).filter(Boolean))];
+    return {
+      row: index + 1,
+      dish: dish.join('、'),
+      label: label || item.ingredientRef,
+      original: originalText(sources[0]),
+      ingredientRef: item.ingredientRef,
+      ...(item.snapshotRefs ? { snapshotRefs: [...item.snapshotRefs].sort() } : {}),
+      operation: 'keep' as const,
+      quantity: null,
+    };
+  });
+  return {
+    format: REFERENCE_DRAFT_FORMAT, listId: list.id, shoppingListVersion: list.shoppingListVersion,
+    expectedBlobSha, basis: normalizedBasis(list.basis), requestId: null, items,
+  };
+}
+
+/** Every place a row is used, so a spoken date or meal can be checked against the row as a whole. */
+export function referenceUses(projection: TeamMealsProjection): ReferenceUses {
+  const uses: ReferenceUses = {};
+  for (const item of projection.collection.items) {
+    const seen = new Set<string>();
+    uses[item.ingredientRef] = [];
+    for (const source of item.sources) {
+      const key = JSON.stringify([source.date, source.mealType, source.dishRef]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      uses[item.ingredientRef]!.push({ date: source.date, mealType: source.mealType, dish: display(own(projection.dishes, source.dishRef)?.name) });
+    }
+  }
+  return uses;
+}
+
+/** The original recipe amount as the recipe recorded it. "未录用量" is the ingest placeholder for "not said". */
+function originalText(source: IngredientSource | undefined): string {
+  const raw = source?.originalAmount?.trim();
+  return raw && raw !== NOT_RECORDED_AMOUNT ? raw : NOT_RECORDED;
+}
+
+export const REFERENCE_CSV_COLUMNS = ['原单序号', '菜谱', '食材', '本次参考数值', '单位', '操作', '原方（只读）', '清单行标识（只读）', '快照（只读）'] as const;
+const cell = (value: string | number): string => `"${String(value).replaceAll('"', '""')}"`;
+
+/** The sheet as CSV for a spreadsheet: every cell quoted, LF line ends, the three fill columns blank. */
+export function referenceTemplateCsv(template: ReferenceTemplate): string {
+  const lines = [REFERENCE_CSV_COLUMNS.map(cell).join(',')];
+  for (const item of template.items) {
+    lines.push([item.row, item.dish, item.label, item.quantity?.value ?? '', item.quantity?.unit ?? '', item.operation, item.original,
+      item.ingredientRef, item.snapshotRefs?.join('|') ?? ''].map(cell).join(','));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/** Minimal CSV reader: quoted cells, doubled quotes, newlines inside quotes. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [], field = '', quoted = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!;
+    if (quoted) {
+      if (char !== '"') { field += char; continue; }
+      if (text[index + 1] === '"') { field += '"'; index++; continue; }
+      quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === ',') { row.push(field); field = ''; }
+    else if (char === '\n' || char === '\r') {
+      if (char === '\r' && text[index + 1] === '\n') index++;
+      row.push(field); field = '';
+      if (row.some(value => value !== '')) rows.push(row);
+      row = [];
+    } else field += char;
+  }
+  if (quoted) throw new TeamMealsError('invalid-template', '录入表的引号没有成对，请重新保存为 CSV');
+  if (field !== '' || row.length) { row.push(field); if (row.some(value => value !== '')) rows.push(row); }
+  return rows;
+}
+
+/** The three fill columns of one sheet row: blank is keep, set needs a number and a canonical unit, clear needs blanks. */
+function fillValue(item: ReferenceTemplateRow, value: string, unit: string, operation: string): ReferenceTemplateRow {
+  const action = operation.trim() || 'keep';
+  if (action !== 'keep' && action !== 'set' && action !== 'clear') {
+    throw new TeamMealsError('invalid-quantity', `第 ${item.row} 行的操作「${operation}」只能是 set、clear 或留作 keep`);
+  }
+  const number = value.trim(), symbol = unit.trim();
+  if (number === '' && symbol === '') {
+    if (action === 'set') throw new TeamMealsError('invalid-quantity', `第 ${item.row} 行选了 set，但没有填数值和单位`);
+    return { ...item, operation: action, quantity: null };
+  }
+  const parsed = Number(number);
+  if (number === '' || !Number.isFinite(parsed)) throw new TeamMealsError('invalid-quantity', `第 ${item.row} 行的本次参考数值「${value}」不是数字`);
+  if (!REFERENCE_UNITS.some(candidate => candidate === symbol)) {
+    throw new TeamMealsError('invalid-quantity', `第 ${item.row} 行的单位「${unit}」不是规范单位（${REFERENCE_UNITS.join('、')}）`);
+  }
+  if (action === 'keep') throw new TeamMealsError('invalid-quantity', `第 ${item.row} 行保持 keep 时，数值和单位两格要留空`);
+  return { ...item, operation: action, quantity: { value: parsed, unit: symbol as Unit } };
+}
+
+/** Read a filled CSV copy back into the template. Rows are matched by identity, so the copy may be re-sorted. */
+export function mergeReferenceCsv(template: ReferenceTemplate, csv: string): ReferenceTemplate {
+  const rows = parseCsv(String(csv ?? '').replace(/^\uFEFF/u, ''));
+  if (rows.length < 2) throw new TeamMealsError('invalid-template', '录入表是空的，或没有数据行');
+  if (!sameJson(rows[0], REFERENCE_CSV_COLUMNS)) {
+    throw new TeamMealsError('invalid-template', '录入表的列名和导出的模板不一致，请从导出的那份开始填');
+  }
+  const byKey = new Map(template.items.map(item => [`${item.ingredientRef}|${item.snapshotRefs?.join('|') ?? ''}`, item]));
+  const filled = new Map<Id, ReferenceTemplateRow>();
+  for (const cells of rows.slice(1)) {
+    if (cells.length !== REFERENCE_CSV_COLUMNS.length) {
+      throw new TeamMealsError('invalid-template', `录入表有 ${cells.length} 列，导出的模板是 ${REFERENCE_CSV_COLUMNS.length} 列`);
+    }
+    const item = byKey.get(`${cells[7]}|${cells[8]}`);
+    if (!item) throw new TeamMealsError('row-changed', `录入表第 ${cells[0]} 行（${cells[7]}）不在这份模板里：模板可能过期，请重新导出`);
+    if (filled.has(item.ingredientRef)) throw new TeamMealsError('row-changed', `第 ${item.row} 行在录入表里出现了两次`);
+    filled.set(item.ingredientRef, fillValue(item, cells[3]!, cells[4]!, cells[5]!));
+  }
+  const missing = template.items.find(item => !filled.has(item.ingredientRef));
+  if (missing) throw new TeamMealsError('row-changed', `第 ${missing.row} 行在录入表里缺失，请用完整的一份再填`);
+  return { ...template, items: template.items.map(item => filled.get(item.ingredientRef)!) };
+}
+
+// ---------------------------------------------------------------------------
+// Spoken words
+// ---------------------------------------------------------------------------
+
+const DIGITS: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const MAGNITUDES: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+/** 三 → 3, 十二 → 12, 二十 → 20, 一百零五 → 105, 两千五百 → 2500. */
+function chineseInteger(text: string): number | undefined {
+  let total = 0, current = 0, seen = false;
+  for (const char of text) {
+    if (Object.hasOwn(DIGITS, char)) { current = DIGITS[char]!; seen = true; }
+    else if (Object.hasOwn(MAGNITUDES, char)) { total += (current || (seen ? 0 : 1)) * MAGNITUDES[char]!; current = 0; seen = true; }
+    else return undefined;
+  }
+  return seen ? total + current : undefined;
+}
+/** 半 → 0.5, 三点五 → 3.5, 零点五 → 0.5; anything else is undefined. */
+function chineseNumber(text: string): number | undefined {
+  if (text === '半') return 0.5;
+  const parts = text.split('点');
+  if (parts.length > 2) return undefined;
+  const whole = chineseInteger(parts[0] === '' ? '零' : parts[0]!);
+  if (whole === undefined) return undefined;
+  if (parts.length === 1) return whole;
+  if (!parts[1]) return undefined;
+  let sum = whole, scale = 0.1;
+  for (const char of parts[1]!) {
+    if (!Object.hasOwn(DIGITS, char)) return undefined;
+    sum += DIGITS[char]! * scale;
+    scale /= 10;
+  }
+  return sum;
+}
+const CHINESE_NUMBER = /^[零〇一二两三四五六七八九十百千点半]+$/u;
+const NUMBER = /([0-9]+(?:\.[0-9]+)?|[零〇一二两三四五六七八九十百千点半]+)/gu;
+const PERCENT = /百分之[零〇一二两三四五六七八九十点0-9]+|[0-9]+(?:\.[0-9]+)?\s*[%％]/u;
+const VAGUE = /适量|少许|些许|一点点|一些|若干|来点|来一点|一点|随便|看着放|酌情/u;
+/** A real unit with no number anywhere: "羊腩来公斤" is a slip to point out, not silence and not one unit. */
+const UNIT_WITHOUT_NUMBER = /公?斤|千克|克|毫升|升|包|汤匙|茶匙|撮|勺/u;
+/** Every unit a cook may say, longest forms first. `confirmed` says whether it saves as heard. */
+const SPOKEN_UNITS: [RegExp, Unit, confirmed: boolean][] = [
+  [/^公斤|^千克|^kg/iu, 'kg', true], [/^克|^g/iu, 'g', true], [/^毫升|^ml/iu, 'ml', true], [/^升|^l/iu, 'l', true],
+  [/^个/u, 'pcs', true], [/^包/u, 'pack', true],
+  [/^汤匙|^汤勺|^大勺|^tbsp/iu, 'tbsp', true], [/^茶匙|^茶勺|^小勺|^tsp/iu, 'tsp', true], [/^撮|^pinch/iu, 'pinch', true],
+  // 斤 and 两 are exact market weights but not contract units; 块, 瓣 … are counts whose meaning varies by kitchen.
+  [/^斤/u, 'kg', false], [/^两/u, 'g', false], [/^勺/u, 'tbsp', false],
+  [/^[块只条根颗粒片瓣把朵头尾张罐瓶袋盒杯碗盘桶捆扎支段]/u, 'pcs', false],
+];
+/** The canonical reading of an unconfirmed unit, offered for confirmation only: 一斤 = 500 g, 一两 = 50 g. */
+function suggest(spoken: string, unit: Unit, value: number): Quantity {
+  if (spoken === '斤') return { value: value / 2, unit: 'kg' };
+  if (spoken === '两') return { value: value * 50, unit: 'g' };
+  return { value, unit };
+}
+type QuantityParse =
+  | { kind: 'none' } | { kind: 'vague' } | { kind: 'invalid'; why: 'percentage' | 'number' }
+  | { kind: 'number'; value: number; unit?: Unit; unconfirmed: boolean; suggestion?: Quantity; span: [number, number] };
+const half = (tail: string): number => tail.startsWith('半') ? 0.5 : 0;
+/**
+ * Read the first amount in a clause. A number without a unit stays a number: the unit is never assumed.
+ * `span` is where the amount sits (number, unit and a trailing 半), so the rest can be read as a name.
+ */
+function parseQuantity(text: string): QuantityParse {
+  if (PERCENT.test(text)) return { kind: 'invalid', why: 'percentage' };
+  for (const match of text.matchAll(NUMBER)) {
+    const start = match.index ?? 0;
+    if (start > 0 && /[-−负]/u.test(text[start - 1] ?? '')) return { kind: 'invalid', why: 'number' };
+    const whole = match[1] ?? '', numberEnd = start + whole.length;
+    // 两 is both "two" and 50 g: 十两 is ten units of weight, not the digits 1 and 2.
+    const digits = whole.length > 1 && whole.endsWith('两') ? whole.slice(0, -1) : whole;
+    // "千克" with no number in front is a unit, not a thousand.
+    if (whole === '千' && text.slice(numberEnd).trimStart().startsWith('克')) continue;
+    let value = CHINESE_NUMBER.test(digits) ? chineseNumber(digits) : Number(digits);
+    if (value === undefined || !Number.isFinite(value)) continue;
+    const gap = text.slice(numberEnd);
+    const tail = gap.trimStart();
+    const tailStart = numberEnd + (gap.length - tail.length);
+    const read: QuantityParse = { kind: 'number', value, unconfirmed: false, span: [start, numberEnd] };
+    for (const [pattern, unit, confirmed] of SPOKEN_UNITS) {
+      const hit = pattern.exec(tail);
+      if (!hit) continue;
+      const extra = half(tail.slice(hit[0].length));
+      const amount = value + extra;
+      const span: [number, number] = [start, tailStart + hit[0].length + (extra ? 1 : 0)];
+      if (confirmed && unit === 'g' && digits.endsWith('千')) {
+        // 三千克 is said as 三·千克. Read as 三千·克 it is the same weight, so the kg form is the one to save.
+        value /= 1000;
+        return { kind: 'number', value: value + extra, unit: 'kg', unconfirmed: false, span };
+      }
+      return confirmed
+        ? { kind: 'number', value: amount, unit, unconfirmed: false, span }
+        : { kind: 'number', value: amount, unconfirmed: true, suggestion: suggest(hit[0], unit, amount), span };
+    }
+    return read;
+  }
+  if (VAGUE.test(text)) return { kind: 'vague' };
+  return UNIT_WITHOUT_NUMBER.test(text) ? { kind: 'invalid', why: 'number' } : { kind: 'none' };
+}
+
+const CN_DIGITS = '[零〇一二三四五六七八九十]{1,3}';
+const dayOf = (text: string): number => (/[0-9]/u.test(text) ? Number(text) : chineseInteger(text) ?? NaN);
+/** Dates as spoken: 十二月十四日, 12月14日, 12-14, 14号. Each is read, then blanked before amounts are. */
+const SPOKEN_DATES: [RegExp, (month: string | undefined, day: string) => { month?: number; day: number }][] = [
+  [new RegExp(`(${CN_DIGITS})月(${CN_DIGITS})[日号]`, 'gu'), (month, day) => ({ month: chineseInteger(month!), day: dayOf(day) })],
+  [/([0-9]{1,2})月([0-9]{1,2})[日号]/gu, (month, day) => ({ month: Number(month), day: Number(day) })],
+  [/(?<![0-9])([0-9]{1,2})[-/]([0-9]{1,2})(?![0-9])/gu, (month, day) => ({ month: Number(month), day: Number(day) })],
+  [new RegExp(`(?<![月日号0-9零〇一二三四五六七八九十])(${CN_DIGITS}|[0-9]{1,2})[号](?![0-9])`, 'gu'), (_month, day) => ({ day: dayOf(day) })],
+];
+/** A relative day needs today's date and this module has no clock: it is reported, never guessed. */
+const RELATIVE_DAY = /今天|明天|后天|大后天|昨天|前天|周[一二三四五六日天末]|星期[一二三四五六日天末]|礼拜[一二三四五六日天末]|本周|这周|下周|上周|本礼拜|这礼拜/u;
+/** 午餐肉 is an ingredient, not a meal. */
+const SPOKEN_MEALS: [RegExp, MealType][] = [[/午餐(?!肉)|午饭|中饭|中午/gu, 'lunch'], [/晚餐|晚饭|晚上/gu, 'dinner'], [/早餐|早饭|早上/gu, 'breakfast']];
+const THIS_LIST = /这次|这一?次|本单|这单|这个单|这批|本次/gu;
+const ROW_NUMBER = /第\s*([0-9]{1,4})\s*行/u;
+const DISH_PHRASE = /^(.{1,30}?)的(.+)$/u;
+/** Request words that never belong to an ingredient name; only used to read a name the list does not have. */
+const REQUEST_WORDS = /参考量|本次参考|参考|用量|改成|改为|换成|设为|设成|设置|填写/gu;
+/** A single request word is never part of a name when it sits at the very start or end of what is left. */
+const EDGE_WORD = /^[给帮请问我你他麻烦来要用备称拿放加记填上是为就还也都把将吧啊呢]|[来要用备称拿放加记上是为就还也都把将吧啊呢]$/u;
+const CANCEL_ALL = /算了|都?不要改|全部取消|都取消|都?不用改/u;
+const KEEP = /不改|先不改|暂不改|不用改|不必改|别改|不要改|不动|先不动|保持/u;
+const CLEAR = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零/u;
+const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
+const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
+const BOUGHT = /已经?买了|买好了|已买|买过|买到|买回来/u;
+/** Words inside a label's note that must never be mistaken for an ingredient ("适量", "未录"). */
+const NOT_NAMES = new Set(['适量', '未录', '若干', '少许', '来点', '一点点', '一些', '待核', '未知']);
+
+/** Every way a row may be named: its label, the label without notes, slash parts, and aliases inside notes. */
+function rowKeys(label: string): string[] {
+  const keys = new Set<string>();
+  const add = (value: string | undefined): void => {
+    const key = value?.replace(/\s+/gu, '') ?? '';
+    if (key && !NOT_NAMES.has(key)) keys.add(key);
+  };
+  const notes = [...label.matchAll(/[（(]([^）)]*)[）)]/gu)].map(match => match[1]!);
+  for (const part of label.replace(/[（(][^）)]*[）)]/gu, '').split('/')) add(part);
+  for (const note of notes) {
+    // A note can say what the kitchen calls the ingredient: "厨师称香菇" is read as 香菇, besides the row's own name.
+    for (const piece of note.split(/[\/、或,，]/u)) {
+      add(piece);
+      const alias = piece.split(/[称为叫即是]/u).pop();
+      if (alias && alias.length >= 2) add(alias);
+    }
+  }
+  return [...keys];
+}
+interface IndexedRow { row: ReferenceTemplateRow; keys: string[] }
+interface Hit { hits: IndexedRow[]; name: string }
+/** Rows a clause names. The longest matching name wins; equal best names are a real choice between rows. */
+function findRows(part: string, rows: IndexedRow[]): Hit | undefined {
+  let best: IndexedRow[] = [], length = 0;
+  for (const candidate of rows) {
+    const longest = candidate.keys.reduce((max, key) => part.includes(key) ? Math.max(max, key.length) : max, 0);
+    if (longest > length) { best = [candidate]; length = longest; }
+    else if (longest && longest === length) best.push(candidate);
+  }
+  if (!best.length) return undefined;
+  // "土豆咖喱鸡的蒜" names the dish, which settles a bare name that two dishes share.
+  const dish = DISH_PHRASE.exec(part)?.[1];
+  const named = dish && best.length > 1 ? best.filter(candidate => candidate.row.dish.includes(dish)) : [];
+  if (named.length) best = named;
+  return { hits: best, name: best[0]!.keys.find(key => key.length === length) ?? best[0]!.row.label };
+}
+interface Scope { stated: boolean; mismatch: boolean; covers: (date: string, meal: MealType) => boolean }
+/** The date and meal a sentence names, resolved against the list's own slots. */
+function readScope(text: string, selection: ShoppingSelection[]): Scope {
+  const dates = new Set<string>(), meals = new Set<MealType>();
+  let rest = text, mismatch = false;
+  for (const [pattern, read] of SPOKEN_DATES) {
+    for (const match of [...rest.matchAll(pattern)]) {
+      const spoken = read(match[1], match[2] ?? match[1]!);
+      const hits = selection.filter(slot => (spoken.month === undefined || Number(slot.date.slice(5, 7)) === spoken.month)
+        && Number(slot.date.slice(8, 10)) === spoken.day);
+      if (!hits.length) mismatch = true;
+      for (const slot of hits) dates.add(slot.date);
+      rest = rest.replace(match[0], ' ');
+    }
+  }
+  if (RELATIVE_DAY.test(rest)) mismatch = true;
+  for (const [pattern, meal] of SPOKEN_MEALS) if (pattern.test(rest)) meals.add(meal);
+  const stated = dates.size > 0 || meals.size > 0;
+  if (stated) {
+    // Every slot the sentence names must be one of the list's own slots.
+    const days = dates.size ? [...dates] : [...new Set(selection.map(slot => slot.date))];
+    const times = meals.size ? [...meals] : [...new Set(selection.map(slot => slot.mealType))];
+    for (const date of days) for (const meal of times) {
+      if (!selection.some(slot => slot.date === date && slot.mealType === meal)) mismatch = true;
+    }
+  }
+  return {
+    stated, mismatch,
+    covers: (date, meal) => (!dates.size || dates.has(date)) && (!meals.size || meals.has(meal)),
+  };
+}
+/** The clause with its row number, date, meal and "this list" words removed: only an amount is left to read. */
+function blankScope(text: string): string {
+  let rest = text.replace(ROW_NUMBER, ' ');
+  for (const [pattern] of SPOKEN_DATES) rest = rest.replace(pattern, ' ');
+  // A weekday or "tomorrow" cannot be placed on this list (readScope says so); the digit inside 周二 is not an amount.
+  rest = rest.replace(new RegExp(RELATIVE_DAY.source, 'gu'), ' ');
+  for (const [pattern] of SPOKEN_MEALS) rest = rest.replace(pattern, ' ');
+  return rest.replace(THIS_LIST, ' ');
+}
+/** What is left of a clause once its amount and the request words are gone: a name, or nothing. */
+function leftoverName(scan: string, span: [number, number] | undefined): string {
+  let name = (span ? scan.slice(0, span[0]) + scan.slice(span[1]) : scan)
+    .replace(REQUEST_WORDS, '').replace(/[\s,，。；;:：、!！?？]/gu, '');
+  for (let match = EDGE_WORD.exec(name); match; match = EDGE_WORD.exec(name)) {
+    name = match.index === 0 ? name.slice(1) : name.slice(0, -1);
+  }
+  return name;
+}
+
+// ---------------------------------------------------------------------------
+// Preview
+// ---------------------------------------------------------------------------
+
+interface RowRequest { operation: 'set' | 'clear'; amount: QuantityParse }
+interface Read { reasons: ReferenceReasonCode[]; quantity?: Quantity; suggestion?: Quantity; amount?: number }
+/** Judge an amount alone: can it be saved, and if not, what is missing? */
+function readAmount(amount: QuantityParse): Read {
+  if (amount.kind === 'invalid' || amount.kind === 'none') return { reasons: ['invalid-quantity'] };
+  if (amount.kind === 'vague') return { reasons: ['vague-amount'] };
+  if (!(amount.value > 0) || !Number.isFinite(amount.value)) return { reasons: ['invalid-quantity'], amount: amount.value };
+  const reasons: ReferenceReasonCode[] = [];
+  if (!amount.unit && !amount.unconfirmed) reasons.push('missing-unit');
+  if (amount.unconfirmed) reasons.push('unit-unconfirmed');
+  return {
+    reasons,
+    ...(amount.unit && !amount.unconfirmed ? { quantity: { value: amount.value, unit: amount.unit } } : {}),
+    ...(amount.unconfirmed ? { suggestion: amount.suggestion } : {}),
+    ...(!amount.unit || amount.unconfirmed ? { amount: amount.value } : {}),
+  };
+}
+/** Meals in the order a cook reads them; the projection's own key order puts dinner before lunch. */
+const MEAL_RANK: Record<MealType, number> = { breakfast: 0, lunch: 1, dinner: 2 };
+/**
+ * Judge one request against one known row. Returns null when it would change nothing
+ * (the caller turns that into a note), otherwise the change with its status.
+ */
+function judge(row: ReferenceTemplateRow, request: RowRequest, options: {
+  stored: ShoppingReference | null; uses: ReferenceUse[]; scope: Scope | null; origin: ShoppingReferenceOrigin; quote: string;
+  extra?: ReferenceReasonCode[];
+}): ReferenceChange | null {
+  const read = request.operation === 'set' ? readAmount(request.amount) : { reasons: [] as ReferenceReasonCode[] };
+  const reasons = [...read.reasons, ...(options.extra ?? [])];
+  const { uses, scope } = options;
+  let wider: ReferenceChangeUse[] | undefined;
+  if (scope?.mismatch) reasons.push('scope-mismatch');
+  if (scope?.stated && uses.length) {
+    // A reference is one number for the whole row, so the spoken scope must cover everywhere the row is used,
+    // whether the row is being set or cleared: clearing "lunch only" would also take away what dinner stands for.
+    const covers = (use: ReferenceUse) => scope.covers(use.date, use.mealType);
+    const covered = uses.filter(covers).length;
+    if (!covered) reasons.push('scope-mismatch');
+    else if (covered < uses.length) reasons.push('row-scope-wider');
+    // The row is opened up so the cook sees every meal it stands for before confirming the whole row.
+    if (covered < uses.length) wider = uses.map(use => ({ ...use, covered: covers(use) }))
+      .sort((a, b) => a.date.localeCompare(b.date, 'en') || MEAL_RANK[a.mealType] - MEAL_RANK[b.mealType] || a.dish.localeCompare(b.dish, 'en'));
+  }
+  const ordered = orderReasons(reasons);
+  if (!ordered.length && (request.operation === 'set' ? sameJson(options.stored?.quantity, read.quantity) : !options.stored?.quantity)) return null;
+  return {
+    ingredientRef: row.ingredientRef, ...(row.snapshotRefs ? { snapshotRefs: [...row.snapshotRefs] } : {}),
+    operation: request.operation, ...(read.quantity ? { quantity: read.quantity } : {}),
+    origin: options.origin, status: statusOf(ordered), reasons: ordered,
+    before: options.stored ? clone(options.stored) : null,
+    row: row.row, dish: row.dish, label: row.label,
+    ...(read.suggestion ? { suggestion: read.suggestion } : {}), ...(read.amount !== undefined ? { amount: read.amount } : {}),
+    quote: options.quote,
+    ...(wider ? { uses: wider } : {}),
+  };
+}
+
+/**
+ * What a transcript and a filled sheet would change, read against the saved list the template came from.
+ * Nothing here writes. Every request ends as a `ready` change, a change waiting for an answer, a
+ * rejected one, or a note; `ready` on the preview means a confirm may save all of it and nothing else.
+ */
+export function previewReferenceChanges(template: ReferenceTemplate, transcript: string | undefined, context: ReferenceContext): ReferencePreview {
+  if (!template || template.format !== REFERENCE_DRAFT_FORMAT || !Array.isArray(template.items)) {
+    throw new TeamMealsError('invalid-template', '这不是导出的录入模板（shopping-reference-draft/1）');
+  }
+  const stored = new Map(context.stored.items.map(item => [item.ingredientRef, item.reference ?? null]));
+  const usesFor = (ref: Id): ReferenceUse[] => own(context.uses, ref) ?? [];
+  const rows: IndexedRow[] = template.items.map(row => ({ row, keys: rowKeys(row.label) }));
+  const changes: ReferenceChange[] = [], notes: ReferenceNote[] = [];
+  const cancelNote = (quote: string): void => { if (!notes.some(note => note.code === 'cancel')) notes.push({ code: 'cancel', quote }); };
+  let target: Hit | undefined;
+
+  for (const raw of (transcript ?? '').normalize('NFKC').split(/(?<=[。！？;!?])/u)) {
+    const sentence = raw.trim();
+    if (!sentence) continue;
+    const quote = sentence.replace(/[。！？;!?]+$/u, '').trim();
+    const scope = readScope(sentence, template.basis.selection);
+    for (const part of quote.split(',').map(piece => piece.trim()).filter(Boolean)) {
+      const scan = blankScope(part);
+      const number = ROW_NUMBER.exec(part);
+      const indexed = number ? rows[Number(number[1]) - 1] : undefined;
+      // "第4行" names a row outright; anything else is read by its names.
+      const hit: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label } : undefined) : findRows(part, rows);
+      const amount = parseQuantity(scan);
+      const wantsAmount = amount.kind !== 'none';
+      const clear = CLEAR.test(part) && !wantsAmount;
+      if (hit) target = hit;
+      if (RECIPE_LANE.test(part)) { notes.push({ code: 'recipe-quantity', quote }); continue; }
+      if (ORIGINAL_LANE.test(part)) { notes.push({ code: 'original-recipe', quote }); continue; }
+      // "算了" withdraws everything not yet confirmed; it never touches what is saved.
+      if (CANCEL_ALL.test(part) && !hit && !wantsAmount) {
+        if (changes.length) changes.splice(0);
+        cancelNote(quote);
+        target = undefined;
+        continue;
+      }
+      if (KEEP.test(part) && !CLEAR.test(part) && !wantsAmount) {
+        // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too.
+        const kept = hit && hit.hits.length === 1 ? hit.hits[0]!.row.ingredientRef : undefined;
+        for (let index = changes.length - 1; index >= 0; index--) if (kept && changes[index]!.ingredientRef === kept) changes.splice(index, 1);
+        notes.push({ code: 'keep', ...(kept ? { ingredientRef: kept } : {}), quote });
+        continue;
+      }
+      if (BOUGHT.test(part) && !wantsAmount && !CLEAR.test(part)) { notes.push({ code: 'purchase-status', quote }); continue; }
+      if (!wantsAmount && !clear) continue;   // a name on its own only sets the target for what follows
+      const chosen = hit ?? target;
+      if (!chosen) {
+        // An amount with no row: either a name the list does not have, or no name at all.
+        const name = leftoverName(scan, amount.kind === 'number' ? amount.span : undefined);
+        if (name && !clear) {
+          changes.push({ ingredientRef: '', operation: 'set', origin: 'dictation', status: 'needs-input', reasons: ['unknown-ingredient'],
+            before: null, row: 0, dish: '', label: name, quote });
+        } else notes.push({ code: 'missing-target', quote });
+        continue;
+      }
+      if (chosen.hits.length > 1) {
+        const read = clear ? { reasons: [] as ReferenceReasonCode[] } : readAmount(amount);
+        changes.push({
+          ingredientRef: '', operation: clear ? 'clear' : 'set', origin: 'dictation',
+          status: statusOf(['ambiguous-row', ...read.reasons]), reasons: orderReasons(['ambiguous-row', ...read.reasons]),
+          before: null, row: 0, dish: '', label: chosen.name,
+          ...(read.quantity ? { quantity: read.quantity } : {}), ...(read.suggestion ? { suggestion: read.suggestion } : {}),
+          ...(read.amount !== undefined ? { amount: read.amount } : {}),
+          candidates: chosen.hits.map(({ row }) => ({ row: row.row, dish: row.dish, label: row.label, ingredientRef: row.ingredientRef,
+            ...(row.snapshotRefs ? { snapshotRefs: [...row.snapshotRefs] } : {}) })),
+          quote,
+        });
+        continue;
+      }
+      const row = chosen.hits[0]!.row;
+      const judged = judge(row, { operation: clear ? 'clear' : 'set', amount },
+        { stored: stored.get(row.ingredientRef) ?? null, uses: usesFor(row.ingredientRef), scope, origin: 'dictation', quote });
+      if (judged) changes.push(judged);
+      else notes.push({ code: 'unchanged', ingredientRef: row.ingredientRef, quote });
+    }
+  }
+
+  // The typed path: whatever the sheet's own fill columns hold.
+  const answered = new Set<string>();
+  for (const item of template.items) {
+    if (item.operation === 'keep') continue;
+    const quantity = item.quantity;
+    const amount: QuantityParse = item.operation === 'set' && isReferenceQuantity(quantity)
+      ? { kind: 'number', value: quantity.value, unit: quantity.unit, unconfirmed: false, span: [0, 0] }
+      : { kind: 'invalid', why: 'number' };
+    // A clear with a number typed beside it is not a clear; say so instead of guessing which one was meant.
+    const judged = judge(item, { operation: item.operation, amount },
+      { stored: stored.get(item.ingredientRef) ?? null, uses: usesFor(item.ingredientRef), scope: null, origin: 'manual', quote: '',
+        extra: item.operation === 'clear' && quantity ? ['invalid-quantity'] : [] });
+    if (judged) changes.push(judged);
+    else notes.push({ code: 'unchanged', ingredientRef: item.ingredientRef, quote: '' });
+    // A valid typed row is an answer for its row, whether it changes the saved value or repeats it.
+    if (!judged || judged.status === 'ready') answered.add(item.ingredientRef);
+  }
+  // A row answered by hand settles what the words left open for it: a missing unit, a unit to convert, a name two
+  // rows share. That spoken request leaves the preview; what the words could save on their own is never overwritten.
+  for (let index = changes.length - 1; index >= 0; index--) {
+    const spoken = changes[index]!;
+    if (spoken.status === 'ready' || !(spoken.ingredientRef ? answered.has(spoken.ingredientRef)
+      : (spoken.candidates ?? []).some(candidate => answered.has(candidate.ingredientRef)))) continue;
+    changes.splice(index, 1);
+  }
+
+  // Two saveable answers for one row, by voice or by hand, are a question, never a last-write-wins.
+  // A request that is still waiting for its unit or its row blocks the whole preview on its own.
+  const saveable = new Map<string, number>();
+  for (const change of changes) if (change.ingredientRef && change.status === 'ready') saveable.set(change.ingredientRef, (saveable.get(change.ingredientRef) ?? 0) + 1);
+  for (const change of changes) {
+    if (!change.ingredientRef || (saveable.get(change.ingredientRef) ?? 0) < 2) continue;
+    change.reasons = orderReasons([...change.reasons, 'duplicate-target']);
+    change.status = statusOf(change.reasons);
+  }
+  return {
+    format: REFERENCE_PREVIEW_FORMAT, listId: template.listId, shoppingListVersion: template.shoppingListVersion,
+    expectedBlobSha: template.expectedBlobSha, basis: normalizedBasis(template.basis),
+    ready: changes.length > 0 && changes.every(change => change.status === 'ready'),
+    changes, notes,
+  };
+}
+
+/** What the binding reads of a row: a preview's ready rows and a confirm's submitted rows both fit. */
+interface BoundRow { ingredientRef: Id | ''; snapshotRefs?: Id[]; operation: 'set' | 'clear'; quantity?: Quantity; before: ShoppingReference | null }
+/** The exact text a confirm is bound to: the list, its blob and basis, and every row that may be written. */
+function bindingText(list: { id: Id; shoppingListVersion: ShoppingList['shoppingListVersion']; basis: ShoppingBasis }, expectedBlobSha: string, rows: readonly BoundRow[]): string {
+  const stored = (reference: ShoppingReference | null): unknown => reference
+    ? { revision: reference.revision, ...(reference.quantity ? { quantity: { value: reference.quantity.value, unit: reference.quantity.unit } } : {}) } : null;
+  return canonical({
+    format: BINDING_FORMAT, listId: list.id, shoppingListVersion: list.shoppingListVersion, expectedBlobSha, basis: normalizedBasis(list.basis),
+    changes: rows.map(row => ({
+      ingredientRef: row.ingredientRef, ...(row.snapshotRefs ? { snapshotRefs: [...row.snapshotRefs].sort() } : {}),
+      operation: row.operation, ...(row.quantity ? { quantity: { value: row.quantity.value, unit: row.quantity.unit } } : {}),
+      before: stored(row.before),
+    })),
+  });
+}
+export function referencePreviewBinding(preview: ReferencePreview): string {
+  return bindingText({ id: preview.listId, shoppingListVersion: preview.shoppingListVersion, basis: preview.basis }, preview.expectedBlobSha,
+    preview.changes.filter(change => change.status === 'ready'));
+}
+
+/**
+ * The binding a confirm must carry, rebuilt from what is saved now: the same text the preview's ready
+ * rows produced, so a confirm that was edited after the preview no longer matches its digest.
+ */
+export function referenceConfirmBinding(list: ShoppingList, changes: ReferenceChangeInput[], expectedBlobSha: string): string {
+  const saved = new Map(list.items.map(item => [item.ingredientRef, item.reference ?? null]));
+  return bindingText(list, expectedBlobSha, changes.map(change => ({ ...change, before: saved.get(change.ingredientRef) ?? null })));
+}
+
+// ---------------------------------------------------------------------------
+// Confirm
+// ---------------------------------------------------------------------------
+
+/** A positive number in a canonical unit: the only kind of amount a reference may hold. */
+type DefiniteQuantity = Quantity & { value: number };
+const isReferenceQuantity = (quantity: unknown): quantity is DefiniteQuantity => {
+  if (!quantity || typeof quantity !== 'object') return false;
+  const { value, unit } = quantity as Quantity;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && REFERENCE_UNITS.some(candidate => candidate === unit);
+};
+
+/** Check a confirm's rows against the saved list and find each one. Shared by apply and replay checks. */
+function locate(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string): { item: ShoppingItem; change: ReferenceChangeInput }[] {
+  if (typeof requestId !== 'string' || !REFERENCE_REQUEST_ID.test(requestId)) {
+    throw new TeamMealsError('invalid-request', '请求 ID 要 8 到 128 位，只能用字母、数字、点、下划线、冒号和短横线');
+  }
+  if (!Array.isArray(changes) || !changes.length) throw new TeamMealsError('empty-changes', '没有要保存的行');
+  const position = (item: ShoppingItem): string => `第 ${list.items.indexOf(item) + 1} 行`;
+  const seen = new Set<string>();
+  return changes.map(change => {
+    const item = list.items.find(candidate => candidate.ingredientRef === change?.ingredientRef);
+    if (!item) throw new TeamMealsError('row-missing', `这一行不在清单里：${String(change?.ingredientRef)}`);
+    // The row key alone is not enough: the members behind it must be exactly the ones the sheet showed.
+    if (!sameJson(sortedRefs(change.snapshotRefs), sortedRefs(list.shoppingListVersion === '2' ? item.snapshotRefs : undefined))) {
+      throw new TeamMealsError('row-changed', `${position(item)}的成员快照和清单不一致：行可能被拆分或合并，请重新导出模板`);
+    }
+    if (seen.has(item.ingredientRef)) throw new TeamMealsError('duplicate-row', `${position(item)}提交了两次`);
+    seen.add(item.ingredientRef);
+    if (change.operation === 'set') {
+      if (!isReferenceQuantity(change.quantity)) throw new TeamMealsError('invalid-quantity', `${position(item)}要保存一个正数和一个规范单位`);
+    } else if (change.operation === 'clear') {
+      if (change.quantity !== undefined && change.quantity !== null) throw new TeamMealsError('invalid-quantity', `${position(item)}清除时不能带数量`);
+    } else throw new TeamMealsError('invalid-request', `${position(item)}的操作只能是 set 或 clear`);
+    return { item, change };
+  });
+}
+
+/** The list as it would be after one confirmed request. The input list is not modified. */
+export function applyReferenceChanges(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string): ShoppingList {
+  const result = clone(list);
+  for (const { item, change } of locate(list, changes, requestId)) {
+    const target = result.items.find(candidate => candidate.ingredientRef === item.ingredientRef)!;
+    target.reference = {
+      revision: (target.reference?.revision ?? 0) + 1, requestId,
+      ...(change.operation === 'set' ? { quantity: { value: change.quantity!.value, unit: change.quantity!.unit } } : {}),
+    };
+  }
+  return result;
+}
+
+/**
+ * Whether a request carrying `requestId` is new, is a retry of a request already saved with exactly
+ * these rows, or reuses a key for different content (which must be refused, not applied twice).
+ */
+export function classifyReferenceRequest(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string): ReferenceRequestKind {
+  const located = locate(list, changes, requestId);
+  const rows = new Set(located.map(entry => entry.item));
+  // A key belongs to the rows of its own request and to no other row.
+  if (list.items.some(item => item.reference?.requestId === requestId && !rows.has(item))) return 'mismatch';
+  const mine = located.filter(entry => entry.item.reference?.requestId === requestId);
+  if (!mine.length) return 'fresh';
+  if (mine.length !== located.length) return 'mismatch';
+  for (const { item, change } of located) {
+    const saved = item.reference!;
+    if (change.operation === 'set') {
+      if (!saved.quantity || saved.quantity.value !== change.quantity!.value || saved.quantity.unit !== change.quantity!.unit) return 'mismatch';
+    } else if (saved.quantity) return 'mismatch';
+  }
+  return 'replay';
+}

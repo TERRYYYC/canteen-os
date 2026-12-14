@@ -18,15 +18,17 @@ import {adminHref} from './admin';
 import {action,field,onDetached,status,text} from './team-ui';
 import {createPurchaseForm,type PurchaseConflict} from './purchase-form';
 import {shoppingText,renderCandidates,type ShoppingWord} from './purchase-list';
+import {createReferencePanelState,referencePending,REFERENCE_OUTCOME_UNKNOWN,referenceSheet,referenceConfirm,renderReferencePanel,referencePanelTitle,referencesClearedTitle} from './purchase-reference';
 import {shoppingCopy} from './shopping-copy';
 import type {SupplierSection} from './supplier-copy';
+import type {ReferencePanelState} from './purchase-reference';
 import {supplierCopy,previewSupplierCopy,supplierSections,supplierSectionText,hasOrder,buyItems,listDates} from './supplier-copy';
 import {pick,type Lang} from '../i18n';
 import {word,supportDetails} from './record-display';
 import {displayDate,displayDateRange} from '../display-date';
 
 interface Scope {revision:string;planIds:string;plans:Record<string,AnyMenuPlan>;options:ShoppingSelection[];selected:ShoppingSelection[]}
-interface View {listId:string;planIds:string;scope:Scope|null;baseline:{listId:string;planIds:string;scope:string};generation:number;inputGeneration:number;active:number;createdId?:string;completed?:boolean;listeners:Set<()=>void>;reload:AuxiliaryEditHandle;panels:Set<string>}
+interface View {listId:string;planIds:string;scope:Scope|null;baseline:{listId:string;planIds:string;scope:string};generation:number;inputGeneration:number;active:number;createdId?:string;completed?:boolean;listeners:Set<()=>void>;reload:AuxiliaryEditHandle;panels:Set<string>;reference:ReferencePanelState}
 export interface PurchaseAuxiliaryState {readonly ownerId:string;readonly identity:{readonly kind:'shopping-list';readonly id:string};readonly generation:number;readonly dirty:boolean;readonly phase:'idle'}
 const scopeKey=(scope:Scope|null)=>scope?JSON.stringify([scope.revision,normalizeSelection(scope.selected)]):'';
 const rawPending=(view:View)=>view.listId!==view.baseline.listId||view.planIds!==view.baseline.planIds||scopeKey(view.scope)!==view.baseline.scope;
@@ -47,8 +49,8 @@ export function createPurchaseRenderer(api:TeamMealsApi){
  const notify=(view:View)=>{for(const paint of view.listeners)paint();};
  function createView(key:string,listId:string,planIds:string):View {
   // Open disclosures are presentation state of this list view only; another list or auth gets a new view.
-  const value={listId,planIds,scope:null,baseline:{listId,planIds,scope:''},generation:++generation,inputGeneration:0,active:0,listeners:new Set<()=>void>(),panels:new Set<string>()};
-  const reload=registerAuxiliaryEdits({ownerId:`purchase-buffer/${key}`,identity:{kind:'shopping-list',id:key},boundary:api,operationTracking:'tickets',read:()=>({generation:value.generation,dirty:rawPending(view),phase:'idle'})});
+  const value={listId,planIds,scope:null,baseline:{listId,planIds,scope:''},generation:++generation,inputGeneration:0,active:0,listeners:new Set<()=>void>(),panels:new Set<string>(),reference:createReferencePanelState()};
+  const reload=registerAuxiliaryEdits({ownerId:`purchase-buffer/${key}`,identity:{kind:'shopping-list',id:key},boundary:api,operationTracking:'tickets',read:()=>({generation:value.generation,dirty:rawPending(view)||referencePending(view.reference),phase:'idle'})});
   const view=Object.assign(value,{reload});return view;
  }
  async function renderPurchase(el:HTMLElement,ctx:PageCtx):Promise<void>{
@@ -158,6 +160,10 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     replace(body,...nodes);return;
    }
    const list=s.draft!,basis=form.basis!;
+   // A preview belongs to the blob its sheet was cut from. Once the list is saved again the words stay; that preview
+   // is not confirmed. An unanswered confirm is kept: it is the one request that may still be sent again.
+   if(reference.preview&&reference.preview.preview.expectedBlobSha!==s.source?.blobSha)
+    Object.assign(reference,{preview:null,requestId:null,saved:null,...(unknownOutcome(reference.error)?{}:{error:null})});
    if(s.source&&!s.dirty&&!s.operationId){const i=recent.findIndex(x=>x.id===list.id);if(i>=0)recent.splice(i,1);recent.unshift(structuredClone(list));recent.splice(5);}
    if(!view.scope){
     const selection=normalizeSelection(list.basis.selection),planIds=Object.keys(basis.projection.menuPlans).join(', ');
@@ -192,7 +198,11 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    if(s.phase==='conflict')nodes.push(conflictPanel(list));
    if(!s.source)nodes.push(h('p',{class:'tm-status'},t('first')));
    else if(!form.canDecide&&!s.operationId&&s.phase!=='conflict')nodes.push(h('p',{class:'tm-status'},t('changed')));
-   const save=action(t('save'),()=>void run(()=>form.save(s.contextId),'c1'),true);save.disabled=busy||!s.dirty||!!s.operationId||s.phase==='conflict';nodes.push(h('div',{class:'tm-purchase-actions'},save,...copyPanels(list)));
+   const save=action(t('save'),()=>void run(()=>form.save(s.contextId),'c1'),true);save.disabled=busy||!s.dirty||!!s.operationId||s.phase==='conflict';nodes.push(h('div',{class:'tm-purchase-actions'},save,...copyPanels(list)),referenceEntry());
+   // A new basis never carries a reference over (ADR-0013 §4). The rows are named here instead of falling quiet.
+   const cleared=form.review?.referencesCleared??[];
+   if(cleared.length)nodes.push(h('section',{class:'tm-card tm-references-cleared','data-references-cleared':'true',role:'status'},h('h3',{},referencesClearedTitle(lang)),
+    h('ul',{},...cleared.map(item=>h('li',{'data-ref':item.ingredientRef},pick(basis.projection.ingredients[item.ingredientRef]?.name,lang)||item.ingredientRef)))));
    const removed=form.review?.removed??[];
    if(removed.length)nodes.push(h('section',{class:'tm-card tm-removed'},h('h3',{},t('removed')),...removed.map(item=>h('p',{},`${item.ingredientRef} · ${t(item.decision)}${item.bought?` · ${t('bought')}`:''}`))));
    // Sections hold every candidate so each keeps its judgment buttons; a section copy lists only what the whole copy lists (buy, not bought).
@@ -210,11 +220,97 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    const focused=tabular?document.activeElement?.getAttribute('data-purchase-focus'):null;
    let row=0;
    nodes.push(renderCandidates({lang,...basis.projection,estimate:basis.estimate,compact:true,tabular,openRows:view.panels,sections,sectionCopy,
-    href:(kind,id)=>hrefOf('purchase',`${list.id}/${kind}/${id}`),controls:(id)=>decisions(id,list,row++)}));
+    href:(kind,id)=>hrefOf('purchase',`${list.id}/${kind}/${id}`),controls:(id)=>decisions(id,list,row++),
+    references:{quantityOf:ref=>list.items.find(item=>item.ingredientRef===ref)?.reference?.quantity,onClear:askClear}}));
    nodes.push(record,panel('scope',{class:'tm-purchase-advanced'},t('apply'),scopeForm(true)));replace(body,...nodes);
    if(focused&&/^[0-9]+-(check|buy|available|bought)$/.test(focused)){
     body.querySelector<HTMLElement>(`[data-purchase-focus="${focused}"]`)?.focus({preventScroll:true});
    }
+  }
+  // ----- This list's reference (ADR-0013 §4). The words live in this view only; the service is the only judge of them. -----
+  const reference=view.reference;
+  const unknownOutcome=(error:unknown):boolean=>error instanceof ApiError&&error.code===REFERENCE_OUTCOME_UNKNOWN;
+  /** A control of the reference panel repaints the page as it is used: hand focus and caret back to it. */
+  function retype(){
+   const focused=document.activeElement instanceof HTMLElement?document.activeElement:null,active=focused?.dataset.focus;
+   const typing=focused&&'selectionStart' in focused?(focused as HTMLInputElement):null;
+   const caret=typing&&typeof typing.selectionStart==='number'?[typing.selectionStart,typing.selectionEnd]:null;
+   touch(view);paint();
+   if(!active)return;
+   const next=body.querySelector<HTMLInputElement>(`[data-focus="${active}"]`);
+   next?.focus({preventScroll:true});
+   if(next&&caret)next.setSelectionRange(caret[0]!,caret[1]!);
+  }
+  /** The sheet as the service cuts it from the list saved now. Typed rows belong to rows, so they follow into a fresh sheet. */
+  async function referenceSheetNow(){
+   const {template,fills}=reference,blob=form.session.getState().source?.blobSha;
+   if(template&&template.expectedBlobSha===blob)return template;
+   const fresh=await form.referenceTemplate(live);
+   if(!fresh)throw new ApiError(0,'session_changed','');
+   for(const ref of fills.keys())if(!fresh.items.some(item=>item.ingredientRef===ref))fills.delete(ref);
+   reference.template=fresh;return fresh;
+  }
+  /** Read only. The service judges the words and the typed rows against the saved list. */
+  async function previewReference(){
+   const transcript=reference.transcript.trim()||undefined;
+   if(!transcript&&!reference.fills.size)return;
+   try{
+    const template=await referenceSheetNow();
+    const result=await form.previewReference(referenceSheet({...reference,template})!,transcript,live);
+    // A preview is one content; confirmed, it gets a request ID of its own.
+    if(result&&live())Object.assign(reference,{preview:result,requestId:null,saved:null,error:null});
+   }catch(e){if(live()){reference.error=e;if(e instanceof ApiError&&e.status===409)await refreshAfterConflict();}}
+  }
+  /** The one write: exactly the ready rows of the preview shown, under the blob its sheet was cut from. */
+  async function confirmReference(){
+   const confirm=referenceConfirm(reference);
+   if(!confirm||!form.canReference)return;
+   reference.requestId=confirm.requestId;
+   try{
+    const outcome=await form.confirmReference(confirm,live);
+    if(!live())return;
+    if(!outcome){reference.error=new ApiError(409,'stale_template','');reference.preview=null;return;}
+    // The rows now show what is saved. The words have done their work and are not kept.
+    Object.assign(reference,{transcript:'',fills:new Map(),preview:null,requestId:null,invalid:false,error:null,saved:{count:confirm.changes.length,replayed:outcome==='replayed'}});
+   }catch(e){
+    if(!live())return;
+    // Without an answer the request may have landed: only this same request may be sent again, and the service knows it.
+    const lost=!(e instanceof ApiError)||e.status===0;
+    reference.error=lost?new ApiError(0,REFERENCE_OUTCOME_UNKNOWN,''):e;
+    if(!lost&&e.status===409)await refreshAfterConflict();
+   }
+  }
+  /** A refusal that names the saved list means this page holds an older one: read it again. The words and the explanation stay. */
+  async function refreshAfterConflict(){
+   // The preview was of the list this page held. It goes first: the repaint after the reread must keep the explanation.
+   Object.assign(reference,{preview:null,requestId:null,saved:null});
+   if(!await form.refreshSaved(live)||!live())return;
+   reference.template=null;
+  }
+  /** The row's own button only asks for a preview of the clearing; the confirm is the cook's, in the panel. */
+  function askClear(ingredientRef:string){
+   if(!live()||view.active)return;
+   keepPanel('reference',true);reference.fills.set(ingredientRef,{operation:'clear'});
+   void run(previewReference,'read',false,'reference');
+  }
+  function referenceEntry(){
+   const busy=view.active>0;
+   const node=panel('reference',{class:'tm-purchase-advanced'},referencePanelTitle(lang),renderReferencePanel({
+    lang,state:reference,busy,canConfirm:!busy&&form.canReference,saved:!!form.session.getState().source,
+    // New words end the preview they no longer match, unless a confirm of it is still unanswered.
+    onTranscript:text=>{reference.transcript=text;if(!unknownOutcome(reference.error))Object.assign(reference,{preview:null,requestId:null,saved:null,error:null});retype();},
+    onManual:patch=>{Object.assign(reference.manual,patch);reference.invalid=false;retype();},
+    onTypedInvalid:()=>{reference.invalid=true;retype();},
+    // A typed row joins the draft and is judged at once, together with the words.
+    onFill:(ingredientRef,fill)=>{if(fill)reference.fills.set(ingredientRef,fill);else reference.fills.delete(ingredientRef);reference.invalid=false;void run(previewReference,'read',false,'reference');},
+    onPreview:()=>void run(previewReference,'read',false,'reference'),
+    onConfirm:()=>void run(confirmReference,'c1',false,'reference'),
+    onCancel:()=>{const {template}=reference;Object.assign(reference,createReferencePanelState(),{template});touch(view);paint();},
+    onRetry:()=>void run(confirmReference,'c1',false,'reference'),
+   }));
+   // Opening the panel is the first thing that reads about references: the typed row needs the list's rows to choose from.
+   node.addEventListener('toggle',()=>{if(node.isConnected&&live()&&!view.active)void run(referenceSheetNow,'read',false,'reference');});
+   return node;
   }
   function listReference(id:string){return h('p',{class:'tm-list-reference'},w('清单编号','List number','Номер списку'),' · ',h('code',{},id));}
   function savedLink(item:ShoppingListSummary,continuing=false){
@@ -403,7 +499,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
  return Object.assign(renderPurchase,{readAuxiliary(key:string):PurchaseAuxiliaryState|null {
   if(api.peekSessionKey?.()!==auth)return null;
   const view=views.get(key);if(!view)return null;
-  return Object.freeze({ownerId:`purchase-buffer/${key}`,identity:Object.freeze({kind:'shopping-list' as const,id:key}),generation:view.generation,dirty:rawPending(view),phase:'idle' as const});
+  return Object.freeze({ownerId:`purchase-buffer/${key}`,identity:Object.freeze({kind:'shopping-list' as const,id:key}),generation:view.generation,dirty:rawPending(view)||referencePending(view.reference),phase:'idle' as const});
  }});
 }
 /**

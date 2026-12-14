@@ -183,8 +183,12 @@ export function applyShoppingDecision(list: ShoppingList, ingredientRef: Id, dec
   delete item.previous;
   return result;
 }
+/** A this-list reference quantity that a basis change or a regrouped row no longer stands behind (ADR-0013 §4). */
+export interface ClearedShoppingReference { ingredientRef: Id; snapshotRefs?: Id[]; quantity: Quantity }
 export interface ReconciledShoppingList {
   list: ShoppingList; added: Id[]; removed: ShoppingItem[]; reviewRequired: Id[]; retained: Id[];
+  /** Rows still in the list whose reference was dropped, so the page can say so instead of forgetting quietly. */
+  referencesCleared: ClearedShoppingReference[];
 }
 export function reconcileShoppingList(previous: ShoppingList, previousInputs: TeamMealInputs, nextBasis: ShoppingBasis, nextInputs: TeamMealInputs): ReconciledShoppingList {
   validateBasis(previous.basis,previousInputs); validateBasis(nextBasis,nextInputs);
@@ -197,15 +201,28 @@ export function reconcileShoppingList(previous: ShoppingList, previousInputs: Te
     throw new TeamMealsError('invalid_selection','Stored items must exactly match their basis');
   }
   const result: ReconciledShoppingList = {
-    list:createShoppingList(previous.id,nextBasis,nextInputs,previous.shoppingListVersion),added:[],removed:[],reviewRequired:[],retained:[],
+    list:createShoppingList(previous.id,nextBasis,nextInputs,previous.shoppingListVersion),added:[],removed:[],reviewRequired:[],retained:[],referencesCleared:[],
+  };
+  // A reference is keyed by the full basis (ADR-0013 §4): the same basis keeps it, a new source revision or
+  // a regrouped row does not. Either way it is reported, so the page can say what was dropped.
+  const sameBasis=sameScope && previous.basis.sourceRevision===nextBasis.sourceRevision;
+  const dropReference=(row:ShoppingItem):void=>{
+    if (row.reference?.quantity) result.referencesCleared.push({ingredientRef:row.ingredientRef,
+      ...(row.snapshotRefs?{snapshotRefs:row.snapshotRefs}:{}),quantity:clone(row.reference.quantity)});
   };
   result.list.items=result.list.items.map(item=>{
     const old=oldItems.get(item.ingredientRef);
     if (!old) { result.added.push(item.ingredientRef); return item; }
     oldItems.delete(item.ingredientRef);
     if (sameScope && oldDemand.ingredients[item.ingredientRef]===newDemand.ingredients[item.ingredientRef]) {
-      result.retained.push(item.ingredientRef);return {...clone(old),...(item.snapshotRefs?{snapshotRefs:item.snapshotRefs}:{})};
+      result.retained.push(item.ingredientRef);
+      if (sameBasis) return {...clone(old),...(item.snapshotRefs?{snapshotRefs:item.snapshotRefs}:{})};
+      const kept: ShoppingItem={...clone(old),...(item.snapshotRefs?{snapshotRefs:item.snapshotRefs}:{})};
+      dropReference(kept);
+      delete kept.reference;
+      return kept;
     }
+    dropReference(old);
     result.reviewRequired.push(item.ingredientRef);
     if (old.decision !== 'check') {
       item.previous={basis:clone(previous.basis),decision:old.decision};

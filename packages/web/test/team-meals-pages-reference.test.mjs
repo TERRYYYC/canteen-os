@@ -1,0 +1,407 @@
+/**
+ * "This list's reference" on the purchase page: dictate or type a one-off amount for one row, check a preview,
+ * confirm, and see it or clear it. The service (core) judges every word; the page only carries the words, never
+ * stores them, and never lets a reference into what is copied for suppliers.
+ *
+ * Component-level evidence over the real renderer and the real API object. The three reference routes are served
+ * here by the real core functions; this is not Worker, browser or deployment evidence.
+ */
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createHash} from 'node:crypto';
+import * as core from '../../core/dist/index.js';
+import {A,B,btn,inputs,ribs,selection,setup,walk,flush} from './team-meals-pages-shopping-harness.mjs';
+
+const sha=text=>createHash('sha256').update(text,'utf8').digest('hex');
+const basisOf=list=>({sourceRevision:list.basis.sourceRevision,selection:list.basis.selection});
+/** The harness list as core builds it from the fixture, with or without a `patch` the harness also applies. */
+const buildList=(patch)=>{const data=inputs(A);patch?.(data,A);return core.createShoppingList('team-shop',{sourceRevision:A,selection},data,'2');};
+/** The row of the list whose ingredient is called `zh` (first match), in the unpatched fixture. */
+const rowNamed=zh=>{
+  const list=buildList(),projection=core.projectTeamMeals(inputs(A),basisOf(list),{identity:'canonical'});
+  const row=list.items.find(item=>projection.ingredients[item.ingredientRef]?.name?.zh===zh);
+  assert.ok(row,`row ${zh}`);return row;
+};
+const setOn=(list,ref,quantity,requestId='req-seeded-1')=>{const item=list.items.find(i=>i.ingredientRef===ref);
+ return core.applyReferenceChanges(list,[{ingredientRef:ref,...(item.snapshotRefs?{snapshotRefs:item.snapshotRefs}:{}),operation:'set',quantity}],requestId);};
+const decide=(list,decisions)=>decisions.reduce((value,[ref,decision,bought])=>core.applyShoppingDecision(value,ref,decision,bought),list);
+
+/** Serves the three reference routes with the real core functions against the harness's saved list. */
+function referenceService({catalog=()=>inputs(A)}={}){
+ const served=[];let behavior=null,seq=0;
+ const serve=async ({url,init,sources,history,json,failure})=>{
+  const match=/^\/shopping-list\/([a-z0-9-]+)(\/reference-template|\/reference\/preview|\/reference)$/.exec(url.pathname);if(!match)return undefined;
+  const [,id,route]=match,saved=sources.get(id),list=saved.content;
+  const body=init.method==='POST'?JSON.parse(init.body):undefined;
+  served.push({route,body,match:new Headers(init.headers).get('If-Match')});
+  const reply=behavior?.(route);if(reply)return reply({json,failure,sources,history,id});
+  const projection=core.projectTeamMeals(catalog(),list.basis,{identity:'canonical'});
+  if(route==='/reference-template')return json({ok:true,commit:saved.commit,template:core.exportReferenceTemplate(list,projection,saved.blobSha)});
+  if(route==='/reference/preview'){
+   const preview=core.previewReferenceChanges(body.template,body.transcript??undefined,{uses:core.referenceUses(projection),stored:list});
+   return json({ok:true,commit:saved.commit,preview,previewDigest:sha(core.referencePreviewBinding(preview))});
+  }
+  // Judged as the Worker judges it: a request the saved list already knows is answered as a replay before any lock is looked at.
+  if(core.classifyReferenceRequest(list,body.changes,body.requestId)==='replay')return json({ok:true,commit:saved.commit,blobSha:saved.blobSha,unchanged:true,replayed:true,warnings:[]});
+  if(new Headers(init.headers).get('If-Match')!==saved.blobSha)return failure(409,'conflict');
+  if(sha(core.referenceConfirmBinding(list,body.changes,body.expectedBlobSha))!==body.previewDigest)return failure(400,'invalid_selection');
+  const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(list,body.changes,body.requestId),commit,blobSha:`reference-${seq}`};
+  sources.set(id,next);history.set(`${id}:${commit}`,next);
+  return json({ok:true,commit,blobSha:next.blobSha,unchanged:false,replayed:false,warnings:[]});
+ };
+ return {serve,served,
+  /** The next call to `route` answers with this status and code instead. */
+  refuse(route,status,code){behavior=r=>r===route?({failure})=>failure(status,code):null;},
+  /** The next confirm is saved, but its answer never arrives. */
+  loseConfirm(){let once=true;behavior=r=>r==='/reference'&&once?(once=false,({sources,history,id,json})=>{
+   const saved=sources.get(id),{body}=served.at(-1);
+   const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(saved.content,body.changes,body.requestId),commit,blobSha:`reference-${seq}`};
+   sources.set(id,next);history.set(`${id}:${commit}`,next);throw new TypeError('lost response');
+  }):null;}};
+}
+
+/** A page whose three reference routes are served by the real core functions; `served` is what it was asked. */
+const withReference=async options=>{
+ // The service sees the same catalog as the page, a `patch` included.
+ const catalog=()=>{const data=inputs(A);options.patch?.(data,A);return data;};
+ const service=referenceService({catalog}),w=await setup({...options,serve:service.serve});
+ w.served=service.served;w.service=service;return w;
+};
+const node=(el,attr,value)=>walk(el).find(n=>n.attrs[attr]===value);
+const action=(el,name,ref)=>walk(el).find(n=>n.tagName==='BUTTON'&&n.attrs['data-reference-action']===name&&(ref===undefined||n.attrs['data-ref']===ref));
+const actions=(el,name)=>walk(el).filter(n=>n.tagName==='BUTTON'&&n.attrs['data-reference-action']===name);
+const textArea=card=>{const area=card.children.find(n=>n.tagName==='TEXTAREA');assert.ok(area,'copy text');return area.value;};
+const typed=async(el,attr,value,event='input')=>{const input=node(el,'data-reference-input',attr);assert.ok(input,`input ${attr}`);input.value=value;input.dispatch(event);await flush();return input;};
+const click=async(el,button,label)=>{assert.ok(button,`button ${label}`);assert.equal(button.disabled,false,`button ${label} is enabled`);button.click();await flush();};
+const preview=async el=>{await click(el,action(el,'preview'),'preview');};
+const textOf=el=>walk(el).map(n=>n.text).join('\n');
+const confirms=w=>w.served.filter(s=>s.route==='/reference');
+const previews=w=>w.served.filter(s=>s.route==='/reference/preview');
+
+test('a saved reference shows on its own row and in the full record, never in what goes to suppliers',async()=>{
+ const tomato=rowNamed('番茄'),rib=rowNamed('排骨'),chili=rowNamed('小米辣');
+ const buying=list=>decide(list,[[rib.ingredientRef,'buy'],[tomato.ingredientRef,'buy'],[chili.ingredientRef,'buy',true]]);
+ const plain=await setup({lang:'en'});plain.sources.get('team-shop').content=buying(plain.sources.get('team-shop').content);
+ const before=await plain.mount();
+ assert.equal(walk(before).some(n=>n.attrs['data-reference']!==undefined),false,'no reference node without a saved reference');
+ const supplierText=textArea(node(before,'data-copy','suppliers'));
+ const sectionText=walk(before).filter(n=>n.tagName==='TEXTAREA'&&n.parentNode?.attrs?.['data-copy']==='section').map(n=>n.value).sort();
+ assert.ok(supplierText.includes('Tomato'),'the fixture really lists tomato for the supplier');
+
+ const saved=await setup({lang:'en'});saved.sources.get('team-shop').content=setOn(buying(saved.sources.get('team-shop').content),tomato.ingredientRef,{value:3,unit:'kg'});
+ const shown=await saved.mount();
+ const line=node(shown,'data-reference',tomato.ingredientRef);
+ assert.ok(line,'the row shows its reference');assert.match(line.textContent,/This list’s reference: 3 kg/);
+ assert.deepEqual(walk(shown).filter(n=>n.attrs['data-reference']!==undefined).map(n=>n.attrs['data-reference']),[tomato.ingredientRef],'only that row');
+ for(const w of [plain,saved])assert.equal(w.calls.filter(c=>c.path.includes('/reference')).length,0,'nothing about references is read until asked');
+ const record=textArea(node(shown,'data-copy','record')).split('\n').filter(l=>l.includes('This list’s reference:'));
+ assert.equal(record.length,1);assert.match(record[0],new RegExp(`^\\s+Tomato \\[${tomato.ingredientRef}\\] · This list’s reference: 3 kg$`));
+ assert.equal(textArea(node(shown,'data-copy','suppliers')),supplierText,'the whole supplier copy is byte for byte the same');
+ assert.deepEqual(walk(shown).filter(n=>n.tagName==='TEXTAREA'&&n.parentNode?.attrs?.['data-copy']==='section').map(n=>n.value).sort(),sectionText,'every section copy is byte for byte the same');
+ // A cleared row keeps no amount: nothing is shown, nothing is copied.
+ const cleared=saved.sources.get('team-shop').content;cleared.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference={revision:2,requestId:'req-seeded-2'};
+ await saved.fresh();const after=await saved.mount();
+ assert.equal(walk(after).some(n=>n.attrs['data-reference']!==undefined),false);
+ assert.equal(textArea(node(after,'data-copy','record')).includes('This list’s reference:'),false);
+ saved.cleanup();plain.cleanup();
+});
+
+test('dictate, preview, confirm: the named row alone is saved and the words do not stay on the page',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
+ const untouched=w.sources.get('team-shop').content;
+ const stored=[],origins={local:globalThis.localStorage.setItem,session:globalThis.sessionStorage.setItem};
+ globalThis.localStorage.setItem=globalThis.sessionStorage.setItem=(k,v)=>{stored.push([k,v]);};
+ try{
+  const el=await w.mount();
+  assert.equal(node(el,'data-reference-input','transcript').value,'','the box starts empty');
+  await typed(el,'transcript','这次午餐番茄参考三公斤');await preview(el);
+  assert.ok(node(el,'data-reference-preview','ready'),'the preview is ready');
+  const row=node(el,'data-reference-change',tomato.ingredientRef);
+  assert.equal(row.attrs['data-status'],'ready');assert.match(row.textContent,/本次参考 3 千克/);
+  assert.match(el.textContent,/原方、备料、预计采购和购买状态都不变/,'the panel says what a reference does not touch');
+  const confirm=action(el,'confirm');assert.match(confirm.textContent,/确认保存 1 行/);
+  await click(el,confirm,'confirm');
+  const [post]=confirms(w);assert.ok(post,'one confirm');
+  assert.equal(post.match,'initial','the lock is the blob the template was cut from');
+  assert.match(post.body.requestId,/^ref-[0-9a-f-]{36}$/);
+  assert.deepEqual([post.body.listId,post.body.expectedBlobSha,post.body.shoppingListVersion,post.body.basis],['team-shop','initial','2',untouched.basis]);
+  assert.deepEqual(post.body.changes,[{ingredientRef:tomato.ingredientRef,snapshotRefs:tomato.snapshotRefs,operation:'set',quantity:{value:3,unit:'kg'}}]);
+  const now=w.sources.get('team-shop').content;
+  assert.deepEqual(now.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference,{revision:1,requestId:post.body.requestId,quantity:{value:3,unit:'kg'}});
+  assert.deepEqual(now.items.filter(item=>item.ingredientRef!==tomato.ingredientRef),untouched.items.filter(item=>item.ingredientRef!==tomato.ingredientRef),'every other row is exactly as it was');
+  assert.deepEqual([now.basis,now.id,now.shoppingListVersion],[untouched.basis,untouched.id,untouched.shoppingListVersion]);
+  assert.match(node(el,'data-reference',tomato.ingredientRef).textContent,/本次参考 3 千克/,'the row shows what was saved');
+  assert.match(node(el,'data-reference-saved','true').textContent,/已保存 1 行/);
+  assert.equal(node(el,'data-reference-input','transcript').value,'','the words are gone once confirmed');
+  assert.equal(textOf(el).includes('参考三公斤'),false,'the words are nowhere on the page');
+  assert.equal(JSON.stringify(now).includes('参考三公斤'),false,'the words are not in the list');
+  assert.deepEqual(stored,[],'nothing about the transcript reaches browser storage');
+  assert.equal(node(el,'data-reference-preview','ready'),undefined,'nothing is left to confirm');assert.equal(action(el,'confirm').disabled,true);
+  assert.equal(confirms(w).length,1,'no second write');
+ }finally{Object.assign(globalThis.localStorage,{setItem:origins.local});Object.assign(globalThis.sessionStorage,{setItem:origins.session});}
+ w.cleanup();
+});
+
+test('a missing unit waits: confirm stays closed until the row is typed, and the typed row is saved as typed',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
+ const el=await w.mount();
+ await typed(el,'transcript','番茄 3');await preview(el);
+ const row=node(el,'data-reference-change',tomato.ingredientRef);
+ assert.equal(row.attrs['data-status'],'needs-input');assert.match(row.textContent,/缺单位/);
+ assert.equal(action(el,'confirm').disabled,true,'nothing is saved while a unit is missing');assert.equal(confirms(w).length,0);
+ await click(el,action(el,'type-instead',tomato.ingredientRef),'type instead');
+ assert.deepEqual(['row','value','unit','operation'].map(name=>node(el,'data-reference-input',name).value),[tomato.ingredientRef,'3','','set'],'the typed row starts from what was said');
+ await typed(el,'unit','kg','change');await click(el,action(el,'fill'),'fill');
+ const sent=previews(w).at(-1).body;
+ assert.equal(sent.transcript,'番茄 3','the words are still there to be corrected');
+ assert.deepEqual(sent.template.items.find(item=>item.ingredientRef===tomato.ingredientRef).quantity,{value:3,unit:'kg'},'the typed amount travels in the sheet’s own columns');
+ assert.equal(action(el,'confirm').disabled,false);
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual(confirms(w)[0].body.changes,[{ingredientRef:tomato.ingredientRef,snapshotRefs:tomato.snapshotRefs,operation:'set',quantity:{value:3,unit:'kg'}}]);
+ assert.equal('origin' in confirms(w)[0].body.changes[0],false,'how the amount was entered is shown in the preview and neither sent nor saved');
+ w.cleanup();
+});
+
+test('a market unit is converted only when the cook accepts the suggestion; a shared name asks which row',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
+ let el=await w.mount();
+ await typed(el,'transcript','番茄三斤');await preview(el);
+ assert.equal(action(el,'confirm').disabled,true,'三斤 is not saved as heard');
+ assert.match(node(el,'data-reference-change',tomato.ingredientRef).textContent,/1\.5 千克/,'the converted amount is offered');
+ await click(el,action(el,'accept-suggestion',tomato.ingredientRef),'suggestion');
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual(confirms(w)[0].body.changes[0].quantity,{value:1.5,unit:'kg'});
+ w.cleanup();
+
+ // Two rows with one name: the preview offers both and saves only the one the cook picks.
+ const twin=await withReference({lang:'zh',patch(data){
+  data.ingredients['tomato-twin']={schemaVersion:'2',name:{zh:'番茄'},baseUnit:'g',trackStock:false};
+  data.dishes['ribs-dish'].components.push({ingredientRef:'tomato-twin',qty:{value:200,unit:'g'}});
+ }});
+ el=await twin.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const picks=actions(el,'pick');
+ assert.deepEqual(picks.map(n=>n.attrs['data-ref']).sort(),[tomato.ingredientRef,'tomato-twin'].sort(),'both rows are offered');
+ assert.equal(action(el,'confirm').disabled,true);
+ await click(el,picks.find(n=>n.attrs['data-ref']===tomato.ingredientRef),'pick');
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual(confirms(twin)[0].body.changes.map(c=>c.ingredientRef),[tomato.ingredientRef]);
+ assert.equal(twin.sources.get('team-shop').content.items.find(item=>item.ingredientRef==='tomato-twin').reference,undefined);
+ twin.cleanup();
+});
+
+test('clearing goes through the same preview: by the row’s own button, and by voice',async()=>{
+ const tomato=rowNamed('番茄');
+ const w=await withReference({lang:'zh'});
+ w.sources.get('team-shop').content=setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:3,unit:'kg'});
+ const el=await w.mount();
+ assert.match(node(el,'data-reference',tomato.ingredientRef).textContent,/本次参考 3 千克/);
+ await click(el,action(el,'clear',tomato.ingredientRef),'clear');
+ const row=node(el,'data-reference-change',tomato.ingredientRef);
+ assert.equal(row.attrs['data-status'],'ready');assert.match(row.textContent,/清除/);assert.match(el.textContent,/3 千克/,'the preview shows what is saved now');
+ assert.equal(confirms(w).length,0,'the button only asks for a preview');
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual(confirms(w)[0].body.changes,[{ingredientRef:tomato.ingredientRef,snapshotRefs:tomato.snapshotRefs,operation:'clear'}]);
+ assert.equal(walk(el).some(n=>n.attrs['data-reference']!==undefined),false,'the row no longer shows a reference');
+ const kept=w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef);
+ assert.deepEqual([kept.reference,kept.decision],[{revision:2,requestId:confirms(w)[0].body.requestId},'check'],'clearing touches neither the decision nor anything else');
+ w.cleanup();
+
+ const v=await withReference({lang:'zh'});
+ v.sources.get('team-shop').content=setOn(v.sources.get('team-shop').content,tomato.ingredientRef,{value:3,unit:'kg'});
+ const spoken=await v.mount();
+ await typed(spoken,'transcript','清除番茄本次参考量');await preview(spoken);
+ assert.equal(node(spoken,'data-reference-change',tomato.ingredientRef).attrs['data-status'],'ready');
+ await click(spoken,action(spoken,'confirm'),'confirm');
+ assert.deepEqual(confirms(v)[0].body.changes.map(c=>[c.ingredientRef,c.operation]),[[tomato.ingredientRef,'clear']]);
+ assert.equal('quantity' in confirms(v)[0].body.changes[0],false);
+ v.cleanup();
+});
+
+test('a row merged across meals and spoken for one meal is opened up; it is taken whole only when the cook says so',async()=>{
+ // The same dish is also that day's dinner, so 排骨 is one row standing for two meals.
+ const both=[...selection,{menuPlanRef:'team-week',date:'2026-09-14',mealType:'dinner'}];
+ const dinner=data=>{data.menuPlans['team-week'].meals.push({date:'2026-09-14',mealType:'dinner',dishRef:'ribs-dish',plannedServings:2});};
+ const w=await withReference({lang:'zh',selection:both,patch:dinner});
+ const saved=w.sources.get('team-shop'),row=saved.content.items.find(item=>item.ingredientRef===ribs);
+ assert.ok(row,'the lunch and dinner rows are merged');
+ let el=await w.mount();
+ await typed(el,'transcript','这次午餐排骨参考三公斤');await preview(el);
+ const held=node(el,'data-reference-change',ribs);
+ assert.equal(held.attrs['data-status'],'needs-input');
+ assert.match(held.textContent,/这一行还用于别的餐次；参考量是整行一个数，不分摊/);
+ // Every meal the row stands for, and which of them was named.
+ assert.match(node(el,'data-reference-uses','true').textContent,/这一行来自：9月14日 午餐 · 红烧排骨（说到的）；9月14日 晚餐 · 红烧排骨（没说到）/);
+ assert.match(held.textContent,/只改其中一餐，请换一份范围更窄的已存清单再口述/,'the other way out is named');
+ assert.equal(action(el,'confirm').disabled,true,'nothing is saved, and nothing is split, on the cook’s behalf');
+ assert.deepEqual(previews(w).at(-1).body.template.items.filter(item=>item.operation!=='keep'),[],'the words alone fill no row');
+ const take=action(el,'accept-whole-row',ribs);
+ assert.match(take.textContent,/按整行采用（3 千克）/,'the button carries the amount that was heard');
+ await click(el,take,'whole row');
+ const taken=node(el,'data-reference-change',ribs);
+ assert.equal(taken.attrs['data-status'],'ready');
+ assert.equal(node(el,'data-reference-uses','true'),undefined,'a row taken whole is no longer held');
+ assert.deepEqual(previews(w).at(-1).body.template.items.filter(item=>item.operation!=='keep').map(({ingredientRef,operation,quantity})=>({ingredientRef,operation,quantity})),
+  [{ingredientRef:ribs,operation:'set',quantity:{value:3,unit:'kg'}}],'the confirmation is that row, typed with the heard amount');
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual(confirms(w)[0].body.changes,[{ingredientRef:ribs,snapshotRefs:row.snapshotRefs,operation:'set',quantity:{value:3,unit:'kg'}}]);
+ assert.deepEqual(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===ribs).reference.quantity,{value:3,unit:'kg'});
+
+ // Clearing is held to the same rule: "lunch only" would also take away what dinner stands for.
+ await typed(el,'transcript','清除午餐排骨本次参考量');await preview(el);
+ const clearHeld=node(el,'data-reference-change',ribs);
+ assert.equal(clearHeld.attrs['data-status'],'needs-input');
+ assert.equal(action(el,'confirm').disabled,true);
+ await click(el,action(el,'accept-whole-row',ribs),'clear the whole row');
+ assert.equal(node(el,'data-reference-change',ribs).attrs['data-status'],'ready');
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual(confirms(w)[1].body.changes,[{ingredientRef:ribs,snapshotRefs:row.snapshotRefs,operation:'clear'}]);
+ assert.deepEqual(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===ribs).reference,{revision:2,requestId:confirms(w)[1].body.requestId});
+ w.cleanup();
+
+ // The words name both meals: the row is taken as it stands, with no question.
+ const bothNamed=await withReference({lang:'zh',selection:both,patch:dinner});
+ el=await bothNamed.mount();
+ await typed(el,'transcript','这次午餐和晚餐排骨参考三公斤');await preview(el);
+ assert.equal(node(el,'data-reference-change',ribs).attrs['data-status'],'ready');
+ assert.equal(node(el,'data-reference-uses','true'),undefined);
+ bothNamed.cleanup();
+});
+
+test('cancel drops the unconfirmed draft; words that mean something else are noted and never saved',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
+ const el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤。这个不要改了。');await preview(el);
+ assert.ok(node(el,'data-reference-preview','empty'),'nothing is left to save');
+ assert.match(el.textContent,/已取消未确认的修改/);assert.equal(action(el,'confirm').disabled,true);assert.equal(confirms(w).length,0);
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ assert.ok(node(el,'data-reference-preview','ready'));
+ await click(el,action(el,'cancel'),'cancel');
+ assert.deepEqual([node(el,'data-reference-input','transcript').value,!!node(el,'data-reference-preview','empty')],['',true]);
+ await typed(el,'transcript','每份净料 80 克。片子里是 5 斤。番茄改成两包，已经买了。');await preview(el);
+ for(const note of ['每份净料是菜谱用量','原方用量没有被改动','没有自动打勾'])assert.ok(el.textContent.includes(note),note);
+ assert.match(node(el,'data-reference-change',tomato.ingredientRef).textContent,/2 包/,'the packs are offered; the tick is not');
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual(confirms(w)[0].body.changes.map(c=>[c.operation,c.quantity]),[['set',{value:2,unit:'pack'}]]);
+ assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).decision,'check');
+ w.cleanup();
+});
+
+test('a stale sheet or a taken lock is reported on the panel and nothing is written',async()=>{
+ const w=await withReference({lang:'en'});
+ const el=await w.mount();
+ w.service.refuse('/reference/preview',409,'stale_template');
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ assert.match(node(el,'data-reference-error','true').textContent,/The list changed/);
+ assert.equal(action(el,'confirm').disabled,true);assert.equal(confirms(w).length,0);
+ assert.equal(node(el,'data-reference-input','transcript').value,'番茄参考三公斤','the words stay for the next preview');
+ w.cleanup();
+
+ const x=await withReference({lang:'en'}),shown=await x.mount();
+ await typed(shown,'transcript','番茄参考三公斤');await preview(shown);
+ // Someone else saves the list first: the lock the sheet was cut from no longer matches.
+ const saved=x.sources.get('team-shop');saved.content={...saved.content,items:saved.content.items.map(item=>({...item,decision:'available'}))};saved.blobSha='taken';
+ x.service.refuse('/reference',409,'conflict');
+ await click(shown,action(shown,'confirm'),'confirm');
+ assert.match(node(shown,'data-reference-error','true').textContent,/This document changed/);
+ assert.equal(x.sources.get('team-shop').content.items.some(item=>item.reference),false);
+ x.cleanup();
+});
+
+test('unsaved decisions keep the confirm closed until the list is saved',async()=>{
+ const w=await withReference({lang:'en'});
+ const el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ assert.equal(action(el,'confirm').disabled,false,'a clean saved list can confirm');
+ w.cleanup();
+ const dirty=await withReference({lang:'en'});
+ const page=await dirty.mount();
+ // The first row of the fixture has no record of its own, so its Buy stays closed: take a row that has one.
+ await click(page,walk(page).find(n=>n.tagName==='BUTTON'&&n.textContent==='Buy'&&!n.disabled),'buy');
+ await typed(page,'transcript','番茄参考三公斤');await preview(page);
+ assert.ok(node(page,'data-reference-preview','ready'),'the words can be previewed while the list is dirty');
+ assert.equal(action(page,'confirm').disabled,true);assert.match(page.textContent,/Save the list before confirming references/);
+ assert.equal(confirms(dirty).length,0);
+ // Saving the list moves the blob the sheet was cut from: the words stay, the old preview does not.
+ await click(page,btn(page,'Save list'),'save list');
+ assert.equal(node(page,'data-reference-input','transcript').value,'番茄参考三公斤','the words stay');
+ assert.equal(node(page,'data-reference-preview','ready'),undefined,'the preview of the old blob is dropped');
+ await preview(page);
+ assert.equal(action(page,'confirm').disabled,false);
+ dirty.cleanup();
+});
+
+test('a lost answer is retried with the same request ID and is not saved twice',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
+ const el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ w.service.loseConfirm();
+ action(el,'confirm').click();await flush();
+ assert.match(node(el,'data-reference-error','true').textContent,/结果还不确定/);
+ const first=confirms(w)[0],revision=w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.revision;
+ assert.equal(revision,1,'the lost request did land');
+ await click(el,action(el,'retry'),'retry');
+ assert.equal(confirms(w).length,2);
+ assert.deepEqual([confirms(w)[1].body.requestId,confirms(w)[1].body.changes,confirms(w)[1].match],[first.body.requestId,first.body.changes,'initial'],'the retry is the same request');
+ assert.match(node(el,'data-reference-saved','true').textContent,/没有重复写入/);
+ assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.revision,1);
+ w.cleanup();
+});
+
+test('in each language the panel and its questions read in that language',async()=>{
+ const both=[...selection,{menuPlanRef:'team-week',date:'2026-09-14',mealType:'dinner'}];
+ const dinner=data=>{data.menuPlans['team-week'].meals.push({date:'2026-09-14',mealType:'dinner',dishRef:'ribs-dish',plannedServings:2});};
+ const opened={
+  en:[/This row comes from: [^.]+ Lunch · 红烧排骨 \(named\); [^.]+ Dinner · 红烧排骨 \(not named\)/,/A reference is never split/,/^Use for the whole row \(/],
+  uk:[/Цей рядок походить з: \S+ \S+ Обід · 红烧排骨 \(названо\); \S+ \S+ Вечеря · 红烧排骨 \(не названо\)/,/Довідкове значення не ділиться/,/^Для всього рядка \(/],
+ };
+ for(const [lang,panel,missing] of [['en','Dictate or type this list’s reference','Unit missing'],['uk','Продиктуйте або введіть','Не вказано одиницю']]){
+  const w=await withReference({lang}),el=await w.mount();
+  assert.ok(textOf(walk(el).find(n=>n.attrs['data-panel']==='reference')).includes(panel),`${lang} panel title`);
+  await typed(el,'transcript','番茄 3');await preview(el);
+  assert.ok(el.textContent.includes(missing),`${lang} reason`);assert.equal(action(el,'confirm').disabled,true);
+  w.cleanup();
+  // A merged row spoken for one meal is opened up and offered whole in that language too. The dish name is the
+  // server's reading column, which is Chinese until translations are attached there (06).
+  const merged=await withReference({lang,selection:both,patch:dinner}),held=await merged.mount();
+  await typed(held,'transcript','这次午餐排骨参考三公斤');await preview(held);
+  const row=node(held,'data-reference-change',ribs);
+  assert.match(node(held,'data-reference-uses','true').textContent,opened[lang][0]);
+  assert.match(row.textContent,opened[lang][1]);
+  assert.match(action(held,'accept-whole-row',ribs).textContent,opened[lang][2]);
+  merged.cleanup();
+ }
+});
+
+test('the Mac table keeps four columns, with the reference inside the reference column',async()=>{
+ const w=await setup({lang:'zh',mac:true}),tomato=rowNamed('番茄');
+ w.sources.get('team-shop').content=setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:3,unit:'kg'});
+ const el=await w.mount();
+ const table=walk(el).find(n=>n.tagName==='TABLE'&&n.attrs['aria-label']);
+ assert.equal(walk(table).filter(n=>n.tagName==='TH'&&n.attrs.scope==='col').length,4);
+ const line=node(el,'data-reference',tomato.ingredientRef);
+ assert.deepEqual([line.parentNode.tagName,line.parentNode.attrs.class.split(' ')],['TD',['tm-usage-value']]);
+ assert.equal(actions(el,'clear').length,1,'one row has something to clear');
+ w.cleanup();
+});
+
+test('a new basis never carries a reference over: the page names the row and saves no reference with it',async()=>{
+ const w=await setup({lang:'en'}),tomato=rowNamed('番茄');
+ w.sources.get('team-shop').content=setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:3,unit:'kg'});
+ const el=await w.mount();
+ assert.ok(node(el,'data-reference',tomato.ingredientRef));
+ assert.equal(node(el,'data-references-cleared','true'),undefined,'nothing is reported before the basis changes');
+ w.current(B);
+ await click(el,btn(el,'Read latest saved plans'),'read latest saved plans');
+ await click(el,btn(el,'Apply scope and review again'),'apply the new basis');
+ const notice=node(el,'data-references-cleared','true');
+ assert.ok(notice,'the page says which references were not carried over');
+ assert.deepEqual(walk(notice).filter(n=>n.tagName==='LI').map(n=>n.textContent),['Tomato']);
+ assert.equal(node(el,'data-reference',tomato.ingredientRef),undefined,'the row no longer shows a reference');
+ assert.equal(w.writes.length,0,'applying a basis writes nothing');
+ await click(el,btn(el,'Save list'),'save list');
+ assert.equal(w.writes.length,1);assert.equal(w.writes[0].content.basis.sourceRevision,B);
+ assert.equal(w.writes[0].content.items.some(item=>item.reference!==undefined),false,'the saved list carries no reference');
+ assert.ok(node(el,'data-references-cleared','true'),'the note stays with this list until it is reopened');
+ w.cleanup();
+});

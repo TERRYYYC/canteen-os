@@ -1,0 +1,422 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import * as core from '../../core/dist/index.js';
+import {stableSerialize} from '../dist/serialize.js';
+import {FakeRepo,WORKER,bearer,call,gitBlobSha,makeEnv} from './helpers.mjs';
+const worker=(await import(WORKER)).default;
+
+/** A kitchen-shaped repository: two knowledge recipes for one lunch, so rows carry real snapshot keys. */
+const hex=id=>id.replaceAll('-','');
+const R1='11111111-1111-4111-8111-111111111111',R2='22222222-2222-4222-8222-222222222222';
+const LAMB='羊腩（备注为带筋整块）',GARLIC='蒜（备注为青蒜）';
+const LIST='shop-2026-12-14-fixture-lunch',PATH=`data/shopping-lists/${LIST}.json`,BASE=`/shopping-list/${LIST}`;
+const SELECTION=[{menuPlanRef:'menu-week-fixture',date:'2026-12-14',mealType:'lunch'}];
+const REQUEST='req-000001';
+/** Knowledge rows are UUIDs; the list key of an unbound row is the recipe plus the row without hyphens. */
+let serial=0;
+const rowId=()=>{const n=(++serial).toString(16).padStart(8,'0');return `${n}-0000-4000-8000-${n.padStart(12,'0')}`;};
+/** With `dinner` the first dish is also that day's dinner: each of its rows is one row standing for two meals. */
+function kitchen(repo,{sharedGarlic=false,dinner=false}={}){
+  const files={'data/techniques.json':'[]'},dishes={},ingredients={};
+  const recipe=(id,name,rows)=>{
+    const components=rows.map(([zh,originalAmount])=>{
+      const row=rowId(),ref=`kbi-${hex(id)}-v1-${hex(row)}`;
+      ingredients[ref]={schemaVersion:'3',name:{zh},trackStock:false,
+        ...(sharedGarlic&&zh.startsWith('蒜')?{canonicalIngredientId:'c4a7d1b0-6b2e-4a5b-9f3f-2d1e0a9b7c66',canonicalIngredientVersion:1}:{})};
+      files[`data/ingredients/${ref}.json`]=JSON.stringify(ingredients[ref]);
+      return {ingredientRef:ref,knowledgeIngredientId:row,...(originalAmount?{originalAmount,qty:{value:1,unit:'g'},qtySource:{kind:'specified',by:'chef',date:'2026-12-01'}}:{})};
+    });
+    const dishRef=`kb-${hex(id)}-v1`;
+    dishes[dishRef]={schemaVersion:'3',name:{zh:name},status:'active',provenance:{source:'knowledge',recipeId:id,recipeVersion:1,snapshotHash:'a'.repeat(64)},components,steps:[{text:{zh:'按原片的做法'}}]};
+    files[`data/dishes/${dishRef}.json`]=JSON.stringify(dishes[dishRef]);
+    return dishRef;
+  };
+  const first=recipe(R1,'古法羊腩煲',[['冬菇（厨师称香菇）','100克'],[GARLIC,undefined],[LAMB,'4斤'],['萝卜','750克']]);
+  const second=recipe(R2,'土豆咖喱鸡',[['鸡腿肉','按原片配比'],['姜','姜片若干'],['蒜','蒜末若干']]);
+  const plan='menu-week-fixture';
+  const meals=[{date:'2026-12-14',mealType:'lunch',dishRef:first},{date:'2026-12-14',mealType:'lunch',dishRef:second}];
+  if(dinner)meals.push({date:'2026-12-14',mealType:'dinner',dishRef:first});
+  files[`data/menu-plans/${plan}.json`]=JSON.stringify({schemaVersion:'3',meals});
+  const revision=repo.commit(files);
+  const selection=dinner?[...SELECTION,{menuPlanRef:plan,date:'2026-12-14',mealType:'dinner'}]:SELECTION;
+  return {files,inputs:{menuPlans:{[plan]:JSON.parse(files[`data/menu-plans/${plan}.json`])},dishes,ingredients,techniques:[]},basis:{sourceRevision:revision,selection}};
+}
+/** A saved list created the way the page creates one, with the three reference routes within reach. */
+async function opened({version='2',sharedGarlic=false,dinner=false}={}){
+  const repo=new FakeRepo(),kitchenFiles=kitchen(repo,{sharedGarlic,dinner}),{env,logs}=makeEnv(repo);
+  const list=core.createShoppingList(LIST,kitchenFiles.basis,kitchenFiles.inputs,version);
+  const created=await call(worker,env,'POST',BASE,{headers:{...bearer('buyer'),'If-None-Match':'*'},body:list});
+  assert.equal(created.status,200,JSON.stringify(created.body));
+  const get=(role='buyer',sub='')=>call(worker,env,'GET',`${BASE}${sub}`,{headers:bearer(role)});
+  const post=(role='buyer',sub,body,headers={})=>call(worker,env,'POST',`${BASE}${sub}`,{headers:{...bearer(role),...headers},body});
+  const stored=()=>JSON.parse(repo.fileText(PATH));
+  return {repo,env,logs,files:kitchenFiles.files,list,created,get,post,stored};
+}
+const rowOf=(template,label)=>template.items.find(item=>item.label===label);
+const gitBlob=text=>gitBlobSha(Buffer.from(text,'utf8'));
+/** A save is blob, tree, commit and one ref update; only the ref update changes what is saved. */
+const heads=w=>w.repo.calls.filter(call=>call.method==='PATCH').length;
+/** Preview the drill sentence against a freshly exported template. */
+async function drill(w,{text='这次午餐羊腩参考三公斤',role='buyer'}={}){
+  const fetched=await w.get(role,'/reference-template');
+  assert.equal(fetched.status,200,JSON.stringify(fetched.body));
+  const preview=await w.post(role,'/reference/preview',{template:fetched.body.template,transcript:text});
+  return {template:fetched.body.template,preview};
+}
+/** The confirm body a page or the Skill sends: only the previewed, ready rows, each as the sheet's four fields. */
+function confirmBody(template,previewBody,requestId=REQUEST){
+  assert.equal(previewBody.ok,true,JSON.stringify(previewBody));
+  return {listId:LIST,shoppingListVersion:template.shoppingListVersion,expectedBlobSha:template.expectedBlobSha,basis:template.basis,requestId,
+    previewDigest:previewBody.previewDigest,
+    changes:previewBody.preview.changes.filter(change=>change.status==='ready')
+      .map(({ingredientRef,snapshotRefs,operation,quantity})=>({ingredientRef,...(snapshotRefs?{snapshotRefs}:{}),operation,...(quantity?{quantity}:{})}))};
+}
+const locked=(blobSha,extra={})=>({'If-Match':blobSha,...extra});
+/** The digest of rows nobody previewed through the endpoint, computed the way the endpoint computes it. */
+const digestOf=(stored,changes,expectedBlobSha)=>createHash('sha256').update(core.referenceConfirmBinding(stored,changes,expectedBlobSha),'utf8').digest('hex');
+
+test('reference template: every list role reads it, nothing is written, rows read like the saved list',async()=>{
+  const w=await opened(),writes=w.repo.writeCalls().length;
+  for(const role of ['chef','buyer','admin']){
+    const r=await w.get(role,'/reference-template');
+    assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.ok,true);assert.equal(r.body.commit,w.repo.head);
+    assert.equal(r.body.template.format,'shopping-reference-draft/1');assert.equal(r.body.template.listId,LIST);
+    assert.equal(r.body.template.expectedBlobSha,w.created.body.blobSha);assert.equal(r.body.template.requestId,null);
+    assert.deepEqual(r.body.template.items.map(item=>item.ingredientRef),w.list.items.map(item=>item.ingredientRef));
+  }
+  const template=(await w.get('buyer','/reference-template')).body.template;
+  assert.equal(template.items.length,7);assert.equal(template.shoppingListVersion,'2');
+  const lamb=rowOf(template,LAMB);
+  assert.deepEqual([lamb.row,lamb.dish,lamb.original,lamb.operation,lamb.quantity],[3,'古法羊腩煲','4斤','keep',null]);
+  assert.deepEqual(lamb.snapshotRefs,w.list.items.find(item=>item.ingredientRef===lamb.ingredientRef).snapshotRefs);
+  assert.equal(template.items.some(item=>item.operation!=='keep'||item.quantity!==null),false);
+  assert.equal(w.repo.writeCalls().length,writes,'reading the template writes nothing');
+  assert.deepEqual(w.stored(),w.list,'the saved list is untouched');
+  const anonymous=await call(worker,w.env,'GET',`${BASE}/reference-template`,{});assert.equal(anonymous.status,401);
+  const missing=await opened();const gone=await call(worker,missing.env,'GET','/shopping-list/not-there/reference-template',{headers:bearer('chef')});
+  assert.equal(gone.status,404);assert.equal(gone.body.errors[0].code,'not_found');
+  const bad=await call(worker,missing.env,'GET','/shopping-list/Not_There/reference-template',{headers:bearer('chef')});assert.equal(bad.status,400);
+});
+
+test('preview is read-only and answers with a digest; a stale or foreign template stops with a reason',async()=>{
+  const w=await opened(),before=w.repo.head,writes=w.repo.writeCalls().length;
+  const {template,preview}=await drill(w);
+  assert.equal(preview.status,200,JSON.stringify(preview.body));assert.equal(preview.body.ok,true);
+  assert.equal(preview.body.preview.format,'shopping-reference-preview/1');assert.equal(preview.body.preview.ready,true);
+  assert.deepEqual(preview.body.preview.changes.map(change=>[change.label,change.quantity,change.origin]),[[LAMB,{value:3,unit:'kg'},'dictation']]);
+  assert.match(preview.body.previewDigest,/^[0-9a-f]{64}$/);
+  assert.equal(w.repo.writeCalls().length,writes);assert.equal(w.repo.head,before);assert.deepEqual(w.stored(),w.list);
+  // A blank transcript and an untouched sheet are an empty preview, not an error.
+  const empty=await w.post('buyer','/reference/preview',{template});
+  assert.equal(empty.status,200);assert.deepEqual([empty.body.preview.ready,empty.body.preview.changes,empty.body.preview.notes],[false,[],[]]);
+  // The typed path arrives in the sheet's own three columns; labels, dishes and originals are read from the saved list.
+  const typed=structuredClone(template);Object.assign(rowOf(typed,LAMB),{operation:'set',quantity:{value:2,unit:'kg'},label:'伪造的名字',original:'999斤'});
+  const typedPreview=await w.post('chef','/reference/preview',{template:typed});
+  assert.equal(typedPreview.status,200,JSON.stringify(typedPreview.body));
+  assert.deepEqual(typedPreview.body.preview.changes.map(change=>[change.label,change.quantity,change.origin]),[[LAMB,{value:2,unit:'kg'},'manual']]);
+  assert.equal(w.repo.writeCalls().length,writes);
+  // Stale blob, another list, another basis: nothing is previewed against a list that is no longer there.
+  for(const [mutate,status,code,path] of [
+    [t=>{t.expectedBlobSha='f'.repeat(40);},409,'stale_template',''],
+    [t=>{t.listId='another-list';},400,'invalid_selection','/template/listId'],
+    [t=>{t.basis={...t.basis,sourceRevision:'e'.repeat(40)};},409,'stale_template',''],
+    [t=>{t.basis={...t.basis,selection:[{...t.basis.selection[0],mealType:'dinner'}]};},409,'stale_template',''],
+    [t=>{t.shoppingListVersion='1';},409,'stale_template',''],
+  ]){
+    const stale=structuredClone(template);mutate(stale);
+    const r=await w.post('buyer','/reference/preview',{template:stale,transcript:'羊腩参考三公斤'});
+    assert.equal(r.status,status,JSON.stringify(r.body));assert.equal(r.body.errors[0].code,code);
+    if(path)assert.equal(r.body.errors[0].path,path);assert.ok(!('reviewRequired' in r.body));
+  }
+  // A typed row that is not in the saved list was split or merged since the sheet was cut.
+  const moved=structuredClone(template);Object.assign(rowOf(moved,LAMB),{operation:'set',quantity:{value:2,unit:'kg'},snapshotRefs:[...rowOf(moved,LAMB).snapshotRefs,rowOf(moved,'萝卜').snapshotRefs[0]]});
+  const split=await w.post('buyer','/reference/preview',{template:moved});
+  assert.equal(split.status,409);assert.equal(split.body.errors[0].code,'row_changed');
+  const foreign=structuredClone(template);Object.assign(rowOf(foreign,LAMB),{operation:'set',quantity:{value:2,unit:'kg'},ingredientRef:'kbri-not-in-this-list'});
+  assert.equal((await w.post('buyer','/reference/preview',{template:foreign})).body.errors[0].code,'row_changed');
+  assert.equal((await w.post('buyer','/reference/preview',{transcript:'羊腩参考三公斤'})).status,400,'a template is required');
+  const limit=(await w.post('buyer','/reference/preview',{template,transcript:'好'.repeat(4000)})).status;assert.equal(limit,200,'the limit itself is accepted');
+  assert.equal((await w.post('buyer','/reference/preview',{template,transcript:'羊腩参考三公斤'.repeat(800)})).status,413);
+  assert.equal(w.repo.writeCalls().length,writes);assert.deepEqual(w.stored(),w.list);
+});
+
+test('a row merged across meals and spoken for one meal is opened up and held; it saves whole only once the cook types that amount',async()=>{
+  const w=await opened({dinner:true}),writes=w.repo.writeCalls().length;
+  const {template,preview}=await drill(w);
+  assert.equal(preview.status,200,JSON.stringify(preview.body));
+  const [held]=preview.body.preview.changes;
+  // The route reads where the row is used from the revision the list was saved against.
+  assert.deepEqual([preview.body.preview.ready,held.status,held.reasons,held.quantity,held.uses],
+    [false,'needs-input',['row-scope-wider'],{value:3,unit:'kg'},
+      [{date:'2026-12-14',mealType:'lunch',dish:'古法羊腩煲',covered:true},{date:'2026-12-14',mealType:'dinner',dish:'古法羊腩煲',covered:false}]]);
+  assert.equal(w.repo.writeCalls().length,writes,'a held row writes nothing');
+  // A held preview has nothing a confirm may send.
+  const nothing=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(nothing.status,400,JSON.stringify(nothing.body));
+  assert.equal(w.repo.writeCalls().length,writes);
+  // The cook's confirmation is that row typed with the amount that was heard; the explanation never travels with it.
+  const taken=structuredClone(template);Object.assign(rowOf(taken,LAMB),{operation:'set',quantity:held.quantity});
+  const whole=await w.post('buyer','/reference/preview',{template:taken,transcript:'这次午餐羊腩参考三公斤'});
+  assert.equal(whole.status,200,JSON.stringify(whole.body));
+  assert.deepEqual([whole.body.preview.ready,whole.body.preview.changes.map(change=>[change.origin,change.quantity,change.uses])],[true,[['manual',{value:3,unit:'kg'},undefined]]]);
+  const r=await w.post('buyer','/reference',confirmBody(template,whole.body,'req-whole-row-1'),locked(template.expectedBlobSha,{'Idempotency-Key':'req-whole-row-1'}));
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  const lamb=w.stored().items.find(item=>item.ingredientRef===held.ingredientRef);
+  assert.deepEqual([r.body.replayed,lamb.reference],[false,{revision:1,requestId:'req-whole-row-1',quantity:{value:3,unit:'kg'}}]);
+  // Both meals named: the row is taken as heard. Clearing one meal is held to the same rule as setting it.
+  const both=await drill(w,{text:'这次午餐和晚餐羊腩参考五公斤'});
+  assert.deepEqual([both.preview.body.preview.ready,both.preview.body.preview.changes[0].quantity,both.preview.body.preview.changes[0].uses],[true,{value:5,unit:'kg'},undefined]);
+  const clear=await drill(w,{text:'清除午餐羊腩本次参考量'});
+  assert.deepEqual([clear.preview.body.preview.ready,clear.preview.body.preview.changes.map(change=>[change.operation,change.reasons,change.uses.length])],
+    [false,[['clear',['row-scope-wider'],2]]]);
+  assert.deepEqual(w.stored().items.find(item=>item.ingredientRef===held.ingredientRef).reference,lamb.reference,'the later previews wrote nothing');
+});
+
+test('confirm writes exactly the previewed rows under the same lock and reports one commit',async()=>{
+  const w=await opened(),{template,preview}=await drill(w);
+  const r=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  assert.deepEqual([r.body.ok,r.body.unchanged,r.body.replayed,r.body.warnings],[true,false,false,[]]);
+  assert.equal(r.body.commit,w.repo.head);assert.notEqual(r.body.blobSha,template.expectedBlobSha);
+  const commit=w.repo.commits.get(r.body.commit);
+  assert.equal(commit.parents.length,1);assert.equal(commit.parents[0],w.created.body.commit);
+  assert.match(commit.message,/\[skip ci\]/);assert.match(commit.message,new RegExp(`X-CanteenOS-Endpoint: POST ${BASE}/reference$`));
+  const lamb=rowOf(template,LAMB),saved=w.stored();
+  const expected=w.list.items.map(item=>item.ingredientRef===lamb.ingredientRef
+    ?{...item,reference:{revision:1,requestId:REQUEST,quantity:{value:3,unit:'kg'}}}:item);
+  assert.deepEqual(saved.items,expected,'only the named row gains a reference; basis, snapshots and decisions are the same');
+  assert.equal(w.repo.fileText(PATH),stableSerialize({...w.list,items:expected}),'untouched rows keep their exact bytes');
+  for(const [path,text] of Object.entries(w.files))assert.equal(w.repo.fileText(path),text,'no knowledge source changes');
+  // The row is back in the next template only as a stored value; the fill columns stay blank.
+  const again=(await w.get('buyer','/reference-template')).body.template;
+  assert.equal(again.expectedBlobSha,r.body.blobSha);assert.deepEqual(rowOf(again,LAMB).quantity,null);
+});
+
+test('a retried confirm replays without writing, even behind a stale lock; the same key with other content is refused',async()=>{
+  const w=await opened(),{template,preview}=await drill(w),body=confirmBody(template,preview.body);
+  const first=await w.post('buyer','/reference',body,locked(template.expectedBlobSha));
+  assert.equal(first.status,200,JSON.stringify(first.body));
+  const writes=heads(w);
+  // The client never saw the first answer and sends the same request again: same key, same rows, old lock.
+  const retry=await w.post('buyer','/reference',body,locked(template.expectedBlobSha));
+  assert.equal(retry.status,200,JSON.stringify(retry.body));
+  assert.deepEqual([retry.body.unchanged,retry.body.replayed,retry.body.commit,retry.body.blobSha],[true,true,first.body.commit,first.body.blobSha]);
+  assert.equal(retry.res.headers.get('Idempotency-Replayed'),'true');
+  const otherRole=await w.post('admin','/reference',body,locked(template.expectedBlobSha));
+  assert.deepEqual([otherRole.status,otherRole.body.replayed],[200,true]);
+  const mismatched=await w.post('admin','/reference',body,locked(first.body.blobSha));
+  assert.deepEqual([mismatched.status,mismatched.body.errors[0].path],[400,'/expectedBlobSha'],'the lock and the sheet are one version');
+  // Someone else saved a decision in between: the key still answers from what is saved.
+  const next={...w.stored(),items:w.stored().items.map(item=>item.ingredientRef===rowOf(template,'萝卜').ingredientRef?{...item,decision:'available'}:item)};
+  const decision=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':first.body.blobSha},body:next});
+  assert.equal(decision.status,200,JSON.stringify(decision.body));
+  const later=await w.post('buyer','/reference',body,locked(template.expectedBlobSha));
+  assert.deepEqual([later.status,later.body.replayed,later.body.blobSha],[200,true,decision.body.blobSha]);
+  assert.equal(heads(w),writes+1,'only the decision was written');
+  const writesBeforeSecond=heads(w);
+  // The same key cannot carry another value, another operation or another row.
+  for(const mutate of [
+    b=>{b.changes[0].quantity={value:4,unit:'kg'};},
+    b=>{b.changes[0].operation='clear';delete b.changes[0].quantity;},
+    b=>{const radish=rowOf(template,'萝卜');b.changes=[{ingredientRef:radish.ingredientRef,snapshotRefs:radish.snapshotRefs,operation:'set',quantity:{value:1,unit:'kg'}}];},
+  ]){
+    // Same key, another content, a consistent lock: the key is judged first.
+    const other=structuredClone(body);mutate(other);other.expectedBlobSha=later.body.blobSha;
+    const r=await w.post('buyer','/reference',other,locked(later.body.blobSha));
+    assert.equal(r.status,409,JSON.stringify(r.body));assert.equal(r.body.errors[0].code,'request_mismatch');
+  }
+  assert.equal(heads(w),writes+1,'the refused keys wrote nothing');
+  // A new key on the same row is a new request: its own preview, a new value and a revision that moves on.
+  const fresh=(await w.get('buyer','/reference-template')).body.template;
+  const four=await w.post('buyer','/reference/preview',{template:fresh,transcript:'羊腩参考四公斤'});
+  const second=await w.post('buyer','/reference',confirmBody(fresh,four.body,'req-000002'),locked(fresh.expectedBlobSha));
+  assert.equal(second.status,200,JSON.stringify(second.body));assert.equal(heads(w),writesBeforeSecond+1);
+  assert.deepEqual(four.body.preview.changes[0].before,{revision:1,requestId:REQUEST,quantity:{value:3,unit:'kg'}},'a reopened preview shows what is saved');
+  const lambRef=body.changes[0].ingredientRef;
+  assert.deepEqual(w.stored().items.find(item=>item.ingredientRef===lambRef).reference,{revision:2,requestId:'req-000002',quantity:{value:4,unit:'kg'}});
+  // Asking again under a new key for the value that is already saved is not a change, even with a matching digest.
+  const currentBlob=second.body.blobSha,againRow=confirmBody(fresh,four.body).changes[0];
+  const repeated=await w.post('buyer','/reference',{...body,listId:LIST,expectedBlobSha:currentBlob,basis:fresh.basis,requestId:'req-000003',changes:[againRow],previewDigest:digestOf(w.stored(),[againRow],currentBlob)},locked(currentBlob));
+  assert.deepEqual([repeated.status,repeated.body.errors[0].path],[400,'/changes/0'],JSON.stringify(repeated.body));
+  assert.equal(heads(w),writesBeforeSecond+1);
+});
+
+test('confirm checks the lock, the digest and the request shape before any write',async()=>{
+  const w=await opened(),{template,preview}=await drill(w),body=confirmBody(template,preview.body),sha=template.expectedBlobSha,writes=w.repo.writeCalls().length;
+  const refused=async(label,sent,headers,status,code,path)=>{
+    const r=await w.post('buyer','/reference',sent,headers);
+    assert.equal(r.status,status,`${label}: ${JSON.stringify(r.body)}`);assert.equal(r.body.errors[0].code,code,label);
+    if(path)assert.equal(r.body.errors[0].path,path,label);assert.equal(w.repo.writeCalls().length,writes,label);assert.deepEqual(w.stored(),w.list,label);
+  };
+  await refused('no lock',body,{},428,'precondition_required');
+  await refused('create lock',body,{'If-None-Match':'*'},400,'invalid_precondition');
+  await refused('lock differs from the sheet',body,locked('f'.repeat(40)),400,'invalid_selection','/expectedBlobSha');
+  await refused('key header differs',body,locked(sha,{'Idempotency-Key':'req-other'}),400,'invalid_selection','/requestId');
+  await refused('another list',{...body,listId:'another-list'},locked(sha),400,'invalid_selection','/listId');
+  await refused('no digest',{...body,previewDigest:undefined},locked(sha),400,'invalid_selection','/previewDigest');
+  await refused('another digest',{...body,previewDigest:'0'.repeat(64)},locked(sha),400,'invalid_selection','/previewDigest');
+  const stale=await w.post('buyer','/reference',{...body,expectedBlobSha:'f'.repeat(40)},locked('f'.repeat(40)));
+  assert.deepEqual([stale.status,stale.body.errors[0].code],[409,'conflict'],'a lock that matches its own sheet but not the saved list is a conflict');assert.equal(w.repo.writeCalls().length,writes);
+  await refused('no rows',{...body,changes:[]},locked(sha),400,'invalid_selection','/changes');
+  await refused('short key',{...body,requestId:'short'},locked(sha),400,'invalid_selection','/requestId');
+  await refused('unknown field',{...body,changes:[{...body.changes[0],decision:'buy'}]},locked(sha),400,'invalid_selection','/changes/0/decision');
+  await refused('a row nobody previewed',{...body,changes:[...body.changes,{ingredientRef:rowOf(template,'萝卜').ingredientRef,snapshotRefs:rowOf(template,'萝卜').snapshotRefs,operation:'set',quantity:{value:1,unit:'kg'}}]},locked(sha),400,'invalid_selection','/previewDigest');
+  const radish=rowOf(template,'萝卜'),blank={ingredientRef:radish.ingredientRef,snapshotRefs:radish.snapshotRefs,operation:'clear'};
+  await refused('clearing a blank row',{...body,changes:[blank],previewDigest:digestOf(w.list,[blank],sha)},locked(sha),400,'invalid_selection','/changes/0');
+  assert.equal((await call(worker,w.env,'POST',`${BASE}/reference`,{body})).status,401,'authentication comes first');
+});
+
+test('two confirms on one lock produce one winner; a stale lock writes nothing',async()=>{
+  const w=await opened(),{template}=await drill(w);
+  const one=await w.post('buyer','/reference/preview',{template,transcript:'羊腩参考三公斤'});
+  const two=await w.post('buyer','/reference/preview',{template,transcript:'萝卜参考一千克'});
+  const a=confirmBody(template,one.body,'req-000001'),b=confirmBody(template,two.body,'req-000002');
+  const both=await Promise.all([w.post('buyer','/reference',a,locked(template.expectedBlobSha)),w.post('buyer','/reference',b,locked(template.expectedBlobSha))]);
+  assert.deepEqual(both.map(r=>r.status).sort(),[200,409]);
+  const loser=both.find(r=>r.status===409);assert.equal(loser.body.errors[0].code,'conflict');assert.ok(!('reviewRequired' in loser.body));
+  const saved=w.stored();
+  assert.equal(saved.items.filter(item=>item.reference).length,1,'exactly one of the two requests landed');
+  // The loser re-exports the template from what is saved now and confirms against the new blob.
+  const fresh=(await w.get('buyer','/reference-template')).body.template;
+  assert.equal(fresh.expectedBlobSha,both.find(r=>r.status===200).body.blobSha);
+  const again=await w.post('buyer','/reference/preview',{template:fresh,transcript:'萝卜参考一千克'});
+  // The same confirm delivered twice while both are in flight: one new head, two acknowledgements.
+  const before=w.repo.head;
+  const body=confirmBody(fresh,again.body,'req-000002');
+  const twice=await Promise.all([w.post('buyer','/reference',body,locked(fresh.expectedBlobSha)),w.post('buyer','/reference',body,locked(fresh.expectedBlobSha))]);
+  assert.deepEqual(twice.map(r=>[r.status,r.body.replayed]).sort(),[[200,false],[200,true]]);
+  assert.deepEqual([w.repo.commits.get(w.repo.head).parents,[twice[0].body.blobSha,twice[1].body.blobSha]],[[before],[w.repo.fileText(PATH)&&gitBlob(w.repo.fileText(PATH)),gitBlob(w.repo.fileText(PATH))]]);
+  assert.equal(w.stored().items.filter(item=>item.reference).length,2);
+});
+
+test('rows that were split, merged or left out are refused by identity, never guessed',async()=>{
+  const w=await opened(),{template,preview}=await drill(w),body=confirmBody(template,preview.body),lamb=rowOf(template,LAMB),radish=rowOf(template,'萝卜'),writes=w.repo.writeCalls().length;
+  for(const [label,change,code] of [
+    ['merged snapshots',{...body.changes[0],snapshotRefs:[...lamb.snapshotRefs,radish.snapshotRefs[0]]},'row_changed'],
+    ['dropped snapshot',{...body.changes[0],snapshotRefs:[]},'row_changed'],
+    ['unknown row',{...body.changes[0],ingredientRef:'kbri-gone'},'row_changed'],
+    ['same row twice',[body.changes[0],{...body.changes[0]}],'invalid_selection'],
+    // How the amount was entered is the preview's to show: a confirm row has the four fields of the sheet and no more.
+    ['an origin on a row',{...body.changes[0],origin:'dictation'},'invalid_selection'],
+    ['value not a number',[{...body.changes[0],quantity:{value:'3',unit:'kg'}}],'invalid_selection'],
+    ['to taste',[{...body.changes[0],quantity:{unit:'to-taste'}}],'invalid_selection'],
+  ]){
+    const changes=Array.isArray(change)?change:[change];
+    const r=await w.post('buyer','/reference',{...body,changes},locked(template.expectedBlobSha));
+    assert.equal(r.status,code==='row_changed'?409:400,`${label}: ${JSON.stringify(r.body)}`);
+    assert.equal(r.body.errors[0].code,code,label);assert.equal(w.repo.writeCalls().length,writes,label);assert.deepEqual(w.stored(),w.list,label);
+  }
+});
+
+test('a version 1 list takes references by its row key alone',async()=>{
+  const w=await opened({version:'1'});
+  const template=(await w.get('buyer','/reference-template')).body.template;
+  assert.equal(template.shoppingListVersion,'1');assert.equal(template.items.some(item=>'snapshotRefs' in item),false);
+  const preview=await w.post('buyer','/reference/preview',{template,transcript:'十二月十四日午餐，古法羊腩煲的羊腩，这次参考三公斤。'});
+  assert.equal(preview.status,200,JSON.stringify(preview.body));assert.equal(preview.body.preview.ready,true);
+  const body=confirmBody(template,preview.body);
+  assert.equal('snapshotRefs' in body.changes[0],false);
+  const r=await w.post('buyer','/reference',body,locked(template.expectedBlobSha));
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  const lamb=rowOf(template,LAMB);
+  assert.deepEqual(w.stored().items.find(item=>item.ingredientRef===lamb.ingredientRef).reference,{revision:1,requestId:REQUEST,quantity:{value:3,unit:'kg'}});
+  // Clearing is the same route with no quantity: the revision moves on and the value is gone.
+  const fresh=(await w.get('buyer','/reference-template')).body.template;
+  const cleared=await w.post('buyer','/reference/preview',{template:fresh,transcript:'清除羊腩本次参考量'});
+  assert.equal(cleared.body.preview.ready,true);
+  const done=await w.post('buyer','/reference',confirmBody(fresh,cleared.body,'req-000002'),locked(fresh.expectedBlobSha));
+  assert.equal(done.status,200,JSON.stringify(done.body));
+  assert.deepEqual(w.stored().items.find(item=>item.ingredientRef===lamb.ingredientRef).reference,{revision:2,requestId:'req-000002'});
+  const reopened=(await w.get('buyer','/reference-template')).body.template;
+  assert.equal((await w.post('buyer','/reference/preview',{template:reopened,transcript:'清除羊腩本次参考量'})).body.preview.changes.length,0,'a blank row is not cleared twice');
+});
+
+test('the whole-list endpoint never creates, forges or drops a reference',async()=>{
+  const w=await opened(),{template,preview}=await drill(w),lamb=rowOf(template,LAMB);
+  // A new list cannot arrive with a reference: no one confirmed it.
+  const forgedCreate=structuredClone(w.list);forgedCreate.items.find(item=>item.ingredientRef===lamb.ingredientRef).reference={revision:1,requestId:REQUEST,quantity:{value:3,unit:'kg'}};
+  const refused=await call(worker,w.env,'POST','/shopping-list/another',{headers:{...bearer('buyer'),'If-None-Match':'*'},body:{...forgedCreate,id:'another'}});
+  assert.equal(refused.status,400);assert.equal(refused.body.errors[0].path,'/items/2/reference');
+  const saved=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(saved.status,200,JSON.stringify(saved.body));
+  // Decisions saved without the field keep what was confirmed: an older page cannot erase it by omission.
+  const omitted={...w.stored(),items:w.stored().items.map(({reference,...item})=>item.ingredientRef===rowOf(template,'萝卜').ingredientRef?{...item,decision:'available'}:item)};
+  const kept=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':saved.body.blobSha},body:omitted});
+  assert.equal(kept.status,200,JSON.stringify(kept.body));
+  const after=w.stored();
+  assert.deepEqual(after.items.find(item=>item.ingredientRef===lamb.ingredientRef).reference,{revision:1,requestId:REQUEST,quantity:{value:3,unit:'kg'}});
+  assert.equal(after.items.find(item=>item.ingredientRef===rowOf(template,'萝卜').ingredientRef).decision,'available');
+  assert.equal(w.repo.fileText(PATH),stableSerialize({...after}),'the stored bytes are the normalized list with the reference kept');
+  // The same document sent back with its reference is a no-op.
+  const writes=w.repo.writeCalls().length;
+  const same=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':kept.body.blobSha},body:after});
+  assert.equal(same.status,200);assert.equal(same.body.unchanged,true);assert.equal(w.repo.writeCalls().length,writes);
+  // A changed reference is refused on that row's own path.
+  for(const reference of [
+    {revision:1,requestId:REQUEST,quantity:{value:9,unit:'kg'}},
+    {revision:2,requestId:'req-000009',quantity:{value:3,unit:'kg'}},
+    {revision:2,requestId:'req-000009'},
+  ]){
+    const forged={...after,items:after.items.map(item=>item.ingredientRef===lamb.ingredientRef?{...item,reference}:item)};
+    const r=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':kept.body.blobSha},body:forged});
+    assert.equal(r.status,400,JSON.stringify(r.body));assert.equal(r.body.errors[0].code,'invalid_selection');
+    assert.equal(r.body.errors[0].path,`/items/${after.items.findIndex(item=>item.ingredientRef===lamb.ingredientRef)}/reference`);
+    assert.equal(w.repo.writeCalls().length,writes);assert.deepEqual(w.stored(),after);
+  }
+});
+
+test('a basis change does not carry references: the old value is named, and the reviewed list saves without it',async()=>{
+  const w=await opened(),{template,preview}=await drill(w),lamb=rowOf(template,LAMB);
+  const saved=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(saved.status,200,JSON.stringify(saved.body));
+  const writes=w.repo.writeCalls().length;
+  const revision=w.repo.commit({...w.files,[PATH]:w.repo.fileText(PATH),'data/notes/later.txt':'later head'});
+  const stale={...w.stored(),basis:{sourceRevision:revision,selection:SELECTION}};
+  const r=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':saved.body.blobSha},body:stale});
+  assert.equal(r.status,409,JSON.stringify(r.body));assert.equal(r.body.errors[0].code,'reference_stale');
+  assert.equal(r.body.errors[0].path,`/items/${stale.items.findIndex(item=>item.ingredientRef===lamb.ingredientRef)}/reference`);
+  assert.equal(w.repo.writeCalls().length,writes,'nothing was written');assert.deepEqual(w.stored().items.find(item=>item.ingredientRef===lamb.ingredientRef).reference.quantity,{value:3,unit:'kg'});
+  // The page reviews the new basis first and saves that result: no reference, everything else the same.
+  const reviewed={...stale,items:stale.items.map(({reference,...item})=>item)};
+  const done=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':saved.body.blobSha},body:reviewed});
+  assert.equal(done.status,200,JSON.stringify(done.body));
+  assert.equal(w.stored().items.some(item=>'reference' in item),false);assert.equal(w.stored().basis.sourceRevision,revision);
+  // The same basis saved again is not a basis change.
+  const again=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':done.body.blobSha},body:{...reviewed,basis:{...reviewed.basis,selection:[...SELECTION].reverse()}}});
+  assert.equal(again.status,200);assert.equal(again.body.unchanged,true);
+});
+
+test('each reference request fits the Free subrequest cap, including a retried ref update',async(t)=>{
+  const w=await opened();const realFetch=w.env.__fetch;let fetches=0,armed=false;
+  w.env.__fetch=async(input,init)=>{if(armed&&++fetches>50)throw new Error('Free subrequest cap exceeded');return realFetch(input,init);};
+  async function capped(run){fetches=0;armed=true;try{const r=await run();assert.ok(fetches<=50,`${fetches} fetches`);return fetches;}finally{armed=false;}}
+  const counts=[];
+  counts.push(await capped(()=>w.get('buyer','/reference-template')));
+  let state={};
+  counts.push(await capped(async()=>{const template=(await w.get('buyer','/reference-template')).body.template;
+    const preview=await w.post('buyer','/reference/preview',{template,transcript:'羊腩参考三公斤'});state={template,preview};return preview.status;}));
+  counts.push(await capped(async()=>{const r=await w.post('buyer','/reference',confirmBody(state.template,state.preview.body),locked(state.template.expectedBlobSha));assert.equal(r.status,200,JSON.stringify(r.body));return r.status;}));
+  w.repo.commit({...w.files,[PATH]:w.repo.fileText(PATH),'data/notes/later.txt':'later head'});
+  const template=(await w.get('buyer','/reference-template')).body.template;
+  const preview=await w.post('buyer','/reference/preview',{template,transcript:'羊腩参考四公斤'});
+  // The first ref update is refused once, so the confirm re-reads at the new head and writes on its second attempt.
+  w.repo.refUpdateFailures=1;
+  counts.push(await capped(async()=>{
+    const r=await w.post('buyer','/reference',confirmBody(template,preview.body,'req-000002'),locked(template.expectedBlobSha));
+    assert.equal(r.status,200,JSON.stringify(r.body));return r.status;}));
+  assert.equal(w.repo.commits.get(w.repo.head).parents.length,1);
+  t.diagnostic(`fetch counts template/preview/confirm/confirm-after-unrelated-head: ${counts.join('/')}`);
+});
+
+test('the spoken words never reach the log or the commit',async()=>{
+  const w=await opened(),{template}=await drill(w),logged=w.logs.length;
+  const secret='羊腩参考三公斤，萝卜先不改';
+  const preview=await w.post('buyer','/reference/preview',{template,transcript:secret});
+  const r=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(r.status,200);
+  const logText=JSON.stringify(w.logs.slice(logged)),message=w.repo.commits.get(r.body.commit).message,saved=w.repo.fileText(PATH);
+  for(const [label,text] of [['log',logText],['commit message',message],['saved list',saved]])assert.equal(text.includes('萝卜先不改'),false,label);
+  for(const entry of w.logs)assert.deepEqual(Object.keys(entry).sort(),['endpoint','role','status','time']);
+  assert.deepEqual([...new Set(w.logs.slice(logged).map(entry=>entry.endpoint))].sort(),['POST /shopping-list/:id/reference','POST /shopping-list/:id/reference/preview']);
+});

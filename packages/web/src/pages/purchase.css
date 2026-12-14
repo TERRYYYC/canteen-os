@@ -221,3 +221,20 @@
 .tm-counterpart{display:block;font-size:11px;font-weight:400;color:var(--muted);overflow-wrap:anywhere}
 .tm-material-estimate{margin:6px 0 0;font-size:12px;line-height:1.5}
 .tm-material-estimate p{margin:0;overflow-wrap:anywhere}
+
+/* This list's reference (ADR-0013 §4): only in the saved list's reference column and its own panel.
+   Never an estimate, never in a copy for suppliers. */
+.tm-reference{display:block;font-weight:700}
+.tm-reference-row{margin:6px 0}
+.tm-reference .tm-reference-clear{min-height:0;margin-left:.5em;padding:2px 9px;font:inherit;font-size:12px;font-weight:500;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--ink);cursor:pointer}
+.tm-reference-panel{display:flex;flex-direction:column;gap:10px}
+.tm-reference-panel textarea{min-height:5.5em;resize:vertical}
+.tm-reference-manual>summary{display:flex;align-items:center;min-height:44px;font-weight:600;cursor:pointer}
+.tm-reference-manual-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:end;margin:10px 0}
+.tm-reference-fills,.tm-reference-changes,.tm-reference-notes{list-style:none;margin:6px 0;padding:0}
+.tm-reference-changes li,.tm-reference-fills li{padding:8px 0;border-top:1px solid var(--line)}
+.tm-reference-changes li[data-status="needs-input"],.tm-reference-changes li[data-status="rejected"]{padding-left:10px;border-left:3px solid var(--warn)}
+.tm-reference-fixes{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.tm-reference-fixes .tm-button,.tm-reference-fills .tm-button{min-height:36px;padding:6px 12px;font-size:13px}
+.tm-references-cleared ul{margin:6px 0;padding-left:18px}
+@media (max-width: 650px){.tm-reference-manual-grid{grid-template-columns:1fr 1fr}}

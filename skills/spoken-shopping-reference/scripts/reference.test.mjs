@@ -1,0 +1,410 @@
+// node --test skills/spoken-shopping-reference/scripts/reference.test.mjs
+// 先 `pnpm -C packages/worker build`：这里起的是真正的 Worker（packages/worker/dist），走真实 HTTP，命令行是真实的子进程。
+// 全是造出来的厨房数据，不需要也不读任何私有资料。
+// 改了命令行或文案后，从仓库根目录重生成提交的读回样本：
+//   UPDATE_FIXTURES=1 node --test skills/spoken-shopping-reference/scripts/reference.test.mjs
+import {test, after} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer as createNetServer} from 'node:net';
+import {mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import * as core from '../../../packages/core/dist/index.js';
+import {FakeRepo, WORKER, TOKENS, bearer, call, makeEnv} from '../../../packages/worker/test/helpers.mjs';
+import {createWorkerServer} from '../../../scripts/mac-local/worker-server.mjs';
+import {confirmRows, parseArgs, readback} from './reference.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT = path.join(HERE, 'reference.mjs');
+const FIXTURES = path.resolve(HERE, '../fixtures');
+const UPDATE = process.env.UPDATE_FIXTURES === '1';
+const worker = (await import(WORKER)).default;
+const scratch = mkdtempSync(path.join(tmpdir(), 'spoken-reference-skill-'));
+after(() => rmSync(scratch, {recursive: true, force: true}));
+
+/**
+ * A kitchen-shaped repository: two knowledge recipes for one lunch, so rows carry real snapshot keys.
+ * With `dinner` the first dish is also that day's dinner: every row of it is one row standing for two meals.
+ */
+const hex = id => id.replaceAll('-', '');
+const R1 = '11111111-1111-4111-8111-111111111111', R2 = '22222222-2222-4222-8222-222222222222';
+const LIST = 'shop-2026-12-14-skill0001';
+const LAMB = '羊腩（备注为带筋整块）', RADISH = '萝卜', PATH = `data/shopping-lists/${LIST}.json`, BASE = `/shopping-list/${LIST}`;
+const SELECTION = [{menuPlanRef: 'menu-week-fixture', date: '2026-12-14', mealType: 'lunch'}];
+let serial = 0;
+const rowId = () => { const n = (++serial).toString(16).padStart(8, '0'); return `${n}-0000-4000-8000-${n.padStart(12, '0')}`; };
+function kitchen(repo, { dinner = false } = {}) {
+  const files = {'data/techniques.json': '[]'}, dishes = {}, ingredients = {};
+  const recipe = (id, name, rows) => {
+    const components = rows.map(([zh, originalAmount]) => {
+      const row = rowId(), ref = `kbi-${hex(id)}-v1-${hex(row)}`;
+      ingredients[ref] = {schemaVersion: '3', name: {zh}, trackStock: false};
+      files[`data/ingredients/${ref}.json`] = JSON.stringify(ingredients[ref]);
+      return {ingredientRef: ref, knowledgeIngredientId: row,
+        ...(originalAmount ? {originalAmount, qty: {value: 1, unit: 'g'}, qtySource: {kind: 'specified', by: 'chef', date: '2026-12-01'}} : {})};
+    });
+    const dishRef = `kb-${hex(id)}-v1`;
+    dishes[dishRef] = {schemaVersion: '3', name: {zh: name}, status: 'active', baseServings: 2,
+      provenance: {source: 'knowledge', recipeId: id, recipeVersion: 1, snapshotHash: 'a'.repeat(64)}, components, steps: [{text: {zh: '按原片的做法'}}]};
+    files[`data/dishes/${dishRef}.json`] = JSON.stringify(dishes[dishRef]);
+    return dishRef;
+  };
+  const first = recipe(R1, '古法羊腩煲', [['冬菇（厨师称香菇）', '100克'], ['蒜（备注为青蒜）', undefined], [LAMB, '4斤'], [RADISH, '750克'], ['姜', '姜片若干']]);
+  const second = recipe(R2, '土豆咖喱鸡', [['鸡腿肉', '按原片配比'], ['姜', '姜片若干'], ['蒜', '蒜末若干']]);
+  const plan = 'menu-week-fixture';
+  const meals = [{date: '2026-12-14', mealType: 'lunch', dishRef: first}, {date: '2026-12-14', mealType: 'lunch', dishRef: second}];
+  if (dinner) meals.push({date: '2026-12-14', mealType: 'dinner', dishRef: first});
+  files[`data/menu-plans/${plan}.json`] = JSON.stringify({schemaVersion: '3', meals});
+  const revision = repo.commit(files);
+  const selection = dinner ? [...SELECTION, {menuPlanRef: plan, date: '2026-12-14', mealType: 'dinner'}] : SELECTION;
+  return {files, inputs: {menuPlans: {[plan]: JSON.parse(files[`data/menu-plans/${plan}.json`])}, dishes, ingredients, techniques: []}, basis: {sourceRevision: revision, selection}};
+}
+const freePort = () => new Promise(resolve => { const probe = createNetServer(); probe.listen(0, '127.0.0.1', () => { const {port} = probe.address(); probe.close(() => resolve(port)); }); });
+
+/** One saved list behind the real Worker over real HTTP, and the command line aimed at it. */
+async function opened({ dinner = false } = {}) {
+  const repo = new FakeRepo(), kitchenFiles = kitchen(repo, { dinner }), {env} = makeEnv(repo);
+  env.ALLOWED_ORIGIN = 'http://127.0.0.1:1';
+  const list = core.createShoppingList(LIST, kitchenFiles.basis, kitchenFiles.inputs, '2');
+  const created = await call(worker, env, 'POST', BASE, {headers: {...bearer('buyer'), 'If-None-Match': '*'}, body: list});
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  // Every request the Worker answers, without the key it was shown.
+  const seen = [];
+  const recording = {fetch: async (request, context) => {
+    const body = await request.clone().text();
+    seen.push({method: request.method, url: new URL(request.url).pathname, body: body ? JSON.parse(body) : undefined,
+      headers: Object.fromEntries([...request.headers].filter(([name]) => name !== 'authorization'))});
+    return worker.fetch(request, context);
+  }};
+  const port = await freePort();
+  const server = createWorkerServer({worker: recording, env, port, origin: env.ALLOWED_ORIGIN});
+  await new Promise(resolve => server.listen(port, '127.0.0.1', resolve));
+  const apiBase = `http://127.0.0.1:${port}`;
+  // Async on purpose: this process is also the server, and a blocking spawn would keep every request waiting.
+  const run = (args, {token = TOKENS.buyer} = {}) => new Promise(resolve => {
+    const child = spawn(process.execPath, [SCRIPT, ...args, '--api-base', apiBase], {env: {PATH: process.env.PATH, CANTEENOS_TOKEN: token}});
+    let stdout = '', stderr = '';
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('close', status => resolve({status, stdout, stderr}));
+  });
+  const confirms = () => seen.filter(entry => entry.method === 'POST' && entry.url === `${BASE}/reference`);
+  const stored = () => JSON.parse(repo.fileText(PATH));
+  const close = () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  return {repo, env, list, created, seen, apiBase, run, confirms, stored, close};
+}
+/** A scratch file name inside the test's own folder. */
+const scratchFile = name => path.join(scratch, name);
+const readbackOf = file => { const draft = JSON.parse(readFileSync(file, 'utf8')); return draft.readback; };
+const fixture = (name, text) => {
+  const file = path.join(FIXTURES, name);
+  if (UPDATE) { mkdirSync(FIXTURES, {recursive: true}); writeFileSync(file, text); }
+  return fileExists(file) ? readFileSync(file, 'utf8') : text;
+};
+const fileExists = file => { try { readFileSync(file, 'utf8'); return true; } catch { return false; } };
+const rowOf = (template, label) => template.items.find(item => item.label === label);
+
+test('template: the blank sheet of one saved list, as JSON and as CSV, reads only', async () => {
+  const w = await opened();
+  try {
+    const writes = w.repo.writeCalls().length;
+    const csv = await w.run(['template', '--list', LIST, '--out', scratchFile('sheet.csv')]);
+    assert.equal(csv.status, 0, csv.stderr);
+    const text = readFileSync(scratchFile('sheet.csv'), 'utf8');
+    assert.equal(text, fixture('lunch-sheet.csv', text), 'the committed sheet is what the command writes');
+    assert.deepEqual(text.split('\n')[0].split(',').map(cell => cell.replaceAll('"', '')), [...core.REFERENCE_CSV_COLUMNS]);
+    const rows = text.trim().split('\n').slice(1).map(line => line.split('","').map(cell => cell.replaceAll('"', '')));
+    assert.equal(rows.length, 8);
+    assert.ok(rows.every(cells => cells[3] === '' && cells[4] === '' && cells[5] === 'keep'), 'the three fill columns start blank');
+    const json = await w.run(['template', '--list', LIST, '--out', scratchFile('sheet.json')]);
+    assert.equal(json.status, 0, json.stderr);
+    const sheet = JSON.parse(readFileSync(scratchFile('sheet.json'), 'utf8'));
+    assert.equal(sheet.format, 'shopping-reference-draft/1'); assert.equal(sheet.listId, LIST); assert.equal(sheet.requestId, null);
+    assert.deepEqual(Object.keys(rowOf(sheet, LAMB)), ['row', 'dish', 'label', 'original', 'ingredientRef', 'snapshotRefs', 'operation', 'quantity']);
+    assert.equal(rowOf(sheet, LAMB).original, '4斤'); assert.equal(rowOf(sheet, LAMB).row, 3);
+    assert.equal(w.repo.writeCalls().length, writes, 'exporting writes nothing');
+    assert.equal(w.seen.filter(entry => entry.method !== 'GET').length, 0, 'exporting only reads');
+    assert.ok(csv.stdout.includes('不要把它交给整份清单的保存接口'));
+    assert.equal(csv.stderr, '');
+  } finally { await w.close(); }
+});
+
+test('the sentence of the main thread reads back one row, the rest untouched, and nothing is written before the confirm', async () => {
+  const w = await opened();
+  try {
+    const writes = w.repo.writeCalls().length;
+    const out = scratchFile('main.json');
+    const r = await w.run(['preview', '--list', LIST, '--transcript', '十二月十四日午餐，古法羊腩煲的羊腩，这次参考三公斤。萝卜先不改。', '--out', out]);
+    assert.equal(r.status, 0, r.stderr);
+    const text = readbackOf(out);
+    assert.equal(text, fixture('readback-main.txt', text));
+    assert.match(text, /12 月 14 日午餐/);
+    assert.match(text, /羊腩（备注为带筋整块） · 古法羊腩煲：空白 → 本次参考 3 千克/);
+    assert.match(text, /「萝卜先不改」这一项保持不改/);
+    assert.match(text, /只改这 1 项，其他 7 项不动。可以确认。$/);
+    const draft = JSON.parse(readFileSync(out, 'utf8'));
+    assert.match(draft.requestId, /^ref-[0-9a-f-]{36}$/); assert.equal(draft.sheetUsed, null); assert.equal(draft.transcriptUsed, true);
+    assert.equal(draft.preview.ready, true); assert.equal(draft.preview.changes.length, 1);
+    assert.equal(w.confirms().length, 0, 'a preview never confirms'); assert.equal(w.repo.writeCalls().length, writes, 'a preview writes nothing');
+    assert.equal(r.stderr, '');
+  } finally { await w.close(); }
+});
+
+test('confirm sends the four fields of each ready row under the list’s lock; the same preview file is never saved twice', async () => {
+  const w = await opened(), out = scratchFile('set.json');
+  try {
+    const before = w.stored();
+    assert.equal((await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考三公斤', '--out', out])).status, 0);
+    const withoutYes = await w.run(['confirm', '--list', LIST, '--preview', out]);
+    assert.equal(withoutYes.status, 2); assert.equal(w.confirms().length, 0, 'no --yes, no request');
+    const draft = JSON.parse(readFileSync(out, 'utf8'));
+    const saved = await w.run(['confirm', '--list', LIST, '--preview', out, '--yes']);
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.match(saved.stdout, /已保存 1 行的本次参考量/);
+    const [sent] = w.confirms();
+    const lamb = before.items.find(item => item.ingredientRef === draft.preview.changes[0].ingredientRef);
+    assert.deepEqual(sent.body, {listId: LIST, shoppingListVersion: '2', expectedBlobSha: w.created.body.blobSha, basis: before.basis,
+      requestId: draft.requestId, previewDigest: draft.previewDigest,
+      changes: [{ingredientRef: lamb.ingredientRef, snapshotRefs: lamb.snapshotRefs, operation: 'set', quantity: {value: 3, unit: 'kg'}}]});
+    assert.deepEqual(Object.keys(sent.body.changes[0]), ['ingredientRef', 'snapshotRefs', 'operation', 'quantity'], 'nothing about how the amount was entered');
+    assert.equal(sent.headers['if-match'], w.created.body.blobSha); assert.equal(sent.headers['idempotency-key'], draft.requestId);
+    assert.equal(sent.headers.authorization, undefined, 'the key is never recorded');
+    const after = w.stored(), target = after.items.find(item => item.ingredientRef === lamb.ingredientRef);
+    assert.deepEqual(target.reference, {revision: 1, requestId: draft.requestId, quantity: {value: 3, unit: 'kg'}});
+    assert.deepEqual(target.decision, lamb.decision);
+    assert.deepEqual(after.items.filter(item => item.ingredientRef !== lamb.ingredientRef), before.items.filter(item => item.ingredientRef !== lamb.ingredientRef));
+    assert.deepEqual([after.basis, after.id, after.shoppingListVersion], [before.basis, before.id, before.shoppingListVersion]);
+    // The answer is lost and the same file is confirmed again: the same request, recognised, nothing written twice.
+    const heads = w.repo.writeCalls().length;
+    const again = await w.run(['confirm', '--list', LIST, '--preview', out, '--yes']);
+    assert.equal(again.status, 0, again.stderr); assert.match(again.stdout, /之前已经保存过，没有重复写入/);
+    assert.equal(w.confirms().length, 2); assert.equal(w.confirms()[1].body.requestId, draft.requestId);
+    assert.equal(w.repo.writeCalls().length, heads, 'a replay writes nothing'); assert.deepEqual(w.stored(), after);
+    const shown = await w.run(['show', '--list', LIST]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stdout, /羊腩（备注为带筋整块） · 古法羊腩煲：本次参考 3 千克（第 1 次写入）/); assert.match(shown.stdout, /其余 7 行没有本次参考量/);
+  } finally { await w.close(); }
+});
+
+test('undo is the same road: clear by voice, read back what is saved now, confirm, and the row keeps its decision', async () => {
+  const w = await opened(), set = scratchFile('s.json'), clear = scratchFile('c.json');
+  try {
+    await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考三公斤', '--out', set]);
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', set, '--yes'])).status, 0);
+    const read = await w.run(['preview', '--list', LIST, '--transcript', '清掉刚才羊腩的本次参考量', '--out', clear]);
+    assert.equal(read.status, 0, read.stderr);
+    assert.match(read.stdout, /本次参考 3 千克 → 清除/); assert.match(read.stdout, /只改这 1 项，其他 7 项不动。可以确认。/);
+    assert.equal(w.confirms().length, 1, 'asking to clear is still only a preview');
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', clear, '--yes'])).status, 0);
+    const sent = w.confirms()[1].body.changes[0];
+    assert.deepEqual([sent.operation, 'quantity' in sent], ['clear', false]);
+    const row = w.stored().items.find(item => item.ingredientRef === sent.ingredientRef);
+    assert.deepEqual(row.reference, {revision: 2, requestId: w.confirms()[1].body.requestId}); assert.equal(row.decision, 'check');
+    assert.match((await w.run(['show', '--list', LIST])).stdout, /已清除（第 2 次写入）/);
+    // The other sentence of the dispatch clears the same way.
+    const spoken = scratchFile('c2.json');
+    await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考两公斤', '--out', scratchFile('s2.json')]);
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', scratchFile('s2.json'), '--yes'])).status, 0);
+    const r = await w.run(['preview', '--list', LIST, '--transcript', '清除羊腩本次参考量', '--out', spoken]);
+    assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /本次参考 2 千克 → 清除/);
+  } finally { await w.close(); }
+});
+
+test('a row merged across meals and spoken for one meal is opened up and held; --whole-row takes it whole only on the cook’s word', async () => {
+  const w = await opened({ dinner: true }), out = scratchFile('wide.json');
+  try {
+    const writes = w.repo.writeCalls().length;
+    const held = await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考三公斤', '--out', out]);
+    assert.equal(held.status, 3, held.stderr);
+    const text = readbackOf(out), waiting = JSON.parse(readFileSync(out, 'utf8'));
+    const row = waiting.preview.changes[0].row;
+    assert.equal(text, fixture('readback-scope-wider.txt', text));
+    assert.match(text, /这一行还用于别的餐次；参考量是整行一个数，不分摊/);
+    assert.match(text, new RegExp(`这一行来自：12 月 14 日午餐 古法羊腩煲（说到的）；12 月 14 日晚餐 古法羊腩煲（没说到）`));
+    assert.match(text, new RegExp(`确认作用于整行：再加 --whole-row ${row} 预览，或在录入表里把这一行填成同样的数。只改其中一餐：换一份范围更窄的已存清单再口述。`));
+    assert.equal(waiting.preview.ready, false); assert.equal(waiting.wholeRow, undefined);
+    assert.deepEqual(waiting.preview.changes[0].uses.map(use => [use.mealType, use.covered]), [['lunch', true], ['dinner', false]]);
+    assert.equal(w.confirms().length, 0); assert.equal(w.repo.writeCalls().length, writes, 'nothing is written while the row waits');
+
+    // A row that is not waiting for its scope is a usage error, and the words alone still fill nothing.
+    const miss = await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考三公斤', '--whole-row', String(row + 1), '--out', out]);
+    assert.equal(miss.status, 2); assert.match(miss.stderr, new RegExp(`第 ${row + 1} 行不是被拦下来等确认范围的行`));
+    const bare = await w.run(['preview', '--list', LIST, '--whole-row', String(row), '--out', out]);
+    assert.equal(bare.status, 2); assert.match(bare.stderr, /--whole-row 要和 --transcript 一起用/);
+
+    // The cook confirms the whole row: the heard amount becomes that row's typed amount and is judged again.
+    const taken = await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考三公斤', '--whole-row', String(row), '--out', out]);
+    assert.equal(taken.status, 0, taken.stderr);
+    const draft = JSON.parse(readFileSync(out, 'utf8'));
+    assert.equal(draft.preview.ready, true);
+    assert.deepEqual(draft.preview.changes.map(change => [change.origin, change.operation, change.quantity, change.uses]), [['manual', 'set', { value: 3, unit: 'kg' }, undefined]]);
+    assert.deepEqual([draft.wholeRow.row, draft.wholeRow.uses.map(use => [use.mealType, use.covered])], [row, [['lunch', true], ['dinner', false]]]);
+    assert.match(draft.readback, new RegExp(`\\n第 ${row} 行 ${LAMB}已确认采用整行：12 月 14 日午餐 古法羊腩煲（说到的）；12 月 14 日晚餐 古法羊腩煲（没说到）。参考量不分摊。$`));
+    assert.match(draft.readback, /^清单 \S+ · 12 月 14 日午餐、12 月 14 日晚餐 · 基于已保存的 /,'the scope is read in kitchen order');
+    assert.equal(w.repo.writeCalls().length, writes, 'confirming the scope is still only a preview');
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', out, '--yes'])).status, 0);
+    const lambRow = w.list.items.find(item => item.ingredientRef === draft.wholeRow.ingredientRef);
+    assert.deepEqual(w.confirms()[0].body.changes, [{ ingredientRef: lambRow.ingredientRef, snapshotRefs: lambRow.snapshotRefs, operation: 'set', quantity: { value: 3, unit: 'kg' } }]);
+    assert.deepEqual(w.stored().items.find(item => item.ingredientRef === lambRow.ingredientRef).reference.quantity, { value: 3, unit: 'kg' });
+
+    // Both meals named: the row is taken as it stands, with no question.
+    const both = await w.run(['preview', '--list', LIST, '--transcript', '这次午餐和晚餐羊腩参考四公斤', '--out', out]);
+    assert.equal(both.status, 0, both.stderr);
+    assert.doesNotMatch(readbackOf(out), /这一行来自/); assert.equal(JSON.parse(readFileSync(out, 'utf8')).wholeRow, undefined);
+
+    // Clearing is held to the same rule: "lunch only" would also take away what dinner stands for.
+    const clearHeld = await w.run(['preview', '--list', LIST, '--transcript', '清除午餐羊腩本次参考量', '--out', out]);
+    assert.equal(clearHeld.status, 3);
+    assert.match(readbackOf(out), new RegExp(`确认清除整行：再加 --whole-row ${row} 预览，或在录入表里把这一行填成 clear。`));
+    const cleared = await w.run(['preview', '--list', LIST, '--transcript', '清除午餐羊腩本次参考量', '--whole-row', String(row), '--out', out]);
+    assert.equal(cleared.status, 0, cleared.stderr);
+    assert.match(readbackOf(out), new RegExp(`第 ${row} 行 ${LAMB}已确认清除整行：`));
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', out, '--yes'])).status, 0);
+    const reference = w.stored().items.find(item => item.ingredientRef === lambRow.ingredientRef).reference;
+    assert.deepEqual([reference.revision, 'quantity' in reference], [2, false]);
+    assert.equal(w.confirms().length, 2, 'each confirmation is one write');
+  } finally { await w.close(); }
+});
+
+test('what is said but is not a reference is answered in words and never written', async () => {
+  const w = await opened();
+  try {
+    const writes = w.repo.writeCalls().length;
+    const preview = async (text, name) => { const out = scratchFile(name); const r = await w.run(['preview', '--list', LIST, '--transcript', text, '--out', out]); return {r, out, text: r.status === 0 || r.status === 3 ? readbackOf(out) : r.stdout + r.stderr}; };
+    const unit = await preview('羊腩 3', 'unit.json');
+    assert.equal(unit.r.status, 3); assert.equal(unit.text, fixture('readback-missing-unit.txt', unit.text));
+    assert.match(unit.text, /本次参考 3 —— 缺单位/); assert.doesNotMatch(unit.text, /公斤|千克/);
+    const refused = await w.run(['confirm', '--list', LIST, '--preview', unit.out, '--yes']);
+    assert.equal(refused.status, 3); assert.match(refused.stderr, /还有 1 行没有补齐，不提交/);
+    const ginger = await preview('姜来两块', 'ginger.json');
+    assert.equal(ginger.r.status, 3); assert.equal(ginger.text, fixture('readback-ginger.txt', ginger.text));
+    assert.match(ginger.text, /同名 2 行：古法羊腩煲、土豆咖喱鸡/); assert.match(ginger.text, /这个单位要换算/); assert.doesNotMatch(ginger.text, /克/);
+    for (const [words, expected] of [['每份净料 80 克', '每份净料是菜谱用量'], ['片子里是 5 斤', '原方用量没有被改动']]) {
+      const heard = await preview(words, 'note.json');
+      assert.equal(heard.r.status, 3, words); assert.ok(heard.text.includes(expected), `${words}: ${heard.text}`); assert.match(heard.text, /没有要保存的改动/);
+    }
+    const cancelled = await preview('羊腩参考三公斤。这个不要改了。', 'cancel.json');
+    assert.equal(cancelled.r.status, 3); assert.match(cancelled.text, /已取消未确认的修改/); assert.match(cancelled.text, /没有要保存的改动/);
+    assert.equal(w.confirms().length, 0, 'none of them reached the confirm'); assert.equal(w.repo.writeCalls().length, writes);
+    // Two packs is a reference and is saved; "already bought" is not a purchase status and ticks nothing.
+    const packs = await preview('羊腩改成两包，已经买了', 'packs.json');
+    assert.equal(packs.r.status, 0, packs.r.stderr); assert.match(packs.text, /空白 → 本次参考 2 包/); assert.match(packs.text, /没有自动打勾/);
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', packs.out, '--yes'])).status, 0);
+    const row = w.stored().items.find(item => item.reference);
+    assert.deepEqual(row.reference.quantity, {value: 2, unit: 'pack'}); assert.equal(row.decision, 'check');
+  } finally { await w.close(); }
+});
+
+test('a filled sheet is typed by hand: the three columns travel by row identity, and a sheet that no longer matches stops', async () => {
+  const w = await opened();
+  try {
+    const sheet = scratchFile('sheet.csv'), filled = scratchFile('filled.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', sheet])).status, 0);
+    const lines = readFileSync(sheet, 'utf8').trimEnd().split('\n');
+    const lambIndex = lines.findIndex((line, index) => index > 0 && line.includes(LAMB));
+    // Reordered on purpose: a copied or sorted sheet keeps its identity by row key and snapshots, not by position.
+    const lamb = lines[lambIndex].replace('"","","keep"', '"3","kg","set"');
+    const reordered = [lines[0], lamb, ...lines.slice(1).filter((_, index) => index + 1 !== lambIndex)].join('\n') + '\n';
+    writeFileSync(filled, reordered);
+    const out = scratchFile('typed.json');
+    const r = await w.run(['preview', '--list', LIST, '--sheet', filled, '--out', out]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /羊腩（备注为带筋整块） · 古法羊腩煲：空白 → 本次参考 3 千克/);
+    const draft = JSON.parse(readFileSync(out, 'utf8'));
+    assert.equal(draft.sheetUsed, filled); assert.equal(draft.transcriptUsed, false); assert.equal(draft.preview.changes[0].origin, 'manual');
+    const sent = await w.run(['confirm', '--list', LIST, '--preview', out, '--yes']);
+    assert.equal(sent.status, 0, sent.stderr);
+    assert.deepEqual(w.confirms()[0].body.changes[0], {ingredientRef: draft.preview.changes[0].ingredientRef, snapshotRefs: draft.preview.changes[0].snapshotRefs, operation: 'set', quantity: {value: 3, unit: 'kg'}});
+    assert.deepEqual(w.stored().items.find(item => item.reference).reference.quantity, {value: 3, unit: 'kg'});
+    // A sheet with a row the list does not have, or with one missing, is refused here and nothing is sent.
+    // Comparing needs the sheet the service cuts now, so one read is made; what matters is that nothing is judged or written.
+    const sentBefore = w.seen.filter(entry => entry.method === 'POST').length, writes = w.repo.writeCalls().length;
+    const stray = reordered.replace(lines[lambIndex].split('","')[7], 'kbri-not-in-this-list');
+    writeFileSync(filled, stray);
+    const r1 = await w.run(['preview', '--list', LIST, '--sheet', filled, '--out', scratchFile('x.json')]);
+    assert.equal(r1.status, 4); assert.match(r1.stderr, /录入表和导出的模板对不上/); assert.equal(w.seen.filter(entry => entry.method === 'POST').length, sentBefore, 'a sheet that does not match is not judged');
+    const dropped = [lines[0], ...lines.slice(1).filter((_, index) => index + 1 !== lambIndex)].join('\n') + '\n';
+    writeFileSync(filled, dropped);
+    assert.equal((await w.run(['preview', '--list', LIST, '--sheet', filled, '--out', scratchFile('x.json')])).status, 4);
+    assert.equal(w.seen.filter(entry => entry.method === 'POST').length, sentBefore);
+    assert.equal(w.repo.writeCalls().length, writes, 'nothing was written');
+    // The JSON sheet takes the same road. Its read-me columns are ignored: what is shown comes from the saved list.
+    const blank = scratchFile('blank.json');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', blank])).status, 0);
+    const sheetJson = JSON.parse(readFileSync(blank, 'utf8'));
+    const at = lambIndex - 1;
+    sheetJson.items[at] = {...sheetJson.items[at], operation: 'clear', label: '伪造的名字', original: '999斤'};
+    writeFileSync(blank, JSON.stringify(sheetJson));
+    const viaJson = await w.run(['preview', '--list', LIST, '--sheet', blank, '--out', scratchFile('j.json')]);
+    assert.equal(viaJson.status, 0, viaJson.stderr);
+    assert.match(viaJson.stdout, /羊腩（备注为带筋整块） · 古法羊腩煲：本次参考 3 千克 → 清除/); assert.doesNotMatch(viaJson.stdout, /伪造|999/);
+    assert.equal(JSON.parse(readFileSync(scratchFile('j.json'), 'utf8')).preview.changes[0].origin, 'manual');
+  } finally { await w.close(); }
+});
+
+test('a stale lock, an edited preview and a reused request number each stop with the difference said, and nothing is written', async () => {
+  const w = await opened();
+  try {
+    const out = scratchFile('a.json');
+    assert.equal((await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考三公斤', '--out', out])).status, 0);
+    const draft = JSON.parse(readFileSync(out, 'utf8'));
+    // Someone else saves a decision first: the lock the sheet was cut from no longer matches.
+    const changed = core.applyShoppingDecision(w.stored(), w.stored().items[0].ingredientRef, 'buy');
+    const other = await call(worker, w.env, 'POST', BASE, {headers: {...bearer('chef'), 'If-Match': w.created.body.blobSha}, body: changed});
+    assert.equal(other.status, 200, JSON.stringify(other.body));
+    const stale = await w.run(['confirm', '--list', LIST, '--preview', out, '--yes']);
+    assert.equal(stale.status, 4); assert.match(stale.stderr, /服务拒绝（409/);
+    assert.equal(w.stored().items.some(item => item.reference), false, 'a taken lock writes nothing');
+    // The preview file is edited after the fact: its rows no longer match the digest the service judged.
+    const fresh = scratchFile('b.json');
+    assert.equal((await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考三公斤', '--out', fresh])).status, 0);
+    const b = JSON.parse(readFileSync(fresh, 'utf8'));
+    const edited = structuredClone(b); edited.preview.changes[0].quantity = {value: 4, unit: 'kg'};
+    writeFileSync(fresh, JSON.stringify(edited));
+    const forged = await w.run(['confirm', '--list', LIST, '--preview', fresh, '--yes']);
+    assert.equal(forged.status, 4); assert.match(forged.stderr, /确认的行和预览不一致/);
+    assert.equal(w.stored().items.some(item => item.reference), false);
+    // The same request number with another value than it already saved: refused as a mismatch, not saved twice.
+    assert.equal((await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考三公斤', '--out', out])).status, 0);
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', out, '--yes'])).status, 0);
+    const four = scratchFile('four.json');
+    assert.equal((await w.run(['preview', '--list', LIST, '--transcript', '这次午餐羊腩参考四公斤', '--out', four])).status, 0);
+    const reused = JSON.parse(readFileSync(four, 'utf8')); reused.requestId = JSON.parse(readFileSync(out, 'utf8')).requestId;
+    writeFileSync(four, JSON.stringify(reused));
+    const mismatch = await w.run(['confirm', '--list', LIST, '--preview', four, '--yes']);
+    assert.equal(mismatch.status, 4); assert.match(mismatch.stderr, /这个请求编号保存过别的内容/);
+    assert.deepEqual(w.stored().items.find(item => item.reference).reference.quantity, {value: 3, unit: 'kg'});
+  } finally { await w.close(); }
+});
+
+test('no key, a wrong key or an unknown list stop before anything is asked; the key never appears in any output', async () => {
+  const w = await opened();
+  try {
+    const none = await w.run(['show', '--list', LIST], {token: ''});
+    assert.equal(none.status, 2); assert.match(none.stderr, /没有钥匙/); assert.equal(w.seen.length, 0);
+    const wrong = await w.run(['show', '--list', LIST], {token: `not-a-key-${'x'.repeat(40)}`});
+    assert.equal(wrong.status, 4); assert.match(wrong.stderr, /401/); assert.equal(`${wrong.stdout}${wrong.stderr}`.includes('not-a-key'), false);
+    const missing = await w.run(['show', '--list', 'shop-no-such-list']);
+    assert.equal(missing.status, 4); assert.match(missing.stderr, /没找到这份清单/);
+    const ok = await w.run(['show', '--list', LIST]);
+    assert.equal(ok.status, 0);
+    for (const output of [ok, wrong, missing]) assert.equal(`${output.stdout}${output.stderr}`.includes(TOKENS.buyer), false, 'the key is never echoed');
+    assert.equal(`${ok.stdout}${ok.stderr}`.includes(w.apiBase), false, 'the service address is not echoed either');
+    const usage = await w.run(['preview', '--list', LIST]);
+    assert.equal(usage.status, 2); assert.match(usage.stderr, /缺少 --out/);
+  } finally { await w.close(); }
+});
+
+test('the readback names the scope and counts the untouched rows, for a list of any size', () => {
+  const change = {ingredientRef: 'kbri-a', status: 'ready', operation: 'set', quantity: {value: 3, unit: 'kg'}, before: null, row: 4, dish: '古法羊腩煲', label: '羊腩', reasons: []};
+  const preview = {listId: LIST, expectedBlobSha: 'f'.repeat(40), basis: {selection: SELECTION}, changes: [change], notes: []};
+  assert.match(readback(preview, 46), /只改这 1 项，其他 45 项不动。可以确认。$/);
+  assert.match(readback(preview, 7), /12 月 14 日午餐/);
+  const wide = {...preview, basis: {selection: [...SELECTION, ...SELECTION, ...SELECTION, ...SELECTION]}};
+  assert.match(readback(wide, 46), /12 月 14 日午餐、12 月 14 日午餐、12 月 14 日午餐等 4 餐/);
+  assert.throws(() => parseArgs(['confirm', '--list', LIST]), /缺少 --preview/);
+  assert.throws(() => parseArgs(['template', '--list', LIST, '--out']), /后面要有内容/);
+  assert.throws(() => confirmRows({format: 'shopping-reference-confirm-draft/1', listId: LIST, requestId: 'ref-00000001', previewDigest: 'f'.repeat(64), preview: {listId: LIST, ready: false, changes: [{status: 'needs-input', label: '羊腩', reasons: ['missing-unit'], row: 4}]}}), /还有 1 行没有补齐/);
+});

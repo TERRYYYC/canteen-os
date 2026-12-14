@@ -504,6 +504,11 @@ const CONTRACT_ERRORS: Record<string, Record<Lang, string>> = {
   TECHNIQUE_NOT_FOUND: { zh: "未找到所选技法，请重新选择已保存技法或保留未录", en: "The selected technique was not found. Select a saved technique or leave it unrecorded", uk: "Вибрану техніку не знайдено. Виберіть збережену або залиште незаписаною" },
   conflict: { zh: "有人改过这份资料，本地草稿已保留，请先核对", en: "This document changed. Your draft is kept; review it before saving", uk: "Документ змінився. Чернетку збережено локально; перевірте зміни" },
   format_downgrade: { zh: "这份资料已用新版格式保存，不能用旧格式覆盖", en: "This document uses a newer format and cannot be overwritten with the old format", uk: "Документ має новий формат; старий формат не може його перезаписати" },
+  // 本单参考量（ADR-0013 §4）：模板、行、请求编号和基准四种冲突。
+  stale_template: { zh: "清单已经更新，请重新导出模板再预览", en: "The list changed. Export the template again and preview once more", uk: "Список змінився. Експортуйте шаблон ще раз і повторіть перегляд" },
+  row_changed: { zh: "这一行被拆分或合并过，请重新导出模板", en: "This row was split or merged. Export the template again", uk: "Цей рядок розділили чи об’єднали. Експортуйте шаблон ще раз" },
+  request_mismatch: { zh: "这个请求编号保存过别的内容，请重新预览后再确认", en: "This request ID already saved different content. Preview again before confirming", uk: "Цей ідентифікатор запиту вже зберіг інший вміст. Перед підтвердженням повторіть перегляд" },
+  reference_stale: { zh: "换了资料版本，本次参考量不沿用；请重新口述或填写", en: "The source revision changed, so this reference is not carried over. Dictate or type it again", uk: "Версія джерела змінилася, тому це довідкове значення не переноситься. Продиктуйте або введіть його ще раз" },
   review_required: { zh: "来源或范围变了，请先保存复核结果，再逐项确认", en: "Sources or scope changed. Save the reviewed list, then confirm each item", uk: "Джерела або обсяг змінилися. Збережіть перевірений список, потім підтвердьте позиції" },
   unsupported_format: { zh: "这个编辑页暂不支持资料的新格式", en: "This editor does not yet support the document format", uk: "Цей редактор поки не підтримує формат документа" },
   revision_unavailable: { zh: "无法读取指定版本的资料", en: "The requested version is unavailable", uk: "Запитана версія недоступна" },

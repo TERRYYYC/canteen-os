@@ -58,8 +58,11 @@ export function inputs(revision){
  return {menuPlans:{'team-week':{schemaVersion:'3',meals}},dishes:{'ribs-dish':{schemaVersion:'3',name:{zh:'红烧排骨',en:'Braised ribs',uk:'Тушковані реберця'},baseServings:2,status:'active',components,steps:[]}},ingredients,techniques:[]};
 }
 let serial=0;
-/** `patch(data,revision)` may edit the served catalog and plans of a revision in place before any use (list creation and every read). */
-export async function setup({lang='en',patch,mac=false}={}){
+/**
+ * `patch(data,revision)` may edit the served catalog and plans of a revision in place before any use (list creation and every read).
+ * `selection` is the scope of the saved list; it defaults to the one lunch slot.
+ */
+export async function setup({lang='en',patch,mac=false,serve,selection:slots=selection}={}){
  const data=revision=>{const d=inputs(revision);patch?.(d,revision);return d;};
  const priorGlobals=new Map(['HTMLElement','MutationObserver','window','location','document','localStorage','sessionStorage','navigator'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
  const restoreGlobals=()=>{for(const [key,descriptor] of priorGlobals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];}};
@@ -69,13 +72,15 @@ export async function setup({lang='en',patch,mac=false}={}){
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
  const page=await import(`${pathToFileURL(file)}?case=${++serial}`),calls=[],writes=[],sources=new Map(),history=new Map(),gates=[];
  let identity=1,current=A,seq=0,post='success',planFails=false;
- const list=page.createShoppingList('team-shop',{sourceRevision:A,selection},data(A),'2');
+ const list=page.createShoppingList('team-shop',{sourceRevision:A,selection:slots},data(A),'2');
  sources.set('team-shop',{content:list,commit:'c'.repeat(40),blobSha:'initial'});history.set(`team-shop:${'c'.repeat(40)}`,sources.get('team-shop'));
  const json=x=>Response.json(clone(x)),failure=(status,code)=>Response.json({ok:false,errors:[{path:'',code,message:code}]},{status});
  // One API object per page load: reopening after a reload gets its own boundary, as in the browser.
  const makeApi=()=>page.createTeamMealsApi('https://purchase-fixed-basis.invalid',{mode:'mock',identity:()=>identity,token:()=>`explicit-fixture-${identity}`,fetch:async(url,init)=>{
   const u=new URL(url),call={path:u.pathname,revision:u.searchParams.get('revision'),method:init.method};calls.push(call);
   const gate=gates.find(g=>!g.claimed&&g.match(call));if(gate){gate.claimed=true;await gate.promise;}
+  // Optional routes of one feature (the this-list reference ones), ahead of the list write and the fixed reads.
+  const handled=serve?await serve({url:u,init,call,sources,history,json,failure:(status,code)=>failure(status,code)}):undefined;if(handled)return handled;
   if(init.method==='POST'){
    const id=u.pathname.split('/').at(-1),content=JSON.parse(init.body),headers=new Headers(init.headers),prior=sources.get(id);writes.push({id,content,match:headers.get('If-Match'),none:headers.get('If-None-Match')});
    if(post==='conflict'||(prior?headers.get('If-Match')!==prior.blobSha:headers.get('If-None-Match')!=='*')){post='success';return failure(409,'conflict');}

@@ -101,47 +101,107 @@
         "decision"
       ],
       "additionalProperties": false,
-      "allOf": [
-        {
-          "if": {
-            "required": [
-              "bought"
-            ]
-          },
-          "then": {
-            "properties": {
-              "decision": {
-                "const": "buy"
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "bought"
+              ]
+            },
+            "then": {
+              "properties": {
+                "decision": {
+                  "const": "buy"
+                }
               }
             }
           }
-        }
-      ]
-    },
-    "ShoppingItem": {
-      "type": "object",
-      "properties": {
-        "ingredientRef": {
-          "$ref": "common.schema.json#/$defs/Id"
-        },
-        "decision": {
-          "$ref": "#/$defs/ShoppingDecision"
-        },
-        "bought": {
-          "type": "boolean"
-        },
-        "previous": {
-          "$ref": "#/$defs/ShoppingPrevious"
-        },
-        "snapshotRefs": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "$ref": "common.schema.json#/$defs/Id"
-          }
-        }
+        ]
       },
+      "ShoppingReference": {
+        "type": "object",
+        "description": "本单参考量（ADR-0013 §4）：只属于这份清单的这一行，和购买判断存在同一个文件、同一把锁。数量是师傅这次口述或填写的确定值，和原方、备料、预计采购、购买判断各自独立；换基准或行被拆并后不沿用。不带 quantity 表示这一行已清除，修订号继续递增。只存确定数值、修订号和那次确认的请求编号；不存原话、录音、时间或录入方式",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "这一行参考量的第几次写入，从 1 起每次加一"
+          },
+          "requestId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$",
+            "description": "确认提交的幂等键：同一键重试沿用原结果，同键异值拒绝"
+          },
+          "quantity": {
+            "$ref": "common.schema.json#/$defs/Quantity"
+          }
+        },
+        "required": [
+          "revision",
+          "requestId"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "quantity"
+              ]
+            },
+            "then": {
+              "properties": {
+                "quantity": {
+                  "required": [
+                    "value"
+                  ],
+                  "properties": {
+                    "unit": {
+                      "enum": [
+                        "g",
+                        "kg",
+                        "ml",
+                        "l",
+                        "pcs",
+                        "pack",
+                        "tbsp",
+                        "tsp",
+                        "pinch"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ShoppingItem": {
+        "type": "object",
+        "properties": {
+          "ingredientRef": {
+            "$ref": "common.schema.json#/$defs/Id"
+          },
+          "decision": {
+            "$ref": "#/$defs/ShoppingDecision"
+          },
+          "bought": {
+            "type": "boolean"
+          },
+          "previous": {
+            "$ref": "#/$defs/ShoppingPrevious"
+          },
+          "snapshotRefs": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "common.schema.json#/$defs/Id"
+            }
+          },
+          "reference": {
+            "$ref": "#/$defs/ShoppingReference"
+          }
+        },
       "required": [
         "ingredientRef",
         "decision"
