@@ -66,8 +66,10 @@ function referenceService({catalog=()=>inputs(A)}={}){
   refuse(route,status,code){behavior=r=>r===route?({failure})=>failure(status,code):null;},
   /** The next confirm is saved, but its answer never arrives. */
   loseConfirm(){let once=true;behavior=r=>r==='/reference'&&once?(once=false,({sources,history,id,list,body})=>{land(list,sources,history,id,body);throw new TypeError('lost response');}):null;},
-  /**
-   * The next call to `route` is answered only when `release()` is called, so the cook can act while it is on its way.
+ /** The next confirm never reaches the service: nothing is saved, and no answer comes back. */
+ neverConfirm(){let once=true;behavior=r=>r==='/reference'&&once?(once=false,()=>{throw new TypeError('request never reached the service');}):null;},
+ /**
+  * The next call to `route` is answered only when `release()` is called, so the cook can act while it is on its way.
    * `lose`: the confirm lands, and its answer never arrives. `hide`: the confirm lands where the page cannot read the
    * list back. `landed` is what the confirm saved.
    */
@@ -476,6 +478,54 @@ test('replacing a saved reference shows what it was and what it will be',async()
  assert.equal(row.attrs['data-status'],'ready');
  assert.match(row.textContent,/5 千克/);assert.match(row.textContent,/原为 3 千克/,'the cook sees the value being replaced');
  assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,3,'a preview writes nothing');
+ w.cleanup();
+});
+
+test('a confirm whose result is not known is sent again only by its retry; a preview of other words neither sends it nor confirms in its place',async()=>{
+ // Review round 2, item 1. The first confirm never reaches the service. The cook then says five kilograms and previews it.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ w.service.neverConfirm();
+ await click(el,action(el,'confirm'),'confirm');
+ assert.match(node(el,'data-reference-error','true').textContent,/结果还不确定/);
+ await typed(el,'transcript','番茄参考五公斤');await preview(el);
+ assert.match(node(el,'data-reference-change',tomato.ingredientRef).textContent,/5 千克/,'the new words are judged and shown');
+ assert.ok(action(el,'retry'),'the request without an answer keeps its retry');
+ assert.match(node(el,'data-reference-error','true').textContent,/结果还不确定/,'and its result is still not known');
+ assert.equal(action(el,'confirm').disabled,true,'the new preview is not confirmed while that request is unanswered');
+ action(el,'confirm').click();await flush();
+ assert.equal(confirms(w).length,1,'a confirm of the new words does not send the old request again');
+ await click(el,action(el,'retry'),'retry');
+ const [first,retry]=confirms(w);
+ assert.deepEqual([confirms(w).length,retry.body],[2,first.body],'the retry is the request that was sent, word for word');
+ assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,3,'and it, not the words typed meanwhile, is what was saved');
+ assert.equal(action(el,'confirm').disabled,true,'the preview was cut from the list as it was: ask again before confirming');
+ await preview(el);
+ assert.match(node(el,'data-reference-change',tomato.ingredientRef).textContent,/5 千克（原为 3 千克）/);
+ assert.equal(action(el,'confirm').disabled,false);
+ await click(el,action(el,'confirm'),'confirm');
+ assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,5);
+ w.cleanup();
+});
+
+test('after a saved confirm this page could not read back, words typed or cancelled do not end the saved answer or the reading back',async()=>{
+ // Review round 2, item 1. The list was saved; only this page could not read it back.
+ const w=await withReference({lang:'zh'}),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const hidden=w.service.hold('/reference',{hide:true});
+ await click(el,action(el,'confirm'),'confirm');hidden.release();await flush();
+ await typed(el,'transcript','番茄参考五公斤');
+ assert.match(node(el,'data-reference-saved','true').textContent,/已保存 1 行本次参考量/,'typing does not wipe out the saved answer');
+ assert.match(node(el,'data-reference-reread','true').textContent,/没能重新读取/,'nor the reading back it still needs');
+ assert.equal(action(el,'confirm').disabled,true);
+ await click(el,action(el,'cancel'),'cancel');
+ assert.match(node(el,'data-reference-saved','true').textContent,/已保存 1 行本次参考量/,'cancel drops the draft, not the answer of the request that was sent');
+ assert.match(node(el,'data-reference-reread','true').textContent,/没能重新读取/);
+ assert.equal(confirms(w).length,1);
+ w.sources.set('team-shop',hidden.landed);
+ await click(el,action(el,'reread'),'read the list again');
+ assert.equal(node(el,'data-reference-reread','true'),undefined);
+ assert.match(el.textContent,/本次参考 3 千克/,'the row shows what was saved');
  w.cleanup();
 });
 

@@ -250,13 +250,16 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    for(const ref of fills.keys())if(!fresh.items.some(item=>item.ingredientRef===ref))fills.delete(ref);
    reference.template=fresh;return fresh;
   }
-  /** The draft changed. A preview of what was there confirms nothing; a confirm already sent keeps its own request. */
+  /**
+   * The draft changed. A preview of what was there confirms nothing; a confirm already sent keeps its own request.
+   * What the service did with that request, and whether this page has read the list back, are not the draft's to end.
+   */
   function editDraft(words=false){
    reference.revision++;
    // A pick is for a name in the words: new words may not hold that name any more.
    if(words)reference.picks={};
    if(reference.pending)return;
-   Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null,unread:null,error:null});
+   Object.assign(reference,{preview:null,previewOf:null,requestId:null,error:null});
   }
   /** A typed row joins the draft or leaves it. */
   function fill(ingredientRef:string,fill:ReferenceFill|null){
@@ -273,9 +276,10 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   /** Read only. The service judges the words and the typed rows against the saved list. */
   async function previewReference(){
    const transcript=reference.transcript.trim()||undefined;
-   // An emptied draft has nothing to confirm, and neither has the preview of what it held.
+   // An emptied draft has nothing to confirm, and neither has the preview of what it held. The request already sent
+   // is not answered for good: its error stays until its retry does.
    if(!transcript&&!reference.fills.size){
-    if(live())Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null,error:null});
+    if(live())Object.assign(reference,{preview:null,previewOf:null,...(reference.pending?{}:{requestId:null,error:null})});
     return;
    }
    const asked=reference.revision;
@@ -284,19 +288,22 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     const result=await form.previewReference(referenceSheet({...reference,template})!,transcript,live,reference.picks);
     // The answer is of the draft it was asked for. If the cook has typed since, it describes what is no longer there.
     if(!live()||reference.revision!==asked)return;
-    // A preview is one content; confirmed, it gets a request ID of its own.
-    if(result)Object.assign(reference,{preview:result,previewOf:asked,requestId:null,saved:null,unread:null,error:null});
+    // A preview is one content; confirmed, it gets a request ID of its own. What the service did with the request
+    // sent before it, and whether this page has read it back, are kept: they end with a retry or a reading, not a preview.
+    if(result)Object.assign(reference,{preview:result,previewOf:asked,...(reference.pending?{}:{requestId:null,error:null})});
    }catch(e){if(live()&&reference.revision===asked){reference.error=e;if(e instanceof ApiError&&e.status===409)await refreshAfterConflict();}}
   }
   /**
    * The one write. A first confirm is the ready rows of the preview of the draft as it stands, under the blob its
    * sheet was cut from. A retry is the request that was already sent, word for word, whatever the draft is now.
+   * They are two doors: a request not answered for good is sent again only by its retry. The confirm of the draft as
+   * it stands now is another request, and waits until that one is answered for good.
    */
-  async function confirmReference(){
+  async function confirmReference(retry=false){
    // The request is kept apart from the draft: the cook may go on typing while it is on its way or unanswered.
-   const sent=reference.pending??referencePendingConfirm(reference);
+   const sent=retry?reference.pending:reference.pending?null:referencePendingConfirm(reference);
    if(!sent||!form.canReference)return;
-   reference.requestId=sent.confirm.requestId;reference.pending=sent;
+   reference.requestId=sent.confirm.requestId;reference.pending=sent;reference.saved=null;
    try{
     const outcome=await form.confirmReference(sent.confirm,live);
     if(!live())return;
@@ -351,8 +358,10 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     onFill:(ingredientRef,change)=>{fill(ingredientRef,change);void run(previewReference,'read',false,'reference');},
     onPreview:()=>void run(previewReference,'read',false,'reference'),
     onConfirm:()=>void run(confirmReference,'c1',false,'reference'),
-    onCancel:()=>{const {template}=reference;Object.assign(reference,createReferencePanelState(),{template});touch(view);paint();},
-    onRetry:()=>void run(confirmReference,'c1',false,'reference'),
+     // Cancel drops the draft. What the service did with the request that was sent, and the reading back it still
+     // needs, are not the draft's.
+     onCancel:()=>{const {template,unread,saved}=reference;Object.assign(reference,createReferencePanelState(),{template,unread,saved});touch(view);paint();},
+     onRetry:()=>void run(()=>confirmReference(true),'c1',false,'reference'),
     onReread:()=>void run(rereadSaved,'read',false,'reference'),
    }));
    // Opening the panel is the first thing that reads about references: the typed row needs the list's rows to choose from.

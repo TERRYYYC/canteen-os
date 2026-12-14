@@ -35,6 +35,7 @@ const words={
  replayed:['这次请求之前已经保存过，没有重复写入。','This request was already saved; nothing was written twice.','Цей запит уже було збережено; повторно нічого не записано.'],
  unknown:['结果还不确定。重试会沿用同一个请求编号，不会重复保存。','The result is not known yet. A retry keeps the same request ID and cannot save twice.','Результат ще невідомий. Повторний запит збереже той самий ідентифікатор і не збереже двічі.'],
  saveFirst:['清单有未保存的修改；先保存清单，再确认参考量。','The list has unsaved changes. Save the list before confirming references.','У списку є незбережені зміни. Збережіть список, а потім підтверджуйте значення.'],
+ resolveFirst:['上一次确认还没有结果。先重试那一次；它保存了，这份预览要重新预览才能确认。','The last confirm has no answer yet. Retry that one first; once it is saved, preview this again before confirming it.','Попереднє підтвердження ще без відповіді. Спершу повторіть його; коли воно збережеться, зробіть цей перегляд ще раз, перш ніж підтверджувати.'],
  // The input has changed under a preview, or the page could not read back what the service saved.
  stale:['输入改过了，这份预览对应的是之前的输入。请重新预览。','The input changed; this preview is of what was there before. Preview again.','Вхідні дані змінилися; цей перегляд показує те, що було раніше. Перегляньте ще раз.'],
  noRow:['没有说是哪一行','No row was named','Не вказано, який рядок'],
@@ -204,12 +205,15 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  const button=(label:string,run:()=>void,name:string,primary=false)=>{const node=action(label,run,primary);node.setAttribute('data-reference-action',name);return node;};
  const previewButton=button(t('preview'),options.onPreview,'preview');previewButton.disabled=busy;
  // Nothing is confirmed while the last saved request has not been read back: this page does not hold the list as it is saved.
+ // Nor while a request is not answered for good: it alone may be sent again, by its retry.
  const confirm=button(confirmLabel(count,lang),options.onConfirm,'confirm',true);
- confirm.disabled=busy||!canConfirm||!!state.error||!!state.unread||!ready;
+ confirm.disabled=busy||!canConfirm||!!state.error||!!state.unread||!!state.pending||!ready;
  const cancel=button(t('cancel'),options.onCancel,'cancel');cancel.disabled=busy||!draft||!!state.pending;
  box.append(h('div',{class:'tm-purchase-actions'},previewButton,confirm,cancel));
  if(!saved)box.append(h('p',{class:'muted','data-reference-blocked':'unsaved'},t('notSaved')));
  else if(ready&&!canConfirm)box.append(h('p',{class:'muted','data-reference-blocked':'dirty'},t('saveFirst')));
+ // A preview of the draft as it stands now is shown beside the request that has no answer; it says why its confirm is closed.
+ else if(ready&&unknown)box.append(h('p',{class:'muted','data-reference-blocked':'unresolved'},t('resolveFirst')));
  if(unknown){
   box.append(h('p',{class:'tm-error',role:'alert','data-reference-error':'true'},t('unknown')));
   const retry=button(t('retry'),options.onRetry,'retry');retry.disabled=busy||!canConfirm;box.append(retry);
