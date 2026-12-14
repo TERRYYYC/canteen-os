@@ -224,6 +224,31 @@ export interface EstimateReason { code: EstimateReasonCode; source?: IngredientS
 export type IngredientEstimate = {ingredientRef: Id; status:'complete'; reasons:EstimateReason[]; lines:ProcurementLine[]}
   | {ingredientRef: Id; status:'unavailable'; reasons:EstimateReason[]};
 export interface ShoppingEstimate { items:IngredientEstimate[]; budgetStatus:'complete'|'incomplete'|'not-applicable' }
+/** Older KB snapshots put an original recipe conversion in qty. Preserve
+ * the snapshot for replay, but only count kitchen quantities (ADR-0012). */
+export function hasKitchenQuantity(dish: AnyDish, component: NonNullable<AnyDish['components']>[number]): boolean {
+  return !!component.qty && (dish.provenance?.source !== 'knowledge' || ('qtySource' in component && !!component.qtySource));
+}
+
+/** A complete net amount depends on meal sources, not purchase specifications. */
+export function plannedNetQuantity(item: IngredientReferences, {dishes,collection}: Pick<TeamMealsProjection,'dishes'|'collection'>): Quantity | undefined {
+  if (collection.coverage.enumeration !== 'complete') return;
+  const unit = item.sources[0]?.scaledQty?.unit;
+  if (!unit || !['g', 'kg', 'ml', 'l', 'pcs'].includes(unit)) return;
+  let total = 0;
+  for (const source of item.sources) {
+    const dish = lookup(dishes,source.dishRef);
+    const component = dish?.components?.[source.componentIndex];
+    if (dish?.status !== 'active' || !component || component.ingredientRef !== (source.ingredientRef ?? item.ingredientRef)
+      || !hasKitchenQuantity(dish,component)) return;
+    const {scaledQty} = source;
+    if (scaledQty?.unit !== unit || scaledQty.value === undefined || scaledQty.value <= 0) return;
+    total += scaledQty.value;
+  }
+  const value = Number(total.toPrecision(12));
+  if (Number.isFinite(value)) return {value, unit};
+}
+
 export function estimateShoppingList(inputs: TeamMealInputs, selection: ShoppingSelection[], at: string, identity:'canonical'|'snapshot'='canonical'): ShoppingEstimate {
   // at is deliberately caller-owned; expansion has no clock and no price recomputation.
   void at;
@@ -248,8 +273,10 @@ export function estimateShoppingList(inputs: TeamMealInputs, selection: Shopping
       const add=(code:EstimateReasonCode)=>reasons.push({code,source:clone(source)});
       if (!source.plannedServings || !Number.isFinite(source.plannedServings)) add('missing-planned-servings');
       if (!source.baseServings || !Number.isFinite(source.baseServings)) add('missing-base-servings');
-      if (lookup(inputs.dishes,source.dishRef)?.status !== 'active') add('dish-not-active');
-      if (!source.qty) add('missing-qty');
+      const dish=lookup(inputs.dishes,source.dishRef);
+      const component=dish?.components?.[source.componentIndex];
+      if (dish?.status !== 'active') add('dish-not-active');
+      if (!source.qty || !dish || !component || !hasKitchenQuantity(dish,component)) add('missing-qty');
       else if (source.qty.unit==='to-taste') add('to-taste');
       else if (!source.qty.value || !Number.isFinite(source.qty.value)) add('missing-qty');
       else if (ingredient?.baseUnit && convertQuantity(source.qty.value,source.qty.unit,ingredient.baseUnit,ingredient as Ingredient)===null) add('unit-conversion-missing');

@@ -8,6 +8,7 @@ import {dirname,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {test,after} from 'node:test';
 import {publishedFixture} from './published-fixture.mjs';
+import {estimateShoppingList,projectTeamMeals} from '../../core/dist/index.js';
 const here=dirname(fileURLToPath(import.meta.url)),require=createRequire(import.meta.url),vr=createRequire(require.resolve('vite/package.json')),esbuild=await import(pathToFileURL(vr.resolve('esbuild')));
 const dir=await mkdtemp(join(tmpdir(),'purchase-readonly-'));
 const fixture=publishedFixture('normal');
@@ -262,6 +263,43 @@ test('read-only copy follows the shown all, day and week scope with its own date
  assert.equal(texts.size,4,'each scope copies its own text');
  const f=await mount({lang:'zh',rest:'new/week-41/day/2026-10-06'});
  try{const {button,area}=copyParts(f.el);assert.equal(button.disabled,true,'an empty range has nothing to copy');assert.equal(area.value,'');}finally{f.cleanup();}
+});
+
+test('all public scopes discard old KB estimates and keep the valid sibling order across snapshot and canonical keys',async()=>{
+ const planId='week-41',date='2026-10-05',mealType='lunch',selection=[{menuPlanRef:planId,date,mealType}];
+ const measured={kind:'measured',by:'chef',date};
+ const ingredient=(zh,id)=>({schemaVersion:'3',name:{zh},baseUnit:'g',yield:1,yieldSource:measured,trackStock:false,
+  canonicalIngredientId:id,canonicalIngredientVersion:1,purchase:{supplier:'测试供货',packSize:100,packUnit:'g'}});
+ const inputs={
+  menuPlans:{[planId]:{schemaVersion:'3',margin:1,meals:[{date,mealType,dishRef:'recipe',plannedServings:4}]}},
+  dishes:{recipe:{schemaVersion:'3',status:'active',name:{zh:'测试菜'},baseServings:2,components:[
+   {ingredientRef:'beef',qty:{value:1000,unit:'g'},originalAmount:'1000 克'},
+   {ingredientRef:'onion',qty:{value:60,unit:'g'},qtySource:measured},
+  ]}},
+  ingredients:{beef:ingredient('牛腩','00000000-0000-4000-8000-000000000001'),onion:ingredient('洋葱','00000000-0000-4000-8000-000000000002')},techniques:[],
+ };
+ // Recreate the old numeric estimate before attaching KB provenance, as if every qty were a kitchen amount.
+ const estimates=estimateShoppingList(inputs,selection,date,'snapshot');
+ assert.equal(estimates.items.find(item=>item.ingredientRef==='beef').lines[0].line.packs,20);
+ inputs.dishes.recipe.provenance={source:'knowledge',recipeId:'00000000-0000-4000-8000-000000000003',recipeVersion:1,snapshotHash:'a'.repeat(64)};
+ const projection=projectTeamMeals(inputs,{sourceRevision:fixture.revision,selection},{identity:'snapshot'});
+ const source={manifest:fixture.manifest,projection:{...projection,estimates,assets:[],issues:[]}};
+ for(const scope of ['all','day/'+date,'week/'+date]){
+  const f=await mount({lang:'zh',mode:'real',local:true,source,rest:'new/'+planId+'/'+scope});
+  try{
+   const row=name=>cls(f.el,'tm-material').find(item=>item.textContent.includes(name));
+   assert.match(cls(row('牛腩'),'tm-usage-value')[0].textContent,/原方 1000 克/);
+   assert.equal(cls(row('牛腩'),'tm-estimate-value')[0].textContent,'待定',scope);
+   assert.match(cls(row('洋葱'),'tm-estimate-value')[0].textContent,/200 克/);
+   for(const kind of ['suppliers','section']){
+    const card=walk(f.el).find(n=>n.attrs['data-copy']===kind),copy=tags(card,'TEXTAREA')[0].value;
+    assert.match(copy,/牛腩  数量待定/);
+    assert.match(copy,/洋葱  2 包 × 100 g（共 200 g）/);
+    assert.doesNotMatch(copy,/20 包|2 kg|1000 克/);
+   }
+   assert.deepEqual(f.calls,[]);
+  }finally{f.cleanup();}
+ }
 });
 
 test('read-only copy names candidates without an estimate as 数量待定 and keeps them out of any total',async()=>{

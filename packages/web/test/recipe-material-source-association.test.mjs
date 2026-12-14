@@ -40,6 +40,27 @@ function render(projection,id,lang) {
  after(()=>{stop();el.remove();});return el;
 }
 
+test('purchase dish details localize unknown amounts and distinguish original wording from sourced kitchen amounts',()=>{
+ const projection=structuredClone(fixture());
+ const [weight,text,blank,net]=projection.dishes.recipe.components;
+ Object.assign(weight,{originalAmount:'5斤',qty:{value:2500,unit:'g'}});
+ text.originalAmount='一片';
+ blank.originalAmount='未录用量';
+ Object.assign(net,{originalAmount:'两斤',originalQty:{value:1000,unit:'g'},qty:{value:25,unit:'g'},qtySource:{kind:'measured',by:'chef',date:'2026-10-01'}});
+ for(const [lang,missing] of [['zh','用量未录'],['en','Quantity not recorded'],['uk','Кількість не записано']]){
+  const el=new Element('main');document.body.append(el);
+  const stop=renderTeamDetails(el,{lang,projection,kind:'dish',id:'recipe',href:()=> '#/purchase'});
+  const cards=el.querySelectorAll('[data-component-index]');
+  assert.doesNotMatch(el.textContent,/未录用量|\bknowledge\b/);
+  assert.match(cards[0].textContent,/5斤 \(2[,.]5 /);
+  assert.ok(cards[1].textContent.includes('一片')&&!cards[1].textContent.includes(missing));
+  assert.ok(cards[2].textContent.includes(missing));
+  assert.match(cards[3].textContent,/25 /);
+  assert.match(cards[3].textContent,/两斤 \(1 /);
+  stop();el.remove();
+ }
+});
+
 test('a concrete canonical snapshot shows only its own sources while retaining repeated meals and components',()=>{
  for(const lang of ['zh','en','uk'])for(const [id,indices]of [['snapshot-one',[0,2]],['snapshot-two',[1]]]) {
   const projection=fixture(),before=JSON.stringify(projection),el=render(projection,id,lang),sources=el.querySelectorAll('.tm-detail-source-recipe');

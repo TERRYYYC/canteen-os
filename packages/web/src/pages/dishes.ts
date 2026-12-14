@@ -14,6 +14,7 @@ import { word } from './record-display';
 import { publishedPlanPicker } from './published-plan-picker';
 import { onDetached } from './team-ui';
 import { rawQuantityText, recordedAmountText } from './prep';
+import { kitchenRecipeLabel, originalQuantity } from './quantity-text';
 import { ALL_KINDS, dishUnknownLine, unknownLine, unknownsAt } from './recipe-unknowns';
 
 const copy = {
@@ -59,7 +60,7 @@ type Component = NonNullable<AnyDish['components']>[number];
  */
 export function originalAmount(component: Component, lang: Lang): { amount: string; wording?: string; unrecorded?: true } {
   const recorded = recordedAmountText('originalAmount' in component ? component.originalAmount : undefined);
-  const qty = component.qty;
+  const qty = originalQuantity(component);
   if (qty?.unit === 'to-taste') return { amount: rawQuantityText(qty, lang), wording: recorded && recorded !== '适量' ? recorded : undefined };
   if (qty?.value !== undefined) {
     // "500 g" recorded for 500 g is the same amount in another language's words, not a different wording.
@@ -67,6 +68,8 @@ export function originalAmount(component: Component, lang: Lang): { amount: stri
     return { amount: rawQuantityText(qty, lang), wording: recorded && !same ? recorded : undefined };
   }
   if (recorded) return { amount: recorded };
+  if (component.qty && 'qtySource' in component && component.qtySource)
+    return { amount: `${kitchenRecipeLabel(lang)}: ${rawQuantityText(component.qty, lang)}` };
   return { amount: rawQuantityText(qty, lang), unrecorded: true };
 }
 

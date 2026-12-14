@@ -3,6 +3,7 @@ import type {IngredientSource, ReferenceIssue, ShoppingEstimate, ShoppingList, T
 import {pick, type Lang} from '../i18n';
 import {text} from './team-ui';
 import {displayQuantity,quantityText} from './quantity-text';
+import {purchaseAmounts} from './purchase-amounts';
 import {reasonText, shoppingText, type ShoppingWord} from './purchase-list';
 
 const words={
@@ -44,8 +45,9 @@ export function shoppingCopy(list:ShoppingList,projection:TeamMealsProjection,la
    const id=item.ingredientRef,label=name('ingredient',id),ingredient=Object.hasOwn(projection.ingredients,id)?projection.ingredients[id]:undefined;
    lines.push(`${label} — ${t(group)}${ingredient?.role?` · ${t(ingredient.role)}`:''}`);
    for(const source of projection.collection.items.find(x=>x.ingredientRef===id)?.sources??[]){
-    const original=source.originalAmount||quantityText(source.qty,lang);
-    const kitchen=source.originalAmount&&source.qty?` · ${w('kitchen')}: ${quantityText(source.qty,lang)}`:'';
+    const amounts=purchaseAmounts(projection.dishes,id,source,lang);
+    const original=amounts.original??displayQuantity(undefined,lang);
+    const kitchen=amounts.kitchen?` · ${w('kitchen')}: ${amounts.kitchen}`:'';
     lines.push(`  ${t('sources')}: ${path(source)} · ${w('original')}: ${original}${kitchen} · ${w('planned')}: ${source.plannedServings??reason('missing-planned-servings')} · ${w('base')}: ${source.baseServings??reason('missing-base-servings')}`);
    }
    const reference=estimate.items.find(x=>x.ingredientRef===id);
