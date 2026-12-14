@@ -82,7 +82,7 @@ export class KitchenCatalog {
       .map(row => `source:${row.source_item_id}`)];
   }
   latestRow(rowId, field, fingerprint, lineages) {
-    return this.repo.one(`SELECT value,basis FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
+    return this.repo.one(`SELECT value,basis,batch_id FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
       ORDER BY rowid DESC LIMIT 1`, rowId, field, fingerprint, ...lineages);
   }
   // A person's explicit choice for one row (bind, or explicitly not bind), traced by lineage and row id, never by
@@ -94,16 +94,36 @@ export class KitchenCatalog {
     const basis = JSON.parse(row.basis);
     return basis.decision === 'auto' ? null : { value: row.value, basis };
   }
+  // A person's role for one row (Astra's design 003e519): set by hand, or set back to 未分类 (value null). Traced by
+  // lineage and row id like a binding decision, and kept apart from it.
+  humanRole(rowId, lineages) {
+    return this.repo.one(`SELECT value,basis FROM kitchen_results WHERE row_id=? AND field='role' AND origin='human' AND lineage IN (${lineages.map(() => '?').join(',')})
+      ORDER BY rowid DESC LIMIT 1`, rowId, ...lineages) ?? null;
+  }
+  // The document's role came from AI if AI recorded this very value for this row in its lineage (on any basis).
+  aiRole(rowId, value, lineages) {
+    return Boolean(this.repo.one(`SELECT 1 FROM kitchen_results WHERE row_id=? AND field='role' AND origin='ai' AND value=? AND lineage IN (${lineages.map(() => '?').join(',')}) LIMIT 1`,
+      rowId, value, ...lineages));
+  }
   rowField(rowId, field, fingerprint, documentValue, lineages) {
     if (field === 'ingredient') {
       const human = this.humanDecision(rowId, lineages);
       if (human) return { value: human.value, status: 'human', origin: 'human', decision: human.basis.decision };
     }
+    if (field === 'role') {
+      const human = this.humanRole(rowId, lineages);
+      if (human) return { value: human.value, status: 'human', origin: 'human' };
+    }
     const result = this.latestRow(rowId, field, fingerprint, lineages);
     const basis = result ? JSON.parse(result.basis) : undefined;
     if (!documentValue && result?.value === null && basis?.outcome === 'proposed')
       return { value: null, status: 'proposed', origin: 'ai', proposal: { key: basis.key, standardName: basis.identity?.standardName?.zh } };
-    if (documentValue) return result?.value === documentValue ? { value: documentValue, status: 'classified', origin: 'ai' } : { value: documentValue, status: 'kept', origin: null };
+    if (documentValue) {
+      if (result?.value === documentValue) return { value: documentValue, status: 'classified', origin: 'ai' };
+      // A role AI wrote, whose basis has changed since: judged again. A person's role, or one of unknown origin, is kept.
+      if (field === 'role' && !result && this.aiRole(rowId, documentValue, lineages)) return { value: documentValue, status: 'stale', origin: 'ai' };
+      return { value: documentValue, status: 'kept', origin: null };
+    }
     if (result) return { value: result.value, status: result.value === null ? 'unknown' : 'recorded', origin: 'ai',
       ...(result.value === null && basis ? { reason: basis.outcome ?? 'unspecified', ...(basis.identity?.reason ? { note: basis.identity.reason } : basis.text ? { note: basis.text } : {}),
         ...(basis.conflictWith ? { proposed: basis.identity?.standardName?.zh, conflictWith: basis.conflictWith } : {}) } : {}) };
@@ -362,6 +382,9 @@ export class KitchenCatalog {
       if (!fresh) return { rowId: result.rowId, role: 'stale', binding: 'stale' };
       const role = result.role === 'unspecified' ? null : result.role;
       const ingredientId = binding.outcome === 'bound' ? binding.ingredientId : null;
+      // The row's role as it stood before this batch: a person's, AI's own on a changed basis (stale), or otherwise kept.
+      const lineages = this.lineagesOf(target), hasRole = Boolean(row.role && row.role !== 'unspecified');
+      const roleBefore = target.kind === 'candidate' ? null : this.rowField(row.id, 'role', result.fingerprint, hasRole ? row.role : null, lineages);
       this.insertResult(ctx, target, row.id, 'role', role, result.fingerprint, { text: result.roleBasis });
       this.insertResult(ctx, target, row.id, 'ingredient', ingredientId, result.fingerprint,
         { outcome: binding.outcome, identity: result.identity, ...(binding.key ? { key: binding.key } : {}), ...(binding.conflictWith ? { conflictWith: binding.conflictWith } : {}) });
@@ -371,11 +394,13 @@ export class KitchenCatalog {
       }
       const extra = ingredientId ? { ingredientId } : {};
       if (target.kind === 'candidate') return { rowId: row.id, role: role ? 'recorded' : 'unknown', binding: ingredientId ? 'recorded' : binding.outcome, ...extra };
-      const hasRole = Boolean(row.role && row.role !== 'unspecified'), change = {}, decided = Boolean(this.humanDecision(row.id, this.lineagesOf(target)));
-      if (!hasRole && role) change.role = role;
+      const change = {}, decided = Boolean(this.humanDecision(row.id, lineages)), personRole = roleBefore.status === 'human';
+      // Never over a person; over AI's own role only when its basis changed (Astra's design 003e519).
+      if (!personRole && (!hasRole || roleBefore.status === 'stale') && role && role !== row.role) change.role = role;
       if (!row.ingredientId && ingredientId && !decided) change.ingredientId = ingredientId;
       if (Object.keys(change).length) updates.set(row.id, change);
-      return { rowId: row.id, role: hasRole ? 'kept' : role ? 'applied' : 'unknown', binding: decided ? 'human' : row.ingredientId ? 'kept' : ingredientId ? 'bound' : binding.outcome, ...extra };
+      return { rowId: row.id, role: personRole ? 'human' : change.role ? 'applied' : hasRole ? 'kept' : role ? 'applied' : 'unknown',
+        binding: decided ? 'human' : row.ingredientId ? 'kept' : ingredientId ? 'bound' : binding.outcome, ...extra };
     });
     let after = target;
     if (target.kind === 'recipe' && updates.size) {
@@ -471,10 +496,17 @@ export class KitchenCatalog {
     const before = new Map((previous?.ingredients ?? []).map(row => [row.id, row.ingredientId ?? null]));
     const decisions = (recipe.ingredients ?? []).filter(row => (row.ingredientId ?? null) !== (before.get(row.id) ?? null))
       .map(row => ({ rowId: row.id, value: row.ingredientId ?? null, decision: row.ingredientId ? 'bind' : 'unbind', fingerprint: rowFingerprint(recipe, row) }));
-    if (!decisions.length) return;
+    // A role a person changed on an edit, including back to 未分类, is that person's role from now on (Astra's design
+    // 003e519). A first save records none: its roles are of unknown origin, which are kept anyway.
+    const roleOf = row => (row.role && row.role !== 'unspecified' ? row.role : null);
+    const earlier = new Map((previous?.ingredients ?? []).map(row => [row.id, roleOf(row)]));
+    const roles = previous ? (recipe.ingredients ?? []).filter(row => earlier.has(row.id) && earlier.get(row.id) !== roleOf(row))
+      .map(row => ({ rowId: row.id, value: roleOf(row), decision: roleOf(row) ? 'set' : 'clear', fingerprint: rowFingerprint(recipe, row) })) : [];
+    if (!decisions.length && !roles.length) return;
     const target = this.recipeTarget(id, version), ctx = { batchId: randomUUID(), now: new Date().toISOString(), origin: 'human' };
     for (const item of decisions) this.insertResult(ctx, target, item.rowId, 'ingredient', item.value, item.fingerprint, { decision: item.decision, via: 'recipe-save', version });
-    const receipt = { recipeId: id, version, decisions: decisions.map(({ fingerprint, ...rest }) => rest) };
+    for (const item of roles) this.insertResult(ctx, target, item.rowId, 'role', item.value, item.fingerprint, { decision: item.decision, via: 'recipe-save', version });
+    const receipt = { recipeId: id, version, decisions: decisions.map(({ fingerprint, ...rest }) => rest), roles: roles.map(({ fingerprint, ...rest }) => rest) };
     this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, hash({ kind: 'recipe-save', ...receipt }), 'web',
       json({ name: 'person', via: 'recipe-save' }), json(receipt), ctx.now);
   }
@@ -507,14 +539,14 @@ export class KitchenCatalog {
         view = { recipeId, version: at.subject.version, rowId, decision: 'unbind' };
       } else {
         this.insertResult(ctx, target, rowId, 'ingredient', null, rowFingerprint(target.recipe, row), { decision: 'auto', ...note });
-        // A still-valid binding under an adopted rule applies right away; nothing waits for another model run.
-        let revision = null, ingredientId = null;
-        if (!row.ingredientId) {
-          ingredientId = this.latestRow(rowId, 'ingredient', rowFingerprint(target.recipe, row), this.lineagesOf(target))?.value ?? null;
-          if (ingredientId && this.repo.one('SELECT 1 FROM ingredient_identities WHERE ingredient_id=?', ingredientId))
-            revision = this.writeRevision(target, new Map([[rowId, { ingredientId }]]), `restore-${ctx.batchId}`, 'web');
-        }
-        view = { recipeId, version: revision?.version ?? current.version, rowId, decision: 'auto', ...(revision ? { ingredientId } : {}) };
+        // Back to automatic matching: the row takes what an adopted rule gives it now, right away (no model run), and a
+        // standard picked by hand goes (Sol's review of d62bdb2, finding 5). Without a rule the row is unbound again and
+        // its proposal, if any, shows again.
+        const found = this.latestRow(rowId, 'ingredient', rowFingerprint(target.recipe, row), this.lineagesOf(target))?.value ?? null;
+        const ingredientId = found && this.repo.one('SELECT 1 FROM ingredient_identities WHERE ingredient_id=?', found) ? found : null;
+        const revision = (row.ingredientId ?? null) === ingredientId ? null
+          : this.writeRevision(target, new Map([[rowId, { ingredientId: ingredientId ?? undefined }]]), `restore-${ctx.batchId}`, 'web');
+        view = { recipeId, version: revision?.version ?? current.version, rowId, decision: 'auto', ...(ingredientId ? { ingredientId } : {}) };
       }
       this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, personBatch(headers), 'web', json({ name: 'person', via: `decision-${decision}` }), json(view), ctx.now);
       this.repo.run('INSERT INTO write_receipts(actor,request_key,request_hash,http_status,response,created_at) VALUES(?,?,?,?,?,?)', headers.actor, headers.key, digest, 200, json(view), ctx.now);
@@ -539,20 +571,27 @@ export class KitchenCatalog {
         const group = groups.get(basis.key);
         // Each row's use in its own dish: the saved role, or for a candidate the role recorded for it (its document never changes).
         const role = this.rowField(row.id, 'role', print, row.role && row.role !== 'unspecified' ? row.role : null, lineages).value ?? 'unspecified';
-        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role, fingerprint: print });
+        // The batch (and so the rule) is the one behind this very result, chosen under this row's own lineage.
+        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role, fingerprint: print, batchId: result.batch_id });
         group.names.set(identity.standardName.zh.trim(), (group.names.get(identity.standardName.zh.trim()) ?? 0) + 1);
-        group.batches.add(this.repo.one('SELECT batch_id FROM kitchen_results WHERE row_id=? AND field=\'ingredient\' AND fingerprint=? ORDER BY rowid DESC LIMIT 1', row.id, print).batch_id);
+        group.batches.add(result.batch_id);
       }
     }
-    const names = this.nameIndex(), list = [...groups.values()].map(group => {
+    const names = this.nameIndex(), ruleOf = new Map(), list = [...groups.values()].map(group => {
       const standardName = [...group.names.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
       const dishes = new Set(group.rows.map(row => JSON.stringify(row.subject))).size;
-      const rules = [...group.batches].map(id => JSON.parse(this.repo.one('SELECT generator FROM kitchen_batches WHERE id=?', id)?.generator ?? '{}'));
+      for (const id of group.batches) if (!ruleOf.has(id)) ruleOf.set(id, JSON.parse(this.repo.one('SELECT generator FROM kitchen_batches WHERE id=?', id)?.generator ?? '{}'));
+      const rules = [...new Map([...group.batches].map(id => [json(ruleOf.get(id)), ruleOf.get(id)])).values()];
       const view = { key: group.key, standardName, attributes: group.attributes, nameVariants: [...group.names.keys()], dishes, rows: group.rows,
         // Before: every row is its own purchase line. After: one line under the standard name, across these dishes.
         mergeEffect: { beforeLines: group.rows.length, afterLines: 1, standardName }, rules,
         ...(names.has(normalizeName(standardName)) ? { conflict: { reason: 'name-taken', with: [...names.get(normalizeName(standardName))].sort() } } : {}) };
-      return { ...view, digest: hash({ key: view.key, standardName, rows: group.rows.map(row => [row.rowId, row.fingerprint]) }) };
+      // What a chef confirms (Astra's design 003e519, Sol's review of d62bdb2 finding 4): the identity and name, and per
+      // row its exact subject (recipe and version, or candidate and digest), row id, fingerprint, batch and rule, in a
+      // stable order. Any of them changing after the preview (a new version, a transfer, another rule) changes the digest.
+      const subjectRef = subject => subject.kind === 'recipe' ? ['recipe', subject.recipeId, subject.version] : ['candidate', subject.candidateId, subject.digest];
+      const scope = group.rows.map(row => [subjectRef(row.subject), row.rowId, row.fingerprint, row.batchId, ruleOf.get(row.batchId)]).sort((a, b) => json(a).localeCompare(json(b)));
+      return { ...view, digest: hash({ v: 2, key: view.key, standardName, attributes: group.attributes, scope }) };
     });
     const byName = new Map();
     for (const group of list) byName.set(normalizeName(group.standardName), [...(byName.get(normalizeName(group.standardName)) ?? []), group.key]);

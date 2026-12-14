@@ -99,3 +99,20 @@ test('a row result applies only within its own source or explicit save, never to
   const saved = await ok(await approve(app, b.candidate.id, {}));
   assert.deepEqual([saved.recipeVersion, saved.effectiveRecipeVersion], [1, 1], 'B is saved without A\'s role');
 });
+
+// Sol's review of d62bdb2 (finding 4): with two sources sharing a row id and words, A's proposal was shown with B's
+// rule, because the batch was looked up by row and fingerprint alone. Each row now carries the batch of its own result.
+test('each proposed row carries the batch and rule of its own source, even when another source has the same row id', async t => {
+  const app = await fixture(t);
+  const shared = randomUUID();
+  const a = await candidate(app, '7000000000000000206', dish('工程夹具·同名菜·二', ['白胡椒粉'], shared));
+  const b = await candidate(app, '7000000000000000207', dish('工程夹具·同名菜·二', ['白胡椒粉'], shared));
+  const propose = async (c, generator) => ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator, items: [{
+    subject: { kind: 'candidate', candidateId: c.candidate.id, digest: c.candidate.digest }, rows: [{ rowId: shared, fingerprint: rowFingerprint(c.candidate.recipe, c.candidate.recipe.ingredients[0]),
+      role: 'seasoning', roleBasis: '按本菜用途', identity: { status: 'identified', category: 'spice', base: '白胡椒', form: '粉', standardName: { zh: '白胡椒粉' }, basis: '工程夹具' } }] }] }), 201);
+  const r1 = await propose(a, GENERATOR), r2 = await propose(b, { ...GENERATOR, version: '2', instructions: '1'.repeat(64) });
+  const group = (await ok(await call(app, 'GET', '/kitchen/proposals'))).groups.find(g => g.standardName === '白胡椒粉');
+  const batchOf = id => group.rows.find(row => row.subject.candidateId === id).batchId;
+  assert.deepEqual([batchOf(a.candidate.id), batchOf(b.candidate.id)], [r1.batchId, r2.batchId], 'A keeps its own batch, not B\'s');
+  assert.deepEqual(group.rules.map(rule => rule.version).sort(), ['1', '2']);
+});

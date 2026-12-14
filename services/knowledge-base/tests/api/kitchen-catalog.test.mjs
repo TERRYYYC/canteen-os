@@ -419,3 +419,110 @@ test('rows show 尚无判断, 已有建议, 已绑定 or 人工明确不绑定; 
   await ok(await call(f.app, 'PUT', `/recipes/${b.id}`, chosen, { 'x-kb-client': 'web', 'if-match': `"v${current.version}"` }));
   assert.deepEqual([(await states(b.id))['白胡椒粉'].state, (await states(b.id))['白胡椒粉'].by], ['bound', 'person']);
 });
+
+// Astra's design (003e519, 整批采纳与版本核对) and Sol's review of d62bdb2 (finding 4): a group digest covers each row's
+// exact subject (recipe and version, or candidate and digest), row id, fingerprint, and the batch and rule its
+// proposal came from, all read from the same lineage-bound result.
+test('a previewed group is refused once its dish changed version or its rule changed; a mixed request writes nothing', async t => {
+  const f = await fixture(t);
+  const dishOf = () => ({ title: { zh: '工程夹具·姜汁拍黄瓜' }, ingredients: [row('生姜'), row('黄瓜'), row('香醋')], steps: [{ id: randomUUID(), text: { zh: '拍黄瓜，淋姜汁和醋。' } }] });
+  const one = await saved(f.app, dishOf());
+  const batchFor = (detail, generator = GENERATOR) => ({ ...batch([recipeItem(detail, { rows: [
+    rowResult(detail.recipe, '生姜', 'seasoning', identified('vegetable', '姜', '生姜')), rowResult(detail.recipe, '黄瓜', 'main', identified('vegetable', '黄瓜', '黄瓜')),
+    rowResult(detail.recipe, '香醋', 'seasoning', identified('sauce', '香醋', '香醋'))] })]), generator });
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batchFor(one)), 201);
+  const judged = (await ok(await call(f.app, 'GET', `/recipes/${one.id}`))).version;
+  const v1 = await ok(await call(f.app, 'GET', '/kitchen/proposals'));
+  const groupOf = (preview, name) => preview.groups.find(group => group.standardName === name);
+  const adoptGroups = (groups, key = randomUUID()) => call(f.app, 'POST', '/kitchen/adoptions', { groups: groups.map(({ key: k, digest }) => ({ key: k, digest })), operator: OPERATOR }, { 'x-kb-client': 'web', 'idempotency-key': key });
+  await ok(await adoptGroups([groupOf(v1, '生姜')]), 201);
+  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${one.id}`))).version, judged + 1, 'adopting 生姜 wrote a new version');
+  const stale = await adoptGroups([groupOf(v1, '黄瓜')]);
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.deepEqual([stale.json().error.code, stale.json().error.details.keys], ['PREVIEW_CHANGED', [groupOf(v1, '黄瓜').key]]);
+  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${one.id}`))).version, judged + 1, 'no further version from the older preview');
+  const v2 = await ok(await call(f.app, 'GET', '/kitchen/proposals'));
+  assert.notEqual(groupOf(v2, '黄瓜').digest, groupOf(v1, '黄瓜').digest);
+
+  // The same proposal from a newer rule (R1 → R2): the old preview no longer describes it.
+  const r2 = { ...GENERATOR, version: '2', instructions: '1'.repeat(64) };
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batchFor(await ok(await call(f.app, 'GET', `/recipes/${one.id}`)), r2)), 201);
+  const ruled = await ok(await call(f.app, 'GET', '/kitchen/proposals'));
+  assert.notEqual(groupOf(ruled, '黄瓜').digest, groupOf(v2, '黄瓜').digest, 'a rule change alone changes the digest');
+  assert.deepEqual(groupOf(ruled, '黄瓜').rules.map(rule => rule.version), ['2']);
+
+  // One stale group in a request refuses the whole request: nothing is created for the fresh one either.
+  const before = (await ok(await call(f.app, 'GET', '/kitchen/registry'))).items.length;
+  const mixed = await adoptGroups([groupOf(ruled, '香醋'), groupOf(v2, '黄瓜')]);
+  assert.equal(mixed.statusCode, 409);
+  assert.deepEqual(mixed.json().error.details.keys, [groupOf(v2, '黄瓜').key]);
+  assert.equal((await ok(await call(f.app, 'GET', '/kitchen/registry'))).items.length, before);
+  // Refreshed and confirmed: v3. More than 200 groups in one request is refused before anything is read.
+  await ok(await adoptGroups([groupOf(ruled, '黄瓜'), groupOf(ruled, '香醋')]), 201);
+  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${one.id}`))).version, judged + 2, 'refreshed and confirmed: one more version');
+  const tooMany = Array.from({ length: 201 }, (_, i) => ({ key: `base=x${i}|part=|form=|variety=`, digest: 'a'.repeat(64) }));
+  assert.equal((await adoptGroups(tooMany)).statusCode, 400);
+});
+
+// Sol's review of d62bdb2 (finding 5): 恢复自动匹配 on a row a person had bound by hand kept the hand-picked standard
+// (state went from person to existing). Back to automatic matching means: the adopted rule's binding if one still
+// applies, otherwise no binding, with the row's proposal visible again.
+test('恢复自动匹配 on a row bound by hand goes back to the adopted rule, or to no binding without one', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, beefDish());
+  await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(a)), 201);
+  await adopt(f.app, group => group.standardName === '生姜');
+  const manual = await ok(await call(f.app, 'POST', '/ingredients', { name: { zh: '老姜（工程夹具）' } }, { 'x-kb-client': 'web' }), 201);
+  const states = async () => Object.fromEntries((await ok(await call(f.app, 'GET', `/recipes/${a.id}/classification`))).rows.map(r => [r.name.zh, r.binding]));
+  const rule = (await states())['生姜'].ingredientId;
+  let current = await ok(await call(f.app, 'GET', `/recipes/${a.id}`));
+  const byHand = structuredClone(current.recipe);
+  for (const name of ['生姜', '白胡椒粉']) byHand.ingredients.find(r => r.name.zh === name).ingredientId = manual.id;
+  current = await ok(await call(f.app, 'PUT', `/recipes/${a.id}`, byHand, { 'x-kb-client': 'web', 'if-match': `"v${current.version}"` }));
+  assert.deepEqual([(await states())['生姜'].by, (await states())['白胡椒粉'].by], ['person', 'person']);
+  const restore = async name => ok(await call(f.app, 'POST', `/recipes/${a.id}/ingredient-decisions`, { rowId: current.recipe.ingredients.find(r => r.name.zh === name).id, decision: 'auto' },
+    { 'x-kb-client': 'web', 'if-match': `"v${(await ok(await call(f.app, 'GET', `/recipes/${a.id}`))).version}"` }));
+  const ginger = await restore('生姜');
+  assert.equal(ginger.ingredientId, rule, 'the adopted rule binds again');
+  assert.deepEqual([(await states())['生姜'].state, (await states())['生姜'].by, (await states())['生姜'].ingredientId], ['bound', 'rule', rule]);
+  await restore('白胡椒粉');
+  const pepper = (await states())['白胡椒粉'];
+  assert.deepEqual([pepper.state, pepper.standardName], ['proposed', '白胡椒粉'], 'no rule yet: the hand-picked standard goes, the proposal shows again');
+  assert.equal((await ok(await call(f.app, 'GET', `/recipes/${a.id}`))).recipe.ingredients.find(r => r.name.zh === '白胡椒粉').ingredientId, undefined);
+});
+
+// Astra's design (003e519, 用途和周菜单资格): an initial blank role is AI's to fill; a chef setting a role back to
+// 未分类 is a person's choice kept through save, reopen and reruns. Only a role that came from AI and whose basis
+// changed is judged again; a person's role and one of unknown origin are kept.
+test('a role a person set back to 未分类 is kept; only an AI role whose basis changed is judged again', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, beefDish());
+  await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(a)), 201);
+  const read = async () => ok(await call(f.app, 'GET', `/recipes/${a.id}`));
+  const put = async (detail, change) => ok(await call(f.app, 'PUT', `/recipes/${a.id}`, change(structuredClone(detail.recipe)), { 'x-kb-client': 'web', 'if-match': `"v${detail.version}"` }));
+  const rowOf = (recipe, name) => recipe.ingredients.find(r => r.name.zh === name);
+  const status = async name => (await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === a.id).rows.find(r => r.name.zh === name).role;
+  let current = await read();
+  assert.equal(rowOf(current.recipe, '白胡椒粉').role, 'seasoning', 'the blank role was filled by AI');
+
+  // The chef sets 白胡椒粉 back to 未分类 and 牛里脊 to 调料 by hand.
+  current = await put(current, recipe => { rowOf(recipe, '白胡椒粉').role = 'unspecified'; rowOf(recipe, '牛里脊').role = 'seasoning'; return recipe; });
+  assert.deepEqual([(await status('白胡椒粉')).status, (await status('白胡椒粉')).value], ['human', null]);
+  const rerun = await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(current)), 201);
+  const outcome = name => rerun.items[0].rows.find(r => r.rowId === rowOf(current.recipe, name).id).role;
+  assert.deepEqual([outcome('白胡椒粉'), outcome('牛里脊')], ['human', 'human'], 'a rerun does not write over a person');
+  current = await read();
+  assert.deepEqual([rowOf(current.recipe, '白胡椒粉').role ?? 'unspecified', rowOf(current.recipe, '牛里脊').role], ['unspecified', 'seasoning'], 'kept on reopen');
+
+  // 生姜's role came from AI. Its preparation changes, so its role is judged again, and the new answer applies.
+  current = await put(current, recipe => { rowOf(recipe, '生姜').preparation = { zh: '切成细丝，成菜可见' }; rowOf(recipe, '牛里脊').preparation = { zh: '逆纹切片' }; return recipe; });
+  assert.equal((await status('生姜')).status, 'stale', 'an AI role on a changed basis is queued again');
+  assert.equal((await status('牛里脊')).status, 'human', 'a person\'s role is not');
+  const pending = (await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=pending'))).items.find(s => s.subject.recipeId === a.id);
+  assert.ok(pending.gaps.includes(`row:${rowOf(current.recipe, '生姜').id}.role`));
+  const r = current.recipe;
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(current, { rows: [
+    rowResult(r, '生姜', 'main', identified('vegetable', '姜', '生姜')), rowResult(r, '牛里脊', 'main', identified('meat', '牛肉', '牛里脊', { part: '里脊' }))] })])), 201);
+  current = await read();
+  assert.deepEqual([rowOf(current.recipe, '生姜').role, rowOf(current.recipe, '牛里脊').role], ['main', 'seasoning']);
+});
