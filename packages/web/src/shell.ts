@@ -117,6 +117,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
     const section=active==='admin' ? activeRest.split('/')[0] : active;
     const recipes=active==='dishes'||(editing&&section==='knowledge');
     const menu=active==='menu'||(editing&&(section==='plan'||section==='publish'));
+    const cooking=editing&&section==='cooking-log';
     const tools=localized('更多工具','More tools','Інші інструменти');
     const primary=[
       {key:'menu',href:sharedHref('menu'),label:t('page.menu'),current:menu},
@@ -137,7 +138,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
       {href:sharedHref('admin','publish'),label:localized('发布','Publish','Публікація'),current:section==='publish'},
     ]:[];
     const heading=active==='admin'&&!editing ? t('app.name')
-      : primary.find(item=>item.current)?.label ?? (active==='admin'?tools:t('page.qr'));
+      : primary.find(item=>item.current)?.label ?? (cooking?localized('实做记录','Cooking log','Журнал приготування') : active==='admin'?tools:t('page.qr'));
     return {primary,steps,heading,tools,editing,showPicker:section!=='knowledge'&&active!=='qr'&&(active!=='admin'||editing)};
   }
   function renderPlanSelection():void {

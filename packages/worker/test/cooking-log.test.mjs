@@ -1,0 +1,746 @@
+/**
+ * 实做记录（ADR-0013 §5）：按周、日、餐次的勾选，一格一次，私有，限师傅和管理员。
+ * L1：直接调 dist/index.js 的 fetch，Git Data API 由内存假仓库打桩。
+ * 这些用例证明端点合同；真实本机仓库、页面和公开投影另在隔离副本实测。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { FakeRepo, WORKER, bearer, call, gitBlobSha, makeEnv } from './helpers.mjs';
+import * as core from '@canteenos/core';
+
+const worker = (await import(WORKER)).default;
+
+const A = '009eb043-5f32-4720-a1ae-ba796bf496eb';
+const B = '3709289a-7bf0-4ff3-9f78-0b517755a254';
+const C = '4ba1fbad-1111-4db1-8852-f98a7fb111f8';
+const KEY_A = `recipe:${A}`, KEY_B = `recipe:${B}`, KEY_C = `recipe:${C}`;
+const kb = (id, version) => `kb-${id.replaceAll('-', '')}-v${version}`;
+const PLAN = 'week-2026-50', NEXT = 'week-2026-51';
+const LOG = `data/cooking-logs/${PLAN}.json`, NEXT_LOG = `data/cooking-logs/${NEXT}.json`;
+const T0 = '2026-10-19T09:14:00.000Z', T1 = '2026-10-19T09:15:00.000Z', T2 = '2026-10-19T09:16:00.000Z';
+const MINUTE = 60_000;
+
+const knowledgeDish = (name, id, version) => ({ schemaVersion: '3', name: { zh: name }, components: [{ ingredientRef: 'salt' }],
+  provenance: { source: 'knowledge', recipeId: id, recipeVersion: version, snapshotHash: 'a'.repeat(64), sourceUrl: 'https://example.org/PRIVATE_SOURCE_URL' } });
+const legacyDish = () => ({ name: { zh: '番茄炒蛋' }, provenance: { source: 'video', videoUrl: 'https://example.org/PRIVATE_VIDEO' } });
+const meal = (date, mealType, dishRef) => ({ date, mealType, dishRef });
+const planV1 = () => ({ schemaVersion: '3', name: { zh: '第 50 周菜单' }, dateRange: { start: '2026-12-14', end: '2026-12-20' }, meals: [
+  meal('2026-12-14', 'lunch', kb(A, 1)), meal('2026-12-14', 'lunch', 'tomato-egg-stir-fry'),
+  meal('2026-12-14', 'dinner', kb(B, 1)),
+  meal('2026-12-15', 'lunch', kb(A, 1)),
+] });
+const planPath = (id = PLAN) => `data/menu-plans/${id}.json`;
+const nextPlan = () => ({ schemaVersion: '3', name: { zh: '第 51 周菜单' }, meals: [meal('2026-12-21', 'lunch', kb(B, 1))] });
+const swappedPlan = () => ({ ...planV1(), meals: planV1().meals.map((row) => row.date === '2026-12-14' && row.mealType === 'lunch' && row.dishRef === kb(A, 1) ? meal('2026-12-14', 'lunch', kb(C, 1)) : row) });
+
+/** 最近一次 setup() 的种子版本和那一份计划的 blobSha：页面勾选时总是带上所见计划的这两项，这里作为默认值。 */
+let seed = { revision: '', planBlob: '' };
+const planBlobOf = (plan) => gitBlobSha(Buffer.from(JSON.stringify(plan)));
+/** 页面的做法：勾选请求带着渲染格子时读到的那一版计划。 */
+const coords = (view) => ({ planRevision: view.revision, planBlobSha: view.planBlobSha });
+const seenAt = async (env, query = '') => coords((await read(env, query)).body);
+
+function setup(plan = planV1()) {
+  const repo = new FakeRepo();
+  const files = {
+    'data/techniques.json': '[]',
+    [planPath()]: JSON.stringify(plan),
+    [`data/dishes/${kb(A, 1)}.json`]: JSON.stringify(knowledgeDish('汤咖喱', A, 1)),
+    [`data/dishes/${kb(A, 2)}.json`]: JSON.stringify(knowledgeDish('汤咖喱', A, 2)),
+    [`data/dishes/${kb(B, 1)}.json`]: JSON.stringify(knowledgeDish('古法羊腩煲', B, 1)),
+    'data/dishes/tomato-egg-stir-fry.json': JSON.stringify(legacyDish()),
+    'data/ingredients/salt.json': JSON.stringify({ schemaVersion: '2', name: { zh: '盐' }, baseUnit: 'g', trackStock: false }),
+  };
+  const revision = repo.commit(files);
+  seed = { revision, planBlob: planBlobOf(plan) };
+  const { env, logs, clock } = makeEnv(repo);
+  return { repo, files, revision, planBlob: seed.planBlob, env, logs, clock };
+}
+
+const read = (env, query = '', id = PLAN) => call(worker, env, 'GET', `/cooking-logs/${id}${query}`, { headers: bearer('chef') });
+const exportAll = (env, role = 'chef') => call(worker, env, 'GET', '/cooking-logs', { headers: bearer(role) });
+const change = (over = {}) => ({ date: '2026-12-14', mealType: 'lunch', dishRef: kb(A, 1), status: 'done', planRevision: seed.revision, planBlobSha: seed.planBlob, ...over });
+const write = (env, body, headers = {}, role = 'chef', id = PLAN) =>
+  call(worker, env, 'POST', `/cooking-logs/${id}`, { headers: { ...bearer(role), ...headers }, body });
+const stored = (repo, path = LOG) => JSON.parse(repo.fileText(path));
+const otherFilesUnchanged = (repo, files, skip = [LOG]) => {
+  for (const [path, text] of Object.entries(files)) if (!skip.includes(path)) assert.equal(repo.fileText(path), text, `${path} 不该变`);
+};
+/** 先确认第一格，返回之后的保存条件。 */
+async function markFirst(env, over = {}, headers = {}) {
+  const first = await write(env, change(over), { 'If-None-Match': '*', ...headers });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  return first;
+}
+
+test('仅师傅和管理员：采购与匿名对三个端点一律拒绝，且在任何仓库读取之前', async () => {
+  const routes = [['GET', '/cooking-logs'], ['GET', `/cooking-logs/${PLAN}`], ['POST', `/cooking-logs/${PLAN}`]];
+  const body = (method) => (method === 'POST' ? { body: change() } : {});
+  const allowed = setup();
+  for (const [method, path] of routes) {
+    for (const role of ['chef', 'admin']) {
+      const r = await call(worker, allowed.env, method, path, { headers: bearer(role), ...body(method) });
+      assert.notEqual(r.status, 401, `${role} ${method} ${path}`); assert.notEqual(r.status, 403, `${role} ${method} ${path}`);
+    }
+  }
+  const denied = setup();
+  for (const [method, path] of routes) {
+    const buyer = await call(worker, denied.env, method, path, { headers: bearer('buyer'), ...body(method) });
+    assert.equal(buyer.status, 403, `buyer ${method} ${path}`);
+    const anonymous = await call(worker, denied.env, method, path, body(method));
+    assert.equal(anonymous.status, 401, `anonymous ${method} ${path}`);
+  }
+  assert.equal(denied.repo.calls.length, 0, '被拒绝的请求一次仓库都没读');
+});
+
+test('本机团队绑定只放宽采购的日常工作，不放宽实做记录', async () => {
+  const { env } = setup();
+  env.LOCAL_REPOSITORY = { getHeadSha: async () => { throw new Error('must not read'); } };
+  for (const [method, path] of [['GET', '/cooking-logs'], ['GET', `/cooking-logs/${PLAN}`], ['POST', `/cooking-logs/${PLAN}`]]) {
+    const buyer = await call(worker, env, method, path, { headers: bearer('buyer'), ...(method === 'POST' ? { body: change() } : {}) });
+    assert.equal(buyer.status, 403, `buyer ${method} ${path}`);
+  }
+});
+
+test('实做记录不是 /source 的可读种类，采购清单索引也不列出它', async () => {
+  const { env } = setup();
+  const source = await call(worker, env, 'GET', `/source/cooking-log/${PLAN}`, { headers: bearer('chef') });
+  assert.equal(source.status, 400);
+  assert.equal(source.body.errors[0].code, 'bad_id');
+  const index = await call(worker, env, 'GET', '/shopping-lists', { headers: bearer('buyer') });
+  assert.equal(index.status, 200);
+  assert.deepEqual(index.body.items, []);
+});
+
+test('默认未确认：按日和餐次读出格子，旧菜用独立引用，记录和榜单都是空的', async () => {
+  const { env, revision, planBlob } = setup();
+  const r = await read(env);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.ok, true);
+  assert.equal(r.body.commit, revision);
+  assert.equal(r.body.revision, revision);
+  assert.equal(r.body.planBlobSha, planBlob, '视图给出这一版计划的 blobSha，勾选时原样带回');
+  assert.deepEqual(r.body.plan, { id: PLAN, name: { zh: '第 50 周菜单' }, weeks: ['2026-12-14'] });
+  assert.deepEqual(r.body.slots.map((s) => [s.date, s.mealType, s.dishRef, s.recipeKey, s.recipeVersion, s.name]), [
+    ['2026-12-14', 'lunch', kb(A, 1), KEY_A, 1, { zh: '汤咖喱' }],
+    ['2026-12-14', 'lunch', 'tomato-egg-stir-fry', 'dish:tomato-egg-stir-fry', null, { zh: '番茄炒蛋' }],
+    ['2026-12-14', 'dinner', kb(B, 1), KEY_B, 1, { zh: '古法羊腩煲' }],
+    ['2026-12-15', 'lunch', kb(A, 1), KEY_A, 1, { zh: '汤咖喱' }],
+  ]);
+  assert.deepEqual(r.body.slots.map((s) => s.refs.map((ref) => [ref.dishRef, ref.recipeVersion])),
+    [[[kb(A, 1), 1]], [['tomato-egg-stir-fry', null]], [[kb(B, 1), 1]], [[kb(A, 1), 1]]], '一格记住它各行的固定引用和版本');
+  assert.deepEqual(r.body.offMenu, [], '没有离开菜单的实做记录');
+  assert.deepEqual(r.body.log, { blobSha: null, records: [] });
+  assert.deepEqual(r.body.leaderboard, []);
+  assert.ok(!JSON.stringify(r.body).includes('PRIVATE_'), '不带菜的私有来源');
+  assert.ok(!('provenance' in r.body.slots[0]), '格子只有名称和身份，不外泄 provenance');
+});
+
+test('保存条件：缺头 428，两头同给或形状不对 400，更新用了不存在的版本 409，都不写', async () => {
+  for (const [headers, status, code] of [[{}, 428, 'precondition_required'], [{ 'If-Match': '*' }, 400, 'invalid_precondition'],
+    [{ 'If-Match': '0'.repeat(40), 'If-None-Match': '*' }, 400, 'invalid_precondition'], [{ 'If-Match': '0'.repeat(40) }, 409, 'conflict'],
+    [{ 'If-Match': 'abc' }, 400, 'invalid_precondition']]) {
+    const { repo, env } = setup();
+    const r = await write(env, change(), headers);
+    assert.equal(r.status, status, JSON.stringify(headers));
+    assert.equal(r.body.errors[0].code, code, JSON.stringify(headers));
+    assert.equal(repo.writeCalls().length, 0);
+    assert.equal(repo.fileText(LOG), null);
+  }
+});
+
+test('首次确认：新建 data/cooking-logs/<计划>.json，其余文件一字不动，提交带端点尾注', async () => {
+  const { repo, files, env, logs, revision } = setup();
+  const first = await markFirst(env);
+  assert.equal(first.body.unchanged, false);
+  assert.equal(first.body.blobSha, gitBlobSha(Buffer.from(repo.fileText(LOG))));
+  assert.equal(first.body.revision, revision);
+  assert.deepEqual(stored(repo), { cookingLogVersion: '1', planId: PLAN, records: [
+    { date: '2026-12-14', mealType: 'lunch', recipeKey: KEY_A, dishRef: kb(A, 1), recipeVersion: 1, planRevision: revision, status: 'done', updatedAt: T0, revision: 1 },
+  ] });
+  assert.deepEqual(first.body.log, { blobSha: first.body.blobSha, records: stored(repo).records });
+  assert.deepEqual(first.body.leaderboard, [{ recipeKey: KEY_A, count: 1, name: { zh: '汤咖喱' } }]);
+  otherFilesUnchanged(repo, files);
+  assert.equal(repo.commits.get(first.body.commit).parents.length, 1);
+  assert.match(repo.commits.get(first.body.commit).message, /^data\(cooking-log\): 新增 week-2026-50 \[skip ci\]\n\nX-CanteenOS-Role: chef\nX-CanteenOS-Endpoint: POST \/cooking-logs\/week-2026-50$/);
+  const again = await read(env);
+  assert.deepEqual(again.body.log.records, stored(repo).records);
+  assert.deepEqual(again.body.leaderboard.map((rank) => rank.count), [1]);
+  assert.deepEqual(logs.at(-1), { time: T0, role: 'chef', endpoint: 'GET /cooking-logs/:planId', status: 200 }, '日志只有路由模板，不带请求体或路径里的计划');
+});
+
+test('同一次多次点击、重试、刷新仍只计一次：已是目标状态就零写入，字节和时间都不变', async () => {
+  const { repo, env, clock } = setup();
+  const first = await markFirst(env);
+  const bytes = repo.fileText(LOG);
+  const writes = repo.writeCalls().length;
+  for (const minute of [1, 2, 3]) {
+    clock.t = Date.parse(T0) + minute * MINUTE;
+    const repeat = await write(env, change(), { 'If-Match': first.body.blobSha });
+    assert.equal(repeat.status, 200);
+    assert.equal(repeat.body.unchanged, true);
+    assert.equal(repeat.body.blobSha, first.body.blobSha);
+    assert.equal(repeat.body.commit, first.body.commit);
+  }
+  assert.equal(repo.writeCalls().length, writes, '重复点击不产生任何写调用');
+  assert.equal(repo.fileText(LOG), bytes);
+  assert.equal(repo.commits.size, 2, '种子一次 + 首次确认一次');
+  const refreshed = await read(env);
+  assert.equal(refreshed.body.leaderboard[0].count, 1);
+});
+
+test('响应丢失后的盲目重试不能覆盖：带旧条件的重复提交 409，先重读比较', async () => {
+  const { repo, env } = setup();
+  const first = await markFirst(env);
+  const bytes = repo.fileText(LOG);
+  const writes = repo.writeCalls().length;
+  const stale = await write(env, change(), { 'If-None-Match': '*' });
+  assert.equal(stale.status, 409);
+  const reread = await read(env);
+  assert.equal(reread.body.log.records[0].status, 'done', '重读后看到目标状态已达成，不需要再写');
+  assert.equal(repo.fileText(LOG), bytes);
+  assert.equal(repo.writeCalls().length, writes);
+});
+
+test('撤销立即重算：状态写成 undone，记录保留、修订加一，榜单清空；再勾又回来', async () => {
+  const { repo, env, clock } = setup();
+  const first = await markFirst(env);
+  clock.t = Date.parse(T1);
+  const undone = await write(env, change({ status: 'undone' }), { 'If-Match': first.body.blobSha });
+  assert.equal(undone.status, 200);
+  assert.equal(undone.body.unchanged, false);
+  assert.deepEqual(stored(repo).records, [{ date: '2026-12-14', mealType: 'lunch', recipeKey: KEY_A, dishRef: kb(A, 1), recipeVersion: 1,
+    planRevision: undone.body.revision, status: 'undone', updatedAt: T1, revision: 2 }]);
+  assert.deepEqual(undone.body.leaderboard, []);
+  const view = await read(env);
+  assert.equal(view.body.log.records[0].status, 'undone');
+  assert.deepEqual(view.body.leaderboard, []);
+  clock.t = Date.parse(T2);
+  const again = await write(env, change({ status: 'undone' }), { 'If-Match': undone.body.blobSha });
+  assert.equal(again.body.unchanged, true, '重复撤销也不写');
+  const redone = await write(env, change(), { 'If-Match': undone.body.blobSha });
+  assert.equal(redone.status, 200);
+  assert.equal(stored(repo).records[0].status, 'done');
+  assert.equal(stored(repo).records[0].revision, 3);
+  assert.equal(stored(repo).records[0].updatedAt, T2);
+  assert.deepEqual(redone.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 1]]);
+});
+
+test('同菜不同日、午晚餐分别计；撤销其中一次只减那一次', async () => {
+  const { repo, env, revision } = setup();
+  let saved = await markFirst(env);                                                   // 周一午餐 汤咖喱
+  assert.equal(saved.body.revision, revision, '记录的是勾选时所见的那一版计划');
+  saved = await write(env, change({ date: '2026-12-15' }), { 'If-Match': saved.body.blobSha });  // 周二午餐 汤咖喱
+  assert.equal(saved.status, 200);
+  saved = await write(env, change({ mealType: 'dinner', dishRef: kb(B, 1) }), { 'If-Match': saved.body.blobSha });  // 周一晚餐 羊腩煲
+  assert.equal(saved.status, 200);
+  assert.equal(stored(repo).records.length, 3);
+  assert.deepEqual(saved.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 2], [KEY_B, 1]]);
+  assert.deepEqual(stored(repo).records.map((record) => record.planRevision), [revision, revision, revision], '每条记录记下确认所依据的计划版本');
+  const one = await write(env, change({ mealType: 'dinner', dishRef: kb(B, 1), status: 'undone' }), { 'If-Match': saved.body.blobSha });
+  assert.deepEqual(one.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 2]]);
+});
+
+test('换菜不继承，历史记录保留原日期、菜和版本；旧版重开仍看到原菜的确认', async () => {
+  const { repo, files, env, revision: r0, planBlob } = setup();
+  await markFirst(env);
+  // 排菜把周一午餐的汤咖喱换成另一道菜
+  const swapped = swappedPlan();
+  const r1 = repo.commit({ ...files, [planPath()]: JSON.stringify(swapped), [`data/dishes/${kb(C, 1)}.json`]: JSON.stringify(knowledgeDish('香菜炒牛肉', C, 1)), [LOG]: repo.fileText(LOG) });
+  const current = await read(env);
+  assert.equal(current.body.revision, r1);
+  assert.equal(current.body.planBlobSha, planBlobOf(swapped));
+  assert.deepEqual(current.body.slots.map((s) => [s.date, s.mealType, s.dishRef]), [
+    ['2026-12-14', 'lunch', kb(C, 1)], ['2026-12-14', 'lunch', 'tomato-egg-stir-fry'], ['2026-12-14', 'dinner', kb(B, 1)], ['2026-12-15', 'lunch', kb(A, 1)]]);
+  assert.deepEqual(current.body.log.records.map((record) => [record.date, record.mealType, record.recipeKey, record.status]),
+    [['2026-12-14', 'lunch', KEY_A, 'done']], '原菜的记录还在，没有转给新菜');
+  // 旧版重开：按排菜前的提交读，汤咖喱仍是做过
+  const old = await read(env, `?revision=${r0}`);
+  assert.equal(old.body.revision, r0);
+  assert.equal(old.body.planBlobSha, planBlob);
+  assert.deepEqual(old.body.slots.map((s) => s.dishRef).slice(0, 1), [kb(A, 1)]);
+  assert.deepEqual(old.body.log.records.map((record) => [record.recipeKey, record.status]), [[KEY_A, 'done']]);
+  // 新菜默认未确认；确认它要带最新一版计划的坐标，记下新菜和新版本
+  const marked = await write(env, change({ dishRef: kb(C, 1), ...(await seenAt(env)) }), { 'If-Match': current.body.log.blobSha });
+  assert.equal(marked.status, 200, JSON.stringify(marked.body));
+  assert.deepEqual(stored(repo).records.map((record) => [record.recipeKey, record.dishRef, record.planRevision]), [[KEY_A, kb(A, 1), r0], [KEY_C, kb(C, 1), r1]]);
+  assert.deepEqual(marked.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 1], [KEY_C, 1]]);
+  // 再换回汤咖喱：原来的确认还在，换走的香菜炒牛肉成了不在菜单里的记录
+  repo.commit({ ...files, [planPath()]: JSON.stringify(planV1()), [`data/dishes/${kb(C, 1)}.json`]: JSON.stringify(knowledgeDish('香菜炒牛肉', C, 1)), [LOG]: repo.fileText(LOG) });
+  const back = await read(env);
+  assert.deepEqual(back.body.log.records.filter((record) => record.recipeKey === KEY_A && record.status === 'done').length, 1);
+  assert.deepEqual(back.body.offMenu.map((item) => [item.record.recipeKey, item.record.planRevision, item.planBlobSha]), [[KEY_C, r1, planBlobOf(swapped)]]);
+  // 当前菜单与旧版内容相同：按旧版坐标补记周二那格，落的仍是这份当前菜单
+  const late = await write(env, change({ date: '2026-12-15', planRevision: r0 }), { 'If-Match': back.body.log.blobSha });
+  assert.equal(late.status, 200, JSON.stringify(late.body));
+  assert.deepEqual(stored(repo).records.map((record) => [record.recipeKey, record.date, record.status]),
+    [[KEY_A, '2026-12-14', 'done'], [KEY_C, '2026-12-14', 'done'], [KEY_A, '2026-12-15', 'done']]);
+  assert.deepEqual(late.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 2], [KEY_C, 1]]);
+});
+
+test('换版本身份不变：同一菜谱的新版本仍是同一格，已确认的不再记，记下的是确认当时的版本', async () => {
+  const { repo, files, env } = setup();
+  const saved = await markFirst(env, { date: '2026-12-15' });                              // 周二午餐 汤咖喱 v1
+  const upgraded = { ...planV1(), meals: planV1().meals.map((row) => row.date === '2026-12-15' ? meal('2026-12-15', 'lunch', kb(A, 2)) : row) };
+  repo.commit({ ...files, [planPath()]: JSON.stringify(upgraded), [`data/dishes/${kb(A, 2)}.json`]: JSON.stringify(knowledgeDish('汤咖喱', A, 2)), [LOG]: repo.fileText(LOG) });
+  const view = await read(env);
+  const slot = view.body.slots.find((s) => s.date === '2026-12-15');
+  assert.deepEqual([slot.dishRef, slot.recipeKey, slot.recipeVersion], [kb(A, 2), KEY_A, 2]);
+  assert.deepEqual(view.body.log.records.map((record) => [record.recipeKey, record.dishRef, record.status]), [[KEY_A, kb(A, 1), 'done']], 'v1 记的实做，在 v2 的格子里仍是做过');
+  const same = await write(env, change({ date: '2026-12-15', dishRef: kb(A, 2), ...(await seenAt(env)) }), { 'If-Match': view.body.log.blobSha });
+  assert.equal(same.status, 200, JSON.stringify(same.body));
+  assert.equal(same.body.unchanged, true, '已是目标状态，换版本本身不多记一次');
+  assert.deepEqual(view.body.leaderboard.map((rank) => rank.count), [1]);
+  // 另一份计划第一次就用 v2：记的是 v2
+  const other = { schemaVersion: '3', name: { zh: '第 51 周菜单' }, meals: [meal('2026-12-21', 'lunch', kb(A, 2))] };
+  const otherRevision = repo.commit({ ...files, [planPath(NEXT)]: JSON.stringify(other), [LOG]: repo.fileText(LOG) });
+  const next = await write(env, { date: '2026-12-21', mealType: 'lunch', dishRef: kb(A, 2), status: 'done', planRevision: otherRevision, planBlobSha: planBlobOf(other) }, { 'If-None-Match': '*' }, 'chef', NEXT);
+  assert.equal(next.status, 200, JSON.stringify(next.body));
+  assert.deepEqual(stored(repo, NEXT_LOG).records.map((record) => [record.recipeKey, record.dishRef, record.recipeVersion]), [[KEY_A, kb(A, 2), 2]]);
+  assert.deepEqual(next.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 2]], '跨计划、跨版本累计为同一道菜');
+});
+
+/**
+ * 409 之后的页面做法（合同：响应不确定时先 GET 重读比较，不用无锁重试）：
+ * 自己那格在最新记录里已是目标状态就算完成，一次都不写；否则带新条件只重放一次。
+ */
+async function settleAfterConflict(env, mine) {
+  const fresh = await read(env);
+  const slot = fresh.body.slots.find((s) => s.date === mine.date && s.mealType === mine.mealType && s.dishRef === mine.dishRef);
+  assert.ok(slot?.recipeKey, '这一格在最新版本里仍可确认');
+  const cell = (record) => [record.date, record.mealType, record.recipeKey, record.status].join('|');
+  const atTarget = fresh.body.log.records.some((record) => cell(record) === cell({ date: mine.date, mealType: mine.mealType, recipeKey: slot.recipeKey, status: mine.status }));
+  if (atTarget) return { settled: true, replay: null };
+  return { settled: false, replay: await write(env, mine, { 'If-Match': fresh.body.log.blobSha }) };
+}
+
+/** 两格带同一个保存条件同时提交的结果：只一方成功，败者没覆盖胜者；败者重读后重放，两条都在。与谁胜谁负无关。 */
+async function assertRaceOutcome({ repo, env, both, pair, expect }) {
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], '恰好一方成功');
+  const loser = both.findIndex((r) => r.status === 409);
+  assert.equal(both[1 - loser].body.unchanged, false);
+  assert.equal(stored(repo).records.length, expect.afterRace, '败者没有覆盖胜者的记录');
+  const { settled, replay } = await settleAfterConflict(env, pair[loser]);
+  assert.equal(settled, false, '败者那格还没到目标状态');
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(stored(repo).records.length, expect.afterReplay);
+  assert.deepEqual(replay.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), expect.leaderboard);
+}
+
+test('同餐两行同菜（份数、版本不同）只有一格，保留各行引用；确认一次计一次，午晚分别计', async () => {
+  const plan = { schemaVersion: '3', name: { zh: '第 50 周菜单' }, meals: [
+    { date: '2026-12-14', mealType: 'lunch', dishRef: kb(A, 1), plannedServings: 20 },
+    { date: '2026-12-14', mealType: 'lunch', dishRef: kb(A, 2), plannedServings: 25 },
+    { date: '2026-12-14', mealType: 'dinner', dishRef: kb(A, 1) },
+  ] };
+  const { repo, env } = setup(plan);
+  const view = await read(env);
+  assert.deepEqual(view.body.slots.map((s) => [s.date, s.mealType, s.recipeKey, s.dishRef, s.recipeVersion]), [
+    ['2026-12-14', 'lunch', KEY_A, kb(A, 1), 1], ['2026-12-14', 'dinner', KEY_A, kb(A, 1), 1]], '午餐两行是一格，晚餐另算');
+  assert.deepEqual(view.body.slots[0].refs, [{ dishRef: kb(A, 1), recipeVersion: 1 }, { dishRef: kb(A, 2), recipeVersion: 2 }], '两行的固定引用和版本都留着');
+  let saved = await write(env, change({ dishRef: kb(A, 2) }), { 'If-None-Match': '*' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual(stored(repo).records.map((r) => [r.date, r.mealType, r.recipeKey, r.dishRef, r.recipeVersion]),
+    [['2026-12-14', 'lunch', KEY_A, kb(A, 2), 2]], '记下确认时所用那一行的引用和版本');
+  assert.deepEqual(saved.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 1]]);
+  const again = await write(env, change({ dishRef: kb(A, 1) }), { 'If-Match': saved.body.blobSha });
+  assert.equal(again.body.unchanged, true, '同一格换一行再勾：已是目标状态，不多记');
+  assert.deepEqual(again.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 1]]);
+  saved = await write(env, change({ mealType: 'dinner' }), { 'If-Match': saved.body.blobSha });
+  assert.deepEqual(saved.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 2]], '晚餐是另一次');
+});
+
+test('撤销没确认过的格：本来就是未确认，不生成记录也不写', async () => {
+  const { repo, env } = setup();
+  const r = await write(env, change({ status: 'undone' }), { 'If-None-Match': '*' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.unchanged, true);
+  assert.deepEqual(r.body.log, { blobSha: null, records: [] });
+  assert.equal(repo.writeCalls().length, 0);
+  assert.equal(repo.fileText(LOG), null);
+});
+
+test('勾选要带所见计划的版本和 blobSha：缺一项或形状不对 400，不写', async () => {
+  for (const [over, code, path] of [[{ planRevision: undefined }, 'required', '/planRevision'], [{ planRevision: 'abc' }, 'pattern', '/planRevision'],
+    [{ planBlobSha: undefined }, 'required', '/planBlobSha'], [{ planBlobSha: 'f'.repeat(39) }, 'pattern', '/planBlobSha']]) {
+    const { repo, env } = setup();
+    const r = await write(env, change(over), { 'If-None-Match': '*' });
+    assert.equal(r.status, 400, JSON.stringify(over));
+    assert.equal(r.body.errors[0].code, code, JSON.stringify(over));
+    assert.equal(r.body.errors[0].path, path, JSON.stringify(over));
+    assert.equal(repo.writeCalls().length, 0);
+  }
+});
+
+test('所述版本里的计划与 planBlobSha 对不上就 409：不能拿别的内容当勾选依据', async () => {
+  const { repo, env } = setup();
+  const r = await write(env, change({ planBlobSha: 'f'.repeat(40) }), { 'If-None-Match': '*' });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.errors[0].code, 'conflict');
+  assert.equal(r.body.errors[0].path, '/planBlobSha');
+  assert.equal(repo.fileText(LOG), null);
+});
+
+test('迟到的旧勾选被拒绝：计划后来改过，按旧版发的 done 是 409；重读后按最新计划再勾才落盘', async () => {
+  const { repo, files, env } = setup();
+  const late = change();                                  // 用户在种子版本的格子上勾了周一午餐 汤咖喱
+  const swapped = swappedPlan();
+  repo.commit({ ...files, [planPath()]: JSON.stringify(swapped), [`data/dishes/${kb(C, 1)}.json`]: JSON.stringify(knowledgeDish('香菜炒牛肉', C, 1)) });
+  const rejected = await write(env, late, { 'If-None-Match': '*' });
+  assert.equal(rejected.status, 409, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.errors[0].code, 'conflict');
+  assert.equal(rejected.body.errors[0].path, '/planBlobSha');
+  assert.equal(repo.fileText(LOG), null, '换掉的菜没有因为迟到的勾选被记为做过');
+  // 这道菜周二午餐仍在菜单里：按旧版发的一样拒绝，重读后带最新坐标才接受
+  const stillThere = await write(env, change({ date: '2026-12-15' }), { 'If-None-Match': '*' });
+  assert.equal(stillThere.status, 409);
+  const fresh = await write(env, change({ date: '2026-12-15', ...(await seenAt(env)) }), { 'If-None-Match': '*' });
+  assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+  assert.deepEqual(stored(repo).records.map((record) => [record.date, record.recipeKey]), [['2026-12-15', KEY_A]]);
+});
+
+test('计划没变就不算迟到：别的文件提交过，按原版本发的勾选照常接受，记的是所见的那一版', async () => {
+  const { repo, files, env, revision } = setup();
+  repo.commit({ ...files, 'data/note.txt': 'later head' });
+  const r = await write(env, change(), { 'If-None-Match': '*' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(stored(repo).records[0].planRevision, revision);
+});
+
+test('换菜后可撤销历史：视图列出已不在这版菜单里的实做记录，按记录自身的修订撤销', async () => {
+  const { repo, files, env, revision: r0, planBlob } = setup();
+  await markFirst(env);                                   // 周一午餐 汤咖喱
+  const swapped = swappedPlan();
+  repo.commit({ ...files, [planPath()]: JSON.stringify(swapped), [`data/dishes/${kb(C, 1)}.json`]: JSON.stringify(knowledgeDish('香菜炒牛肉', C, 1)), [LOG]: repo.fileText(LOG) });
+  const view = await read(env);
+  assert.deepEqual(view.body.offMenu, [{ record: stored(repo).records[0], planBlobSha: planBlob }], '离开菜单的记录带着它自己那一版计划的 blobSha');
+  assert.deepEqual(view.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 1]], '撤销之前仍计一次');
+  // 按旧修订撤销：记录已被别人动过 → 409，不写
+  const { record } = view.body.offMenu[0];
+  const undo = { date: record.date, mealType: record.mealType, dishRef: record.dishRef, status: 'undone', planRevision: record.planRevision, planBlobSha: planBlob };
+  const writes = repo.writeCalls().length;
+  const stale = await write(env, undo, { 'If-Match': 'e'.repeat(40) });
+  assert.equal(stale.status, 409);
+  assert.equal(repo.writeCalls().length, writes);
+  const undone = await write(env, undo, { 'If-Match': view.body.log.blobSha });
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.deepEqual(stored(repo).records.map((r) => [r.recipeKey, r.planRevision, r.status, r.revision]), [[KEY_A, r0, 'undone', 2]], '撤销改的是原记录，修订加一');
+  assert.deepEqual(undone.body.leaderboard, []);
+  const after = await read(env);
+  assert.deepEqual(after.body.offMenu, [], '撤销后不再列出');
+  // 历史里也不能给已换走的菜新确认：它不在当前保存的菜单上
+  const revive = await write(env, { ...undo, status: 'done' }, { 'If-Match': undone.body.blobSha });
+  assert.equal(revive.status, 409, JSON.stringify(revive.body));
+  assert.equal(stored(repo).records[0].status, 'undone');
+});
+
+test('更新引用重试时计划已被别人改掉：在新提交上重新核对，迟到的勾选不落盘', async () => {
+  const { repo, files, env } = setup();
+  const realFetch = env.__fetch;
+  let patches = 0;
+  env.__fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    if (init.method === 'PATCH' && url.pathname.endsWith('/git/refs/heads/main') && patches++ === 0) {
+      repo.commit({ ...files, [planPath()]: JSON.stringify(swappedPlan()), [`data/dishes/${kb(C, 1)}.json`]: JSON.stringify(knowledgeDish('香菜炒牛肉', C, 1)) });
+      return new Response('{}', { status: 422 });
+    }
+    return realFetch(input, init);
+  };
+  const r = await write(env, change(), { 'If-None-Match': '*' });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.errors[0].code, 'conflict');
+  assert.equal(patches, 1, '计划变了就不再写');
+  assert.equal(repo.fileText(LOG), null);
+});
+
+test('并发：两格同时确认只一方成功，败者重读后按目标状态重放，两条都在；同时新建也只有一方成功', async () => {
+  const pair = () => [change({ date: '2026-12-15' }), change({ mealType: 'dinner', dishRef: kb(B, 1) })];
+  const expect = { afterRace: 2, afterReplay: 3, leaderboard: [[KEY_A, 2], [KEY_B, 1]] };
+  // 同一格同时新建：只落一条。败者重读发现自己那格已是目标状态，就此完成，一次都不写
+  const { repo, env } = setup();
+  const [nextDay, dinner] = pair();
+  const created = await Promise.all([write(env, change(), { 'If-None-Match': '*' }), write(env, change(), { 'If-None-Match': '*' })]);
+  assert.deepEqual(created.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(stored(repo).records.length, 1, '同一格同时新建只落一条');
+  const writes = repo.writeCalls().length;
+  assert.deepEqual(await settleAfterConflict(env, change()), { settled: true, replay: null });
+  assert.equal(repo.writeCalls().length, writes, '重读后确认已是目标状态：零写入');
+  // 自然并发：谁先走到更新引用由调度决定，哪一方胜出都必须成立
+  const base = await read(env);
+  const both = await Promise.all([nextDay, dinner].map((mine) => write(env, mine, { 'If-Match': base.body.log.blobSha })));
+  await assertRaceOutcome({ repo, env, both, pair: [nextDay, dinner], expect });
+
+  // 强制先发出的请求落败：它已读旧提交、算好内容，停在更新引用前，等后发的请求整个写完才继续
+  const forced = setup();
+  await markFirst(forced.env);
+  const [firstCell, secondCell] = pair();
+  const { env: stalled } = makeEnv(forced.repo);
+  let reachRef, release;
+  const atRef = new Promise((resolve) => { reachRef = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  const realFetch = stalled.__fetch;
+  stalled.__fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    if (init.method === 'PATCH' && url.pathname.endsWith('/git/refs/heads/main')) { reachRef(); await gate; }
+    return realFetch(input, init);
+  };
+  const forcedBase = await read(forced.env);
+  const first = write(stalled, firstCell, { 'If-Match': forcedBase.body.log.blobSha });
+  await Promise.race([atRef, first.then((r) => { throw new Error(`先发的请求没走到更新引用：${r.status}`); })]);
+  const second = await write(forced.env, secondCell, { 'If-Match': forcedBase.body.log.blobSha });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const writesBeforeLate = forced.repo.writeCalls().length;
+  release();
+  const late = await first;
+  assert.deepEqual([late.status, second.status], [409, 200], '先发者更新引用被拒，重读后是文件级冲突');
+  assert.equal(late.body.errors[0].code, 'conflict');
+  assert.deepEqual(forced.repo.writeCalls().slice(writesBeforeLate).map((c) => c.method), ['PATCH'],
+    '文件级冲突不重试：落败的请求只有那一次被拒的更新引用，没有新建 blob / tree / commit');
+  await assertRaceOutcome({ repo: forced.repo, env: forced.env, both: [late, second], pair: [firstCell, secondCell], expect });
+});
+
+test('引用级冲突重试一次：计划版本不在新提交的历史里就拒绝，且不写', async () => {
+  const { repo, files, env } = setup();
+  const r0 = repo.head;
+  repo.commit({ ...files, 'data/note.txt': 'later head' });
+  let patches = 0;
+  const realFetch = env.__fetch;
+  env.__fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    if (init.method === 'PATCH' && url.pathname.endsWith('/git/refs/heads/main') && patches++ === 0) return new Response('{}', { status: 422 });
+    return realFetch(input, init);
+  };
+  const ok = await write(env, change({ planRevision: r0 }), { 'If-None-Match': '*' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(patches, 2, '第一次更新引用被拒，重读后重试一次成功');
+  assert.equal(stored(repo).records[0].planRevision, r0);
+});
+
+test('并发落后时在新提交上重新核对计划版本的可达性', async () => {
+  const { repo, files, env } = setup();
+  const r0 = repo.head;
+  repo.commit({ ...files, 'data/note.txt': 'later head' });
+  let comparisons = 0;
+  const realFetch = env.__fetch;
+  env.__fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    if (url.pathname.includes('/compare/')) comparisons++;
+    // 第一次更新引用失败的同时，把 r0 从历史里「拿走」：新提交不再是它的后代
+    if (init.method === 'PATCH' && url.pathname.endsWith('/git/refs/heads/main')) {
+      const fork = new FakeRepo();
+      fork.commit({ 'data/techniques.json': '[]' }, 'unrelated history');
+      for (const [k, v] of fork.blobs) repo.blobs.set(k, v);
+      for (const [k, v] of fork.trees) repo.trees.set(k, v);
+      for (const [k, v] of fork.commits) repo.commits.set(k, v);
+      repo.head = fork.head;
+      return new Response('{}', { status: 422 });
+    }
+    return realFetch(input, init);
+  };
+  const r = await write(env, change({ planRevision: r0 }), { 'If-None-Match': '*' });
+  assert.equal(r.status, 422);
+  assert.equal(r.body.errors[0].code, 'revision_unavailable');
+  assert.equal(r.body.errors[0].path, '/planRevision');
+  assert.equal(comparisons, 3, '动笔前核一次，两次尝试各再核一次');
+  assert.equal(repo.fileText(LOG), null);
+});
+
+test('备料勾选、排菜保存和发布都不计作实做，也不生成实做记录', async () => {
+  const { repo, files, env, revision } = setup();
+  // 一张全部勾了「核对」的采购清单
+  const list = { shoppingListVersion: '1', id: 'trip', basis: { sourceRevision: revision, selection: [{ menuPlanRef: PLAN, date: '2026-12-14', mealType: 'lunch' }] },
+    items: [{ ingredientRef: 'salt', decision: 'check' }] };
+  const seeded = repo.commit({ ...files, 'data/shopping-lists/trip.json': JSON.stringify(list) });
+  const empty = await read(env);
+  assert.deepEqual(empty.body.log.records, []);
+  assert.deepEqual(empty.body.leaderboard, []);
+  assert.deepEqual(empty.body.slots.map((s) => [s.date, s.mealType, s.dishRef]).length, 4, '备料勾选没有变成任何一格的确认');
+  // 重新排菜（原样保存）和发布（空提交）
+  const saved = await call(worker, env, 'POST', `/plan/${PLAN}`, { headers: { ...bearer('chef'), 'If-Match': gitBlobSha(Buffer.from(files[planPath()])) }, body: planV1() });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const { env: publishEnv } = makeEnv(repo, { PUBLISH_MODE: 'push-trigger', PUBLISH_CLAIM_TIMEOUT_MS: '0' });
+  const published = await call(worker, publishEnv, 'POST', '/publish', { headers: bearer('chef') });
+  assert.equal(published.status, 200, JSON.stringify(published.body));
+  assert.notEqual(repo.head, seeded);
+  assert.equal(repo.fileText(LOG), null, '排菜和发布都没有生成实做记录');
+  // 原样重存按 Worker 的规范写法重写了计划文件：按重存前的格子发的勾选算迟到，重读后再勾
+  const late = await write(env, change(), { 'If-None-Match': '*' });
+  assert.equal(late.status, 409, JSON.stringify(late.body));
+  assert.equal(repo.fileText(LOG), null);
+  const first = await write(env, change({ ...(await seenAt(env)) }), { 'If-None-Match': '*' });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.unchanged, false);
+  const bytes = repo.fileText(LOG);
+  const republished = await call(worker, publishEnv, 'POST', '/publish', { headers: bearer('admin') });
+  assert.equal(republished.status, 200);
+  assert.notEqual(republished.body.commit, first.body.commit);
+  assert.equal(repo.fileText(LOG), bytes);
+  const after = await read(env);
+  assert.equal(after.body.commit, republished.body.commit);
+  assert.deepEqual(after.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), [[KEY_A, 1]], '重新发布仍只计一次');
+  // 实做记录不改采购清单
+  assert.equal(repo.fileText('data/shopping-lists/trip.json'), JSON.stringify(list));
+});
+
+test('导出可核算：明细与各计划文件一致，榜单可由明细重算，CSV 与 JSON 同源，不带凭据和私有来源', async () => {
+  const { repo, files, env, clock } = setup();
+  let saved = await markFirst(env);
+  saved = await write(env, change({ date: '2026-12-15' }), { 'If-Match': saved.body.blobSha });
+  clock.t = Date.parse(T1);
+  saved = await write(env, change({ mealType: 'dinner', dishRef: kb(B, 1) }), { 'If-Match': saved.body.blobSha });
+  saved = await write(env, change({ dishRef: 'tomato-egg-stir-fry' }), { 'If-Match': saved.body.blobSha });
+  clock.t = Date.parse(T2);
+  await write(env, change({ date: '2026-12-15', status: 'undone' }), { 'If-Match': saved.body.blobSha });
+  const next = nextPlan();
+  repo.commit({ ...files, [planPath(NEXT)]: JSON.stringify(next), [LOG]: repo.fileText(LOG) });
+  const nextView = await read(env, '', NEXT);
+  await write(env, { date: '2026-12-21', mealType: 'lunch', dishRef: kb(B, 1), status: 'done', ...coords(nextView.body) }, { 'If-None-Match': '*' }, 'admin', NEXT);
+
+  const exported = await exportAll(env);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  assert.equal(exported.body.ok, true);
+  assert.equal(exported.body.format, 'canteenos-cooking-log');
+  assert.equal(exported.body.version, 1);
+  assert.equal(exported.body.commit, repo.head);
+  assert.equal(exported.body.generatedAt, T2);
+  assert.equal(exported.body.skipped, 0);
+  const { ok, skipped, ...document } = exported.body;
+  assert.equal(ok, true); assert.equal(skipped, 0);
+  assert.deepEqual(document, core.cookingExport({ generatedAt: T2, commit: repo.head, rows: exported.body.records }), '端点就是 core 的导出函数');
+  // 汤咖喱 2 次里撤销 1 次 → 1；羊腩煲跨两份计划 → 2；同次数按稳定标识，dish: 在 recipe: 前
+  const expected = [{ recipeKey: KEY_B, count: 2 }, { recipeKey: 'dish:tomato-egg-stir-fry', count: 1 }, { recipeKey: KEY_A, count: 1 }];
+  assert.deepEqual(exported.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), expected.map((rank) => [rank.recipeKey, rank.count]));
+  // 从明细重算。榜次的规则：次数降序，同次数按稳定标识
+  const ranked = (counts) => [...counts].map(([recipeKey, count]) => [recipeKey, count])
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const recounted = new Map();
+  for (const record of exported.body.records) if (record.status === 'done') recounted.set(record.recipeKey, (recounted.get(record.recipeKey) ?? 0) + 1);
+  assert.deepEqual(ranked(recounted), expected.map((rank) => [rank.recipeKey, rank.count]));
+  // 从 CSV 重算（页面用同一个函数生成 CSV）
+  const fromCsv = new Map();
+  const lines = core.cookingCsv(exported.body.records).slice(1).split('\r\n');
+  const header = lines[0].split(',');
+  for (const line of lines.slice(1, -1)) {
+    const cells = line.slice(0, line.lastIndexOf(',')).split(',');
+    const status = cells[header.indexOf('status')], recipeKey = cells[header.indexOf('recipeKey')];
+    if (status === 'done') fromCsv.set(recipeKey, (fromCsv.get(recipeKey) ?? 0) + 1);
+  }
+  assert.deepEqual(ranked(fromCsv), expected.map((rank) => [rank.recipeKey, rank.count]));
+  // 与页面读到的榜单一致
+  const view = await read(env);
+  assert.deepEqual(view.body.leaderboard.map((rank) => [rank.recipeKey, rank.count]), expected.map((rank) => [rank.recipeKey, rank.count]));
+  const text = JSON.stringify(exported.body);
+  for (const secret of ['PRIVATE_', 'provenance', 'sourceUrl', 'candidateId', 'videoUrl']) assert.ok(!text.includes(secret), `导出不带 ${secret}`);
+  assert.equal((await exportAll(env, 'buyer')).status, 403);
+});
+
+test('请求校验：形状、不在计划里的格、版本不可达、菜谱缺失，都指向具体字段且不写', async () => {
+  const shape = [
+    [[], 400, 'type', ''],
+    [{ ...change(), note: 'x' }, 400, 'additionalProperties', ''],
+    [change({ date: '2026-02-30' }), 400, 'format', '/date'],
+    [change({ date: '20261214' }), 400, 'format', '/date'],
+    [change({ mealType: 'snack' }), 400, 'enum', '/mealType'],
+    [change({ dishRef: '../etc' }), 400, 'pattern', '/dishRef'],
+    [change({ status: 'maybe' }), 400, 'enum', '/status'],
+    [change({ planRevision: 'abc' }), 400, 'pattern', '/planRevision'],
+    [change({ planRevision: 'a'.repeat(40) }), 422, 'revision_unavailable', '/planRevision'],
+  ];
+  for (const [body, status, code, path] of shape) {
+    const { repo, env } = setup();
+    const r = await write(env, body, { 'If-None-Match': '*' });
+    assert.equal(r.status, status, JSON.stringify(body));
+    assert.equal(r.body.errors[0].code, code, JSON.stringify(body));
+    assert.equal(r.body.errors[0].path, path, JSON.stringify(body));
+    assert.equal(repo.writeCalls().length, 0);
+  }
+  const selection = [
+    [change({ date: '2026-12-16' }), '/date'],                 // 这天没排菜
+    [change({ mealType: 'breakfast' }), '/mealType'],           // 这餐没排菜
+    [change({ dishRef: kb(B, 1) }), '/dishRef'],                // 羊腩煲不在周一午餐
+    [change({ date: '2026-12-14', mealType: 'dinner', dishRef: kb(A, 1) }), '/dishRef'], // 汤咖喱不在晚餐
+  ];
+  for (const [body, path] of selection) {
+    const { repo, env } = setup();
+    const r = await write(env, body, { 'If-None-Match': '*' });
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.body.errors[0].code, 'invalid_selection', JSON.stringify(body));
+    assert.equal(r.body.errors[0].path, path, JSON.stringify(body));
+    assert.equal(repo.writeCalls().length, 0);
+  }
+  // 计划指向的菜谱文件不在：读的时候这格没有身份，也不能确认
+  const { repo, files, env } = setup();
+  const ghost = { ...planV1(), meals: [...planV1().meals, meal('2026-12-16', 'lunch', 'ghost-dish')] };
+  repo.commit({ ...files, [planPath()]: JSON.stringify(ghost) });
+  const view = await read(env);
+  const slot = view.body.slots.find((s) => s.dishRef === 'ghost-dish');
+  assert.deepEqual([slot.recipeKey, slot.recipeVersion, slot.name], [null, null, null]);
+  const r = await write(env, change({ date: '2026-12-16', dishRef: 'ghost-dish', ...(await seenAt(env)) }), { 'If-None-Match': '*' });
+  assert.equal(r.status, 422);
+  assert.equal(r.body.errors[0].code, 'unresolved_reference');
+  assert.equal(r.body.errors[0].path, '/dishRef');
+  assert.equal(repo.fileText(LOG), null);
+});
+
+test('读不到菜谱的两道菜在同一餐是两格，各有自己的引用，都只能看不能确认', async () => {
+  const plan = { ...planV1(), meals: [...planV1().meals, meal('2026-12-16', 'lunch', 'ghost-a'), meal('2026-12-16', 'lunch', 'ghost-b')] };
+  const { env } = setup(plan);
+  const view = await read(env);
+  const ghosts = view.body.slots.filter((s) => s.date === '2026-12-16');
+  assert.deepEqual(ghosts.map((s) => [s.dishRef, s.recipeKey, s.refs.map((ref) => ref.dishRef)]), [['ghost-a', null, ['ghost-a']], ['ghost-b', null, ['ghost-b']]],
+    '没有身份的两道菜不能并成一格');
+});
+
+test('读取校验：坏计划 id、没有的计划、坏版本参数', async () => {
+  const { env } = setup();
+  for (const id of ['Bad_Id', '..', 'a%20b']) {
+    const r = await read(env, '', id);
+    assert.ok([400, 404].includes(r.status), id);
+  }
+  const missing = await read(env, '', 'week-1999-1');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.errors[0].code, 'not_found');
+  for (const [query, status, code] of [['?revision=abc', 400, 'invalid_revision'], [`?revision=${'f'.repeat(40)}`, 422, 'revision_unavailable'], ['?foo=1', 400, 'invalid_selection']]) {
+    const r = await read(env, query);
+    assert.equal(r.status, status, query);
+    assert.equal(r.body.errors[0].code, code, query);
+  }
+});
+
+test('已存记录损坏：本计划的读写都拒绝；别的计划的坏文件不进榜单并报告跳过数', async () => {
+  const { repo, files, env } = setup();
+  await markFirst(env);
+  const broken = JSON.stringify({ cookingLogVersion: '1', planId: NEXT, records: [{ nope: 1 }] });
+  const ownBroken = '{"cookingLogVersion":"1","planId":"week-2026-50","records":[{"nope":1}]}';
+  repo.commit({ ...files, [LOG]: repo.fileText(LOG), [NEXT_LOG]: broken });
+  const view = await read(env);
+  assert.equal(view.status, 200);
+  assert.deepEqual(view.body.leaderboard.map((rank) => rank.count), [1]);
+  assert.equal(view.body.skipped, 1);
+  const exported = await exportAll(env);
+  assert.equal(exported.body.skipped, 1);
+  assert.equal(exported.body.records.length, 1);
+  // 本计划自己的文件坏了：不能在坏数据上继续写
+  repo.commit({ ...files, [LOG]: ownBroken, [NEXT_LOG]: broken });
+  const bad = await read(env);
+  assert.equal(bad.status, 422);
+  assert.equal(bad.body.errors[0].code, 'invalid_source');
+  const writes = repo.writeCalls().length;
+  const r = await write(env, change(), { 'If-Match': gitBlobSha(Buffer.from(ownBroken)) });
+  assert.equal(r.status, 422);
+  assert.equal(r.body.errors[0].code, 'invalid_source');
+  assert.equal(repo.writeCalls().length, writes);
+});
+
+test('计划文件被删除：这份计划的单页打不开，已存的记录仍在导出里', async () => {
+  const { repo, files, env } = setup();
+  await markFirst(env);
+  const { [planPath()]: _removed, ...rest } = files;
+  repo.commit({ ...rest, [LOG]: repo.fileText(LOG) }, 'remove the plan');
+  const page = await read(env);
+  assert.deepEqual([page.status, page.body.errors[0].code], [404, 'not_found'], '没有计划就没有格子可画');
+  const exported = await exportAll(env);
+  assert.equal(exported.status, 200);
+  assert.deepEqual(exported.body.records.map((record) => [record.planId, record.date, record.status]), [[PLAN, '2026-12-14', 'done']], '记录不随计划消失');
+  assert.deepEqual(exported.body.leaderboard, [{ recipeKey: KEY_A, count: 1 }]);
+});

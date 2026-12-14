@@ -65,12 +65,12 @@ test('the normal Worker saves and publishes a plan to the local reader without a
   env.TOKEN_HASH_CHEF=createHash('sha256').update(chef).digest('hex');
   assert.equal((await api(endpoint,{headers:{Authorization:''}})).status,401);
   assert.equal((await api(endpoint,{headers:{Origin:'https://example.invalid'}})).status,403);
-  for(const [token,canAccessFavorites] of [[buyer,false],[chef,true],[key,true]]) {
+  for(const [token,canAccessFavorites,canRecordCooking] of [[buyer,false,false],[chef,true,true],[key,true,true]]) {
     const response=await api(endpoint,{headers:{Origin:env.ALLOWED_ORIGIN,Authorization:'Bearer '+token}});
     assert.equal(response.status,200);
     assert.equal(response.headers.get('cache-control'),'no-store');
     assert.equal(response.headers.get('access-control-allow-origin'),env.ALLOWED_ORIGIN);
-    assert.deepEqual(await response.json(),{canManageKitchen:true,canAccessFavorites});
+    assert.deepEqual(await response.json(),{canManageKitchen:true,canAccessFavorites,canRecordCooking});
   }
   const buyerHeaders={Authorization:'Bearer '+buyer};
   for (const path of ['/knowledge/favorites/processing','/knowledge/favorites/gallery/12345/1']) {

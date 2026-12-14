@@ -6,7 +6,7 @@ import type { TeamPlanIndex } from '../plan-selection';
 
 // All Mac members share the daily kitchen. Personal source material stays separate.
 // Keep the decision in memory for one observed session, never in URLs or storage.
-type Access = { session: number; canManageKitchen?: boolean; canAccessFavorites?:boolean; pending?: Promise<void> };
+type Access = { session: number; canManageKitchen?: boolean; canAccessFavorites?:boolean; canRecordCooking?:boolean; pending?: Promise<void> };
 let current: Access | undefined;
 onAuthSessionChange(() => { current = undefined; });
 
@@ -18,6 +18,11 @@ export function kitchenAccess(): boolean | undefined {
 
 export function canAccessFavorites():boolean {
   return import.meta.env?.VITE_LOCAL_MODE !== '1' || (kitchenAccess() === true && current?.canAccessFavorites === true);
+}
+
+/** 实做记录只给师傅和管理员：本机采购账户共享排菜和发布，但不继承它。服务没给这个标志时按不能处理。 */
+export function canRecordCooking():boolean {
+  return import.meta.env?.VITE_LOCAL_MODE !== '1' || (kitchenAccess() === true && current?.canRecordCooking === true);
 }
 
 async function localRead<T>(path:string,session:number):Promise<T|undefined> {
@@ -36,10 +41,11 @@ async function localRead<T>(path:string,session:number):Promise<T|undefined> {
 }
 
 async function readAccess(entry:Access):Promise<void>{
-  const info=await localRead<{canManageKitchen:unknown;canAccessFavorites?:unknown}>('/local/capabilities',entry.session);
+  const info=await localRead<{canManageKitchen:unknown;canAccessFavorites?:unknown;canRecordCooking?:unknown}>('/local/capabilities',entry.session);
   if(typeof info?.canManageKitchen==='boolean'){
     entry.canManageKitchen=info.canManageKitchen;
     entry.canAccessFavorites=info.canAccessFavorites===true;
+    entry.canRecordCooking=info.canRecordCooking===true;
   }
 }
 

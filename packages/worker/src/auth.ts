@@ -90,6 +90,10 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   "GET /asset": ["chef", "buyer", "admin"],
   "GET /catalog": ["chef", "buyer", "admin"],
   "GET /shopping-lists": ["chef", "buyer", "admin"],
+  // Cooking logs are private kitchen records (ADR-0013 §5): chefs and admins only, deliberately absent from LOCAL_TEAM.
+  "GET /cooking-logs": ["chef", "admin"],
+  "GET /cooking-logs/:planId": ["chef", "admin"],
+  "POST /cooking-logs/:planId": ["chef", "admin"],
   "GET /changes": ["chef", "buyer", "admin"],
   "POST /translate": ["chef", "admin"],
   "POST /image/:kind/:id": ["chef", "admin"],
