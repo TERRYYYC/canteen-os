@@ -172,7 +172,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     nodes.push(record);
     if(!detailsModule){nodes.push(h('p',{role:'status'},tr('loading')));if(!busy)nodes.push(action(tr('retry'),()=>void load()));replace(body,...nodes);return;}
     const holder=h('article',{});nodes.push(h('a',{href:hrefOf('purchase',list.id)},t('title')),holder);replace(body,...nodes);
-    disposeDetail=detailsModule.renderTeamDetails(holder,{lang,projection:basis.projection,kind:detailKind as 'ingredient'|'dish',id:detailId,
+    disposeDetail=detailsModule.renderTeamDetails(holder,{lang,localTeam:tabular&&!publishedOnly,projection:basis.projection,kind:detailKind as 'ingredient'|'dish',id:detailId,
      asset:(owner,pointer)=>read(()=>form.getAsset(owner,pointer)),techniqueAsset:async techniqueRef=>{
       const catalog=await read(()=>api.getCatalog({revision:basis.sourceRevision}));
       if(catalog.commit!==basis.sourceRevision)throw new ApiError(0,'revision_mismatch','');

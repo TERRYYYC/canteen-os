@@ -17,6 +17,7 @@ import {PREP_LIST_KINDS,PREP_STEP_KINDS,unknownLine,unknownsAt} from './recipe-u
  * 这里没有任何技法词。图片 src 以 http 开头直接用，否则相对 BASE_URL。
  */
 import "./prep.css";
+import { otherSourceUrl } from "./douyin-work";
 import { renderPublishedMeals } from "./published-meals";
 import { knowledgeCoverState, type KnowledgeCoverState } from "./knowledge-cover-status";
 import type { PublishedAsset } from "../data";
@@ -471,6 +472,7 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
     const safe = rawSafeLink(url);
     return safe ? h("a", { href: safe, target: "_blank", rel: "noopener noreferrer" }, label) : h("span", {}, label, `: ${t("missing")}`);
   };
+  const sourceLink = (url?: string) => options.localApp ? otherSourceUrl(url) : url;
   const reference = (kind: "dish" | "ingredient", id: string, name: string): HTMLElement => {
     const href = options.href?.(kind, id);
     if (!href?.startsWith("#/")) return h("span", {}, name);
@@ -621,7 +623,11 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       if (!cooking) body.append(names(step.text));
       (cooking && !step.techniqueRef ? stepRecord : body).append(technique(step.techniqueRef, meal.dishRef,cooking?stepRecord:undefined,`${rowKey}/steps/${stepIndex}`));
       (cooking && !step.image ? stepRecord : body).append(image(step.image, owner, `/steps/${stepIndex}/image`,undefined,cooking?stepRecord:undefined));
-      if (step.clip) body.append(h("p", {}, `${t("clip")}: ${step.clip.start}s–${step.clip.end}s · `, external(step.clip.videoUrl, word(lang,"查看原视频","View original video","Переглянути вихідне відео"))));
+      if (step.clip) {
+        const url = sourceLink(step.clip.videoUrl);
+        body.append(h("p", {}, `${t("clip")}: ${step.clip.start}s–${step.clip.end}s`,
+          url ? h("span", {}, " · ", external(url, word(lang,"查看原视频","View original video","Переглянути вихідне відео"))) : null));
+      }
       if (cooking) body.append(stepRecord);
       section.append(h("section", { class: "step", "data-step-index": stepIndex }, h("span", { class: "k" }, String(stepIndex + 1)), body));
     }
@@ -631,7 +637,8 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       const provenance=dish.provenance;
       append(cooking ? recipeRecord : section,chefOnly(()=>h('a',{href:`#/admin/knowledge/${provenance.recipeId}/revisions/${provenance.recipeVersion}`},word(lang,'打开固定菜谱版本','Open frozen recipe version','Відкрити версію рецепта'))));
     }
-    if (dish.provenance && 'videoUrl' in dish.provenance && dish.provenance.videoUrl) (cooking ? recipeRecord : section).append(external(dish.provenance.videoUrl, word(lang,"查看配方来源","View recipe source","Переглянути джерело рецепта")));
+    const url = dish.provenance && 'videoUrl' in dish.provenance && sourceLink(dish.provenance.videoUrl);
+    if (url) (cooking ? recipeRecord : section).append(external(url, word(lang,"查看配方来源","View recipe source","Переглянути джерело рецепта")));
     if (cooking) section.append(recipeRecord);
   }
   if (cooking) { if (issuePanel) { if (!rows.length) issuePanel.setAttribute("open", ""); root.append(issuePanel); } append(root, sourceInfo); }
@@ -822,12 +829,14 @@ function row(c: PrepSheetComponent, day: PrepSheetDay, meal: PrepSheetMeal, lang
 
 // ---------- 步骤 ----------
 
-function clipNode(clip: NonNullable<PrepSheetStep["clip"]>, lang: Lang, range: boolean): HTMLElement {
-  const text = range ? `${mmss(clip.start)}–${mmss(clip.end)}` : mmss(clip.start);
-  if (clip.videoUrl) {
-    return h("a", { class: "clip", href: clipHref(clip.videoUrl, clip.start), target: "_blank", rel: "noopener", title: tt(lang, "clip.open") }, text);
-  }
-  return h("span", { class: "clip" }, text);
+function clipNode(clip: NonNullable<PrepSheetStep["clip"]>, lang: Lang, placement: "step" | "photo"): HTMLElement {
+  const photo = placement === "photo";
+  const text = photo ? `${tt(lang, "from.video")} ${mmss(clip.start)}` : `${mmss(clip.start)}–${mmss(clip.end)}`;
+  const attrs = { class: photo ? "src" : "clip" };
+  const url = import.meta.env?.VITE_LOCAL_MODE === "1" ? otherSourceUrl(clip.videoUrl) : rawSafeLink(clip.videoUrl);
+  if (!url) return h("span", attrs, text);
+  return h("a", { ...attrs, href: clipHref(url, clip.start), target: "_blank", rel: "noopener noreferrer",
+    referrerpolicy: "no-referrer", title: tt(lang, "clip.open") }, text);
 }
 
 function stepsSection(steps: readonly PrepSheetStep[], lang: Lang, label: string): HTMLElement[] {
@@ -835,7 +844,7 @@ function stepsSection(steps: readonly PrepSheetStep[], lang: Lang, label: string
   const card = h("div", { class: "card steps" });
   for (const s of steps) {
     const tx = h("div", { class: "tx" }, h("span", {}, pick(s.text, lang)));
-    if (s.clip) append(tx, h("div", {}, clipNode(s.clip, lang, true)));
+    if (s.clip) append(tx, h("div", {}, clipNode(s.clip, lang, "step")));
     card.append(h("div", { class: "step" }, h("div", { class: "k" }, String(s.n)), tx));
   }
   return [h("div", { class: "section-label" }, `${label} · ${formatNumber(steps.length, lang, 0)}`), card];
@@ -900,14 +909,7 @@ function renderDetail(root: HTMLElement, ctx: PageCtx, day: PrepSheetDay, meal: 
   const card = h("div", { class: "card pc" });
   if (img) {
     const media = h("div", { class: "media" }, h("img", { src: imgSrc(img.src), alt: "" }), h("div", { class: "ov" }));
-    if (firstClip) {
-      const srcText = `${tt(lang, "from.video")} ${mmss(firstClip.start)}`;
-      media.append(
-        firstClip.videoUrl
-          ? h("a", { class: "src", href: clipHref(firstClip.videoUrl, firstClip.start), target: "_blank", rel: "noopener" }, srcText)
-          : h("span", { class: "src" }, srcText),
-      );
-    }
+    if (firstClip) media.append(clipNode(firstClip, lang, "photo"));
     media.append(h("div", { class: "qv num" }, q.value, q.unit ? h("small", {}, q.unit) : null));
     card.append(media);
   } else {

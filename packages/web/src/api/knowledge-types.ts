@@ -23,8 +23,8 @@ export interface AssetRef { assetId: string; role: 'cover' | 'reference' | 'step
 export interface SourceRef { sourceId: string; evidence?: Record<string, unknown> }
 export interface Recipe { recipeFormatVersion?: '2' | '3'; title: I18n; description?: I18n; tags?: string[]; baseServings?: number; ingredients?: Ingredient[]; steps?: Step[]; sources?: SourceRef[]; assets?: AssetRef[]; unknowns?: RecipeUnknown[] }
 export interface Media { rights?: {license: string; author?: string; sourceUrl?: string}; assetId: string; kind: string; url: string; status: string; role?: AssetRef['role']; stepId?: string; clip?: AssetRef['clip'] }
-export interface Source { id: string; kind: 'web' | 'video' | 'text' | 'file'; title?: string; author?: string; url?: string; textContent?: string; assetId?: string }
-export interface RecipeDetail { legacy?: unknown; id: string; version: number; recipe: Recipe; createdAt: string; updatedAt?: string; archivedAt?: string | null; media?: Media[]; sources?: Source[]; sourceRecords?: Source[] }
+export interface Source { id: string; metadata?: {platform?: string; contentId?: string}; kind: 'web' | 'video' | 'text' | 'file'; title?: string; author?: string; url?: string; textContent?: string; assetId?: string }
+export interface RecipeDetail { douyinUrl?: string; legacy?: unknown; id: string; version: number; recipe: Recipe; createdAt: string; updatedAt?: string; archivedAt?: string | null; media?: Media[]; sources?: Source[]; sourceRecords?: Source[] }
 export interface SourceIllustration { assetId: string; role: 'ingredient' | 'step' | 'finished'; sourceStepId: string | null; caption?: I18n; rightsState: 'pending' | 'verified'; sourceRecordId?: string }
 export interface SourceIllustrationLinks { recipeId: string; recipeVersion: number; candidateId: string | null; approvedCandidateVersion: number | null; illustrations: SourceIllustration[]; stepLinks: { sourceStepId: string; recipeStepId: string | null }[] }
 export interface Summary { id: string; title: I18n; description?: I18n; tags?: string[]; version: number; updatedAt: string; cover?: Media }

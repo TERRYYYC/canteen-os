@@ -34,6 +34,20 @@ const attach=el=>{document.body.append(el);return el;};
 const libraryLine={zh:'来自菜谱库 · 第 2 版',en:'From the recipe library · version 2',uk:'З бібліотеки рецептів · версія 2'};
 const repairLabel=/查看／补齐资料|View \/ complete information|Переглянути \/ доповнити дані/;
 const frozenLabel=/打开固定菜谱版本|Open frozen recipe version|Відкрити версію рецепта/;
+const libraryName={zh:'菜谱库',en:'Recipe library',uk:'Бібліотека рецептів'};
+
+test('a mounted purchase dish loses its work link in place when the session ends',async()=>{
+ const m=await load(true),el=attach(new Element('main')),data=structuredClone(projection());
+ const videoUrl='https://www.douyin.com/video/7000000000000196001';
+ data.dishes.soup.provenance={source:'video',videoUrl};
+ const stop=m.renderTeamDetails(el,{lang:'zh',localTeam:true,projection:data,kind:'dish',id:'soup',href:()=> '#/purchase'});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(el.querySelector('a.douyin-work')?.getAttribute('href'),videoUrl);
+ m.clearToken();
+ assert.equal(el.querySelectorAll('a.douyin-work').length,0);
+ assert.match(el.textContent,/清汤/);
+ stop();el.remove();
+});
 
 for(const withToken of [false,true]){
  const state=withToken?'with a token':'without a token';
@@ -51,6 +65,7 @@ for(const withToken of [false,true]){
   for(const lang of LANGS){
    const el=attach(new Element('main')),stop=m.renderFrozenPrep(el,freeze({mode:'real',projection:projection()}),{lang,layout:'cooking',selection:{menuPlanRef:'week',date:'2026-10-20',mealType:'lunch',mealIndex:0}});
    const note=el.querySelectorAll('.prep-task-note').find(n=>n.textContent.length>0);
+   assert.ok(el.querySelector('.prep-recipe-record').textContent.includes(libraryName[lang]));
    assert.ok(note,`${lang}: the missing-method note stays`);
    if(withToken){
     assert.deepEqual([...new Set(adminLinks(el).map(a=>a.getAttribute('href')))].sort(),['#/admin/dish/soup',`#/admin/knowledge/${recipeId}/revisions/2`]);

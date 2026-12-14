@@ -10,7 +10,7 @@ import {projectTeamMeals} from '../../core/dist/index.js';
 
 const require=createRequire(import.meta.url),esbuild=await import(pathToFileURL(createRequire(require.resolve('vite/package.json')).resolve('esbuild')).href);
 const temp=await mkdtemp(join(tmpdir(),'recipe-material-source-'));after(()=>rm(temp,{recursive:true,force:true}));
-const bundle=await esbuild.build({stdin:{contents:"export {renderTeamDetails} from './src/pages/team-details';",resolveDir:new URL('..',import.meta.url).pathname},bundle:true,write:false,format:'esm',platform:'browser',logLevel:'silent'});
+const bundle=await esbuild.build({stdin:{contents:"export {renderTeamDetails} from './src/pages/team-details';",resolveDir:new URL('..',import.meta.url).pathname},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},logLevel:'silent'});
 await writeFile(join(temp,'details.mjs'),bundle.outputFiles[0].text);
 const {renderTeamDetails}=await import(pathToFileURL(join(temp,'details.mjs')).href);
 globalThis.document={body:new Element('body'),createElement:tag=>new Element(tag),createTextNode:text=>new Element('',text)};
@@ -68,5 +68,20 @@ test('an explicit foreign snapshot never falls back to its legacy group ID or a 
  for(const lang of ['zh','en','uk']) {
   const el=render(projection,'legacy',lang),sources=el.querySelectorAll('.tm-detail-source-recipe');
   assert.equal(sources.length,2);assert(!sources.some(source=>source.querySelector('a').getAttribute('href').includes('foreign-recipe')));
+ }
+});
+
+test('local shopping recipe details offer one validated work and preserve clip timestamps',async()=>{
+ const work='https://www.douyin.com/video/7000000000000196001';
+ for(const [source,videoUrl,links] of [['video',work,[work]],['video',work+'?token=PRIVATE',[]],['manual',work,[]]]){
+  const projection=structuredClone(fixture()),dish=projection.dishes.recipe;
+  dish.provenance={source,videoUrl};
+  dish.steps=[{text:{zh:'切丝'},clip:{start:5,end:15,videoUrl}}];
+  const el=new Element('main');document.body.append(el);
+  const stop=renderTeamDetails(el,{lang:'zh',localTeam:true,projection,kind:'dish',id:'recipe',href:()=> '#/purchase'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(el.querySelectorAll('a').map(a=>a.getAttribute('href')).filter(url=>url?.includes('douyin.com')),links);
+  assert.match(el.textContent,/5s–15s/);
+  stop();el.remove();
  }
 });

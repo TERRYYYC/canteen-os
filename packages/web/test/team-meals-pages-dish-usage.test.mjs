@@ -1,6 +1,37 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setup } from './team-meals-pages-guard-harness.mjs';
+import { Element } from './team-meals-pages-unload-dom.mjs';
+
+test('Mac dish editor validates the origin separately from clip times and keeps safe external links', async () => {
+  const work = 'https://www.douyin.com/video/7000000000000196001';
+  const other = 'https://www.bilibili.com/video/example/';
+  for (const [source, videoUrl, expected] of [
+    ['video', work + '?token=PRIVATE', []], ['manual', work, []], ['video', work, [work]],
+    ['video', other, [other, other]], ['video', 'javascript:void(0)', []],
+  ]) {
+    const s = await setup();
+    try {
+      const el = new Element('section');
+      s.root.append(el);
+      const dish = {schemaVersion:'3', name:{zh:'汤'}, status:'draft', provenance:{source, videoUrl},
+        steps:[{text:{zh:'加热'}, clip:{start:0, end:5, videoUrl}}]};
+      s.team.getDish = async () => ({content:dish, commit:'a'.repeat(40), blobSha:'b'.repeat(40)});
+      await s.m.dish(el, {lang:'zh', refreshLocalPublication:async()=>{}}, 'soup', s.team);
+      await s.flush();
+      assert.match(el.textContent, /视频片段 0–5 秒/);
+      const links = el.querySelectorAll('.adm-dish-hint').flatMap(row=>row.querySelectorAll('a'));
+      assert.deepEqual(links.map(a=>a.getAttribute('href')), expected);
+      for (const link of links) {
+        assert.equal(link.getAttribute('target'), '_blank');
+        assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+        assert.equal(link.getAttribute('referrerpolicy'), 'no-referrer');
+      }
+      if (expected.includes(work)) assert.match(el.querySelector('.adm-dish-provenance').textContent, /抖音原视频/);
+      assert.deepEqual(s.m.inspectDishOwner().draft.provenance, dish.provenance);
+    } finally { s.cleanup(); }
+  }
+});
 
 test('untouched new Dish stays clear across language and return, without a leave confirmation', async () => {
   const s = await setup();

@@ -180,3 +180,11 @@ test('a classified non-recipe with older drafts is marked as such and cannot be 
  assert.match(h.root.querySelector('.kb-inbox-item').querySelector('summary').textContent,/非菜谱/);
  assert.equal(h.root.querySelectorAll('button').some(b=>b.textContent==='存为菜谱'&&!b.disabled),false);
 });
+
+test('a mismatched Douyin favorite cannot turn either original-post control into an arbitrary link',async()=>{
+  const url='https://www.douyin.com.evil.invalid/video/'+item.contentId;
+  const h=await setup({item:{platform:'douyin',url}});
+  await h.mount();await h.open();
+  assert.ok(h.root.querySelector('.kb-full-recipe'));
+  assert.ok(!h.root.querySelectorAll('a').some(a=>a.getAttribute('href')===url));
+});

@@ -2,6 +2,7 @@
 import './knowledge.css';
 import './knowledge/adoption.css';
 import './knowledge/editor.css';
+import { recipeWorkLink } from '../douyin-work';
 import { createFoodPreviews } from '../local-food-preview';
 import { createTeamDraftRows, recipeTable, renderTeamDrafts } from './knowledge/team-drafts';
 import { h, replace } from '../../dom';
@@ -94,6 +95,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     try{
       const {data}=await getKnowledgeApi().request<RecipeDetail>(`/recipes/${recipeId}/revisions/${version}`);
       if(!active())return;
+      if(data.id!==recipeId || data.version!==Number(version))throw new Error('Recipe revision mismatch');
       const view:MediaView={t,current:active,changed(){},paint(){},error:error=>message(error,t,ctx.lang),image(url,target){
         void getKnowledgeApi().image(url).then(blob=>{
           if(!active()||!target.isConnected)return;
@@ -443,9 +445,19 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   }
   async function revision(version: number) {
     if (!draft.detail) return;
-    const request = ++revisionRequest, epoch = draft.historyEpoch;
-    try { const response = await api.request<RecipeDetail>(`/recipes/${draft.detail.id}/revisions/${version}`); if (!current() || request !== revisionRequest || epoch !== draft.historyEpoch) return; selected = response.data; historicalError = ''; }
-    catch (error) { if (request === revisionRequest && epoch === draft.historyEpoch) historicalError = message(error, t, ctx.lang); }
+    const request = ++revisionRequest, epoch = draft.historyEpoch, id = draft.detail.id;
+    // Do not leave a previous revision's link clickable during a new read or after a failed one.
+    selected = undefined;
+    historicalError = '';
+    paint();
+    try {
+      const response = await api.request<RecipeDetail>(`/recipes/${id}/revisions/${version}`);
+      if (!current() || request !== revisionRequest || epoch !== draft.historyEpoch) return;
+      if (response.data.id !== id || response.data.version !== version) throw new Error('Recipe revision mismatch');
+      selected = response.data;
+    } catch (error) {
+      if (request === revisionRequest && epoch === draft.historyEpoch) historicalError = message(error, t, ctx.lang);
+    }
     if (current() && request === revisionRequest && epoch === draft.historyEpoch) paint();
   }
   async function legacy() {
@@ -484,6 +496,10 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       root.querySelector('.kb-entry-language')?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus({ preventScroll: true });
     });
     if (draft.detail) header.append(button(t('历史版本', 'Revision history', 'Історія версій'), () => void loadHistory()));
+    if (compact && draft.detail?.id === draft.key) {
+      const link = recipeWorkLink(draft.detail, t);
+      if (link) header.append(link);
+    }
     if (sourcesVisible && draft.detail) header.append(button(t('导入原文', 'Imported evidence', 'Імпортовані дані'), () => void legacy()));
     const notices = h('div', {}, draft.error ? status(draft.error, true) : null, draft.notice ? status(draft.notice) : null, draft.detail?.archivedAt ? status(t('已归档，内容只读。', 'Archived; read only.', 'Архівовано; лише читання.')) : null);
     if(draft.error&&draft.supportError)notices.append(jsonEvidence(draft.supportError,t('技术支持详情','Support details','Деталі для підтримки')));

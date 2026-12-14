@@ -1,3 +1,4 @@
+import { favoriteDouyinUrl, recipeDouyinUrl } from "@canteenos/core";
 import type { Ctx } from "../context.js";
 import { fail } from "../http.js";
 
@@ -37,9 +38,11 @@ export function teamView(endpoint: string, value: unknown, ok: boolean): unknown
     case "PUT /knowledge/recipes/:id":
     case "GET /knowledge/recipes/:id":
     case "GET /knowledge/recipes/:id/revisions/:version":
-      return { ...pick(data, "id", "version", "createdAt", "updatedAt", "archivedAt"), recipe: recipe(data.recipe) };
+      return { ...pick(data, "id", "version", "createdAt", "updatedAt", "archivedAt"), recipe: recipe(data.recipe),
+        douyinUrl: recipeDouyinUrl(fields(data.recipe).sources, data.sourceRecords) };
     case "GET /knowledge/favorites/items":
       return { items: items(row => ({
+        douyinUrl: favoriteDouyinUrl(fields(row)),
         candidateSummary: pick(fields(row).candidateSummary, "candidateId", "title", "status", "ingredientCount", "stepCount"),
       })), nextCursor: data.nextCursor };
     case "GET /knowledge/favorites/candidates/:id":

@@ -1,5 +1,6 @@
+import { otherSourceUrl, recipeWorkLink } from '../../douyin-work';
 import { h, replace } from '../../../dom';
-import { allowedImageLicense, completeKnowledgeImageRights } from '@canteenos/core';
+import { allowedImageLicense, completeKnowledgeImageRights, sourceDouyinUrl } from '@canteenos/core';
 import { getKnowledgeApi, type Media, type Source, type RecipeDetail } from '../../../api/knowledge';
 import { button, field, input, select, section, safeExternal, jsonEvidence, type Words } from './ui';
 import type { Draft } from './model';
@@ -12,12 +13,16 @@ export function showMedia(media: Media[], view: MediaView): HTMLElement {
   const { t } = view;
   return h('div', {}, ...media.map(item => {
     const card = h('div', { class: 'kb-row' });
-    const external = safeExternal(item.url);
+    // A linked attachment is not provenance. Only a complete video can
+    // retain a Douyin playback link, never an arbitrary clip URL.
+    const external = import.meta.env?.VITE_LOCAL_MODE === '1' && item.kind === 'video'
+      ? (!item.clip && sourceDouyinUrl({kind:'video',url:item.url})) || otherSourceUrl(item.url)
+      : safeExternal(item.url);
     if (item.kind === 'image') {
       if (external) card.append(h('img', { src: external, alt: t('菜谱图片', 'Recipe image', 'Зображення рецепта'), loading: 'lazy', referrerpolicy: 'no-referrer' }));
       else if (item.url?.startsWith('/api/v1/assets/')) view.image(item.url, card);
     }
-    if (external) card.append(h('a', { href: external, target: '_blank', rel: 'noopener noreferrer' }, item.kind === 'video' ? t('打开视频', 'Open video', 'Відкрити відео') : t('打开原图', 'Open image', 'Відкрити зображення')));
+    if (external) card.append(h('a', { href: external, target: '_blank', rel: 'noopener noreferrer', referrerpolicy:'no-referrer' }, item.kind === 'video' ? t('打开视频', 'Open video', 'Відкрити відео') : t('打开原图', 'Open image', 'Відкрити зображення')));
     card.append(jsonEvidence({ assetId: item.assetId }, t('资料标识', 'Record identifiers', 'Ідентифікатори запису')));
     if (item.clip) card.append(h('p', {}, `${item.clip.start}–${item.clip.end} s`));
     if (item.rights) card.append(h('small', {}, `${item.rights.license}${item.rights.author ? ` · ${item.rights.author}` : ''}`));
@@ -27,7 +32,9 @@ export function showMedia(media: Media[], view: MediaView): HTMLElement {
 export function readonlyDetail(detail: RecipeDetail, view: MediaView): HTMLElement {
   const { t } = view;
   // A historical revision is self-contained; never resolve its source records against current ones.
-  return h('div', {}, jsonEvidence(detail.recipe, t('菜谱完整内容（只读）', 'Complete recipe (read only)', 'Повний рецепт (лише читання)')),
+  const work = import.meta.env?.VITE_LOCAL_MODE === '1' && recipeWorkLink(detail, t);
+  return h('div', {}, work && h('div', {class:'kb-actions'}, h('strong', {}, `v${detail.version}`), work),
+    jsonEvidence(detail.recipe, t('菜谱完整内容（只读）', 'Complete recipe (read only)', 'Повний рецепт (лише читання)')),
     showMedia(detail.media || [], view), jsonEvidence(detail.sourceRecords || detail.sources || [], t('当时的来源', 'Sources at this revision', 'Джерела цієї версії')),
     detail.legacy ? jsonEvidence(detail.legacy, t('当时的导入原文', 'Imported evidence at this revision', 'Імпортовані дані цієї версії')) : null);
 }
@@ -117,11 +124,12 @@ export function mediaEditor(draft: Draft, view: MediaView): HTMLElement[] {
     button(t('添加外链素材', 'Add external asset', 'Додати зовнішній матеріал'), () => void add('external')),
     field(t('上传图片（最多 8 MiB）', 'Upload image (up to 8 MiB)', 'Завантажити зображення (до 8 MiB)'), upload));
   const sourceRows = (recipe.sources || []).map((ref, index) => {
-    const source = draft.sources.find(s => s.id === ref.sourceId), url = safeExternal(source?.url);
+    const source = draft.sources.find(s => s.id === ref.sourceId);
+    const url = source && (sourceDouyinUrl(source) ?? (source.metadata?.platform === 'douyin' ? undefined : otherSourceUrl(source.url)));
     const sourceText=source?.textContent??'';
     const preview=sourceText.replace(/\s+/g,' ').trim();
     return h('div', { class: 'kb-row' }, h('strong', {}, source?.title || source?.url || t('来源资料', 'Source', 'Джерело')), source?.author ? h('p', {}, source.author) : null,
-      url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url) : null,
+      url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', referrerpolicy:'no-referrer' }, url) : null,
       sourceText ? h('p',{class:'kb-source-excerpt kb-muted'},`${t('原文摘要','Source preview','Короткий опис')}: ${preview.slice(0,96)}${preview.length>96?'…':''}`) : null,
       sourceText ? h('details',{class:'kb-source-evidence'},h('summary',{},t('展开查看原始证据','Expand original evidence','Розгорнути оригінальні дані')),
         h('p',{style:'white-space:pre-wrap'},sourceText)) : null,

@@ -142,3 +142,17 @@ test('the second team member opens a saved recipe when the candidate was just sa
   assert.ok(!h.body.querySelectorAll('button').some(button=>button.textContent==='存为菜谱'));
   assert.ok(!h.calls.some(call=>call.init.method==='POST'));
 });
+
+test('expanded recipe uses its own candidate row for both private and filtered team lists',async()=>{
+  const contentId='7000000000000196001',url='https://www.douyin.com/video/'+contentId;
+  const source={platform:'douyin',kind:'video',contentId,url};
+  for(const [fields,expected] of [[source,url],[{douyinUrl:url},url],[{...source,kind:'note'},null],
+    [{douyinUrl:url+'?token=PRIVATE'},null],[{},null]]){
+    const h=await setup(u=>u.pathname.endsWith('/items')?reply({items:[{...row,...fields}],nextCursor:null}):undefined);
+    await h.mount('uk');await h.open();
+    const link=h.body.querySelector('a.douyin-work');
+    assert.equal(link?.getAttribute('href')??null,expected);
+    if(expected)assert.match(link.textContent,/Douyin/);
+    assert.equal(h.calls.length,2);
+  }
+});

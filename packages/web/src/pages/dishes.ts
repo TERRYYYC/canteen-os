@@ -1,3 +1,4 @@
+import { attachMenuWork } from './douyin-work';
 import './dishes.css';
 /** 菜品来自与菜单及备料相同的固定版本。访客只读已发布资料。 */
 import { createFoodPreviews, menuReference } from './local-food-preview';
@@ -77,7 +78,8 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
   let previews: ReturnType<typeof createFoodPreviews> | undefined;
   let stopSession: (()=>void) | undefined;
   let stopReader: (()=>void) | undefined;
-  const dispose = () => { live = false; previews?.dispose(); stopSession?.(); stopReader?.(); for (const url of urls) URL.revokeObjectURL(url); urls.clear(); };
+  let stopWork: (()=>void) | undefined;
+  const dispose = () => { live = false; stopWork?.(); previews?.dispose(); stopSession?.(); stopReader?.(); for (const url of urls) URL.revokeObjectURL(url); urls.clear(); };
   onDetached(el, dispose);
   const status = (state: string, message: string) => replace(el, h('p', { class: 'card', role: 'status', 'data-dishes-state': state }, message));
   const selected = localTeamSelection(ctx);
@@ -239,9 +241,13 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
       replace(body, section === 'ingredients' ? ingredientsView() : methodView());
     }
     const others = LANG_CODES.filter(code => code !== lang).map(code => dish.name[code]).filter(name => name && name !== pick(dish.name, lang));
+    const work = h('div', {class:'dishes-work'});
     page.append(back, h('div', { class: 'dishes-hero' }, cover(id, dish)),
       h('h2', { class: 'dishes-title' }, pick(dish.name, lang)), ...others.map(name => h('p', { class: 'dishes-other muted' }, name)),
-      h('div', { class: 'dishes-tabs', role: 'group', 'aria-label': `${t('ingredients')} / ${t('method')}` }, ...buttons.map(([, button]) => button)), body);
+      work, h('div', { class: 'dishes-tabs', role: 'group', 'aria-label': `${t('ingredients')} / ${t('method')}` }, ...buttons.map(([, button]) => button)), body);
+    if (plan.kind === 'saved' && dish.provenance) {
+      stopWork = attachMenuWork(work, dish.provenance, (zh,en,uk) => word(lang,zh,en,uk));
+    }
     paint();
   }
 }
