@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../apps/api/app.mjs';
 import { rowFingerprint, dishFingerprint } from '../../apps/api/kitchen-locator.mjs';
+import { dishContent, dishInput, inputDigest } from '../../apps/api/kitchen-input.mjs';
+import { DatabaseSync } from 'node:sqlite';
 
 const GENERATOR = { name: 'kitchen-classify', version: '1', model: 'engineering-fixture', instructions: '0'.repeat(64) };
 async function fixture(t) {
@@ -191,4 +193,114 @@ test('a new candidate where only a step changed does not take the old candidate\
   const saved = await ok(await approve(app, newer.candidate.id, { digest: newer.candidate.digest }));
   const detail = await ok(await call(app, 'GET', `/recipes/${saved.recipeId}`));
   assert.equal(detail.recipe.ingredients.find(r => r.id === shrimp).role ?? 'unspecified', 'unspecified', 'saving it writes no old role');
+});
+
+// Sol's review of 17c1ae5 (finding 2): an adoption made under older rules may have adopted a proposal judged on a cut input
+// (the first 30 steps say nothing of 「配料」; step 31 says it is 虾皮). An adoption judges nothing itself, so it counts only
+// while the proposal it adopted would. Then saving the candidate binds nothing and the row is open again; the adoption's
+// receipt and record stay. A recipe the adoption already bound keeps the binding in its revision (a person's adoption),
+// but the library no longer vouches for it as AI's. The control: the same adoption of a proposal that saw the whole dish.
+test('an adoption counts only while the proposal it adopted would; one judged on a cut input binds nothing when saved', async t => {
+  const thirtyOne = [...Array.from({ length: 30 }, (_, i) => `第${i + 1}步，翻炒。`), '配料是虾皮，只提鲜。'];
+  const doc = title => ({ title: { zh: title }, ingredients: [{ id: randomUUID(), name: { zh: '黄瓜' }, amount: { kind: 'unknown' } }, { id: randomUUID(), name: { zh: '配料' }, amount: { kind: 'unknown' } }],
+    steps: thirtyOne.map(zh => ({ id: randomUUID(), text: { zh } })) });
+  for (const legacy of [false, true]) {
+    // Its own library, reopened on the same data below: an upgrade is a restart on what older code wrote.
+    const dataDir = await mkdtemp(join(tmpdir(), 'kb-adopted-'));
+    let app = await buildApp({ dataDir });
+    t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+    const label = legacy ? 'adopted under older rules' : 'control';
+    const older = await candidate(app, '7000000000000000801', doc('工程夹具·三十一步候选'));
+    const recipe = await ok(await call(app, 'POST', '/recipes', doc('工程夹具·三十一步菜谱'), { 'x-kb-client': 'web' }), 201);
+    const views = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items;
+    const batches = [];
+    for (const view of [views.find(v => v.subject.candidateId === older.candidate.id), views.find(v => v.subject.recipeId === recipe.id)]) {
+      batches.push((await ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: { ...GENERATOR, version: '3' }, items: [{ subject: view.subject,
+        input: { digest: inputDigest(dishInput(view)) }, rows: view.rows.filter(r => r.name.zh === '配料').map(r => ({ rowId: r.rowId, fingerprint: r.fingerprint, role: 'main', roleBasis: '工程夹具',
+          identity: { status: 'identified', category: 'vegetable', base: '黄瓜', standardName: { zh: '黄瓜' }, basis: '工程夹具' } })) }] }), 201)).batchId);
+    }
+    const preview = await ok(await call(app, 'GET', '/kitchen/proposals'));
+    assert.equal(preview.groups.length, 1, label);
+    const adopted = await ok(await call(app, 'POST', '/kitchen/adoptions', { groups: preview.groups.map(({ key, digest }) => ({ key, digest })), operator: '工程测试·师傅（非真实）' }, { 'x-kb-client': 'web' }), 201);
+    const record = adopted.created[0].ingredientId, dbPath = app.kbConfig.dbPath;
+    await app.close();
+    const db = new DatabaseSync(dbPath);
+    const receipt = () => db.prepare('SELECT receipt FROM kitchen_batches WHERE id=?').get(adopted.adoptionId).receipt;
+    const before = receipt();
+    if (legacy) {
+      // As an upgraded library holds it: the proposals behind the adoption were the old job's, which cut at 30 steps.
+      // Batches are immutable; this temporary library lifts the guard for those rows and restores it as it was.
+      const guard = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='kitchen_batches_no_update'").get().sql;
+      db.exec('DROP TRIGGER kitchen_batches_no_update');
+      for (const id of batches) db.prepare('UPDATE kitchen_batches SET generator=? WHERE id=?').run(JSON.stringify({ ...GENERATOR, version: '1' }), id);
+      db.exec(guard);
+    }
+    app = await buildApp({ dataDir });
+    const saved = await ok(await approve(app, older.candidate.id, { digest: older.candidate.digest }));
+    const transferred = await ok(await call(app, 'GET', `/recipes/${saved.recipeId}`));
+    assert.equal(transferred.recipe.ingredients[1].ingredientId ?? null, legacy ? null : record, `${label}: saving the candidate`);
+    const field = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(v => v.subject.recipeId === saved.recipeId).rows[1].ingredient;
+    assert.equal(field.status === 'missing' || field.status === 'stale' || field.status === 'unknown', legacy, `${label}: the saved row is open again only when the proposal cannot stand (${field.status})`);
+    const bound = await ok(await call(app, 'GET', `/recipes/${recipe.id}`));
+    assert.equal(bound.recipe.ingredients[1].ingredientId, record, `${label}: the recipe the adoption bound keeps its revision`);
+    const kept = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(v => v.subject.recipeId === recipe.id).rows[1].ingredient;
+    assert.deepEqual([kept.status, kept.origin], legacy ? ['kept', null] : ['classified', 'ai'], `${label}: vouched for as AI's only while its proposal stands`);
+    assert.equal(receipt(), before, `${label}: the adoption receipt is unchanged`);
+    assert.ok(await ok(await call(app, 'GET', `/ingredients/${record}`)), `${label}: the record stays`);
+    db.close();
+  }
+});
+
+// Sol's review of 890fdba (finding 2): one batch answered two candidates of one source (only a step differs), both proposing
+// 黄瓜 for the same row, so their answers share row id, words, identity, lineage and batch. The preview offers the newer
+// candidate's proposal and the adoption binds that row; the adoption must keep that very proposal, not whichever answer of
+// the batch looks like it, or the confirmed binding falls back to a name conflict and is lost when the candidate is saved.
+test('an adoption keeps the exact proposal it confirmed when one batch answered two candidates of one source', async t => {
+  const app = await fixture(t);
+  const cucumber = randomUUID(), step = randomUUID();
+  const doc = zh => ({ title: { zh: '工程夹具·同批两版黄瓜' }, ingredients: [{ id: cucumber, name: { zh: '黄瓜' }, amount: { kind: 'unknown' } }], steps: [{ id: step, text: { zh } }] });
+  const older = await candidate(app, '7000000000000000830', doc('黄瓜拍碎。'));
+  const newer = await propose(app, older.item, doc('黄瓜拍碎，拌匀。'));
+  assert.notEqual(newer.candidate.id, older.candidate.id);
+  const item = c => ({ subject: { kind: 'candidate', candidateId: c.candidate.id, digest: c.candidate.digest }, input: { digest: inputDigest(dishInput(dishContent(c.candidate.recipe))) },
+    rows: c.candidate.recipe.ingredients.map(row => ({ rowId: row.id, fingerprint: rowFingerprint(c.candidate.recipe, row), role: 'main', roleBasis: '工程夹具',
+      identity: { status: 'identified', category: 'vegetable', base: '黄瓜', standardName: { zh: '黄瓜' }, basis: '工程夹具' } })) });
+  // The newer candidate first, so the older one's answer is the later result of the batch.
+  const batch = await ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: { ...GENERATOR, version: '3' }, items: [item(newer), item(older)] }), 201);
+  assert.ok(batch.items.every(entry => entry.rows.every(row => row.role !== 'stale')), 'both answers were made on their own candidate, whole');
+  const preview = await ok(await call(app, 'GET', '/kitchen/proposals'));
+  const group = preview.groups.find(g => g.standardName === '黄瓜');
+  assert.deepEqual(group.rows.map(row => row.subject.candidateId), [newer.candidate.id], 'the preview offers the newer candidate');
+  const adopted = await ok(await call(app, 'POST', '/kitchen/adoptions', { groups: [{ key: group.key, digest: group.digest }], operator: '工程测试·师傅（非真实）' }, { 'x-kb-client': 'web' }), 201);
+  assert.equal(adopted.applied.length, 1);
+  const record = adopted.created[0].ingredientId;
+  const field = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(v => v.subject.candidateId === newer.candidate.id).rows[0].ingredient;
+  assert.deepEqual([field.value, field.status], [record, 'recorded'], 'the confirmed binding stands, not a name conflict again');
+  assert.ok(!(await ok(await call(app, 'GET', '/kitchen/proposals'))).groups.some(g => g.rows.some(row => row.subject.candidateId === newer.candidate.id)), 'nothing left to adopt for it');
+  const saved = await ok(await approve(app, newer.candidate.id, { digest: newer.candidate.digest }));
+  assert.equal((await ok(await call(app, 'GET', `/recipes/${saved.recipeId}`))).recipe.ingredients[0].ingredientId, record, 'bound when saved');
+});
+
+// Found while recording 08's replay on 61b1d0b: the latest candidate of a source was chosen by when it was made, then by its
+// random id. Two candidates made in the same millisecond came in random order, so the kitchen views and the save could each
+// take a different one as the latest. The tie is now broken by the order they were made in, wherever a latest is chosen.
+test('two candidates of one source made in the same millisecond: the one made later is the latest, for the kitchen views and the save', async t => {
+  const app = await fixture(t);
+  const db = new DatabaseSync(app.kbConfig.dbPath);
+  t.after(() => db.close());
+  let pair;
+  // A pair whose random ids sort against the order they were made in: the case a tie broken by id gets wrong.
+  for (let i = 0; i < 20 && !pair; i++) {
+    const older = await candidate(app, `70000000000000009${String(i).padStart(2, '0')}`, dish('工程夹具·同刻两版', ['黄瓜']));
+    const newer = await propose(app, older.item, dish('工程夹具·同刻两版（再抓）', ['黄瓜']));
+    if (older.candidate.id > newer.candidate.id) pair = { older, newer };
+  }
+  assert.ok(pair, 'such a pair turned up');
+  const { older, newer } = pair;
+  db.prepare('UPDATE favorite_candidates SET created_at=(SELECT created_at FROM favorite_candidates WHERE id=?) WHERE id=?').run(older.candidate.id, newer.candidate.id);
+  const listed = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.filter(v => v.subject.kind === 'candidate' && v.sourceItemId === older.item.id).map(v => v.subject.candidateId);
+  assert.deepEqual(listed, [newer.candidate.id], 'the kitchen views take the one made later');
+  const refused = await approve(app, older.candidate.id, { digest: older.candidate.digest });
+  assert.deepEqual([refused.statusCode, refused.json().error?.code], [409, 'CANDIDATE_SUPERSEDED'], 'the earlier one is not the latest');
+  assert.equal((await approve(app, newer.candidate.id, { digest: newer.candidate.digest })).statusCode, 200, 'the later one saves');
 });

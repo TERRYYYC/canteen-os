@@ -8,19 +8,22 @@
 //   node scripts/kitchen-classify.mjs report --api http://127.0.0.1:4390 --dir <plan dir>
 //
 // Options: --generator claude|file (default claude), --model <id>, --batch-size 6, --max-rows 110,
-// --concurrency 1, --no-retry-conflicts, --yes. With --generator file the job writes batches/NNN/input.json and stops
-// until an agent writes output.json next to it. With claude it first states the scope, the fields sent and a cost
-// bound, and calls the model only with --yes (nothing is billed by imports or by a run without it).
+// --concurrency 1, --no-retry-conflicts, --yes, --cost-log <file>. With --generator file the job writes
+// batches/NNN/input.json and stops until an agent writes output.json next to it. With claude it first states the scope,
+// the fields sent and a cost bound, and calls the model only with --yes (nothing is billed by imports or by a run without
+// it). Each finished call's cost goes into state.json, and with --cost-log also onto one line of that file, the moment the
+// call returns; a cost the CLI does not report is null (unknown), never 0.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { sourceText } from '../apps/api/kitchen-locator.mjs';
+import { MAX_BATCH_CHARS, MAX_DISH_CHARS, dishInput, inputDigest, inputSize } from '../apps/api/kitchen-input.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..');
@@ -29,9 +32,11 @@ const ajv = new Ajv2020({ strict: true, allErrors: true });
 addFormats(ajv);
 ajv.addSchema(schema);
 const checkBatch = ajv.compile({ $ref: `${schema.$id}#/$defs/batch` });
-// Version 2: every step is sent in full (18f1556 on). The knowledge base trusts a whole-dish judgment from version 2 on;
-// an older one only where the judged version fit inside the old cut of 30 steps of 240 characters.
-const GENERATOR = { name: 'kitchen-classify', version: '2' };
+// Version 3: a dish goes whole or not at all, and each item states the digest of the dish content it sent, which the
+// knowledge base checks against the subject itself (Sol's review of 17c1ae5, finding 1). Older versions count only where
+// they could not have left anything out (KITCHEN-CATALOG.md): version 2 sent no steps for a dish over the size limit, and
+// its name-conflict retry added hints that were never recorded; version 1 also cut steps at 30 of 240 characters.
+const GENERATOR = { name: 'kitchen-classify', version: '3' };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const pad = n => String(n).padStart(3, '0');
 const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);
@@ -51,6 +56,7 @@ function options(argv) {
     else if (flag === '--concurrency') opts.concurrency = Number(value());
     else if (flag === '--no-retry-conflicts') opts.retryConflicts = false;
     else if (flag === '--yes') opts.yes = true;
+    else if (flag === '--cost-log') opts.costLog = resolve(value());
     else throw new Error(`Unknown option ${flag}`);
   }
   if (!['run', 'report'].includes(command)) throw new Error('Command must be run or report');
@@ -88,19 +94,23 @@ const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
 const writeJson = (path, value) => writeFile(path, `${JSON.stringify(value, null, 1)}\n`, { mode: 0o600 });
 const clearError = folder => rm(join(folder, 'error.json'), { force: true });
 // What the model is sent, and what never leaves this machine: shown before a run starts and in every report.
-const SENT = '菜名、描述、各行名称/原话/预处理/rawText/食堂用量/厨房备注/切法、完整做法（整道菜过长时不发做法、不判整菜）；标准目录的标准名、身份属性（类别、基名、部位、形态、品种）与别名';
-// A dish judgment rests on every step (Sol's review of d62bdb2, finding 2): steps go in full, never cut. A dish whose
-// input is larger than this is not judged at all rather than judged on part of it; batches stay under a size budget.
-const MAX_DISH_CHARS = 40000, MAX_BATCH_CHARS = 80000;
+const SENT = '菜名、描述、各行名称/原话/预处理/rawText/食堂用量/厨房备注/切法、完整做法（整道菜过长时整道不发、不判，留给人工）；标准目录的标准名、身份属性（类别、基名、部位、形态、品种）与别名';
+// A dish judgment rests on every step (Sol's review of d62bdb2, finding 2): steps go in full, never cut. The input is built
+// in apps/api/kitchen-input.mjs, shared with the knowledge base; so are the size limits.
 const NOT_SENT = '来源网址、作者、原片、证据引文、审核记录、菜谱与行的 ID';
 
-// Plans from 18f1556 on store full inputs. An earlier plan stored inputs cut at 30 steps of 240 characters, so resuming it
-// must not post anything judged on that cut input (Sol's review of 510c615, finding 4). A batch whose request may already
-// have gone through first asks for its receipt by its original key, which never applies anything; every other unfinished
-// batch is set aside and taken again from the knowledge base with full input. Finished batches stay as they are.
-const PLAN_VERSION = 2;
+// Plans store the input each batch sends. A plan from an older job must not post anything judged on its input: plan version
+// 1 stored inputs cut at 30 steps of 240 characters, plan version 2 a dish too large to send whole as its rows without
+// steps (Sol's reviews of 510c615, finding 4, and 17c1ae5, finding 1). A batch whose request may already have gone through
+// first asks for its receipt by its original key, which never applies anything; every other unfinished batch is set aside
+// and taken again from the knowledge base, whole or not at all. Finished batches stay as they are.
+const PLAN_VERSION = 3;
+// The retry's own id, under which its batches' request keys are made. A retry planned again after an upgrade is a new
+// generation, with keys of its own: the old retry's keys were used (Sol's review of 717f62d).
+const retryId = state => `${state.id}-retry${(state.retry?.generation ?? 1) > 1 ? `-${state.retry.generation}` : ''}`;
 const subjectKey = subject => (subject.kind === 'recipe' ? `recipe:${subject.recipeId}` : `candidate:${subject.candidateId}`);
 async function upgradeLegacy(opts, state, statePath) {
+  const was = state.planVersion ?? 1, tooLong = [];
   const views = new Map((await allSubjects(opts, 'all')).map(view => [subjectKey(view.subject), view]));
   const rowGap = (view, row) => view.gaps.some(gap => gap.startsWith(`row:${row.rowId}.`));
   let retrieved = 0, rebuilt = 0;
@@ -112,46 +122,73 @@ async function upgradeLegacy(opts, state, statePath) {
       if (answer.ok) { await writeJson(join(folder, 'receipt.json'), JSON.parse(answer.text)); retrieved++; continue; }
       if (answer.status !== 409) throw new Error(`batch ${index + 1}: asking for its receipt → ${answer.status} ${answer.text.slice(0, 300)}`);
     }
-    if (existsSync(folder)) await rename(folder, join(opts.dir, 'batches', `${pad(index + 1)}-before-full-steps-${Date.now()}`));
-    state.batches[index] = batch.map(s => views.get(subjectKey(s.subject))).filter(Boolean).map(view => snapshot(view, rowGap));
+    if (existsSync(folder)) await rename(folder, join(opts.dir, 'batches', `${pad(index + 1)}-older-plan-${Date.now()}`));
+    const taken = batch.map(s => views.get(subjectKey(s.subject))).filter(Boolean).map(view => snapshot(view, rowGap));
+    tooLong.push(...taken.filter(s => s.tooLong));
+    state.batches[index] = taken.filter(s => !s.tooLong);
     rebuilt++;
   }
-  // An unfinished name-conflict retry from the old plan is planned again (after the first pass) from what conflicts now.
+  // An unfinished name-conflict retry from the old plan is planned again (after the first pass) from what conflicts now
+  // (Sol's review of 717f62d). Its batches that may have gone through first get their receipts back by their original keys,
+  // so the folder kept aside holds every receipt; what its calls cost, recorded in its own state file the moment each one
+  // returned, is carried into the plan; and the new retry is a new generation that asks under keys of its own.
   if (state.retry && state.retry.batches.some((_, index) => !existsSync(join(opts.dir, 'retry', 'batches', pad(index + 1), 'receipt.json')))) {
-    if (existsSync(join(opts.dir, 'retry'))) await rename(join(opts.dir, 'retry'), join(opts.dir, `retry-before-full-steps-${Date.now()}`));
+    const dir = join(opts.dir, 'retry'), oldId = retryId(state);
+    let kept = 0, got = 0;
+    for (const index of state.retry.batches.keys()) {
+      const folder = join(dir, 'batches', pad(index + 1));
+      if (existsSync(join(folder, 'receipt.json'))) { kept++; continue; }
+      if (!existsSync(join(folder, 'request.json'))) continue;
+      const answer = await send(opts, 'POST', '/kitchen/batches', await readJson(join(folder, 'request.json')), `kitchen-${oldId}-${pad(index + 1)}`, { 'X-KB-Replay-Only': '1' });
+      if (answer.ok) { await writeJson(join(folder, 'receipt.json'), JSON.parse(answer.text)); kept++; got++; continue; }
+      if (answer.status !== 409) throw new Error(`retry batch ${index + 1}: asking for its receipt → ${answer.status} ${answer.text.slice(0, 300)}`);
+    }
+    const saved = existsSync(join(dir, 'state.json')) ? await readJson(join(dir, 'state.json')) : null;
+    if (saved?.id === oldId) {
+      // The retry's totals carry on from the plan's when it began, so they hold the plan's as well.
+      state.cost = Math.max(state.cost ?? 0, saved.cost ?? 0);
+      state.costUnknownCalls = Math.max(state.costUnknownCalls ?? 0, saved.costUnknownCalls ?? 0);
+    }
+    // Written into the plan before the old retry is set aside, or an interruption right after would leave its cost only in
+    // the folder set aside (Sol's review of 8cf395e). The plan keeps its old version until the upgrade is done, so a rerun
+    // upgrades it again, and carrying the larger totals again adds nothing.
+    await writeJson(statePath, state);
+    if (existsSync(dir)) await rename(dir, join(opts.dir, `retry-older-plan-${Date.now()}`));
+    // A test of what an interruption here leaves behind stops the job at this point (Sol's review of 8cf395e).
+    if (process.env.KITCHEN_CLASSIFY_STOP_AT === 'retry-set-aside') process.exit(3);
+    state.retryGeneration = (state.retry.generation ?? 1) + 1;
     delete state.retry;
+    log(`the old name-conflict retry: ${kept} batches kept, ${got} retrieved by their key, its cost carried over; planned again from what conflicts now, under new keys`);
   }
   state.planVersion = PLAN_VERSION;
+  state.tooLong = tooLong;
   await writeJson(statePath, state);
-  log(`plan ${state.id} was made before full steps: ${retrieved} batches retrieved by their key, ${rebuilt} rebuilt with full input`);
+  log(`plan ${state.id} was made by an older job (plan version ${was}): ${retrieved} batches retrieved by their key, ${rebuilt} rebuilt whole or not at all`);
 }
 
 // The snapshot of one subject that the batch answers for: which rows and dish fields are gaps, with fingerprints.
 function snapshot(view, rowGap, hint = () => null) {
-  // Only the allowed business fields (ADR-0013 §2.2). Kept in the plan so a resumed batch sends the same input.
-  const input = { title: sourceText(view.title), ...(view.description ? { description: sourceText(view.description) } : {}),
-      rows: view.rows.map(row => ({ name: sourceText(row.name), ...(row.original ? { original: row.original } : {}),
-        ...(row.preparation ? { preparation: sourceText(row.preparation) } : {}), ...(row.rawText ? { rawText: row.rawText.trim() } : {}),
-        ...(row.qty ? { canteenAmount: `${row.qty.value ?? ''} ${row.qty.unit}`.trim() } : {}), ...(row.kitchenPrep?.note ? { kitchenNote: sourceText(row.kitchenPrep.note) } : {}),
-        ...(row.kitchenPrep?.size ? { cut: row.kitchenPrep.size } : {}), ...(hint(view, row) ? { conflict: hint(view, row) } : {}) })),
-      steps: view.steps.map(step => sourceText(step.text)).filter(Boolean) };
-  const tooLong = JSON.stringify(input).length > MAX_DISH_CHARS;
-  if (tooLong) { delete input.steps; delete input.description; }
-  return { subject: view.subject, title: view.title, dishFingerprint: view.dish.fingerprint, dishGap: !tooLong && view.gaps.some(gap => gap.startsWith('dish.')),
-    ...(tooLong ? { tooLong: true } : {}), size: JSON.stringify(input).length,
-    rows: view.rows.map(row => ({ rowId: row.rowId, fingerprint: row.fingerprint, gap: rowGap(view, row) })), input };
+  // Only the allowed business fields (ADR-0013 §2.2), built where the knowledge base builds them to check what was sent.
+  // Kept in the plan so a resumed batch sends the same input.
+  const input = dishInput(view, hint), size = inputSize(input);
+  // Too large to send whole, hints included: not sent at all, rows included, rather than judged on part of it (Sol's review
+  // of 17c1ae5, finding 1). It stays open for a person.
+  if (size > MAX_DISH_CHARS) return { subject: view.subject, title: view.title, tooLong: true, size };
+  return { subject: view.subject, title: view.title, dishFingerprint: view.dish.fingerprint, dishGap: view.gaps.some(gap => gap.startsWith('dish.')), size,
+    rows: view.rows.map(row => ({ rowId: row.rowId, fingerprint: row.fingerprint, gap: rowGap(view, row) })), input, digest: inputDigest(input) };
 }
 function plan(views, opts, rowGap, hint) {
-  const batches = [];
+  const batches = [], tooLong = [];
   let current = [];
   for (const view of views) {
     const next = snapshot(view, rowGap, hint);
+    if (next.tooLong) { tooLong.push(next); continue; }
     const rows = current.reduce((sum, s) => sum + s.rows.length, 0), chars = current.reduce((sum, s) => sum + (s.size ?? 0), 0);
     if (current.length && (current.length >= opts.batchSize || rows + view.rows.length > opts.maxRows || chars + next.size > MAX_BATCH_CHARS)) { batches.push(current); current = []; }
     current.push(next);
   }
   if (current.length) batches.push(current);
-  return batches;
+  return { batches, tooLong };
 }
 
 function aiInput(subjects, registry) {
@@ -169,7 +206,8 @@ function run(command, args, input, { cwd, timeoutMs }) {
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     child.on('error', error => { clearTimeout(timer); reject(error); });
-    child.on('close', code => { clearTimeout(timer); code === 0 ? resolvePromise(stdout) : reject(new Error(`${command} exited ${code}: ${stderr.slice(0, 400)}`)); });
+    // The reply comes back whatever the exit status: a call that printed its cost and then failed still cost that.
+    child.on('close', code => { clearTimeout(timer); resolvePromise({ code, stdout, stderr }); });
     child.stdin.end(input);
   });
 }
@@ -180,14 +218,29 @@ function extractJson(text) {
   return JSON.parse(trimmed.slice(start, end + 1));
 }
 // No tools, no MCP servers, no saved session, no project instructions: the model only answers with JSON.
-async function generateClaude(input, instructions, opts, note) {
+// What one call cost is recorded the moment it returns, before its answer is read, so a run interrupted later keeps it; a
+// cost the CLI does not report is unknown (null), never 0 (Astra, thread_mxmm4ezkthgccybt#0001797236354725-000763-05319f7b).
+async function generateClaude(input, instructions, opts, note, record) {
   const cwd = await mkdtemp(join(tmpdir(), 'kitchen-gen-'));
   try {
     const args = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--system-prompt', instructions, ...(opts.model ? ['--model', opts.model] : [])];
     const message = `${note ? `${note}\n\n` : ''}${JSON.stringify(input)}`;
-    const envelope = JSON.parse(await run('claude', args, message, { cwd, timeoutMs: 15 * 60 * 1000 }));
+    let reply;
+    try { reply = await run('claude', args, message, { cwd, timeoutMs: 15 * 60 * 1000 }); } catch (error) {
+      // No reply at all (a timeout): the call ran and its cost is unknown. A CLI that cannot start (ENOENT) cost nothing.
+      if (error.code !== 'ENOENT') await record({ model: opts.model ?? 'default', costUSD: null, error: String(error.message).slice(0, 200) });
+      throw error;
+    }
+    let envelope = null;
+    try { envelope = JSON.parse(reply.stdout); } catch { /* unreadable: its cost is unknown */ }
+    // The cost the call returned is kept first, before its exit status or its answer is looked at (Sol's review of 890fdba).
+    const meta = { model: Object.keys(envelope?.modelUsage ?? {})[0] ?? opts.model ?? 'default', costUSD: typeof envelope?.total_cost_usd === 'number' ? envelope.total_cost_usd : null,
+      durationMs: envelope?.duration_ms ?? null };
+    await record(reply.code === 0 && envelope ? meta : { ...meta, error: reply.code === 0 ? 'unreadable reply' : `exited ${reply.code}` });
+    if (reply.code !== 0) throw new Error(`claude exited ${reply.code}: ${reply.stderr.slice(0, 400)}`);
+    if (!envelope) throw new Error('claude returned no readable reply');
     if (envelope.is_error || envelope.subtype !== 'success') throw new Error(`generator error: ${String(envelope.result).slice(0, 300)}`);
-    return { output: extractJson(envelope.result), meta: { model: Object.keys(envelope.modelUsage ?? {})[0] ?? opts.model ?? 'default', costUSD: envelope.total_cost_usd ?? 0, durationMs: envelope.duration_ms ?? 0 } };
+    return { output: extractJson(envelope.result), meta };
   } finally { await rm(cwd, { recursive: true, force: true }); }
 }
 
@@ -218,7 +271,8 @@ function request(subjects, output, generator) {
     const answer = bySubject.get(`s${si + 1}`);
     if (!answer) { missing.push(`s${si + 1}`); return; }
     const byRow = new Map((answer.rows ?? []).map(row => [row?.ref, row]));
-    const item = { subject: s.subject };
+    // What this answer rests on: the digest of the dish content sent, which the knowledge base checks against the subject.
+    const item = { subject: s.subject, input: { digest: s.digest } };
     if (s.dishGap) item.dish = { fingerprint: s.dishFingerprint, course: answer.course ?? null, composition: answer.composition ?? null, basis: answer.basis,
       standalone: answer.standalone ?? null, containsAnimalIngredients: answer.containsAnimalIngredients ?? null, ...(answer.animalBasis ? { animalBasis: answer.animalBasis } : {}) };
     const rows = [];
@@ -243,6 +297,8 @@ async function processBatch(opts, state, index, instructions) {
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const subjects = state.batches[index];
   if (existsSync(join(folder, 'receipt.json'))) return readJson(join(folder, 'receipt.json'));
+  // Every dish of a rebuilt batch may have been too large to send whole: nothing to ask, so no call.
+  if (!subjects.length) { const skipped = { skipped: 'nothing to send whole', items: [], counts: { rows: {} } }; await writeJson(join(folder, 'receipt.json'), skipped); return skipped; }
   const instructionsHash = sha256(instructions);
   let body = existsSync(join(folder, 'request.json')) ? await readJson(join(folder, 'request.json')) : null;
   if (!body) {
@@ -254,14 +310,20 @@ async function processBatch(opts, state, index, instructions) {
     } else {
       let note = '', answered = false, lastError;
       for (let attempt = 1; attempt <= 3 && !answered; attempt++) {
+        const record = async meta => {
+          if (meta.costUSD === null) state.costUnknownCalls = (state.costUnknownCalls ?? 0) + 1; else state.cost = (state.cost ?? 0) + meta.costUSD;
+          await writeJson(join(opts.dir, 'state.json'), state);
+          // One plan id for both passes, the pass named, so a run's cost includes its name-conflict retry (Sol's review of 890fdba).
+          if (opts.costLog) await appendFile(opts.costLog, `${JSON.stringify({ at: new Date().toISOString(), plan: opts.planId ?? state.id, pass: opts.pass ?? 'first', batch: index + 1, attempt, model: meta.model, costUSD: meta.costUSD,
+            ...(meta.error ? { error: meta.error } : {}) })}\n`, { mode: 0o600 });
+        };
         try {
           const started = Date.now();
-          const { output, meta } = await generateClaude(input, instructions, opts, note);
-          state.cost = (state.cost ?? 0) + meta.costUSD;
+          const { output, meta } = await generateClaude(input, instructions, opts, note, record);
           await writeJson(join(folder, `output-${attempt}.json`), { meta, output });
           body = request(subjects, output, { ...GENERATOR, model: meta.model, instructions: instructionsHash });
           answered = true;
-          log(`batch ${index + 1}: generated in ${Math.round((Date.now() - started) / 1000)}s, $${meta.costUSD.toFixed(2)}`);
+          log(`batch ${index + 1}: generated in ${Math.round((Date.now() - started) / 1000)}s, ${meta.costUSD === null ? 'cost unknown' : `$${meta.costUSD.toFixed(2)}`}`);
         } catch (error) {
           lastError = error;
           note = `上一次的回答不合要求（${String(error.message).slice(0, 300)}）。请按规则为每道菜、每一行完整作答，只输出 JSON。`;
@@ -320,7 +382,9 @@ async function report(opts, run) {
     ...kinds.map(([kind, label]) => { const k = value.byKind[kind]; return `| ${label} | ${k.dishes} | ${k.rows} | ${k.binding.bound} | ${k.binding.proposed} | ${k.binding.unbound} | ${k.binding.none} |`; }), '',
     `实际发给模型：${SENT}。本次标准目录 ${registry.length} 条，别名 ${registry.reduce((n, item) => n + item.aliases.length, 0)} 个。不发送：${NOT_SENT}。`, '',
     ...(run ? ['## 本轮作业状态', '', ...passLine(`首轮（计划 ${run.plan}）`, run.first), ...(run.retry ? passLine('名称冲突重试', run.retry) : ['- 名称冲突重试：尚未规划']),
-      ...(run.tooLong?.length ? [`- 过长未整道送出（菜判断保持待定）：${run.tooLong.join('、')}`] : []), `- 模型费用：$${run.costUSD}`, ''] : []),
+      ...(run.tooLong?.length ? [`- 过长未送出（整道待人工）：${run.tooLong.join('、')}`] : []),
+      ...(run.retryTooLong?.length ? [`- 名称冲突重试加上提示后过长，未送出（整道待人工）：${run.retryTooLong.join('、')}`] : []),
+      `- 模型费用：$${run.costUSD}${run.costUnknownCalls ? `，另有 ${run.costUnknownCalls} 次调用费用未知` : ''}`, ''] : []),
     `标准食材映射：建议 ${value.proposals.groups} 组 / ${value.proposals.rows} 行（其中名称冲突 ${value.proposals.conflicts} 组），待师傅或管理员整批采纳；已采纳规则 ${value.adoptedRules} 条，标准食材 ${value.standardIngredients.total} 个；人工逐行决定 ${value.humanDecisions} 条。归类批次 ${value.batches} 个。`, '',
     `## 未决项（${value.pending.length} 道菜）`, ''];
   for (const item of value.pending) {
@@ -342,16 +406,17 @@ async function main() {
   if (!state) {
     const views = await allSubjects(opts, 'pending');
     const rowGap = (view, row) => view.gaps.some(gap => gap.startsWith(`row:${row.rowId}.`));
+    const planned = plan(views, opts, rowGap);
     state = { id: sha256(`${opts.api}${Date.now()}`).slice(0, 12), planVersion: PLAN_VERSION, startedAt: new Date().toISOString(), instructions: sha256(instructions),
-      collected: { subjects: views.length, rows: views.reduce((sum, v) => sum + v.rows.length, 0) }, batches: plan(views, opts, rowGap), cost: 0 };
+      collected: { subjects: views.length, rows: views.reduce((sum, v) => sum + v.rows.length, 0) }, batches: planned.batches, tooLong: planned.tooLong, cost: 0, costUnknownCalls: 0 };
     await writeJson(statePath, state);
     log(`collected ${views.length} subjects with gaps into ${state.batches.length} batches`);
   } else {
     log(`resuming plan ${state.id}: ${state.batches.length} batches`);
     if (state.planVersion !== PLAN_VERSION) await upgradeLegacy(opts, state, statePath);
   }
-  const tooLong = state.batches.flat().filter(s => s.tooLong).map(s => sourceText(s.title));
-  if (tooLong.length) log(`${tooLong.length} dishes are too large to send whole; their dish judgment stays open: ${tooLong.join('、')}`);
+  const tooLong = (state.tooLong ?? []).map(s => sourceText(s.title));
+  if (tooLong.length) log(`${tooLong.length} dishes are too large to send whole and are not sent: ${tooLong.join('、')}`);
   if (opts.generator === 'claude') {
     const open = state.batches.filter((_, index) => !existsSync(join(opts.dir, 'batches', pad(index + 1), 'receipt.json')));
     const dishes = open.reduce((sum, batch) => sum + batch.length, 0), registry = (await api(opts, 'GET', '/kitchen/registry')).items;
@@ -363,6 +428,7 @@ async function main() {
     console.log(JSON.stringify({ scope }, null, 1));
     if (!opts.yes) { log('no model was called; rerun with --yes to start this plan'); process.exitCode = 2; return; }
   }
+  opts.planId = state.id;
   const first = await execute(opts, state, instructions);
   if (first.waiting.length) { log(`waiting for agent answers in:\n${first.waiting.join('\n')}`); await report(opts, status(opts, state)); return; }
   // Name conflicts often come from batches generated before a record existed: retry them once with the new registry.
@@ -377,21 +443,29 @@ async function main() {
       const hint = (_view, row) => row.ingredient.reason !== 'name-conflict' ? null
         : `上次提议的标准名${row.ingredient.proposed ? `「${row.ingredient.proposed}」` : ''}与${row.ingredient.conflictWith?.length ? `现有标准食材「${row.ingredient.conflictWith.map(id => names.get(id)).join('、')}」的名称或别名`
           : row.ingredient.conflictWith ? '同批另一种身份的标准名' : '现有标准食材的名称或别名'}重复`;
-      state.retry = { batches: views.length ? plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap, hint) : [] };
+      const planned = views.length ? plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap, hint) : { batches: [], tooLong: [] };
+      state.retry = { batches: planned.batches, tooLong: planned.tooLong, ...((state.retryGeneration ?? 1) > 1 ? { generation: state.retryGeneration } : {}) };
       await writeJson(statePath, state);
-      if (views.length) log(`retrying ${views.length} dishes with name conflicts`);
+      if (planned.tooLong.length) log(`name-conflict retry: ${planned.tooLong.length} dishes are too large to send whole and are not sent: ${planned.tooLong.map(s => sourceText(s.title)).join('、')}`);
+      if (planned.batches.length) log(`retrying ${planned.batches.flat().length} dishes with name conflicts`);
     } else if (state.retry.batches.length) log(`resuming the name-conflict retry: ${state.retry.batches.length} batches`);
     if (state.retry.batches.length) {
-      const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches };
-      second = await execute({ ...opts, dir: join(opts.dir, 'retry') }, retryState, instructions);
+      // The retry records what each of its calls cost in its own state file the moment the call returns, carrying on from
+      // the plan's total when it began. A retry resumed after an interruption carries on from that file, so its finished
+      // batches still count, and once: a batch with its receipt is not asked again (Sol's review of 79859b7).
+      const id = retryId(state), retryPath = join(opts.dir, 'retry', 'state.json'), saved = existsSync(retryPath) ? await readJson(retryPath) : null;
+      const carried = saved?.id === id ? { cost: saved.cost ?? 0, costUnknownCalls: saved.costUnknownCalls ?? 0 } : {};
+      const retryState = { ...state, id, batches: state.retry.batches, ...carried };
+      second = await execute({ ...opts, dir: join(opts.dir, 'retry'), pass: 'retry' }, retryState, instructions);
       state.cost = retryState.cost;
+      state.costUnknownCalls = retryState.costUnknownCalls;
       await writeJson(statePath, state);
       if (second.waiting.length) { log(`waiting for agent answers in:\n${second.waiting.join('\n')}`); await report(opts, status(opts, state)); return; }
     }
   } else if (opts.retryConflicts) log('the name-conflict retry waits until the failed batches above go through');
   const value = await report(opts, status(opts, state));
   const failed = first.failed + second.failed;
-  log(`done: failed batches ${failed}${second.failed ? ` (name-conflict retry ${second.failed})` : ''}, generator cost $${(state.cost ?? 0).toFixed(2)}, open dishes ${value.pending.length}`);
+  log(`done: failed batches ${failed}${second.failed ? ` (name-conflict retry ${second.failed})` : ''}, generator cost $${(state.cost ?? 0).toFixed(2)}${state.costUnknownCalls ? ` plus ${state.costUnknownCalls} calls of unknown cost` : ''}, open dishes ${value.pending.length}`);
   if (failed) process.exitCode = 1;
 }
 
@@ -405,7 +479,7 @@ function status(opts, state) {
     return { batch, state: 'not-started' };
   });
   return { plan: state.id, first: pass(opts.dir, state.batches), retry: state.retry ? pass(join(opts.dir, 'retry'), state.retry.batches) : null, costUSD: Number((state.cost ?? 0).toFixed(2)),
-    tooLong: state.batches.flat().filter(s => s.tooLong).map(s => sourceText(s.title)) };
+    costUnknownCalls: state.costUnknownCalls ?? 0, tooLong: (state.tooLong ?? []).map(s => sourceText(s.title)), retryTooLong: (state.retry?.tooLong ?? []).map(s => sourceText(s.title)) };
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

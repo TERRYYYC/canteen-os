@@ -9,7 +9,8 @@ import { fail } from './errors.mjs';
 import { hash, recipeBody } from './validation.mjs';
 import { transaction } from './database.mjs';
 import { ingredientBody } from './standard-ingredients.mjs';
-import { dishFingerprint, answerContext, identityKey, ingredientFields, normalizeName, originalWords, rowFingerprint, sourceText, translatableFields } from './kitchen-locator.mjs';
+import { dishFingerprint, answerContext, identityKey, ingredientFields, normalizeName, rowFingerprint, sourceText, translatableFields } from './kitchen-locator.mjs';
+import { MAX_DISH_CHARS, contentRow, dishContent, dishInput, inputDigest, inputSize } from './kitchen-input.mjs';
 
 const schema = JSON.parse(readFileSync(new URL('../../contracts/kitchen-catalog.schema.json', import.meta.url), 'utf8'));
 const ajv = new Ajv2020({ strict: true, allErrors: true });
@@ -23,6 +24,8 @@ const ROW_FIELDS = ['role', 'ingredient'];
 const GAP = new Set(['missing', 'stale']);
 // Meat and poultry differ by part: breast, bone-in leg and "chicken, part not said" are three things to buy.
 const NEEDS_PART = new Set(['meat', 'poultry']);
+// A job that states with each item what it sent (kitchen-classify version 3 on); see sawWholeDish.
+const fromVersion3 = generator => generator?.name === 'kitchen-classify' && Number(generator.version) >= 3;
 const VAGUE = /^(未明|不明|未知|不详|未说明|未注明|部位未明|部位不明|待核|身份待核|unknown|unspecified|n\/a|none|-)$/i;
 const MAX_ALIASES = 50;
 const json = JSON.stringify;
@@ -55,9 +58,11 @@ export class KitchenCatalog {
   // ---- current subjects (the shared denominator for 05 and 06) ----
   // Every unarchived saved recipe at its current version, plus the latest candidate of each source still waiting to be
   // saved. Non-recipe sources, rejected and historical candidates never come back (ADR-0013 §2.1).
+  // The current candidate of a source is its latest: newest first, two made in the same millisecond in the order they were
+  // made in (rowid), as the save decides it too (favorites.mjs).
   subjectKeys() {
     const candidates = this.repo.all(`SELECT c.id FROM favorite_source_items i
-      JOIN favorite_candidates c ON c.id=(SELECT n.id FROM favorite_candidates n WHERE n.source_item_id=i.id ORDER BY n.created_at DESC,n.id DESC LIMIT 1)
+      JOIN favorite_candidates c ON c.id=(SELECT n.id FROM favorite_candidates n WHERE n.source_item_id=i.id ORDER BY n.created_at DESC,n.rowid DESC LIMIT 1)
       WHERE i.state<>'non_recipe' AND c.status='needs_review'`).map(row => `candidate:${row.id}`);
     const recipes = this.repo.all('SELECT id FROM recipes WHERE archived_at IS NULL').map(row => `recipe:${row.id}`);
     return [...candidates, ...recipes].sort();
@@ -93,7 +98,7 @@ export class KitchenCatalog {
   // The newest AI answer about one row that still speaks for the dish as it is now. Older ones stay recorded; they keep the
   // row from reading as never judged.
   answerFor(rowId, field, fingerprint, lineages, here) {
-    return this.repo.all(`SELECT value,basis,batch_id,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
+    return this.repo.all(`SELECT id,rowid AS seq,lineage,row_id,fingerprint,value,basis,batch_id,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
       ORDER BY rowid DESC`, rowId, field, fingerprint, ...lineages).find(result => this.speaksFor(result, here)) ?? null;
   }
   // A person's explicit choice for one row (bind, or explicitly not bind), traced by lineage and row id, never by
@@ -164,10 +169,8 @@ export class KitchenCatalog {
   }
   rowView(recipe, row, lineages, here, filled = new Set()) {
     const fingerprint = rowFingerprint(recipe, row);
-    return { rowId: row.id, name: row.name, original: originalWords(row), ...(row.preparation ? { preparation: row.preparation } : {}),
-      ...(typeof row.rawText === 'string' && row.rawText.trim() ? { rawText: row.rawText } : {}), ...(row.qty ? { qty: row.qty } : {}),
-      ...(row.kitchenPrep ? { kitchenPrep: { ...(row.kitchenPrep.note ? { note: row.kitchenPrep.note } : {}), ...(row.kitchenPrep.size ? { size: row.kitchenPrep.size } : {}),
-        ...(row.kitchenPrep.timing ? { timing: row.kitchenPrep.timing } : {}) } } : {}), fingerprint,
+    // The content fields come from the one builder the job's input and the knowledge base's check of it share.
+    return { rowId: row.id, ...contentRow(row), fingerprint,
       role: this.rowField(row.id, 'role', fingerprint, row.role && row.role !== 'unspecified' ? row.role : null, lineages, here, filled.has(row.id)),
       ingredient: this.rowField(row.id, 'ingredient', fingerprint, row.ingredientId ?? null, lineages, here) };
   }
@@ -179,20 +182,69 @@ export class KitchenCatalog {
   // judgment, so they never mix answers from different judgments (08's relay of Sol's review of 3c5c868).
   aiJudgment(lineage, recipe, fingerprint) {
     const current = json((recipe.ingredients ?? []).map(item => item.id));
-    return this.repo.all("SELECT id,batch_id,value,basis,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
+    return this.repo.all("SELECT id,rowid AS seq,lineage,row_id,batch_id,value,basis,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
       .find(result => json(this.judgedRowIds(result)) === current && this.sawWholeDish(result)) ?? null;
   }
-  // A judgment counts only if it provably saw the whole dish (Sol's review of de84701, finding 3): it came from a job that
-  // sends every step (kitchen-classify version 2 on), or from an older job, which cut steps at 30 of 240 characters, on a
-  // version that fit inside that cut. Otherwise the dish is judged again; the old receipt itself stays.
-  // The same proof holds for answers about rows (Sol's review of 9b8d138, finding 3). An adoption judges nothing itself: it
-  // binds what a person confirmed from proposals that passed this check.
-  sawWholeDish(result) { return this.wholeInput(this.generatorOf(result.batch_id), this.judgedDocument(result)); }
-  wholeInput(generator, recipe) {
-    if (generator.name === 'adoption') return true;
-    if (generator.name === 'kitchen-classify' && Number(generator.version) >= 2) return true;
-    const steps = recipe?.steps ?? [];
+  // A judgment, or an answer about a row, counts only if it provably rests on the whole dish, by what the job that sent it
+  // could have left out (Sol's reviews of de84701, finding 3, 9b8d138, finding 3, and 17c1ae5, finding 1; Astra's boundary,
+  // catalog-17c1ae5.json). Otherwise the dish or the row is judged again; the old receipt itself stays.
+  // - From version 3 every item states the digest of the dish content it sent, and the batch gate compared it with the
+  //   subject's own content (sentWhole): a stored version-3 answer rests on the whole dish.
+  // - Version 2 sent every step unless the input passed the size limit, then none. Its name-conflict retry re-asked the
+  //   conflicting rows with hints that were never recorded, which can take a dish over the limit; so its answers about a row
+  //   that had a name conflict in an earlier batch prove nothing. Whole-dish answers never came from the retry.
+  // - Version 1, and anything else, also cut steps at 30 of 240 characters.
+  // An adoption judges nothing itself (Sol's review of 17c1ae5, finding 2): it counts only while the proposal it adopted would.
+  sawWholeDish(result) {
+    const generator = this.generatorOf(result.batch_id);
+    if (generator.name === 'adoption') return this.adoptionStands(result);
+    if (fromVersion3(generator)) return true;
+    const recipe = this.judgedDocument(result);
+    return Boolean(recipe) && this.legacyWhole(generator, recipe) && !(result.row_id && this.conflictBefore(this.resultLineages(result), result.row_id, result.seq, result.batch_id));
+  }
+  // The batch gate's half: whether what a job sent for one item was the whole of the subject it names.
+  sentWhole(generator, seen, item) {
+    if (fromVersion3(generator)) return item.input?.digest === inputDigest(dishInput(dishContent(seen)));
+    return this.legacyWhole(generator, seen);
+  }
+  legacyWhole(generator, recipe) {
+    if (this.inputSizeOf(recipe) > MAX_DISH_CHARS) return false;
+    if (generator.name === 'kitchen-classify' && generator.version === '2') return true;
+    const steps = recipe.steps ?? [];
     return steps.length <= 30 && steps.every(step => (sourceText(step.text) ?? '').length <= 240);
+  }
+  // The size of a stored document's input as the job measured it. Documents are cached per exact subject (judgedDocument)
+  // and never change, so the size is kept per document.
+  inputSizeOf(recipe) {
+    this.sizeCache ??= new WeakMap();
+    if (!this.sizeCache.has(recipe)) this.sizeCache.set(recipe, inputSize(dishInput(dishContent(recipe))));
+    return this.sizeCache.get(recipe);
+  }
+  // A name conflict on this row, recorded before the answer and in another batch: the answer may be the conflict retry's.
+  conflictBefore(lineages, rowId, before = Number.MAX_SAFE_INTEGER, batchId = null) {
+    return Boolean(this.repo.one(`SELECT 1 FROM kitchen_results WHERE lineage IN (${lineages.map(() => '?').join(',')}) AND row_id=? AND field='ingredient' AND rowid<? AND batch_id IS NOT ?
+      AND json_extract(basis,'$.outcome')='name-conflict' LIMIT 1`, ...lineages, rowId, before, batchId));
+  }
+  resultLineages(result) { return this.lineagesOf({ subject: { kind: result.subject_kind, recipeId: result.subject_id }, lineage: result.lineage }); }
+  // The proposal an adoption confirmed for this row must speak for the dish the adoption bound, by the same rules; one
+  // adopted under older rules that cannot leaves the row open. The adoption's receipt and record, a binding already written
+  // into a revision, and anything already fixed stay as they are.
+  // - From this fix on the adoption records the very result the preview offered: one batch can hold answers for two
+  //   candidates of one source with the same row, words, identity and lineage (Sol's review of 890fdba, finding 2).
+  // - An older adoption names no result: it stands if a proposal of the same identity for the same row and words, recorded
+  //   before it (in the batch it names, if it names one), speaks for the dish; that is the one the preview would offer.
+  adoptionStands(result) {
+    const basis = JSON.parse(result.basis), shape = this.judgedShape(result);
+    if (!shape) return false;
+    const columns = 'id,rowid AS seq,lineage,row_id,fingerprint,value,basis,batch_id,subject_kind,subject_id,subject_version,subject_digest';
+    if (basis.proposalResult) {
+      const source = this.repo.one(`SELECT ${columns} FROM kitchen_results WHERE id=? AND row_id=? AND field='ingredient' AND origin='ai'`, basis.proposalResult, result.row_id);
+      return Boolean(source) && this.speaksFor(source, shape);
+    }
+    const lineages = this.resultLineages(result);
+    return this.repo.all(`SELECT ${columns} FROM kitchen_results WHERE row_id=? AND field='ingredient' AND origin='ai' AND fingerprint=? AND lineage IN (${lineages.map(() => '?').join(',')})
+      AND rowid<? AND json_extract(basis,'$.outcome')='proposed' AND json_extract(basis,'$.key')=? AND (? IS NULL OR batch_id=?) ORDER BY rowid DESC`,
+      result.row_id, result.fingerprint, ...lineages, result.seq, basis.key ?? null, basis.proposal ?? null, basis.proposal ?? null).some(source => this.speaksFor(source, shape));
   }
   generatorOf(batchId) {
     if (this.generatorCache?.has(batchId)) return this.generatorCache.get(batchId);
@@ -407,11 +459,16 @@ export class KitchenCatalog {
     const seen = this.judgedDocument(subject.kind === 'recipe' ? { subject_kind: 'recipe', subject_id: subject.recipeId, subject_version: subject.version }
       : { subject_kind: 'candidate', subject_id: subject.candidateId, subject_digest: subject.digest });
     const was = seen ? this.shapeOf(seen) : null, here = this.shapeOf(target.recipe);
-    const fits = Boolean(was) && was.ids === here.ids && was.context === here.context && this.wholeInput(generator, seen);
+    // ...and what it sent was that whole dish (Sol's review of 17c1ae5, finding 1): from version 3 the digest it states for
+    // the item must be the subject's own; an older job only where it could not have cut anything (sentWhole), and not about
+    // a row that already had a name conflict, which its retry re-asked with hints it never recorded.
+    const fits = Boolean(was) && was.ids === here.ids && was.context === here.context && this.sentWhole(generator, seen, item);
+    const lineages = this.lineagesOf(target);
     const byId = new Map((target.recipe.ingredients ?? []).map(row => [row.id, row]));
     const rows = (item.rows ?? []).map(result => {
       const row = byId.get(result.rowId);
-      return { result, row, fresh: fits && Boolean(row) && rowFingerprint(target.recipe, row) === result.fingerprint };
+      const proven = fromVersion3(generator) || !this.conflictBefore(lineages, result.rowId);
+      return { result, row, fresh: fits && proven && Boolean(row) && rowFingerprint(target.recipe, row) === result.fingerprint };
     });
     // The whole-dish answer rested on the rows it carries (their roles and animal sources, keyed by row id). An answer whose
     // rows no longer hold the same content under those ids (ids swapped after the job collected it) is refused with them,
@@ -422,7 +479,9 @@ export class KitchenCatalog {
     // evidence keyed by row id to misplace.
     const now = json((target.recipe.ingredients ?? []).map(row => row.id)), answered = json((item.rows ?? []).map(row => row.rowId));
     const inPlace = !(item.rows ?? []).length || answered === now;
-    return { item, target, rows, dishFresh: item.dish ? item.dish.fingerprint === this.judgmentPrint(target) && inPlace && rows.every(row => row.fresh) : false };
+    // A whole-dish answer is held to the same proof as the rows, with or without rows of its own (Sol's review of 890fdba,
+    // finding 1): an answer that carries none must not pass because there is nothing to check.
+    return { item, target, rows, dishFresh: item.dish ? fits && item.dish.fingerprint === this.judgmentPrint(target) && inPlace && rows.every(row => row.fresh) : false };
   }
 
   nameIndex() {
@@ -688,7 +747,7 @@ export class KitchenCatalog {
         // Each row's use in its own dish: the saved role, or for a candidate the role recorded for it (its document never changes).
         const role = this.rowField(row.id, 'role', print, row.role && row.role !== 'unspecified' ? row.role : null, lineages, here).value ?? 'unspecified';
         // The batch (and so the rule) is the one behind this very result, chosen under this row's own lineage.
-        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role, fingerprint: print, batchId: result.batch_id });
+        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role, fingerprint: print, batchId: result.batch_id, resultId: result.id });
         group.names.set(identity.standardName.zh.trim(), (group.names.get(identity.standardName.zh.trim()) ?? 0) + 1);
         group.batches.add(result.batch_id);
       }
@@ -706,8 +765,9 @@ export class KitchenCatalog {
       // row its exact subject (recipe and version, or candidate and digest), row id, fingerprint, batch and rule, in a
       // stable order. Any of them changing after the preview (a new version, a transfer, another rule) changes the digest.
       const subjectRef = subject => subject.kind === 'recipe' ? ['recipe', subject.recipeId, subject.version] : ['candidate', subject.candidateId, subject.digest];
-      const scope = group.rows.map(row => [subjectRef(row.subject), row.rowId, row.fingerprint, row.batchId, ruleOf.get(row.batchId)]).sort((a, b) => json(a).localeCompare(json(b)));
-      return { ...view, digest: hash({ v: 2, key: view.key, standardName, attributes: group.attributes, scope }) };
+      // ...and the very proposal result: one batch can answer two candidates of one source alike (Sol's review of 890fdba).
+      const scope = group.rows.map(row => [subjectRef(row.subject), row.rowId, row.fingerprint, row.batchId, row.resultId, ruleOf.get(row.batchId)]).sort((a, b) => json(a).localeCompare(json(b)));
+      return { ...view, digest: hash({ v: 3, key: view.key, standardName, attributes: group.attributes, scope }) };
     });
     const byName = new Map();
     for (const group of list) byName.set(normalizeName(group.standardName), [...(byName.get(normalizeName(group.standardName)) ?? []), group.key]);
@@ -791,7 +851,7 @@ export class KitchenCatalog {
           const target = row.subject.kind === 'recipe' ? this.recipeTarget(row.subject.recipeId, this.repo.recipeRow(row.subject.recipeId).version) : this.entry(`candidate:${row.subject.candidateId}`);
           const current = target.recipe.ingredients.find(item => item.id === row.rowId);
           if (!current || rowFingerprint(target.recipe, current) !== row.fingerprint || current.ingredientId || this.humanDecision(row.rowId, this.lineagesOf(target))) { skipped.push({ rowId: row.rowId, reason: 'changed' }); continue; }
-          this.insertResult(ctx, target, row.rowId, 'ingredient', record.id, row.fingerprint, { outcome: 'bound', adoptedIn: ctx.batchId, key: group.key });
+          this.insertResult(ctx, target, row.rowId, 'ingredient', record.id, row.fingerprint, { outcome: 'bound', adoptedIn: ctx.batchId, key: group.key, proposalResult: row.resultId });
           if (target.subject.kind === 'recipe') revisions.set(target.subject.recipeId, [...(revisions.get(target.subject.recipeId) ?? []), [row.rowId, record.id]]);
           applied.push({ subject: row.subject, rowId: row.rowId, ingredientId: record.id });
         }

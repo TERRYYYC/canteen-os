@@ -215,7 +215,8 @@ export class FavoritesRepository {
 
   candidates(id) {
     this.item(id);
-    return { items: this.all('SELECT * FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,id DESC',id).map(row => this.candidate(row.id)) };
+    // Newest first; two made in the same millisecond in the order they were made in (rowid), never by their random ids.
+    return { items: this.all('SELECT * FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,rowid DESC',id).map(row => this.candidate(row.id)) };
   }
 
   candidate(id) {
@@ -317,7 +318,7 @@ export class FavoritesRepository {
         fail(409,'ALREADY_REVIEWED','此候选已有不同的审核决定。');
       }
       // A first save checks what the person selected: still the latest candidate of its source, and the same version.
-      const latest = this.one('SELECT id,digest FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,id DESC LIMIT 1',existing.sourceItemId);
+      const latest = this.one('SELECT id,digest FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',existing.sourceItemId);
       if (latest.id !== id) fail(409,'CANDIDATE_SUPERSEDED','这条做法已有新版本，请重新选择后再保存。',{ currentCandidateId:latest.id,currentDigest:latest.digest });
       if (body.digest !== undefined && body.digest !== existing.digest) fail(409,'CANDIDATE_DIGEST_MISMATCH','所选版本与候选不符，请重新选择后再保存。',{ currentDigest:existing.digest });
       const candidate = this.one('SELECT * FROM favorite_candidates WHERE id=?',id);
@@ -424,7 +425,7 @@ export class FavoritesRepository {
           ci.created_at,ci.id LIMIT 1) AS thumbnail_asset_id
       FROM favorite_source_items AS i
       LEFT JOIN favorite_candidates AS c ON c.id=(SELECT newer.id FROM favorite_candidates AS newer
-        WHERE newer.source_item_id=i.id ORDER BY newer.created_at DESC,newer.id DESC LIMIT 1)
+        WHERE newer.source_item_id=i.id ORDER BY newer.created_at DESC,newer.rowid DESC LIMIT 1)
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.first_index,i.id LIMIT ?`, ...args,limit+1);
     const page = rows.slice(0,limit), last = page.at(-1);
     return { items: page.map(row => ({ ...publicItem(row), ...(row.candidate_id ? {candidateSummary:{

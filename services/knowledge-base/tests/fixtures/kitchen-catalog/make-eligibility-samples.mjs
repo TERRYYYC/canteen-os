@@ -4,8 +4,11 @@
 // person's labels, every batch item the job actually posted for it, and the document of each version read.
 //   node tests/fixtures/kitchen-catalog/make-eligibility-samples.mjs --live [--model <id>]   (run from services/knowledge-base)
 // Calls the paid model through scripts/kitchen-classify.mjs: about 0.8–1.0 USD for its five runs (verification record
-// model-costs.md), an estimate, not a spending limit. Costs are written only when the whole run succeeds; an interrupted
-// run loses them. Never the default: no flag or any other flag prints the usage and exits before anything is created.
+// model-costs.md), an estimate, not a spending limit. Each finished call's cost is appended to eligibility-samples.costs.jsonl
+// beside the samples the moment it returns, so an interrupted run keeps what its finished calls cost; a cost the CLI does not
+// report is written as null (unknown), never 0. Never the default: no flag or any other flag prints the usage and exits
+// before anything is created (tests/ops/eligibility-samples-guard.test.mjs checks this with a fake CLI). KB_SAMPLES_OUT
+// writes the samples (and the cost record beside them) elsewhere, for those tests.
 //   node tests/fixtures/kitchen-catalog/make-eligibility-samples.mjs --replay
 // Rebuilds every case from the recorded documents, labels and batch items in a fresh KB, without any model call, and
 // reads every judgment again: the same replay 08 runs, and a way to refresh the reads after a KB fix.
@@ -13,7 +16,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +34,8 @@ if (!replay && !(live && (args.length === 1 || model))) {
     '       make-eligibility-samples.mjs --live [--model <id>]  run the paid model job (about 0.8–1.0 USD, an estimate, not a limit)');
   process.exit(2);
 }
-const recorded = replay ? JSON.parse(await readFile(join(fileURLToPath(new URL('.', import.meta.url)), 'eligibility-samples.json'), 'utf8')) : null;
+const recorded = replay ? JSON.parse(await readFile(join(here, 'eligibility-samples.json'), 'utf8')) : null;
+const out = process.env.KB_SAMPLES_OUT ?? join(here, 'eligibility-samples.json'), costLog = join(dirname(out), 'eligibility-samples.costs.jsonl');
 const idMap = new Map();
 const dataDir = await mkdtemp(join(tmpdir(), 'kb-eligibility-samples-'));
 const app = await buildApp({ dataDir });
@@ -48,8 +52,9 @@ const row = (zh, preparation) => ({ id: randomUUID(), name: { zh }, amount: { ki
 const steps = (...texts) => texts.map(zh => ({ id: randomUUID(), text: { zh } }));
 let runs = 0;
 const posted = [];
-// What each paid run cost, as the job recorded it (state.json: the claude CLI's total_cost_usd per call, at list price).
-// Kept in the samples so the record survives the temporary plan folders (Astra: record rounds and cost basis).
+// What each paid run cost: the job appends every finished call to the cost record as it returns (the claude CLI's
+// total_cost_usd, at list price; null when it reported none). Summed here per run for the samples (Astra: record rounds
+// and cost basis); the cost record itself is what survives an interruption.
 const paid = [];
 async function judge() {
   if (recorded) {
@@ -67,10 +72,12 @@ async function judge() {
   }
   const dir = await mkdtemp(join(tmpdir(), 'kb-eligibility-plan-'));
   try {
-    await execute(process.execPath, [job, 'run', '--api', base, '--dir', dir, '--yes', ...(model ? ['--model', model] : [])], { timeout: 15 * 60 * 1000 });
+    await execute(process.execPath, [job, 'run', '--api', base, '--dir', dir, '--yes', '--cost-log', costLog, ...(model ? ['--model', model] : [])], { timeout: 15 * 60 * 1000 });
     runs++;
     const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
-    paid.push({ run: runs, batches: state.batches.length + (state.retry?.batches.length ?? 0), recordedCostUSD: Number((state.cost ?? 0).toFixed(4)) });
+    const calls = (await readFile(costLog, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(line => line.plan === state.id);
+    paid.push({ run: runs, plan: state.id, batches: state.batches.length + (state.retry?.batches.length ?? 0), calls: calls.length, retryCalls: calls.filter(line => line.pass === 'retry').length,
+      recordedCostUSD: Number(calls.reduce((sum, line) => sum + (line.costUSD ?? 0), 0).toFixed(4)), unknownCostCalls: calls.filter(line => line.costUSD === null).length });
     // The batch bodies exactly as the job posted them (subject, whole-dish answer, row answers, rule).
     for (const sub of ['batches', join('retry', 'batches')]) {
       const folder = join(dir, sub);
@@ -164,12 +171,13 @@ try {
     sampleVersion: '2',
     contract: 'services/knowledge-base/docs/KITCHEN-CATALOG.md#5-08-怎么读菜类与资格',
     generator: recorded ? { ...recorded.generator, replayedAt: new Date().toISOString(), replayedWithoutModel: true }
-      : { job: 'scripts/kitchen-classify.mjs', model: model ?? 'claude CLI default', runs, paid, recordedCostUSD: Number(paid.reduce((sum, run) => sum + run.recordedCostUSD, 0).toFixed(4)) },
+      : { job: 'scripts/kitchen-classify.mjs', model: model ?? 'claude CLI default', runs, paid, recordedCostUSD: Number(paid.reduce((sum, run) => sum + run.recordedCostUSD, 0).toFixed(4)),
+        unknownCostCalls: paid.reduce((sum, run) => sum + run.unknownCostCalls, 0), costRecord: 'eligibility-samples.costs.jsonl' },
     note: 'Real 05 output on synthetic recipes. Read GET /knowledge/recipes/:id/revisions/:version/eligibility (exact version) or the eligibility block of GET /knowledge/kitchen/catalog (current versions). Use a judgment only when status is valid; pass ?fingerprint= at adoption to recheck it.',
     replay: '08 可不经模型重放：POST /recipes 用 replay.created（行 ID、步骤 ID 原样）→ 有 labels 时以 If-Match 当前版本 PUT /recipes/:id/classification → 按顺序以 X-KB-Client: agent POST /kitchen/batches，正文为 { batchVersion: "1", generator, items: [item] }，把 item.subject.recipeId 换成新菜谱 ID（version 与记录一致，指纹不变）→ 读 /recipes/:id/revisions/:version/eligibility 与记录比对。派生版本与换 ID 版本先 PUT 对应 document，再按记录的批次重放。',
     cases, cucumberDerived: derived, rowSwap,
   };
-  await writeFile(join(here, 'eligibility-samples.json'), `${JSON.stringify(samples, null, 1)}\n`);
+  await writeFile(out, `${JSON.stringify(samples, null, 1)}\n`);
   const brief = e => [e.status, e.course, e.composition, e.standalone, e.containsAnimalIngredients, e.meatSlotEligible, e.conflicts?.join(',') || ''];
   console.log(JSON.stringify({ cases: Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, brief(v.eligibility).join(' ')])),
     derived: derived.map(d => ({ change: d.change, versions: [d.derivedVersion, d.judgedVersion], before: brief(d.beforeRejudge).join(' '), after: brief(d.afterRejudge).join(' '), original: brief(d.originalStillValid).join(' ') })),

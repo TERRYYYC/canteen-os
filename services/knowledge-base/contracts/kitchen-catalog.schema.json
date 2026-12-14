@@ -324,6 +324,19 @@
               "subject": {
                 "$ref": "#/$defs/subject"
               },
+              "input": {
+                "type": "object",
+                "description": "从 kitchen-classify 版本 3 起：该菜实际送给模型的内容摘要（kitchen-input.mjs 的 inputDigest，不含名称冲突提示）。知识库按该主体自己的内容核对，不一致则这一项整份不写。",
+                "properties": {
+                  "digest": {
+                    "$ref": "#/$defs/hex64"
+                  }
+                },
+                "required": [
+                  "digest"
+                ],
+                "additionalProperties": false
+              },
               "dish": {
                 "$ref": "#/$defs/dishResult"
               },
