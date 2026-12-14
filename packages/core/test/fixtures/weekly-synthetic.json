@@ -1,0 +1,514 @@
+{
+ "//": "Synthetic weekly-suggestion pool (08). Not real recipes. Classification uses ADR-0013 §2.3 course/composition; the field shape is provisional until 05's exact commit.",
+ "recipes": [
+  {
+   "id": "5e000000-0000-4000-8000-000000000001",
+   "version": 3,
+   "title": {
+    "zh": "合成荤菜 01",
+    "en": "Synthetic meat dish 01",
+    "uk": "Синтетична м'ясна страва 01"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000002",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 02",
+    "en": "Synthetic meat dish 02",
+    "uk": "Синтетична м'ясна страва 02"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000003",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 03",
+    "en": "Synthetic meat dish 03",
+    "uk": "Синтетична м'ясна страва 03"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000004",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 04",
+    "en": "Synthetic meat dish 04",
+    "uk": "Синтетична м'ясна страва 04"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000005",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 05",
+    "en": "Synthetic meat dish 05",
+    "uk": "Синтетична м'ясна страва 05"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000006",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 06",
+    "en": "Synthetic meat dish 06",
+    "uk": "Синтетична м'ясна страва 06"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000007",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 07",
+    "en": "Synthetic meat dish 07",
+    "uk": "Синтетична м'ясна страва 07"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000008",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 08",
+    "en": "Synthetic meat dish 08",
+    "uk": "Синтетична м'ясна страва 08"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000009",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 09",
+    "en": "Synthetic meat dish 09",
+    "uk": "Синтетична м'ясна страва 09"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000010",
+   "version": 1,
+   "title": {
+    "zh": "合成荤菜 10",
+    "en": "Synthetic meat dish 10",
+    "uk": "Синтетична м'ясна страва 10"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "meat"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000011",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 01",
+    "en": "Synthetic vegetable dish 01",
+    "uk": "Синтетична овочева страва 01"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000012",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 02",
+    "en": "Synthetic vegetable dish 02",
+    "uk": "Синтетична овочева страва 02"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000013",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 03",
+    "en": "Synthetic vegetable dish 03",
+    "uk": "Синтетична овочева страва 03"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000014",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 04",
+    "en": "Synthetic vegetable dish 04",
+    "uk": "Синтетична овочева страва 04"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000015",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 05",
+    "en": "Synthetic vegetable dish 05",
+    "uk": "Синтетична овочева страва 05"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000016",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 06",
+    "en": "Synthetic vegetable dish 06",
+    "uk": "Синтетична овочева страва 06"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000017",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 07",
+    "en": "Synthetic vegetable dish 07",
+    "uk": "Синтетична овочева страва 07"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000018",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 08",
+    "en": "Synthetic vegetable dish 08",
+    "uk": "Синтетична овочева страва 08"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000019",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 09",
+    "en": "Synthetic vegetable dish 09",
+    "uk": "Синтетична овочева страва 09"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000020",
+   "version": 1,
+   "title": {
+    "zh": "合成素菜 10",
+    "en": "Synthetic vegetable dish 10",
+    "uk": "Синтетична овочева страва 10"
+   },
+   "classification": {
+    "course": "side",
+    "composition": "vegetable"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000021",
+   "version": 1,
+   "title": {
+    "zh": "合成荤素 01",
+    "en": "Synthetic mixed dish 01",
+    "uk": "Синтетична змішана страва 01"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "mixed"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000022",
+   "version": 1,
+   "title": {
+    "zh": "合成荤素 02",
+    "en": "Synthetic mixed dish 02",
+    "uk": "Синтетична змішана страва 02"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "mixed"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000023",
+   "version": 1,
+   "title": {
+    "zh": "合成荤素 03",
+    "en": "Synthetic mixed dish 03",
+    "uk": "Синтетична змішана страва 03"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "mixed"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000024",
+   "version": 1,
+   "title": {
+    "zh": "合成荤素 04",
+    "en": "Synthetic mixed dish 04",
+    "uk": "Синтетична змішана страва 04"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "mixed"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000025",
+   "version": 1,
+   "title": {
+    "zh": "合成荤素 05",
+    "en": "Synthetic mixed dish 05",
+    "uk": "Синтетична змішана страва 05"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "mixed"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000026",
+   "version": 1,
+   "title": {
+    "zh": "合成荤素 06",
+    "en": "Synthetic mixed dish 06",
+    "uk": "Синтетична змішана страва 06"
+   },
+   "classification": {
+    "course": "main",
+    "composition": "mixed"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000027",
+   "version": 1,
+   "title": {
+    "zh": "合成汤 01",
+    "en": "Synthetic soup 01",
+    "uk": "Синтетичний суп 01"
+   },
+   "classification": {
+    "course": "soup"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000028",
+   "version": 1,
+   "title": {
+    "zh": "合成汤 02",
+    "en": "Synthetic soup 02",
+    "uk": "Синтетичний суп 02"
+   },
+   "classification": {
+    "course": "soup"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000029",
+   "version": 1,
+   "title": {
+    "zh": "合成汤 03",
+    "en": "Synthetic soup 03",
+    "uk": "Синтетичний суп 03"
+   },
+   "classification": {
+    "course": "soup"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000030",
+   "version": 1,
+   "title": {
+    "zh": "合成汤 04",
+    "en": "Synthetic soup 04",
+    "uk": "Синтетичний суп 04"
+   },
+   "classification": {
+    "course": "soup"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000031",
+   "version": 1,
+   "title": {
+    "zh": "合成汤 05",
+    "en": "Synthetic soup 05",
+    "uk": "Синтетичний суп 05"
+   },
+   "classification": {
+    "course": "soup"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000032",
+   "version": 1,
+   "title": {
+    "zh": "合成汤 06",
+    "en": "Synthetic soup 06",
+    "uk": "Синтетичний суп 06"
+   },
+   "classification": {
+    "course": "soup"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000033",
+   "version": 1,
+   "title": {
+    "zh": "合成汤 07",
+    "en": "Synthetic soup 07",
+    "uk": "Синтетичний суп 07"
+   },
+   "classification": {
+    "course": "soup"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000034",
+   "version": 1,
+   "title": {
+    "zh": "合成主食 01",
+    "en": "Synthetic staple 01",
+    "uk": "Синтетична основна страва 01"
+   },
+   "classification": {
+    "course": "staple"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000035",
+   "version": 1,
+   "title": {
+    "zh": "合成主食 02",
+    "en": "Synthetic staple 02",
+    "uk": "Синтетична основна страва 02"
+   },
+   "classification": {
+    "course": "staple"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000036",
+   "version": 1,
+   "title": {
+    "zh": "合成甜点 01",
+    "en": "Synthetic dessert 01",
+    "uk": "Синтетичний десерт 01"
+   },
+   "classification": {
+    "course": "dessert"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000037",
+   "version": 1,
+   "title": {
+    "zh": "合成其他 01",
+    "en": "Synthetic other 01",
+    "uk": "Синтетичне інше 01"
+   },
+   "classification": {
+    "course": "other"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000038",
+   "version": 1,
+   "title": {
+    "zh": "合成未分类 01",
+    "en": "Synthetic unclassified 01",
+    "uk": "Синтетична некласифікована 01"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000039",
+   "version": 1,
+   "title": {
+    "zh": "合成未分类 02",
+    "en": "Synthetic unclassified 02",
+    "uk": "Синтетична некласифікована 02"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000040",
+   "version": 1,
+   "title": {
+    "zh": "合成未分类 03",
+    "en": "Synthetic unclassified 03",
+    "uk": "Синтетична некласифікована 03"
+   }
+  },
+  {
+   "id": "5e000000-0000-4000-8000-000000000041",
+   "version": 1,
+   "title": {
+    "zh": "合成缺荤素 01",
+    "en": "Synthetic main without composition 01",
+    "uk": "Синтетична основна без складу 01"
+   },
+   "classification": {
+    "course": "main"
+   }
+  }
+ ]
+}

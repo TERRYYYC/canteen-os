@@ -20,6 +20,7 @@ import {currentPlan,selectPlan} from './plan-context';
 import {SYSTEM_REVIEWER,SYSTEM_NOTE} from './knowledge/review-label';
 import {recordValue} from '../record-display';
 import {localDateIso} from '../../local-date';
+import type {WeeklyHost,WeeklyState} from './plan-weekly';
 export { createPlanForm } from './plan-form';
 // toSavePlan intentionally remains local: the regression probe exercises the real page serializer.
 void toSavePlan;
@@ -40,7 +41,7 @@ function selectedRow(list:AnyMenuPlan['meals'],index:number):SelectedRow {
   const position=list.slice(0,index).filter(row=>sameSlot(row,{date,mealType})).length;
   return {date,mealType,position};
 }
-interface View { preview?:boolean; editing?:number; addExpanded?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
+interface View { preview?:boolean; weeklyOpen?:boolean; weekly?:WeeklyState; weeklyNotice?:number; editing?:number; addExpanded?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
 export interface PlanAuxiliaryState { readonly ownerId:string; readonly identity:{readonly kind:'plan';readonly id:string}; readonly generation:number; readonly dirty:boolean; readonly phase:'idle'|'busy' }
 const placePending=(view:View)=>view.addDate!==view.addBaseline[0]||view.addMeal!==view.addBaseline[1];
 const addPending=(view:View)=>placePending(view)||view.addDish!==view.addBaseline[2];
@@ -85,6 +86,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
   }});
   let form=createForm(),auth=api.sessionKey();
   let previewModule:typeof import('./plan-preview')|undefined;
+  let weeklyModule:typeof import('./plan-weekly')|undefined;
   async function renderPlan(el:HTMLElement,ctx:PageCtx,rest:string):Promise<void> {
     const drafts=bindDraftStore(api);
     cleanup(); const renderTicket=++renderSequence;
@@ -112,7 +114,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     let catalog:TeamCatalog|null=null,loadError:unknown=null,remote:Source<AnyMenuPlan>|null|undefined;
     let compareError:unknown=null,comparing=false,contextId=0;
     let initialized=false,boundKey:string|undefined,requestedKey:string|undefined;
-    let previewLoading=false,previewError:unknown=null,choicesLoading=false;
+    let previewLoading=false,previewError:unknown=null,choicesLoading=false,weeklyLoading=false,weeklyError:unknown=null;
     // Repeat hints of the draft being painted: computed once per paint, read by each row.
     let hints:ReturnType<typeof planHints>|undefined;
     const photos=new Map<string,{url?:string;failed?:boolean}>();
@@ -184,6 +186,10 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const starting=!s.source&&s.draft?.meals.length===0&&s.phase==='dirty';
       if(starting)documentStatus.firstChild!.textContent=L('先选日期和菜品，点「加一道菜」后保存计划。','Choose a day and dish. Add the dish before saving the plan.','Виберіть день і страву. Додайте страву перед збереженням плану.');
       output.push(documentStatus);
+      // An adopted weekly suggestion is in the draft until the next save.
+      if(view.weeklyNotice&&!s.dirty)view.weeklyNotice=undefined;
+      if(view.weeklyNotice)output.push(h('p',{class:'tm-plan-note',role:'status','data-weekly-result':''},L(`已把 ${view.weeklyNotice} 道菜加进草稿，计划还没保存。`,
+        `Added ${view.weeklyNotice} ${view.weeklyNotice===1?'dish':'dishes'} to the draft. The plan is not saved yet.`,`До чернетки додано страв: ${view.weeklyNotice}. План ще не збережено.`)));
       if(rawPending(view)){
         // C1 may be unchanged while page-owned inputs are still unapplied.
         if(s.phase==='clean'){
@@ -236,7 +242,18 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         output.push(h('div',{class:'tm-actions'},save,viewMenu,publish));
         if(catalog){
           if(!starting)output.push(addForm());
-          output.push(h('div',{class:'tm-plan-secondary'},action(tr('preview'),()=>{if(!isLive())return;view.preview=previewError?true:!view.preview;previewError=null;paint();}),purchase));
+          // Weekly suggestions read saved recipes, so they need the knowledge service (08).
+          const weekly=knowledge?action(L('一周建议','Weekly suggestions','Пропозиції на тиждень'),()=>{
+            if(!isLive()||view.weekly?.adopting)return;
+            view.weeklyOpen=!view.weeklyOpen;if(!view.weeklyOpen)view.weekly=undefined;weeklyError=null;paint();
+          }):null;
+          if(weekly){weekly.setAttribute('data-focus','weekly-open');weekly.setAttribute('aria-expanded',String(!!view.weeklyOpen));}
+          output.push(h('div',{class:'tm-plan-secondary'},action(tr('preview'),()=>{if(!isLive())return;view.preview=previewError?true:!view.preview;previewError=null;paint();}),weekly,purchase));
+          if(weekly&&view.weeklyOpen){
+            if(weeklyModule){view.weekly??=weeklyModule.createWeeklyState(planDays(plan));output.push(weeklyModule.renderWeekly(weeklyHost(),view.weekly,planDays(plan)));}
+            else if(weeklyError)output.push(h('p',{class:'tm-error',role:'alert'},apiMessage(weeklyError,lang)));
+            else{output.push(h('p',{role:'status'},tr('loading')));if(!weeklyLoading)void loadWeekly();}
+          }
           if(view.preview){
             if(previewModule)output.push(previewModule.render(id,plan,catalog,lang,[...groups.values()].flat()));
             else if(previewError)output.push(h('p',{class:'tm-error',role:'alert'},apiMessage(previewError,lang)));
@@ -266,6 +283,50 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       try{previewModule=await import('./plan-preview');}
       catch(error){failed=true;if(isLive())previewError=error;}
       finally{view.reads--;touch(view);handle.settleOperation(ticket,failed?'failed':'completed');previewLoading=false;if(isLive())paint();}
+    }
+    async function loadWeekly():Promise<void>{
+      weeklyLoading=true;const handle=auxiliary.get(view)!,ticket=handle.beginOperation('read');view.reads++;touch(view);let failed=false;
+      try{weeklyModule=await import('./plan-weekly');}
+      catch(error){failed=true;if(isLive())weeklyError=error;}
+      finally{view.reads--;touch(view);handle.settleOperation(ticket,failed?'failed':'completed');weeklyLoading=false;if(isLive())paint();}
+    }
+    /** The plan's own days; a plan without dates offers the week of the chosen day. */
+    function planDays(plan:AnyMenuPlan):string[]{
+      const range=planRange(plan);
+      const start=range?.start??shift(view.date,-((new Date(`${view.date}T12:00:00Z`).getUTCDay()+6)%7)),end=range?.end??shift(start,6);
+      const days:string[]=[];for(let day=start;day<=end&&days.length<31;day=shift(day,1))days.push(day);
+      return days;
+    }
+    /** The panel borrows this page's reads, fixes and draft edits; it owns none of them. */
+    function weeklyHost():WeeklyHost{
+      return {lang,
+        draft:()=>owner.session.getState().draft??null,
+        catalog:()=>catalog,
+        request:path=>knowledge!().request(path),
+        fix:fixVersion,
+        reloadCatalog:async()=>{await reloadCatalog(true);return catalog;},
+        addRows:rows=>{const ok=owner.addRows(rows,owner.session.getState().contextId);if(ok)touch(view);return ok;},
+        begin:()=>{const handle=auxiliary.get(view)!,ticket=handle.beginOperation('read');view.reads++;touch(view);
+          return failed=>{view.reads--;touch(view);handle.settleOperation(ticket,failed?'failed':'completed');};},
+        claim:()=>{const state=fixing.get(view)??{busy:false,fixes:new Map<string,Fix>()};fixing.set(view,state);if(state.busy)return false;state.busy=true;touch(view);return true;},
+        release:()=>{const state=fixing.get(view);if(state){state.busy=false;touch(view);}},
+        claimed:()=>!!fixing.get(view)?.busy,
+        live:isLive,
+        repaint:()=>repaint(),
+        close:added=>{view.weeklyOpen=false;view.weekly=undefined;if(added)view.weeklyNotice=added;repaint();},
+      };
+    }
+    /** One exact version fixed as a menu dish: the same call, key reuse and read-back as Add. */
+    async function fixVersion(id:string,version:number):Promise<string>{
+      const state=fixing.get(view)??{busy:false,fixes:new Map<string,Fix>()};fixing.set(view,state);
+      const key=recipeChoice(id,version),known=state.fixes.get(key)?.fixed;
+      if(known)return known;
+      const client=knowledge!();
+      const {dishRef}=await send<Materialization>(state,key,()=>client.materializationAttempt(id,version),
+        data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef),
+        ()=>fixedVersion(id,version));
+      state.fixes.set(key,{unknown:false,fixed:dishRef});
+      return dishRef;
     }
     function selectDate(date:string):void {
       // Choosing a dish first leaves the default day movable. Keep an explicitly entered Add date.

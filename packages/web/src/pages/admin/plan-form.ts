@@ -131,6 +131,11 @@ export function createPlanForm(api: TeamMealsApi, options: { beginRead?(id: stri
     add(date: string, mealType: MealType, dishRef: string, contextId?: number) {
       return mutate(plan => {plan.meals.push({date,mealType,dishRef});},contextId);
     },
+    /** Several rows as one draft change (an adopted weekly suggestion), in the order given. */
+    addRows(rows: readonly {date: string; mealType: MealType; dishRef: string}[], contextId?: number) {
+      if (!rows.length) return false;
+      return mutate(plan => {for (const {date,mealType,dishRef} of rows) plan.meals.push({date,mealType,dishRef});},contextId);
+    },
     changeDish(index: number, dishRef: string, contextId?: number) {
       return mutate(plan => {const meal=plan.meals[index]; if(meal)meal.dishRef=dishRef;},contextId);
     },
