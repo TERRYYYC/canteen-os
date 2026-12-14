@@ -11,6 +11,9 @@
  * 由师傅重新点，不替他确认没看过的菜单；记录被别人写过时，只有这一格自己从点的时候起没被动过才带新修订重发一次。
  * 所以连点、重试、刷新、换版本都不会多记，也不会盖掉别人更新的改动。
  *
+ * 回执和重读都晚一些才落地。落地时这份计划的视图可能已经被别的读取换过（师傅离开后重开这一页）：那时的回执不盖掉页面已经
+ * 读到的新状态，冲突后的重读不换掉师傅重开时选的那一版菜单，都按页面此刻画着的再核对一次。这一笔写入的结论照常保留。
+ *
  * 排队中的写入、它们的结果和这份计划的最新视图记在会话里（PlanLog），不记在页面上。换周、后退、换语言都会卸载这一页，
  * 排队中的照常发完，结果还是送到正在画着这份计划的页面；没有页面的时候，没存下的原因留到下一次打开这份计划时说明。
  * 保存还没落定时，这一页里的应用内跳转先不走：这批操作都存好了才前往，有没存下的就留在这一页，让他看到是哪一格、为什么。
@@ -198,12 +201,15 @@ function download(blob: Blob, name: string): void {
 function fromWrite(before: CookingLogView, result: CookingWriteResult): { view: CookingLogView; older: boolean } {
   const wasLatest = before.revision === before.commit;
   const menuSame = result.planBlobSha === before.planBlobSha;
-  return { older: wasLatest && !menuSame, view: { ...before, commit: result.commit, blobSha: result.blobSha, records: result.records, leaderboard: result.leaderboard,
-    revision: wasLatest && menuSame ? result.commit : before.revision,
-    offMenu: before.offMenu.flatMap((entry) => {
-      const record = recordOf(result.records, recordKey(entry.record));
-      return record?.status === 'done' ? [{ record, planBlobSha: entry.planBlobSha }] : [];
-    }) } };
+  return { older: wasLatest && !menuSame, view: withRecords({ ...before, commit: result.commit, blobSha: result.blobSha, leaderboard: result.leaderboard,
+    revision: wasLatest && menuSame ? result.commit : before.revision }, result.records) };
+}
+/** 记录换了之后，「已不在这版菜单里」按页面正画着的这一版菜单重算：原来在列表里的换成新记录，撤销了的去掉。 */
+function withRecords(view: CookingLogView, records: CookingRecord[]): CookingLogView {
+  return { ...view, records, offMenu: view.offMenu.flatMap((entry) => {
+    const record = recordOf(records, recordKey(entry.record));
+    return record?.status === 'done' ? [{ record, planBlobSha: entry.planBlobSha }] : [];
+  }) };
 }
 function revisionFromHash(): string | null {
   const query = location.hash.split('?')[1];
@@ -231,6 +237,18 @@ const reread = async (plan: PlanLog, at: string | null): Promise<CookingLogView 
 };
 
 /**
+ * 回执对账用的重读：按页面此刻画的这一版读——是最新的就读最新的，否则读那一版。
+ * 读取在途时这份计划的视图又被换过，读回来的可能比已经知道的旧：不采用，再读一次，最多三次。读不出来返回 null。
+ */
+async function rereadPainted(plan: PlanLog): Promise<CookingLogView | null> {
+  for (let round = 0; ; round++) {
+    const before = plan.changed, view = plan.view!;
+    const fresh = await reread(plan, view.revision === view.commit ? null : view.revision);
+    if (!fresh || plan.changed === before || round >= 2) return fresh;
+  }
+}
+
+/**
  * 发出这一笔并等它有结论，结论记在 write 上（older：存好了但画的已是较早的一版；failure：没存下的原因）。
  * seen 是师傅点的时候这一格的修订。结果不确定时先重读比较，不用无锁重试：
  *  - 已是目标状态：完成（那一次其实已经生效）。
@@ -252,29 +270,50 @@ async function attempt(plan: PlanLog, write: Write, guard: AuxiliaryEditHandle, 
   const conflict = (failure: unknown): failure is ApiError => isApiError(failure) && failure.code === 'conflict';
   const planMoved = (failure: unknown): boolean => conflict(failure) && failure.errors[0]?.path === '/planBlobSha';
   const apply = (result: CookingWriteResult): void => { const next = fromWrite(plan.view!, result); swap(plan, next.view); write.older = next.older; };
+  /**
+   * 发这一笔并等回执。发出那一刻记下这份计划的代数。回执落地时视图已经被别的读取换过（师傅离开后重开这一页，读到了更新的
+   * 记录，或别的计划带来的榜单），回执和那次读取无法判序：回执里的榜单用的是提交之前读到的别的计划，记录文件的指纹判不出
+   * 全库榜单的新旧。所以这一笔照常记为存好了，但不拿回执盖掉页面已经读到的：按页面此刻画的这一版再读一次，这次读取在提交之后，以它为准。
+   * 再读也读不出来（断线）才按指纹退一步：重开读到的那份还带着发出时的指纹，它在这次提交之前，回执更新，照回执；
+   * 否则页面读到的在提交之后（或这次没有改动），已经包含这一笔，留着不动。
+   */
+  const send = async (): Promise<void> => {
+    const before = plan.view!, sent = plan.changed, wasLatest = before.revision === before.commit;
+    const result = await api.setRecord(plan.id, change(), condition(before.blobSha));
+    if (plan.changed === sent) { apply(result); return; }
+    const fresh = await rereadPainted(plan);
+    if (fresh) { swap(plan, fresh); write.older = wasLatest && fresh.revision !== fresh.commit; return; }
+    if (plan.view!.blobSha !== before.blobSha || result.blobSha === before.blobSha) { write.older = wasLatest && plan.view!.revision !== plan.view!.commit; return; }
+    apply(result);
+  };
   try {
-    apply(await api.setRecord(plan.id, change(), condition(plan.view!.blobSha)));
+    await send();
   } catch (caught) {
     if (isApiError(caught) && DEFINITE.has(caught.status)) throw caught;
     guard.markUnknown(ticket);
     const moved = planMoved(caught);
-    // 较早那一版里的勾选永远落不到当前菜单上：不重读、不重发，请师傅回到最新版。
-    if (moved && plan.view!.revision !== plan.view!.commit) { write.failure = { key: 'older', latest: true }; return; }
-    // 菜单改了就重读最新版；其余情况重读正在看的那一版。
-    const fresh = await reread(plan, moved ? null : plan.view!.revision);
-    if (!fresh) throw caught;                                      // 重读也失败：按没存下处理，如实提示
-    swap(plan, fresh);
-    if ((recordOf(fresh.records, target.key)?.status ?? 'undone') === status) return;   // 已是目标状态：那一次其实已经生效
+    // 读回来的视图只在读取在途时这份计划的视图没被换过时采用。换了（师傅离开后重开这一页，读回了所选的那一版），
+    // 读回来的可能比已经知道的旧，还会换掉师傅选的菜单：不采用，按页面此刻画着的再判断一次，最多三次。
+    for (let round = 0; ; round++) {
+      // 较早那一版里的勾选永远落不到当前菜单上：不重读、不重发，请师傅回到最新版。
+      if (moved && plan.view!.revision !== plan.view!.commit) { write.failure = { key: 'older', latest: true }; return; }
+      const sent = plan.changed;
+      // 菜单改了就重读最新版；其余情况重读正在看的那一版。
+      const fresh = await reread(plan, moved ? null : plan.view!.revision);
+      if (!fresh) throw caught;                                    // 重读也失败：按没存下处理，如实提示
+      if (plan.changed === sent || round >= 2) { swap(plan, fresh); break; }
+    }
+    if ((recordOf(plan.view!.records, target.key)?.status ?? 'undone') === status) return;   // 已是目标状态：那一次其实已经生效
     if (!conflict(caught)) throw caught;
     if (moved) {
       // 菜单改了：已按最新菜单重画。勾选没有记下；撤销历史记录不受当前菜单限制，已经保存。
-      const kept = target.onMenu && fresh.slots.some((slot) => cellKey(slot) === target.key);
+      const kept = target.onMenu && plan.view!.slots.some((slot) => cellKey(slot) === target.key);
       write.failure = { key: target.onMenu ? (kept ? 'changed' : 'gone') : 'changedUndo' };
       return;
     }
     // 记录冲突，而这一格从点的时候起被别人改过：不重发，免得旧的一次点击盖掉对方更新的改动。
-    if ((recordOf(fresh.records, target.key)?.revision ?? 0) !== seen) { write.failure = { key: 'raced' }; return; }
-    apply(await api.setRecord(plan.id, change(), condition(fresh.blobSha)));
+    if ((recordOf(plan.view!.records, target.key)?.revision ?? 0) !== seen) { write.failure = { key: 'raced' }; return; }
+    await send();
   }
 }
 
@@ -390,6 +429,8 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
    * 还没给师傅看过的原因在第一次说明时带上「离开这一页时有 n 下没有存下」。
    */
   let rendered: unknown = 'loading';
+  /** 这一页的读取序号。点了重试又点一次，两次读取的回应可能乱序回来：只有最后一次读取的结果作数。 */
+  let loads = 0;
   let transient: { kind: 'warn' | 'info'; text: string; action?: { label: string; href: string } } | null = null;
   const renderStatus = (): void => {
     if (rendered === 'error') return;
@@ -546,10 +587,11 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   }
 
   async function load(): Promise<void> {
+    const seq = ++loads;
     try {
       const before = plan.changed;
       const next = await api.view(planId, revision === null ? undefined : { revision });
-      if (!live()) return;
+      if (!live() || seq !== loads) return;
       // 读取在途时这份计划有写入落定或重读过：读回来的可能比已经知道的旧（比如重开时上一页的在途写入刚好存好了），重读。
       if (plan.changed !== before) { void load(); return; }
       swap(plan, next);
@@ -558,11 +600,13 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
       monday = week || next.plan.weeks.find((start) => start === current) || next.plan.weeks[0] || current!;
       ready = true;
       transient = null;
+      // 读出格子就退出错误态：错误卡片和重试按钮撤掉，之后的提示（包括保存没存下的原因）照常显示。
+      rendered = null;
       ctx.setReloadCoverage?.('tracked');
       paint(); renderStatus();
       if (next.skipped > 0) inform(t('skipped', { n: next.skipped }));
     } catch (failure) {
-      if (!live()) return;
+      if (!live() || seq !== loads) return;
       if (isApiError(failure) && failure.status === 401) { sessionExpired(el, lang); return; }
       transient = null;
       replace(statusBox, errorCard(messageOf(failure), () => void load()));
