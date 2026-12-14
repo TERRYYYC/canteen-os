@@ -233,3 +233,20 @@ test('every ratio a translation writes is checked, "to" / "до" included, while
   assert.deepEqual(check('按1:3配比', 'Mix 1 to 3 by weight'), []);
   assert.deepEqual(check('按1:3配比', 'Змішайте 1 до 3 за вагою', 'uk'), []);
 });
+
+test('a stated ratio is a ratio whatever follows it; only a pair whose words leave it open may be a range the Chinese gives (Sol review 5, P1)', () => {
+  // A range of the Chinese turned into a stated ratio is refused.
+  assert.deepEqual(check('取1到3个', 'Use a ratio of 1 to 3 by weight'), ['ratio_unverified:1:3']);
+  assert.deepEqual(check('取1到3个', 'Використайте співвідношення 1 до 3 за вагою', 'uk'), ['ratio_unverified:1:3']);
+  // A ratio word before the pair counts even when a word that is not a unit follows it.
+  assert.deepEqual(check('照原方加酱油适量', 'Soy sauce to taste, at a ratio of 1 to 9 for the dressing'), ['ratio_unverified:1:9']);
+  assert.deepEqual(check('照原方加酱油适量', 'Соєвий соус за смаком, у співвідношенні 1 до 9 для заправки', 'uk'), ['ratio_unverified:1:9']);
+  // A range in fractions is read by the quantity rules: 1/2 至 3/4 is 0.5 to 0.75.
+  assert.deepEqual(check('1/2至3/4', '0.5 to 0.75'), []);
+  assert.deepEqual(check('1/2至3/4', '0,5 до 0,75', 'uk'), []);
+  assert.deepEqual(check('1/2至3/4', '1/2 to 3/4'), []);
+  // Unclear pairs may still be the range the Chinese gives; stated ratios of the Chinese still pass.
+  assert.deepEqual(check('取1到3个', 'Take 1 to 3'), []);
+  assert.deepEqual(check('按1:3配比', 'Mix in a 1 to 3 ratio'), []);
+  assert.deepEqual(check('按1:3配比', 'Змішайте у співвідношенні 1 до 3', 'uk'), []);
+});

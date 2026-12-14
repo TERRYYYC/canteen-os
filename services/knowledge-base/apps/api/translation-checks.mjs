@@ -44,34 +44,36 @@ const UNCERTAIN = {
 };
 // ---- Ratios -----------------------------------------------------------------------------------------------------
 
-// A ratio a:b(:c…) of complete, signed numbers: never part of a longer number on either side. The Chinese writes
-// : ∶ ： or 比 with Arabic digits (a ratio the translation must keep), or 比 with Chinese numerals (一比一, which may be
-// written 1:1 or in words, so it only allows a translation's 1:1). A translation writes a ratio with ":", or with
-// "to" / "до" when no word follows: "1 to 3 cups" or "from 1 to 3" is a range, never the ratio 1:3. Both directions
-// count, for every ratio the translation writes: a ratio of the Chinese that is missing, and a ratio the Chinese never
-// gives ("1:3 or 1:9", "at a ratio of 1 to 9 by weight"), are refused. A "to" pair may still be a range the Chinese
-// gives ("1到3个" → "1 to 3").
+// A ratio a:b(:c…) of complete, signed numbers: never part of a longer number or of a fraction (1/2) on either side.
+// The Chinese writes : ∶ ： or 比 with Arabic digits (a ratio the translation must keep), or 比 with Chinese numerals
+// (一比一, which may be written 1:1 or in words, so it only allows a translation's 1:1). A translation writes a colon
+// ratio, or a "to" / "до" pair, which is read by what the text says around it:
+//   explicit ratio  a ratio word before or after it ("a ratio of 1 to 9 for the dressing", "1 to 3 by weight",
+//                   "у співвідношенні 1 до 3") — always a ratio, whatever follows;
+//   range           otherwise, after from / between / від / між, or before a unit ("1 to 3 cups", "−18 to −12 °C");
+//   unclear         anything else ("Eggs: 1 to 3") — a ratio unless the Chinese gives that range.
+// Both directions count: a ratio of the Chinese that is missing, and a ratio the Chinese never gives, are refused.
 const RATIO_NUMBER = { zh: '[-−]?\\d+(?:\\.\\d+)?', en: '[-−]?\\d+(?:\\.\\d+)?', uk: '[-−]?\\d+(?:[.,]\\d+)?' };
 const RATIO_SEP = { zh: '\\s*(?::|比)\\s*', en: '\\s*(?::|to(?![\\p{L}]))\\s*', uk: '\\s*(?::|до(?![\\p{L}]))\\s*' };
 const RATIO_CHAIN = Object.fromEntries(Object.keys(RATIO_NUMBER).map(lang => [lang,
-  new RegExp(`(?<![\\d.,])${RATIO_NUMBER[lang]}(?:${RATIO_SEP[lang]}${RATIO_NUMBER[lang]})+(?![\\d]|[.,]\\d)`, 'gu')]));
+  new RegExp(`(?<![\\d.,/])${RATIO_NUMBER[lang]}(?:${RATIO_SEP[lang]}${RATIO_NUMBER[lang]})+(?![\\d]|[.,/]\\d)`, 'gu')]));
 const ratioTerm = (term, lang) => Number((lang === 'uk' ? term.replace(',', '.') : term).replace('−', '-'));
-// Before a "to" pair, these make it a range; after it, these words still read as a ratio (1 to 3 by weight).
 const RANGE_BEFORE = { en: /(?:\bfrom|\bbetween)\s*$/iu, uk: new RegExp(`${B}(?:від|з|із|між)\\s*$`, 'iu') };
-const RATIO_WORD_AFTER = { en: /^\s*(?:ratio|proportion|by\b|in\s+(?:weight|volume)\b)/iu, uk: /^\s*(?:співвідношен|пропорц|за\s+(?:вагою|об)|по\s+(?:вазі|об))/iu };
-/** Every ratio a text writes, as its terms: [{ terms: [1, 3], label: '1:3', colon: true }]. */
+// Words that make a pair a ratio: before it ("ratio of", "proportion:", "у співвідношенні") or right after it.
+const RATIO_CUE_BEFORE = { en: /(?:ratios?|proportions?)(?:\s+(?:of|is|was|at|in|about))?\s*:?\s*$/iu, uk: /(?:співвідношенн\p{L}*|пропорці\p{L}*)\s*:?\s*$/iu };
+const RATIO_CUE_AFTER = { en: /^\s*(?:ratio|proportion|by\s+(?:weight|volume)\b|in\s+(?:weight|volume)\b)/iu, uk: /^\s*(?:співвідношен|пропорц|за\s+(?:вагою|об)|по\s+(?:вазі|об))/iu };
+/** Every ratio a text writes, as its terms: [{ terms: [1, 3], label: '1:3', kind: 'colon' | 'explicit' | 'unclear' }]. */
 function ratiosIn(text, lang) {
   const out = [];
   for (const match of text.matchAll(RATIO_CHAIN[lang])) {
     const parts = match[0].split(new RegExp(RATIO_SEP[lang], 'u'));
-    const colon = !/\p{L}/u.test(match[0]);
-    if (!colon && lang !== 'zh') {
-      // A "to" / "до" pair is a ratio only when no word follows it (other than ratio words) and nothing makes it a range.
-      const before = text.slice(0, match.index), after = text.slice(match.index + match[0].length);
-      // A unit after the pair (a word, or °, ℃, %) makes it a quantity range: "−18 to −12 °C", "1 to 3 cups".
-      if (RANGE_BEFORE[lang].test(before) || (/^\s*(?:\p{L}|°|℃|%)/u.test(after) && !RATIO_WORD_AFTER[lang].test(after))) continue;
+    let kind = /\p{L}/u.test(match[0]) ? 'unclear' : 'colon';
+    if (kind === 'unclear' && lang !== 'zh') {
+      const before = text.slice(Math.max(0, match.index - 40), match.index), after = text.slice(match.index + match[0].length);
+      if (RATIO_CUE_BEFORE[lang].test(before) || RATIO_CUE_AFTER[lang].test(after)) kind = 'explicit';
+      else if (RANGE_BEFORE[lang].test(before) || /^\s*(?:\p{L}|°|℃|%)/u.test(after)) continue; // a range, not a ratio
     }
-    out.push({ terms: parts.map(part => ratioTerm(part, lang)), label: parts.map(part => part.replace('−', '-')).join(':'), colon });
+    out.push({ terms: parts.map(part => ratioTerm(part, lang)), label: parts.map(part => part.replace('−', '-')).join(':'), kind });
   }
   return out;
 }
@@ -85,19 +87,9 @@ function zhNumeralRatios(text) {
   return out;
 }
 const sameRatio = (a, b) => a.terms.length === b.terms.length && a.terms.every((t, k) => near(t, b.terms[k]));
-/** Ranges the Chinese gives with two plain numbers (1到3, 1~3, 一到三): a "to" pair in a translation may be one of them. */
-function zhRanges(text) {
-  const out = [];
-  for (const match of text.matchAll(/(?<![\d.])([-−]?\d+(?:\.\d+)?)\s*(?:到|至|~|-|–|—)\s*([-−]?\d+(?:\.\d+)?)(?![\d]|\.\d)/gu)) {
-    out.push({ terms: [match[1], match[2]].map(term => Number(term.replace('−', '-'))) });
-  }
-  for (const match of text.matchAll(/([零〇一二两三四五六七八九十百千万]+)(?:到|至)([零〇一二两三四五六七八九十百千万]+)/gu)) {
-    const terms = [zhInteger(match[1]), zhInteger(match[2])];
-    if (terms.every(Number.isFinite)) out.push({ terms });
-  }
-  return out;
-}
-/** Each ratio of the Chinese once for every time it is written; no ratio, colon or "to", that the Chinese does not give. */
+/** Ranges the Chinese gives, read by the quantity rules (fractions, signs, halves, Chinese numerals): 1/2至3/4, 一到三个. */
+const zhRanges = text => [...quantities(text, 'zh'), ...licensed(text)].filter(q => q.lo !== q.hi).map(q => ({ terms: [q.lo, q.hi] }));
+/** Each ratio of the Chinese once for every time it is written; no ratio the Chinese does not give. */
 function ratioIssues(source, text, lang) {
   const plain = sourceText(source), required = ratiosIn(plain, 'zh'), allowed = [...required, ...zhNumeralRatios(plain)], ranges = zhRanges(plain);
   const written = ratiosIn(translationAscii(text), lang), used = new Set(), issues = [];
@@ -107,7 +99,8 @@ function ratioIssues(source, text, lang) {
   }
   written.forEach((got, i) => {
     if (used.has(i) || allowed.some(want => sameRatio(got, want))) return;
-    if (!got.colon && ranges.some(range => sameRatio(got, range))) return;
+    // Only a pair whose words leave it open may be a range the Chinese gives; a stated ratio never is.
+    if (got.kind === 'unclear' && ranges.some(range => sameRatio(got, range))) return;
     issues.push(`ratio_unverified:${got.label}`);
   });
   return issues;

@@ -392,3 +392,28 @@ test('through the write API, a ratio the Chinese never gives is refused however 
   assert.equal(read[SOY], undefined, 'nothing refused can be read back');
   assert.deepEqual([read[EGG].original.en.text, read[EGG].original.uk.text], ['1 to 3', 'від 1 до 3']);
 });
+
+test('through the write API, a range turned into a stated ratio and a ratio added before other words are refused; a range in fractions is written (Sol review 5)', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const TAKE = '99999999-2222-4222-8222-000000000001', SOY = '99999999-2222-4222-8222-000000000002', HALF = '99999999-2222-4222-8222-000000000003';
+  const created = await request(app, 'POST', '/recipes', { title: { zh: '工程验例·配比与区间' }, ingredients: [
+    { id: TAKE, name: { zh: '鸡蛋' }, amount: { kind: 'text', raw: '取1到3个' } }, { id: SOY, name: { zh: '酱油' }, amount: { kind: 'text', raw: '照原方加酱油适量' } },
+    { id: HALF, name: { zh: '糖' }, amount: { kind: 'text', raw: '1/2至3/4杯' } }], steps: [] }, { 'idempotency-key': 'ratio-range-api' });
+  assert.equal(created.statusCode, 201, created.body);
+  const item = (await request(app, 'GET', '/translations/inventory')).json().items.find(i => i.subject.id === created.json().id);
+  const field = row => item.fields.find(f => f.field === 'original' && f.target.id === row);
+  const entry = (row, lang, text) => ({ subject: item.subject, target: field(row).target, field: 'original', lang, sourceHash: field(row).sourceHash, text });
+  const response = await write(app, 'ratio-range-1', { job: job('ratio-range'), entries: [
+    entry(TAKE, 'en', 'Use a ratio of 1 to 3 by weight'), entry(TAKE, 'uk', 'Використайте співвідношення 1 до 3 за вагою'),
+    entry(SOY, 'en', 'Soy sauce to taste, at a ratio of 1 to 9 for the dressing'), entry(SOY, 'uk', 'Соєвий соус за смаком, у співвідношенні 1 до 9 для заправки'),
+    entry(HALF, 'en', '0.5 to 0.75 cup'), entry(HALF, 'uk', '0,5 до 0,75 склянки')] });
+  assert.deepEqual(response.json().results.map(r => [r.status, r.reasons ?? []]), [
+    ['rejected', ['ratio_unverified:1:3']], ['rejected', ['ratio_unverified:1:3']], ['rejected', ['ratio_unverified:1:9']], ['rejected', ['ratio_unverified:1:9']],
+    ['written', []], ['written', []]]);
+  const read = (await request(app, 'GET', `/recipes/${created.json().id}?translations=1`)).json().translations.ingredients;
+  assert.equal(read[TAKE], undefined);
+  assert.equal(read[SOY], undefined);
+  assert.deepEqual([read[HALF].original.en.text, read[HALF].original.uk.text], ['0.5 to 0.75 cup', '0,5 до 0,75 склянки']);
+});
