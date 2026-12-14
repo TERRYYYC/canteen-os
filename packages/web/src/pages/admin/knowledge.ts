@@ -16,7 +16,7 @@ import { words, button, field, input, select, multilingual, recipeLanguage, sect
 import { fresh, editable, dirty, pending, validate, removeStep, saveBody, canteenFormat, perServing, servingsHeld, type Draft } from './knowledge/model';
 import { originalLine, unknownsPanel } from './knowledge/canteen';
 import { mediaEditor, readonlyDetail, type MediaView } from './knowledge/media';
-import {workflowPanel,kitchenFields,workflowBlocked,syncWorkflow} from './knowledge/adoption';
+import {workflowPanel,kitchenFields,workflowBlocked,syncWorkflow,bindingBadge} from './knowledge/adoption';
 import {contractErrorText} from '../../admin/kit';
 import { sourceIllustrationPanel, syncSourceIllustrationLinks } from './knowledge/source-illustrations';
 
@@ -553,7 +553,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       }, true, language);
       const kitchen = kitchenFields(draft, ctx, changed, index, undefined, language);
       if (!table) {
-        ingredients.append(h('div', { class: 'kb-row' }, h('strong', {}, `${index + 1}`), position, name, role, quantity, raw, prep, kitchen));
+        ingredients.append(h('div', { class: 'kb-row' }, h('strong', {}, `${index + 1}`), position, name, bindingBadge(draft, row, ctx), role, quantity, raw, prep, kitchen));
         return;
       }
       const original = h('span'), net = h('span');
@@ -586,7 +586,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       more.setAttribute('aria-controls', extras.id);
       reveal();
       const summary = h('tr', { class: 'kb-row' }, h('th', { scope: 'row' }, String(index + 1)),
-        h('td', { class: 'kb-ingredient-name' }, name), h('td', { class: 'kb-ingredient-role' }, role),
+        h('td', { class: 'kb-ingredient-name' }, name, bindingBadge(draft, row, ctx)), h('td', { class: 'kb-ingredient-role' }, role),
         h('td', { class: 'kb-original-qty', 'data-label': originalLabel }, original),
         h('td', { class: 'kb-net-qty', 'data-label': perLabel }, net),
         h('td', { class: 'kb-ingredient-prep', 'data-empty': !row.preparation }, prep),
@@ -629,5 +629,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     updateStatus();
   }
   draft.mount = root; draft.repaint = paint;
+  // After a decision recorded on the saved version (a clean draft only), take the saved recipe as it now is.
+  draft.refresh = async () => { if (!draft.detail) return; const response = await api.request<RecipeDetail>(`/recipes/${draft.detail.id}`); if (current()) adopt(response.data, response.etag); };
   paint();
 }

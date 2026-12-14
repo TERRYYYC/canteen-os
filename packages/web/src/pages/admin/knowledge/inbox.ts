@@ -24,7 +24,7 @@ let imageEpoch=0;
 function releaseInboxImages():void { imageEpoch++;previewObserver?.disconnect();previewObserver=null;previewLoads.clear();for(const controller of imageControllers)controller.abort();imageControllers.clear();for(const url of imageUrls)URL.revokeObjectURL(url);imageUrls.clear(); }
 onRoute(releaseInboxImages,false);
 onAuthSessionChange(releaseInboxImages);
-type Candidate = { id: string; captureId: string; status: string; recipe: Recipe; fieldEvidence: unknown; imageCandidates: unknown[]; illustrations?:Illustration[]; unresolved?:string[]; recipeId?: string; recipeVersion?: number; reviewer?: string; reviewNote?: string };
+type Candidate = { id: string; captureId: string; status: string; digest?: string; recipe: Recipe; fieldEvidence: unknown; imageCandidates: unknown[]; illustrations?:Illustration[]; unresolved?:string[]; recipeId?: string; recipeVersion?: number; reviewer?: string; reviewNote?: string };
 /** #164: the platform is a tag on a favorite, not its own inbox. Unknown codes are shown as recorded, never guessed. */
 const PLATFORMS: [code:string, zh:string, en:string, uk:string][] = [
   ['douyin','抖音','Douyin','Douyin'],['bilibili','B站','Bilibili','Bilibili'],
@@ -543,7 +543,8 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       function reviewError(error:unknown){showError(result,error);if(reviewBuffer.unknown)result.append(button(t('确认或重试原请求','Check or retry original request','Перевірити або повторити початковий запит'),()=>void retryReview()));}
       async function review(decision:'approve'|'reject'){
         if(reviewBuffer.busy||reviewBuffer.unknown)return;
-        try{await writeInbox(reviewBuffer,`/favorites/candidates/${candidate.id}/review`,{decision,reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE});if(current())await loadDetail();}
+        // The version on screen goes with the decision: a newer or different candidate answers 409 instead of saving (ADR-0013 §6).
+        try{await writeInbox(reviewBuffer,`/favorites/candidates/${candidate.id}/review`,{decision,reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE,...(candidate.digest?{digest:candidate.digest}:{})});if(current())await loadDetail();}
         catch(error){if(current())reviewError(error);}}
       async function retryReview(){if(reviewBuffer.busy)return;try{await writeInbox(reviewBuffer);if(current())await loadDetail();}catch(error){if(current())reviewError(error);}}
       if(reviewBuffer.error)reviewError(reviewBuffer.error);
