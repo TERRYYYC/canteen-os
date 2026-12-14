@@ -98,3 +98,30 @@ test('a semi-finished skin is not a standalone dish whatever its labels; the cat
   const missing = await save(app, { title: { zh: '工程夹具·未整理' }, ingredients: [row('土豆')], steps: steps('炒。') });
   assert.deepEqual([(await eligibility(app, missing)).status, (await eligibility(app, missing)).standalone], ['missing', null]);
 });
+
+// Sol's review of d62bdb2 (finding 1), relayed by 08: the animal evidence is keyed by row id. Swapping two rows' ids
+// keeps every word and the order, so the content fingerprint is the same, but the old evidence would land on the wrong
+// rows: seasoning shrimp would make the cucumber main look like meat. A judgment applies only where each id still names
+// the same content as on the version it was made on; otherwise that version waits for a new judgment.
+test('swapping two row ids never moves the animal evidence; the new version waits for a new judgment', async t => {
+  const app = await fixture(t);
+  const first = await save(app, { title: { zh: '工程夹具·虾皮拌黄瓜' }, ingredients: [row('黄瓜'), row('虾皮', { preparation: { zh: '少许，提鲜' } })], steps: steps('拌匀。') });
+  await ok(await call(app, 'PUT', `/recipes/${first.id}/classification`, { composition: 'meat', note: '师傅原标签' }, { 'x-kb-client': 'web', 'if-match': '"v1"' }));
+  const answer = [{ course: 'side', composition: 'mixed', standalone: true, containsAnimalIngredients: true, animalBasis: '只有虾皮且仅提鲜' },
+    { 黄瓜: { role: 'main', animal: 'none' }, 虾皮: { role: 'seasoning', animal: 'flesh' } }];
+  await judge(app, first, ...answer);
+  const judged = await ok(await call(app, 'GET', `/recipes/${first.id}`));
+  assert.deepEqual([(await eligibility(app, judged)).status, (await eligibility(app, judged)).meatSlotEligible], ['valid', false]);
+
+  const swapped = await edit(app, judged, recipe => { const [a, b] = recipe.ingredients; [a.id, b.id] = [b.id, a.id]; return recipe; });
+  assert.equal(dishFingerprint(swapped.recipe), dishFingerprint(judged.recipe), 'same words, same order: the content fingerprint cannot tell');
+  const after = await eligibility(app, swapped);
+  assert.deepEqual([after.status, after.meatSlotEligible, after.containsAnimalIngredients], ['stale', null, null], 'no meat slot from evidence keyed on other rows');
+  assert.deepEqual([(await eligibility(app, judged, judged.version)).status, (await eligibility(app, judged, judged.version)).meatSlotEligible], ['valid', false], 'the judged version keeps its judgment');
+  const pending = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=pending'))).items.find(s => s.subject.recipeId === first.id);
+  assert.ok(pending?.gaps.includes('dish.judgment'), 'the new version is queued for a new judgment');
+
+  await judge(app, swapped, ...answer);
+  const rejudged = await eligibility(app, await ok(await call(app, 'GET', `/recipes/${first.id}`)));
+  assert.deepEqual([rejudged.status, rejudged.meatSlotEligible], ['valid', false]);
+});

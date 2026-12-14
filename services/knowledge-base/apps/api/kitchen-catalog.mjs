@@ -154,8 +154,12 @@ export class KitchenCatalog {
   // season makes it false; a flesh row whose role nobody could decide leaves it unknown. A person's meat label alone,
   // or "contains animal" alone, never makes it true.
   eligibility(lineage, recipe, fingerprint, composition) {
-    const row = this.repo.one("SELECT basis FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1", lineage, fingerprint);
-    const judged = row ? JSON.parse(row.basis).judgment : undefined;
+    const row = this.repo.one("SELECT basis,subject_kind,subject_id,subject_version FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1", lineage, fingerprint);
+    // The animal evidence is keyed by row id, which the content fingerprint does not cover: it applies only if every id
+    // still names the same content as on the version it was made on, i.e. the same ids in the same order (Sol's review
+    // of d62bdb2, finding 1). Swapped or replaced ids leave a gap until the version is judged again.
+    const ids = row ? this.judgedRowIds(row) : null, current = (recipe.ingredients ?? []).map(item => item.id);
+    const judged = row && ids && ids.length === current.length && ids.every((id, index) => id === current[index]) ? JSON.parse(row.basis).judgment : undefined;
     if (!judged) {
       const old = this.repo.one("SELECT 1 FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND row_id IS NULL LIMIT 1", lineage);
       return { basisFingerprint: fingerprint, status: old ? 'stale' : 'missing', standalone: null, containsAnimalIngredients: null, meatSlotEligible: null, conflicts: [] };
@@ -174,6 +178,13 @@ export class KitchenCatalog {
     const conflicts = composition.origin === 'human' && ((value === 'vegetable' && contains === true) || (value === 'meat' && contains === false)) ? ['composition'] : [];
     return { basisFingerprint: fingerprint, status: 'valid', standalone: judged.standalone ?? null, containsAnimalIngredients: contains, meatSlotEligible: meatSlot,
       ...(judged.animalBasis ? { animalBasis: judged.animalBasis } : {}), conflicts };
+  }
+  // The row ids, in order, of the exact subject a result was recorded on (a saved revision or an immutable candidate).
+  judgedRowIds(result) {
+    const source = result.subject_kind === 'recipe'
+      ? this.repo.one('SELECT document FROM recipe_revisions WHERE recipe_id=? AND version=?', result.subject_id, result.subject_version)
+      : this.repo.one('SELECT document FROM favorite_candidates WHERE id=?', result.subject_id);
+    return source ? (JSON.parse(source.document).recipe?.ingredients ?? []).map(item => item.id) : null;
   }
   dishView(target, lineages = this.lineagesOf(target)) {
     const recipe = this.effectiveRecipe(target, lineages);
