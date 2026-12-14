@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { test, after } from 'node:test';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { webcrypto } from 'node:crypto';
+import { Element } from './team-meals-pages-unload-dom.mjs';
+const here = dirname(fileURLToPath(import.meta.url)), require = createRequire(import.meta.url);
+const viteRequire = createRequire(require.resolve('vite/package.json'));
+const esbuild = await import(pathToFileURL(viteRequire.resolve('esbuild')));
+const dir = await mkdtemp(join(tmpdir(), 'knowledge-web-'));
+after(() => rm(dir, { recursive: true, force: true }));
+const output = join(dir, 'knowledge.mjs');
+const bundle = await esbuild.build({ stdin: { contents: `export {render} from './pages/admin/knowledge'; export * from './api/knowledge'; export * from './pages/admin/knowledge/model'; export {inspectReloadSafety} from './view-models/reload-safety';`, loader: 'ts', resolveDir: join(here, '../src') }, bundle: true, write: false, format: 'esm', platform: 'browser', loader: { '.css': 'empty' }, define: { 'import.meta.env.VITE_WORKER_URL': '"/worker"' }, logLevel: 'silent', plugins: [{ name: 'auth-boundary', setup(build) {
+  build.onResolve({ filter: /(?:\/admin\/token|\.\/token)$/ }, () => ({ path: 'token', namespace: 'test' }));
+  build.onResolve({ filter: /\/router$/ }, () => ({ path: 'router', namespace: 'test' }));
+  build.onResolve({ filter: /\/api\/team-meals$/ }, () => ({ path: 'team-meals', namespace: 'test' }));
+  build.onLoad({ filter: /.*/, namespace: 'test' }, args => ({ contents: args.path === 'token' ? `export const getToken=()=>globalThis.fixture.token; export const peekToken=getToken; export const getAuthSessionVersion=()=>globalThis.fixture.auth; export const peekAuthSessionVersion=getAuthSessionVersion; export const stripTokenFromRest=x=>x; export const clearToken=()=>{}; export const renderLockScreen=()=>{}; export const onAuthSessionChange=fn=>{globalThis.fixture.authHooks.push(fn);return()=>{};};` : args.path === 'team-meals' ? `export const getTeamMealsApi=()=>globalThis.fixture.teamApi;` : `export const onRoute=fn=>{globalThis.fixture.routeHooks.push(fn);return()=>{};};`, loader: 'js' }));
+} }] });
+await writeFile(output, bundle.outputFiles[0].text);
+const id = '10000000-0000-4000-8000-000000000001';
+const id2 = '10000000-0000-4000-8000-000000000002';
+const assetId = '20000000-0000-4000-8000-000000000001';
+const detail = (overrides = {}) => ({ id, version: 1, createdAt: '2026-09-19T00:00:00.000Z', recipe: { title: { zh: '红烧肉', en: 'Braised pork', uk: 'Тушкована свинина' }, ingredients: [{ id: id2, ingredientId: id2, name: { zh: '盐', en: 'Salt' }, amount: { kind: 'unknown', raw: '未写明' }, role: 'seasoning', preparation: { uk: 'Підготувати' } }], steps: [], sources: [], assets: [] }, media: [], sourceRecords: [], ...overrides });
+const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', etag: '"v1"', ...headers } });
+const defer = () => { let resolve, reject; const promise = new Promise((a,b) => { resolve=a; reject=b; }); return {promise,resolve,reject}; };
+let serial = 0;
+async function setup(handler = () => json(detail()), plans = {}) {
+  globalThis.fixture = { token: 'test-only-token', auth: 1, authHooks: [], routeHooks: [], calls: [], handler, teamApi: { sessionKey: () => 1, getPlan: async id => plans[id] ? { content: plans[id] } : null } };
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+  globalThis.window = { addEventListener() {}, confirm: () => true };
+  globalThis.location = { hash: '#/admin/knowledge' };
+  globalThis.document = { createElement: tag => new Element(tag), createTextNode: text => new Element('', String(text)), activeElement: null };
+  const body = new Element('body'), el = new Element('main'); body.append(el);
+  globalThis.fetch = async (url, init = {}) => { fixture.calls.push({ url: String(url), init }); return fixture.handler(String(url), init); };
+  const m = await import(pathToFileURL(output).href + `?run=${++serial}`);
+  const flush = async () => { for (let i=0;i<15;i++) await new Promise(resolve => setImmediate(resolve)); };
+  const mount = async (rest = id, lang = 'zh', planId = 'week-2026-40') => { await m.render(el, { lang, planId, setReloadCoverage() {} }, rest); await flush(); };
+  const all = selector => el.querySelectorAll(selector);
+  const click = text => { const control = all('button').find(b => b.textContent === text); assert(control, `button ${text}`); control.click(); };
+  const field = (legend, language) => {
+    const container = all('fieldset').find(f => f.children[0]?.tagName === 'LEGEND' && f.children[0].textContent === legend);
+    assert(container, `fieldset ${legend}`);
+    const label = container.querySelectorAll('label').find(f => f.children[0]?.textContent === language);
+    return label.querySelector('input,textarea');
+  };
+  const set = (control, value) => { control.value=value; control.dispatchEvent({ type: 'input' }); };
+  return { m, el, body, flush, mount, all, click, field, set, leave() { el.replaceChildren(); location.hash='#/admin/plan'; fixture.routeHooks.forEach(fn=>fn()); } };
+}
+
+// ADR-0013 §6 (05): a chef or admin previews proposed standard-ingredient mappings and adopts them in one go.
+const ginger = { key: 'base=姜|part=|form=|variety=', standardName: '生姜', attributes: { category: 'vegetable', base: '姜' }, nameVariants: ['生姜', '姜丝'], dishes: 2,
+  rows: [{ subject: { kind: 'recipe', recipeId: id }, title: { zh: '烧椒豆花牛肉' }, rowId: 'r1', name: { zh: '生姜' }, role: 'seasoning' },
+    { subject: { kind: 'candidate', candidateId: 'c1' }, title: { zh: '姜丝炒鸡' }, rowId: 'r2', name: { zh: '姜丝' }, role: 'main' }],
+  mergeEffect: { beforeLines: 2, afterLines: 1, standardName: '生姜' }, rules: [], digest: 'a'.repeat(64) };
+const scallion = { key: 'base=葱|part=|form=|variety=', standardName: '葱', attributes: { category: 'vegetable', base: '葱' }, nameVariants: ['葱'], dishes: 1,
+  rows: [{ subject: { kind: 'recipe', recipeId: id }, title: { zh: '葱油面' }, rowId: 'r3', name: { zh: '葱' }, role: 'seasoning' }],
+  mergeEffect: { beforeLines: 1, afterLines: 1, standardName: '葱' }, rules: [], digest: 'b'.repeat(64), conflict: { reason: 'same-name-other-identity', with: ['base=大葱|part=|form=|variety='] } };
+function proposals({ adoption = () => null } = {}) {
+  const world = { groups: [ginger, scallion], posts: [], reads: 0 };
+  const handler = (url, init) => {
+    if (url.endsWith('/kitchen/proposals')) { world.reads++; return json({ groups: world.groups, totals: { groups: world.groups.length, rows: world.groups.reduce((n, g) => n + g.rows.length, 0), conflicts: world.groups.filter(g => g.conflict).length } }); }
+    if (url.endsWith('/kitchen/adoptions') && init.method === 'POST') {
+      world.posts.push({ body: JSON.parse(init.body), key: new Headers(init.headers).get('Idempotency-Key') });
+      const special = adoption(world);
+      if (special) return special;
+      world.groups = world.groups.filter(group => group !== ginger);
+      return json({ adoptionId: 'adopt-1', created: [{ ingredientId: 'i1', name: '生姜', key: ginger.key, rows: 2 }], applied: [{}, {}], skipped: [] }, 201);
+    }
+    return json({ items: [], nextCursor: null });
+  };
+  return { world, handler };
+}
+const groupsShown = h => h.all('[data-testid="mapping-group"]');
+const pick = (h, key) => { const box = groupsShown(h).find(g => g.getAttribute('data-key') === key).querySelector('input'); box.checked = true; box.dispatchEvent({ type: 'change' }); return box; };
+const typeInto = (h, label, value) => { const control = h.all('label').find(l => l.children[0]?.textContent === label).querySelector('input'); control.value = value; control.dispatchEvent({ type: 'input' }); };
+
+test('the mapping page shows what each proposal would merge, keeps conflicts out, and adopts exactly the previewed groups', async () => {
+  const { world, handler } = proposals();
+  const h = await setup(handler); await h.mount('mappings');
+  assert.match(h.all('[data-testid="mapping-totals"]')[0].textContent, /共 2 组建议，作用 3 行；其中 1 组名称冲突/);
+  const [first, second] = groupsShown(h);
+  assert.match(first.textContent, /采纳后：2 道菜的 2 行合成一行「生姜」（现在各成一行）/);
+  assert.match(first.textContent, /烧椒豆花牛肉 — 生姜（调料）/);
+  assert.match(first.textContent, /各行写法：生姜、姜丝/);
+  assert.equal(second.querySelector('input').disabled, true, 'a group with a name conflict cannot be picked');
+  assert.ok(second.querySelector('[data-testid="mapping-conflict"]'));
+  pick(h, ginger.key);
+  typeInto(h, '操作者（必填）', '工程测试·师傅');
+  h.click('采纳所选 1 组'); await h.flush();
+  assert.deepEqual(world.posts[0].body, { groups: [{ key: ginger.key, digest: ginger.digest }], operator: '工程测试·师傅' });
+  assert.ok(world.posts[0].key, 'the adoption carries its own request key');
+  assert.match(h.all('[data-testid="adoption-receipt"]')[0].textContent, /已采纳 1 组：新建标准食材 1 个，绑定 2 行/);
+  assert.equal(world.reads, 2, 'the preview is read again after adopting');
+  assert.deepEqual(groupsShown(h).map(g => g.getAttribute('data-key')), [scallion.key]);
+});
+
+test('nothing is sent without a pick and an operator; a changed preview is read again; an unconfirmed adoption retries the same request', async () => {
+  let fail = 'changed';
+  const { world, handler } = proposals({ adoption: () => {
+    if (fail === 'changed') { fail = 'lost'; return json({ error: { code: 'PREVIEW_CHANGED', message: '建议在预览后有变化', details: { keys: [ginger.key] } } }, 409); }
+    if (fail === 'lost') { fail = null; return json({ error: { code: 'upstream_error', message: 'lost' } }, 503); }
+    return null;
+  } });
+  const h = await setup(handler); await h.mount('mappings');
+  pick(h, ginger.key);
+  assert.equal(h.all('button').find(b => b.textContent === '采纳所选 1 组').disabled, true, 'an operator is required');
+  typeInto(h, '操作者（必填）', '工程测试·师傅');
+  h.click('采纳所选 1 组'); await h.flush();
+  assert.ok(h.all('p').some(p => p.textContent.includes('有建议在预览后变了，已重新读取')));
+  assert.equal(world.reads, 2);
+  pick(h, ginger.key);
+  h.click('采纳所选 1 组'); await h.flush();
+  assert.equal(world.posts.length, 2);
+  h.click('确认采纳结果（使用同一请求）'); await h.flush();
+  assert.equal(world.posts.length, 3);
+  assert.equal(world.posts[2].key, world.posts[1].key, 'the same request key, so nothing is created twice');
+  assert.deepEqual(world.posts[2].body, world.posts[1].body);
+  assert.match(h.all('[data-testid="adoption-receipt"]')[0].textContent, /已采纳 1 组/);
+});
+
+test('a purchase account is told only a chef or admin can adopt', async () => {
+  const h = await setup(url => url.endsWith('/kitchen/proposals') ? json({ error: { code: 'FORBIDDEN', message: 'forbidden' } }, 403) : json({ items: [], nextCursor: null }));
+  await h.mount('mappings');
+  assert.ok(h.all('[role="alert"]').some(p => p.textContent === '只有师傅或管理员能采纳标准食材映射。'));
+  assert.equal(groupsShown(h).length, 0);
+});
+
+test('the recipe library links to the mappings waiting for adoption', async () => {
+  const h = await setup(() => json({ items: [], nextCursor: null }));
+  await h.mount('');
+  const link = h.all('[data-testid="mappings-link"]')[0];
+  assert.ok(link, 'link shown');
+  assert.equal(link.getAttribute('href'), '#/admin/knowledge/mappings');
+  assert.equal(link.textContent, '标准食材映射待采纳');
+});
