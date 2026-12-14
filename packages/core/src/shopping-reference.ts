@@ -8,13 +8,14 @@
  */
 import type {
   I18nString, Id, MealType, Quantity, ShoppingBasis, ShoppingItem, ShoppingList,
-  ShoppingReference, ShoppingReferenceReceipt, ShoppingReferenceReceiptRow, ShoppingSelection, Unit,
+  ShoppingReference, ShoppingReferenceReceipt, ShoppingSelection, Unit,
 } from './types.js';
 import { TeamMealsError, normalizeSelection } from './team-meals.js';
 import type { IngredientSource, TeamMealsProjection } from './team-meals.js';
 
 export const REFERENCE_DRAFT_FORMAT = 'shopping-reference-draft/1';
 export const REFERENCE_PREVIEW_FORMAT = 'shopping-reference-preview/1';
+export const REFERENCE_REQUEST_FORMAT = 'shopping-reference-request/1';
 const BINDING_FORMAT = 'shopping-reference-binding/2';
 /** The idempotency key of one confirmed request: long enough to be unique, safe in a commit trailer. */
 export const REFERENCE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
@@ -132,8 +133,12 @@ export interface ReferenceChangeInput {
   quantity?: Quantity;
 }
 export type ReferenceRequestKind = 'fresh' | 'replay' | 'mismatch';
-/** What a confirm carries beside its rows: the digest of the preview it repeats and the blob its sheet was cut from. */
-export interface ReferenceConfirmBinding { previewDigest: string; expectedBlobSha: string }
+/**
+ * What a confirm carries beside its rows: the digest of the preview it repeats, the blob its sheet was cut from,
+ * and the digest of the whole request. That last one is what a receipt keeps: a retry is the same request only
+ * when nothing in it changed, the basis and the list version included.
+ */
+export interface ReferenceConfirmBinding { previewDigest: string; expectedBlobSha: string; requestDigest: string }
 /** How many requests the list keeps receipts of. A retry answers from its receipt long after a lost answer; this is room for that, not a history. */
 export const REFERENCE_RECEIPTS_KEPT = 100;
 
@@ -815,6 +820,30 @@ export function referenceConfirmBinding(list: ShoppingList, changes: ReferenceCh
   return bindingText(list, expectedBlobSha, changes.map(change => ({ ...change, before: saved.get(change.ingredientRef) ?? null })),
     { ready: true, rows: changes.map(change => verdictRow({ ...change, status: 'ready' })) });
 }
+/** Everything a confirm carries, as the text its request digest is taken over. */
+export interface ReferenceRequestBindingInput {
+  listId: Id;
+  shoppingListVersion: ShoppingList['shoppingListVersion'];
+  basis: ShoppingBasis;
+  expectedBlobSha: string;
+  requestId: string;
+  previewDigest: string;
+  changes: ReferenceChangeInput[];
+}
+/**
+ * One text for a whole confirm: the list, its version, the basis, the blob, the key, the preview digest and the
+ * rows. A receipt keeps the digest of this text and no rows, so a list does not grow with its confirms.
+ */
+export function referenceRequestBinding(input: ReferenceRequestBindingInput): string {
+  return canonical({
+    format: REFERENCE_REQUEST_FORMAT, listId: input.listId, shoppingListVersion: input.shoppingListVersion, basis: normalizedBasis(input.basis),
+    expectedBlobSha: input.expectedBlobSha, requestId: input.requestId, previewDigest: input.previewDigest,
+    changes: input.changes.map(change => ({
+      ingredientRef: change.ingredientRef, ...(change.snapshotRefs ? { snapshotRefs: sortedRefs(change.snapshotRefs) } : {}),
+      operation: change.operation, ...(change.quantity ? { quantity: { value: change.quantity.value, unit: change.quantity.unit } } : {}),
+    })),
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Confirm
@@ -862,21 +891,16 @@ export function locateReferenceChanges(list: ShoppingList, changes: ReferenceCha
  * recorded; their shape is the route's to check before the rows ever reach here.
  */
 function readBinding(binding: ReferenceConfirmBinding): ReferenceConfirmBinding {
-  const { previewDigest, expectedBlobSha } = binding ?? {};
-  if (typeof previewDigest !== 'string' || !previewDigest || typeof expectedBlobSha !== 'string' || !expectedBlobSha) {
-    throw new TeamMealsError('invalid-request', '确认要带预览摘要和切表时的 blob');
+  const { previewDigest, expectedBlobSha, requestDigest } = binding ?? {};
+  if (typeof previewDigest !== 'string' || !previewDigest || typeof expectedBlobSha !== 'string' || !expectedBlobSha
+    || typeof requestDigest !== 'string' || !requestDigest) {
+    throw new TeamMealsError('invalid-request', '确认要带预览摘要、切表时的 blob 和请求摘要');
   }
-  return { previewDigest, expectedBlobSha };
+  return { previewDigest, expectedBlobSha, requestDigest };
 }
 
-/** A confirm's rows as its receipt records them: the four fields, snapshots sorted, the amount as value and unit. */
-const receiptOf = (requestId: string, binding: ReferenceConfirmBinding, changes: ReferenceChangeInput[]): ShoppingReferenceReceipt => ({
-  requestId, previewDigest: binding.previewDigest, expectedBlobSha: binding.expectedBlobSha,
-  changes: changes.map(change => ({
-    ingredientRef: change.ingredientRef, ...(change.snapshotRefs ? { snapshotRefs: sortedRefs(change.snapshotRefs) } : {}),
-    operation: change.operation, ...(change.quantity ? { quantity: { value: change.quantity.value, unit: change.quantity.unit } } : {}),
-  })),
-});
+/** A confirm's receipt: its key and the digest of the whole request, as the route took that digest. */
+const receiptOf = (requestId: string, binding: ReferenceConfirmBinding): ShoppingReferenceReceipt => ({ requestId, requestDigest: binding.requestDigest });
 
 /** The list as it would be after one confirmed request. The input list is not modified. */
 export function applyReferenceChanges(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string, binding: ReferenceConfirmBinding): ShoppingList {
@@ -894,7 +918,7 @@ export function applyReferenceChanges(list: ShoppingList, changes: ReferenceChan
   // keeps only the request that wrote it last, while a retry of any recorded request must still be answered.
   result.referenceReceipts = [
     ...(list.referenceReceipts ?? []).filter(receipt => receipt.requestId !== requestId),
-    receiptOf(requestId, recorded, located.map(entry => entry.change)),
+    receiptOf(requestId, recorded),
   ].slice(-REFERENCE_RECEIPTS_KEPT);
   return result;
 }
@@ -903,7 +927,8 @@ export function applyReferenceChanges(list: ShoppingList, changes: ReferenceChan
  * Whether a request carrying `requestId` is new, is a retry of a request already saved with exactly this
  * content, or reuses a key for something else (which must be refused, not applied twice). The receipt is read
  * before anything is judged about the saved list, so a retry is answered after its rows were edited again,
- * cleared or moved to another basis, and a key reused with another digest, blob or rows is refused.
+ * cleared or moved to another basis, and a key reused with another digest is refused. The digest covers the
+ * whole request; the route takes it, over everything the request carried.
  */
 export function classifyReferenceRequest(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string, binding: ReferenceConfirmBinding): ReferenceRequestKind {
   if (typeof requestId !== 'string' || !REFERENCE_REQUEST_ID.test(requestId)) {
@@ -911,7 +936,7 @@ export function classifyReferenceRequest(list: ShoppingList, changes: ReferenceC
   }
   if (!Array.isArray(changes) || !changes.length) throw new TeamMealsError('empty-changes', '没有要保存的行');
   const receipt = list.referenceReceipts?.find(entry => entry.requestId === requestId);
-  if (receipt) return canonical(receipt) === canonical(receiptOf(requestId, readBinding(binding), changes)) ? 'replay' : 'mismatch';
+  if (receipt) return receipt.requestDigest === readBinding(binding).requestDigest ? 'replay' : 'mismatch';
   // A row still naming the key, with no receipt to show what that request saved: refused, never applied a second time.
   if (list.items.some(item => item.reference?.requestId === requestId)) return 'mismatch';
   return 'fresh';

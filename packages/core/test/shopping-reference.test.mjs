@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import * as core from '../dist/index.js';
 
 /**
@@ -11,8 +12,15 @@ const R1='11111111-1111-4111-8111-111111111111',R2='22222222-2222-4222-8222-2222
 const hex=id=>id.replaceAll('-','');
 const REV='a1b2c3d4e5f60718293a4b5c6d7e8f90abcdef12';
 const BLOB='b1b2b3b4b5b6b7b8b9b0c1c2c3c4c5c6c7c8c9b0';
-/** What one confirm carries besides its rows: the digest of the preview it was cut from and the blob it was cut against. */
-const RECEIPT={previewDigest:'1'.repeat(64),expectedBlobSha:BLOB};
+/** What one confirm carries besides its rows: the digest of the preview it was cut from, the blob it was cut against, and the digest of the whole request. */
+const RECEIPT={previewDigest:'1'.repeat(64),expectedBlobSha:BLOB,requestDigest:'a'.repeat(64)};
+/**
+ * The binding of one confirm as the route builds it: the digest of the whole request, taken here the way the
+ * route takes it. The request names the list it was sent for; a retry carries what it carried the first time.
+ */
+const bound=(list,changes,requestId,{previewDigest='1'.repeat(64),expectedBlobSha=BLOB,basis=list.basis,shoppingListVersion=list.shoppingListVersion}={})=>
+  ({previewDigest,expectedBlobSha,requestDigest:createHash('sha256').update(core.referenceRequestBinding(
+    {listId:list.id,shoppingListVersion,basis,expectedBlobSha,requestId,previewDigest,changes}),'utf8').digest('hex')});
 const LIST='shop-2026-12-14-fixture-lunch',PLAN='menu-week-fixture';
 const LAMB='羊腩（备注为带筋整块）',GARLIC='蒜（备注为青蒜）';
 /** [zh name, original amount or undefined], in list order; the lamb row is the fourth, as in the drill. */
@@ -422,32 +430,63 @@ test('applying refuses rows that moved, merged or split, bad quantities and a se
 test('a retried request replays; the same key with another value or another row is refused',()=>{
   const w=world(),set=w.request('set',{value:3,unit:'kg'}),clear=w.request('clear'),key='req-000001';
   const radish={ingredientRef:w.row('萝卜').ingredientRef,snapshotRefs:w.row('萝卜').snapshotRefs,operation:'set',quantity:{value:1,unit:'kg'}};
-  const kind=(list,changes,id=key,binding=RECEIPT)=>core.classifyReferenceRequest(list,changes,id,binding);
+  const kind=(list,changes,id=key,extra={})=>core.classifyReferenceRequest(list,changes,id,bound(list,changes,id,extra));
   assert.equal(kind(w.list,[set]),'fresh');
-  const saved=core.applyReferenceChanges(w.list,[set],key,RECEIPT);
+  const saved=core.applyReferenceChanges(w.list,[set],key,bound(w.list,[set],key));
   assert.equal(kind(saved,[set]),'replay');
   assert.equal(kind(saved,[{...set,quantity:{value:4,unit:'kg'}}]),'mismatch');
   assert.equal(kind(saved,[radish]),'mismatch','a key belongs to exactly the rows of its own request');
   assert.equal(kind(saved,[set,radish]),'mismatch');
   assert.equal(kind(saved,[radish],'req-000002'),'fresh');
-  const clearing={...RECEIPT,previewDigest:'2'.repeat(64)},cleared=core.applyReferenceChanges(saved,[clear],'req-000002',clearing);
+  const clearing={previewDigest:'2'.repeat(64)},cleared=core.applyReferenceChanges(saved,[clear],'req-000002',bound(saved,[clear],'req-000002',clearing));
   assert.equal(kind(cleared,[clear],'req-000002',clearing),'replay');
   assert.equal(kind(cleared,[set]),'replay','the set keeps its own receipt after the row was cleared under another key');
   assert.equal(kind(cleared,[clear],key),'mismatch','the same key with another operation');
 });
 
+test('the request binding is one text for everything a confirm carried: no part of it can change under one digest',()=>{
+  const w=world(),row=w.request('set',{value:3,unit:'kg'});
+  const request={listId:w.list.id,shoppingListVersion:w.list.shoppingListVersion,basis:w.basis,expectedBlobSha:BLOB,requestId:'req-000001',previewDigest:'1'.repeat(64),changes:[row]};
+  const text=core.referenceRequestBinding(request);
+  assert.equal(core.referenceRequestBinding(structuredClone(request)),text,'the same request is the same text');
+  // The selection is a set in one order and the snapshots of a row are a set: neither order is part of the request.
+  assert.equal(core.referenceRequestBinding({...request,basis:{...w.basis,selection:[...structuredClone(w.basis.selection)].reverse()}}),text);
+  if(row.snapshotRefs?.length>1)assert.equal(core.referenceRequestBinding({...request,changes:[{...row,snapshotRefs:[...row.snapshotRefs].reverse()}]}),text);
+  const other={...w.request('set',{value:1,unit:'kg'}),ingredientRef:'kbri-another-row'};
+  for(const [name,part,changes] of [
+    ['the list',{listId:'shop-another-list'},[row]],['the list version',{shoppingListVersion:'1'},[row]],
+    ['the revision of the basis',{basis:{...w.basis,sourceRevision:'c'.repeat(40)}},[row]],
+    ['the slots of the basis',{basis:{...w.basis,selection:[...w.basis.selection,{menuPlanRef:PLAN,date:'2026-12-15',mealType:'lunch'}]}},[row]],
+    ['the blob',{expectedBlobSha:'e'.repeat(40)},[row]],['the key',{requestId:'req-000002'},[row]],['the preview digest',{previewDigest:'2'.repeat(64)},[row]],
+    ['an amount',{},[{...row,quantity:{value:4,unit:'kg'}}]],['the operation',{},[{...row,operation:'clear',quantity:undefined}]],
+    ['a row',{},[row,other]],['the rows alone',{},[other]],
+  ]){
+    assert.notEqual(core.referenceRequestBinding({...request,...part,changes}),text,`${name} is part of the request`);
+  }
+  // A receipt can only be matched against the digest of the whole request: a key that has one needs that digest.
+  const {requestDigest:_digest,...partial}=RECEIPT;
+  const saved=core.applyReferenceChanges(w.list,[row],'req-000001',RECEIPT);
+  assert.throws(()=>core.classifyReferenceRequest(saved,[row],'req-000001',partial),{code:'invalid-request'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[row],'req-000002',partial),{code:'invalid-request'});
+});
+
 test('a receipt is kept with the list, not on the row: it outlives a later edit of its row, its clearing and a basis change',()=>{
   const w=world(),set=value=>w.request('set',{value,unit:'kg'}),clear=w.request('clear');
-  const first={previewDigest:'1'.repeat(64),expectedBlobSha:BLOB},second={previewDigest:'2'.repeat(64),expectedBlobSha:'f'.repeat(40)};
+  const first=bound(w.list,[set(3.25)],'req-first-0001');
   const kind=(list,changes,key,binding)=>core.classifyReferenceRequest(list,changes,key,binding);
   const saved=core.applyReferenceChanges(w.list,[set(3.25)],'req-first-0001',first);
-  assert.deepEqual(saved.referenceReceipts,[{requestId:'req-first-0001',...first,changes:[set(3.25)]}],'the receipt and the change land in the same list');
+  assert.deepEqual(saved.referenceReceipts,[{requestId:'req-first-0001',requestDigest:first.requestDigest}],'the receipt and the change land in the same list; the receipt is the key and one digest');
+  const second=bound(saved,[set(4.25)],'req-second-002',{previewDigest:'2'.repeat(64),expectedBlobSha:'f'.repeat(40)});
   const edited=core.applyReferenceChanges(saved,[set(4.25)],'req-second-002',second);
   assert.equal(edited.items.find(i=>i.reference).reference.requestId,'req-second-002','the row names the request that wrote it last');
   assert.equal(kind(edited,[set(3.25)],'req-first-0001',first),'replay','the first answer was lost and comes back after the row was edited again');
-  assert.equal(kind(edited,[set(3.25)],'req-first-0001',{...first,previewDigest:'3'.repeat(64)}),'mismatch','the same key with another digest');
-  assert.equal(kind(edited,[set(3.25)],'req-first-0001',{...first,expectedBlobSha:'e'.repeat(40)}),'mismatch','the same key under another blob');
-  const cleared=core.applyReferenceChanges(edited,[clear],'req-third-0003',second);
+  assert.equal(kind(edited,[set(3.25)],'req-first-0001',{...first,requestDigest:'3'.repeat(64)}),'mismatch','the same key with another request digest');
+  // Sol's second review, item 5: the same key, digest and rows, sent again with only the blob, the basis or the list version changed.
+  for(const part of [{expectedBlobSha:'e'.repeat(40)},{basis:{...w.basis,sourceRevision:'d'.repeat(40)}},{shoppingListVersion:'1'}]){
+    assert.equal(kind(edited,[set(3.25)],'req-first-0001',bound(w.list,[set(3.25)],'req-first-0001',part)),'mismatch',`the same key under another ${Object.keys(part)[0]}`);
+  }
+  const third=bound(edited,[clear],'req-third-0003',{previewDigest:'2'.repeat(64),expectedBlobSha:'f'.repeat(40)});
+  const cleared=core.applyReferenceChanges(edited,[clear],'req-third-0003',third);
   for(const [changes,key,binding] of [[set(3.25),'req-first-0001',first],[set(4.25),'req-second-002',second]])assert.equal(kind(cleared,[changes],key,binding),'replay');
   const moved=core.reconcileShoppingList(cleared,w.inputs,{...w.basis,sourceRevision:'c'.repeat(40)},w.inputs).list;
   assert.equal(moved.items.some(i=>i.reference),false,'the values do not stand behind a new basis');

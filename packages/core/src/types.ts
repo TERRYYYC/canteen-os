@@ -510,23 +510,17 @@ export interface ShoppingReference {
   requestId: string;
   quantity?: Quantity;
 }
-/** One row of a reference receipt: exactly what the confirm sent for that row, in the four fields a confirm carries. */
-export interface ShoppingReferenceReceiptRow {
-  ingredientRef: Id;
-  snapshotRefs?: Id[];
-  operation: "set" | "clear";
-  quantity?: Quantity;
-}
 /**
- * What one confirmed reference request carried, kept with the list rather than on its rows. A row keeps only
- * the last request that wrote it, so a retry whose answer was lost could not be answered once the row had been
- * edited again, cleared or moved to another basis. The same key repeats only what is recorded here.
+ * What one confirmed reference request carried, kept with the list rather than on its rows: its key and the
+ * digest of the whole request, nothing else. A row keeps only the last request that wrote it, so a retry whose
+ * answer was lost could not be answered once the row had been edited again, cleared or moved to another basis.
+ * The same key repeats only what is recorded here. The rows are not kept, so the list does not grow with the
+ * confirms it has seen.
  */
 export interface ShoppingReferenceReceipt {
   requestId: string;
-  previewDigest: string;
-  expectedBlobSha: string;
-  changes: ShoppingReferenceReceiptRow[];
+  /** SHA-256 of the request's canonical text: list, version, basis, blob, key, preview digest and rows. */
+  requestDigest: string;
 }
 export interface ShoppingItem {
   ingredientRef: Id;

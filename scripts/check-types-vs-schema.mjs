@@ -102,9 +102,8 @@ export const MAPPING = [
   { schema: "any-menu-plan.schema.json#", ts: "AnyMenuPlan" },
   { schema: "any-dish.schema.json#", ts: "AnyDish" },
   { schema: "shopping-list.schema.json#", ts: "ShoppingList" },
-  ...["ShoppingBasis","ShoppingSelection","ShoppingDecision","ShoppingPrevious","ShoppingReference","ShoppingReferenceReceiptRow","ShoppingReferenceReceipt","ShoppingItem"]
+  ...["ShoppingBasis","ShoppingSelection","ShoppingDecision","ShoppingPrevious","ShoppingReference","ShoppingReferenceReceipt","ShoppingItem"]
     .map(ts => ({ schema: `shopping-list.schema.json#/$defs/${ts}`, ts })),
-  { schema: "shopping-list.schema.json#/$defs/ShoppingReferenceReceiptRow/properties/operation", ts: "ShoppingReferenceReceiptRow.operation" },
   // ---- purchase-order.schema.json ----
   { schema: "purchase-order.schema.json#", ts: "PurchaseOrder" },
   { schema: "purchase-order.schema.json#/properties/lines/items", ts: "PurchaseOrderLine" },

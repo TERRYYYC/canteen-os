@@ -40,66 +40,23 @@
   ],
   "additionalProperties": false,
   "$defs": {
-    "ShoppingReferenceReceiptRow": {
-      "type": "object",
-      "description": "回执里的一行：那次确认为这一行原样发了什么，只有确认带的四个字段",
-      "properties": {
-        "ingredientRef": {
-          "$ref": "common.schema.json#/$defs/Id"
-        },
-        "snapshotRefs": {
-          "type": "array",
-          "items": {
-            "$ref": "common.schema.json#/$defs/Id"
-          },
-          "minItems": 1
-        },
-        "operation": {
-          "type": "string",
-          "enum": [
-            "set",
-            "clear"
-          ]
-        },
-        "quantity": {
-          "$ref": "common.schema.json#/$defs/Quantity"
-        }
-      },
-      "required": [
-        "ingredientRef",
-        "operation"
-      ],
-      "additionalProperties": false
-    },
     "ShoppingReferenceReceipt": {
       "type": "object",
-      "description": "一次参考量确认原样带了什么：幂等键、预览摘要、切表时的 blob 和各行。同一键重试时这些逐项相同才答已保存、不再写第二次；换了摘要、blob 或行都拒绝。行上只留最后写下它的那次请求，回执属于清单，所以同一行再编辑、清除或换基准之后，重试仍能答上来",
+      "description": "一次参考量确认带了什么，只留摘要：幂等键，和整个请求的 SHA-256 规范摘要。摘要是清单、清单格式版本、完整基准、切表时的 blob、预览摘要和各行合起来的规范文本的摘要。同一键重试时摘要相同才答已保存、不再写第二次；请求里任何一处不同都拒绝。行上只留最后写下它的那次请求，回执属于清单，所以同一行再编辑、清除或换基准之后，重试仍能答上来。回执不存各行，确认过多少次、每次多少行，清单都不会因此变大",
       "properties": {
         "requestId": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$"
         },
-        "previewDigest": {
+        "requestDigest": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "expectedBlobSha": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{40}$"
-        },
-        "changes": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/ShoppingReferenceReceiptRow"
-          }
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "整个确认请求的 SHA-256 规范摘要"
         }
       },
       "required": [
         "requestId",
-        "previewDigest",
-        "expectedBlobSha",
-        "changes"
+        "requestDigest"
       ],
       "additionalProperties": false
     },

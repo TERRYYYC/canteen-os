@@ -12,7 +12,7 @@
 import {
   REFERENCE_DRAFT_FORMAT, REFERENCE_REQUEST_ID, applyReferenceChanges, classifyReferenceRequest,
   exportReferenceTemplate, locateReferenceChanges, normalizeSelection, previewReferenceChanges, projectTeamMeals, referenceConfirmBinding,
-  referencePreviewBinding, referenceUses, TeamMealsError,
+  referencePreviewBinding, referenceRequestBinding, referenceUses, TeamMealsError,
 } from '@canteenos/core';
 import type {
   Quantity, ReferenceChangeInput, ReferenceConfirmBinding, ReferenceRequestKind, ReferenceTemplate, ShoppingBasis, ShoppingList, TeamMealInputs,
@@ -218,7 +218,9 @@ export async function handleShoppingReferenceConfirm(ctx: Ctx): Promise<unknown>
   if (typeof body.previewDigest !== 'string' || !SHA256.test(body.previewDigest)) throw malformed('/previewDigest', 'previewDigest');
   const basis = readBasis(body.basis, '/basis');
   const changes = readChanges(body.changes);
-  const binding: ReferenceConfirmBinding = { previewDigest: body.previewDigest, expectedBlobSha };
+  // The digest of the whole request, over everything it carried: this is what its receipt keeps.
+  const binding: ReferenceConfirmBinding = { previewDigest: body.previewDigest, expectedBlobSha,
+    requestDigest: await sha256Hex(referenceRequestBinding({ listId: id, shoppingListVersion, basis, expectedBlobSha, requestId, previewDigest: body.previewDigest, changes })) };
 
   // The list's own lock: one saved blob, and the same one the sheet was cut from.
   const precondition = writePrecondition(ctx.request.headers);
@@ -232,7 +234,8 @@ export async function handleShoppingReferenceConfirm(ctx: Ctx): Promise<unknown>
   const assess = async (loaded: Loaded): Promise<'replay' | Uint8Array> => {
     // The key is read first, before the basis and the lock. A retry answers from the receipt that landed with its own
     // write, so it is still answered after the row was edited again, cleared or moved to another basis, and after its
-    // own lock has gone stale. Only what the receipt recorded counts: another digest, blob or rows is the key's conflict.
+    // own lock has gone stale. Only what the receipt recorded counts: the digest of the whole request, so anything
+    // else under this key, the basis and the list version included, is the key's conflict.
     let kind: ReferenceRequestKind;
     try { kind = classifyReferenceRequest(loaded.raw, changes, requestId, binding); } catch (error) { translate(error); }
     if (kind === 'mismatch') throw conflictWords('request_mismatch');

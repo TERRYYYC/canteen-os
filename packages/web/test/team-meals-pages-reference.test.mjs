@@ -23,16 +23,19 @@ const rowNamed=zh=>{
   assert.ok(row,`row ${zh}`);return row;
 };
 const setOn=(list,ref,quantity,requestId='req-seeded-1')=>{const item=list.items.find(i=>i.ingredientRef===ref);
- return core.applyReferenceChanges(list,[{ingredientRef:ref,...(item.snapshotRefs?{snapshotRefs:item.snapshotRefs}:{}),operation:'set',quantity}],requestId,{previewDigest:'0'.repeat(64),expectedBlobSha:'0'.repeat(40)});};
+ return core.applyReferenceChanges(list,[{ingredientRef:ref,...(item.snapshotRefs?{snapshotRefs:item.snapshotRefs}:{}),operation:'set',quantity}],requestId,{previewDigest:'0'.repeat(64),expectedBlobSha:'0'.repeat(40),requestDigest:'0'.repeat(64)});};
 const decide=(list,decisions)=>decisions.reduce((value,[ref,decision,bought])=>core.applyShoppingDecision(value,ref,decision,bought),list);
+/** What the Worker binds a confirm to: the digest of the whole request, over everything the page sent. */
+const bindingOf=(id,body)=>({previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha,
+ requestDigest:sha(core.referenceRequestBinding({listId:id,shoppingListVersion:body.shoppingListVersion,basis:body.basis,expectedBlobSha:body.expectedBlobSha,
+  requestId:body.requestId,previewDigest:body.previewDigest,changes:body.changes}))});
 
 /** Serves the three reference routes with the real core functions against the harness's saved list. */
 function referenceService({catalog=()=>inputs(A)}={}){
  const served=[];let behavior=null,seq=0;
  /** A confirm lands as the Worker writes it: one commit with the rows and the receipt of the request. */
  const land=(list,sources,history,id,body,seen=true)=>{
-  const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(list,body.changes,body.requestId,
-   {previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha}),commit,blobSha:`reference-${seq}`};
+  const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(list,body.changes,body.requestId,bindingOf(id,body)),commit,blobSha:`reference-${seq}`};
   history.set(`${id}:${commit}`,next);if(seen)sources.set(id,next);return next;
  };
  const serve=async context=>{
@@ -51,7 +54,7 @@ function referenceService({catalog=()=>inputs(A)}={}){
     return json({ok:true,commit:saved.commit,preview,previewDigest:sha(core.referencePreviewBinding(preview))});
    }
    // Judged as the Worker judges it: a request the saved list already knows is answered as a replay before any lock is looked at.
-   const binding={previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha};
+   const binding=bindingOf(id,body);
    if(core.classifyReferenceRequest(list,body.changes,body.requestId,binding)==='replay')return json({ok:true,commit:saved.commit,blobSha:saved.blobSha,unchanged:true,replayed:true,warnings:[]});
    if(new Headers(init.headers).get('If-Match')!==saved.blobSha)return failure(409,'conflict');
    if(sha(core.referenceConfirmBinding(list,body.changes,body.expectedBlobSha))!==body.previewDigest)return failure(400,'invalid_selection');

@@ -186,10 +186,12 @@ test('confirm writes exactly the previewed rows under the same lock and reports 
   const expected=w.list.items.map(item=>item.ingredientRef===lamb.ingredientRef
     ?{...item,reference:{revision:1,requestId:REQUEST,quantity:{value:3,unit:'kg'}}}:item);
   assert.deepEqual(saved.items,expected,'only the named row gains a reference; basis, snapshots and decisions are the same');
-  // The saved file is the list with that one row and, beside it, the receipt of the request that wrote it.
-  assert.equal(w.repo.fileText(PATH),stableSerialize({...w.list,items:expected,referenceReceipts:[
-    {requestId:REQUEST,previewDigest:preview.body.previewDigest,expectedBlobSha:template.expectedBlobSha,changes:confirmBody(template,preview.body).changes}]}),
+  // The saved file is the list with that one row and, beside it, the receipt of the request that wrote it: the key
+  // and the digest of the whole request, taken the way the endpoint takes it. It keeps no rows.
+  const requestDigest=createHash('sha256').update(core.referenceRequestBinding(confirmBody(template,preview.body)),'utf8').digest('hex');
+  assert.equal(w.repo.fileText(PATH),stableSerialize({...w.list,items:expected,referenceReceipts:[{requestId:REQUEST,requestDigest}]}),
     'untouched rows keep their exact bytes');
+  assert.ok(Buffer.byteLength(JSON.stringify(saved.referenceReceipts))<200,'the receipt is a key and one digest');
   for(const [path,text] of Object.entries(w.files))assert.equal(w.repo.fileText(path),text,'no knowledge source changes');
   // The row is back in the next template only as a stored value; the fill columns stay blank.
   const again=(await w.get('buyer','/reference-template')).body.template;
@@ -228,6 +230,17 @@ test('a retried confirm replays without writing, even behind a stale lock; the s
     const other=structuredClone(body);mutate(other);other.expectedBlobSha=later.body.blobSha;
     const r=await w.post('buyer','/reference',other,locked(later.body.blobSha));
     assert.equal(r.status,409,JSON.stringify(r.body));assert.equal(r.body.errors[0].code,'request_mismatch');
+  }
+  assert.equal(heads(w),writes+1,'the refused keys wrote nothing');
+  // Same key, digest, blob and rows; only the basis or the list version is another one. Sent behind the lock of the
+  // first answer, the way a lost answer is retried: the key is the whole request's, so this is refused too.
+  for(const mutate of [
+    b=>{b.basis={...b.basis,selection:[...b.basis.selection,{menuPlanRef:'menu-week-fixture',date:'2026-12-14',mealType:'dinner'}]};},
+    b=>{b.shoppingListVersion='1';},
+  ]){
+    const other=structuredClone(body);mutate(other);
+    const r=await w.post('buyer','/reference',other,locked(template.expectedBlobSha));
+    assert.deepEqual([r.status,r.body.errors?.[0]?.code],[409,'request_mismatch'],JSON.stringify(r.body));
   }
   assert.equal(heads(w),writes+1,'the refused keys wrote nothing');
   // A new key on the same row is a new request: its own preview, a new value and a revision that moves on.
@@ -386,6 +399,27 @@ test('a reference saved before receipts existed is kept by a document that leave
   assert.equal(row.decision,'available');
   assert.equal('referenceReceipts' in after,false);
   assert.equal(w.repo.fileText(PATH),stableSerialize(after),'the stored bytes carry the reference the check put back');
+});
+
+test('receipts stay small however many rows and confirms a list has seen, and a document saved without them keeps every one',async()=>{
+  const w=await opened();
+  for(let round=1;round<=23;round++){
+    const template=(await w.get('buyer','/reference-template')).body.template;
+    // The whole sheet filled in again, as a cook does who weighs everything once more: every row gets a new amount.
+    const sheet={...template,items:template.items.map((item,index)=>({...item,operation:'set',quantity:{value:round+index/100,unit:'kg'}}))};
+    const preview=await w.post('buyer','/reference/preview',{template:sheet});
+    const confirmed=await w.post('buyer','/reference',confirmBody(template,preview.body,`req-sheet-${String(round).padStart(4,'0')}`),locked(template.expectedBlobSha));
+    assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));
+  }
+  const stored=w.stored(),receipts=Buffer.byteLength(JSON.stringify(stored.referenceReceipts));
+  assert.equal(stored.referenceReceipts.length,23);
+  // A receipt is a key and one digest: it does not grow with the rows of its request.
+  assert.ok(receipts<23*160,`${receipts} bytes of receipts`);
+  // The page saves the list as it holds it without the receipts; the service keeps them itself.
+  const {referenceReceipts:_kept,...document}=stored;
+  const saved=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':gitBlob(w.repo.fileText(PATH))},body:document});
+  assert.equal(saved.status,200,JSON.stringify(saved.body));
+  assert.deepEqual(w.stored().referenceReceipts,stored.referenceReceipts);
 });
 
 /** What the service answers to `text` on `w`, with the rows the cook picked; the words go as they are. */
