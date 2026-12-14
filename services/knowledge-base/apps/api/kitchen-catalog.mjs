@@ -58,9 +58,11 @@ export class KitchenCatalog {
   // ---- current subjects (the shared denominator for 05 and 06) ----
   // Every unarchived saved recipe at its current version, plus the latest candidate of each source still waiting to be
   // saved. Non-recipe sources, rejected and historical candidates never come back (ADR-0013 §2.1).
+  // The current candidate of a source is its latest: newest first, two made in the same millisecond in the order they were
+  // made in (rowid), as the save decides it too (favorites.mjs).
   subjectKeys() {
     const candidates = this.repo.all(`SELECT c.id FROM favorite_source_items i
-      JOIN favorite_candidates c ON c.id=(SELECT n.id FROM favorite_candidates n WHERE n.source_item_id=i.id ORDER BY n.created_at DESC,n.id DESC LIMIT 1)
+      JOIN favorite_candidates c ON c.id=(SELECT n.id FROM favorite_candidates n WHERE n.source_item_id=i.id ORDER BY n.created_at DESC,n.rowid DESC LIMIT 1)
       WHERE i.state<>'non_recipe' AND c.status='needs_review'`).map(row => `candidate:${row.id}`);
     const recipes = this.repo.all('SELECT id FROM recipes WHERE archived_at IS NULL').map(row => `recipe:${row.id}`);
     return [...candidates, ...recipes].sort();

@@ -280,3 +280,27 @@ test('an adoption keeps the exact proposal it confirmed when one batch answered 
   const saved = await ok(await approve(app, newer.candidate.id, { digest: newer.candidate.digest }));
   assert.equal((await ok(await call(app, 'GET', `/recipes/${saved.recipeId}`))).recipe.ingredients[0].ingredientId, record, 'bound when saved');
 });
+
+// Found while recording 08's replay on 61b1d0b: the latest candidate of a source was chosen by when it was made, then by its
+// random id. Two candidates made in the same millisecond came in random order, so the kitchen views and the save could each
+// take a different one as the latest. The tie is now broken by the order they were made in, wherever a latest is chosen.
+test('two candidates of one source made in the same millisecond: the one made later is the latest, for the kitchen views and the save', async t => {
+  const app = await fixture(t);
+  const db = new DatabaseSync(app.kbConfig.dbPath);
+  t.after(() => db.close());
+  let pair;
+  // A pair whose random ids sort against the order they were made in: the case a tie broken by id gets wrong.
+  for (let i = 0; i < 20 && !pair; i++) {
+    const older = await candidate(app, `70000000000000009${String(i).padStart(2, '0')}`, dish('工程夹具·同刻两版', ['黄瓜']));
+    const newer = await propose(app, older.item, dish('工程夹具·同刻两版（再抓）', ['黄瓜']));
+    if (older.candidate.id > newer.candidate.id) pair = { older, newer };
+  }
+  assert.ok(pair, 'such a pair turned up');
+  const { older, newer } = pair;
+  db.prepare('UPDATE favorite_candidates SET created_at=(SELECT created_at FROM favorite_candidates WHERE id=?) WHERE id=?').run(older.candidate.id, newer.candidate.id);
+  const listed = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.filter(v => v.subject.kind === 'candidate' && v.sourceItemId === older.item.id).map(v => v.subject.candidateId);
+  assert.deepEqual(listed, [newer.candidate.id], 'the kitchen views take the one made later');
+  const refused = await approve(app, older.candidate.id, { digest: older.candidate.digest });
+  assert.deepEqual([refused.statusCode, refused.json().error?.code], [409, 'CANDIDATE_SUPERSEDED'], 'the earlier one is not the latest');
+  assert.equal((await approve(app, newer.candidate.id, { digest: newer.candidate.digest })).statusCode, 200, 'the later one saves');
+});
