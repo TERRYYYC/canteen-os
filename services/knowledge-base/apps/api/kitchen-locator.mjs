@@ -57,11 +57,13 @@ export function judgmentBasis(recipe) {
 export const dishFingerprint = recipe => hash({ v: 2, basis: judgmentBasis(recipe) });
 
 /**
- * The dish a row's role was judged in: the job sends the whole dish (every row and every step), so a role depends on all of
- * it, not on the row alone (Sol's review of de84701, finding 2). The roles themselves are left out, so writing a role does
- * not change the context it was judged in.
+ * The dish an AI answer about a row was judged in. The job sends the whole dish, every row with its kitchen notes and every
+ * step, so what it says about one row (its role, and its identity) rests on all of it, not on the row alone (Sol's review
+ * of de84701, finding 2; Sol's review and Astra's check of 9b8d138): rows told apart only by kitchen notes or steps share
+ * one row fingerprint. Roles are left out, so writing a role does not change the context it was judged in; bindings are not
+ * part of the basis at all.
  */
-export const roleContext = recipe => {
+export const answerContext = recipe => {
   const basis = judgmentBasis(recipe);
   return hash({ v: 1, basis: { ...basis, rows: basis.rows.map(({ role: _role, ...rest }) => rest) } });
 };

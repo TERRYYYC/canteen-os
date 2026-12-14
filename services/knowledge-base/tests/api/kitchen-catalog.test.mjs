@@ -218,27 +218,29 @@ test('people keep their values and stale fingerprints are refused', async t => {
   const first = await saved(f.app, recipe);
   const set = await call(f.app, 'PUT', `/recipes/${first.id}/classification`, { course: 'soup', note: '师傅定为汤' }, { 'x-kb-client': 'web', 'if-match': '"v1"' });
   assert.equal(set.statusCode, 200, set.body);
-  // The dish changes after the job collected it: the renamed row is stale, the rest still applies.
+  // The dish changes after the job collected it. The answer no longer speaks for it, for the dish and row by row alike: the
+  // other rows were judged next to 生姜, not 老姜 (Sol's review and Astra's check of 9b8d138). Before, the rows that did not
+  // change still applied. A person's values stay either way.
   const edited = structuredClone(first.recipe);
   edited.ingredients[2].name = { zh: '老姜' };
   const second = await ok(await call(f.app, 'PUT', `/recipes/${first.id}`, edited, { 'x-kb-client': 'web', 'if-match': '"v1"' }));
   const receipt = await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(first)), 201);
   const rows = Object.fromEntries(receipt.items[0].rows.map(x => [first.recipe.ingredients.find(y => y.id === x.rowId).name.zh, x]));
-  assert.equal(rows['生姜'].role, 'stale');
-  assert.equal(rows['白胡椒粉'].role, 'kept');
+  assert.deepEqual(Object.values(rows).map(x => [x.role, x.binding]), Array(4).fill(['stale', 'stale']), 'nothing the late answer says about a row is applied');
   assert.equal(receipt.items[0].dish.course, 'stale', 'an answer on an outdated basis is not recorded; the person\'s class stays in force');
   const current = await ok(await call(f.app, 'GET', `/recipes/${first.id}`));
-  assert.equal(current.version, second.version + 1);
+  assert.equal(current.version, second.version, 'nothing is written');
   const names = Object.fromEntries(current.recipe.ingredients.map(x => [x.name.zh, x]));
   assert.equal(names['白胡椒粉'].role, 'main', 'a person\'s role is never overwritten');
   assert.equal(names['老姜'].role, undefined);
-  assert.equal(names['牛里脊'].role, 'main');
+  assert.equal(names['牛里脊'].role, undefined, 'judged next to another row: waits for the job');
   assert.equal(receipt.items[0].dish.composition, 'stale', 'renaming a row changes what the dish class depends on');
   const one = await ok(await call(f.app, 'GET', `/recipes/${first.id}/classification`));
   assert.deepEqual([one.course, one.classification.course.origin], ['soup', 'human']);
   assert.deepEqual([one.composition, one.classification.composition.status], [null, 'missing']);
   const queued = await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=pending'));
   assert.ok(queued.items[0].gaps.includes(`row:${edited.ingredients[2].id}.role`), 'stale row is queued again');
+  assert.ok(queued.items[0].gaps.includes(`row:${edited.ingredients[0].id}.role`), 'and so is a row the late answer spoke about');
   assert.equal((await call(f.app, 'PUT', `/recipes/${first.id}/classification`, { course: 'side' }, { 'x-kb-client': 'web', 'if-match': '"v1"' })).statusCode, 409);
 });
 
@@ -641,4 +643,57 @@ test('a role AI wrote is judged again when the dish it was judged in changes, st
   current = await read();
   assert.deepEqual([rowOf(current.recipe, '鲜虾').role, rowOf(current.recipe, '葱').role], ['seasoning', 'seasoning'], 'the new answer replaces AI\'s own role; the person\'s stays');
   assert.equal(rerun.items[0].rows.find(r => r.rowId === rowOf(current.recipe, '鲜虾').id).role, 'applied');
+});
+
+// Astra's check of 9b8d138 (catalog-9b8d138.json, swap.withRule): with 黄瓜's rule adopted from another dish, a late answer
+// collected before two 「配料」 rows swapped ids binds neither row, and the answer on the dish as it is now binds only the first,
+// the same as if the late answer had never come. Shopping merges by binding, so a wrong one merges 虾皮 into 黄瓜.
+test('a late answer from before same-name rows swapped binds no row; the current answer binds by position', async t => {
+  const run = async late => {
+    const f = await fixture(t);
+    const other = await saved(f.app, { title: { zh: '工程夹具·拍黄瓜' }, ingredients: [row('黄瓜')], steps: [{ id: randomUUID(), text: { zh: '拍碎拌匀。' } }] });
+    await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(other, { rows: [rowResult(other.recipe, '黄瓜', 'main', identified('vegetable', '黄瓜', '黄瓜'))] })])), 201);
+    const adopted = await adopt(f.app);
+    assert.equal(adopted.response.statusCode, 201, adopted.response.body);
+    const cucumberId = adopted.receipt.created[0].ingredientId;
+    const first = await saved(f.app, { title: { zh: '工程夹具·两行配料' }, recipeFormatVersion: '2', ingredients: [
+      row('配料', { kitchenPrep: { note: { zh: '黄瓜，作主料' } } }), row('配料', { kitchenPrep: { note: { zh: '虾皮，只提鲜' } } })], steps: [{ id: randomUUID(), text: { zh: '拌匀。' } }] });
+    const viewOf = async () => (await ok(await call(f.app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === first.id);
+    const collected = await viewOf();
+    await ok(await call(f.app, 'PUT', `/recipes/${first.id}`, (recipe => { const [x, y] = recipe.ingredients; [x.id, y.id] = [y.id, x.id]; return recipe; })(structuredClone(first.recipe)),
+      { 'x-kb-client': 'web', 'if-match': '"v1"' }));
+    // By position: the first 配料 is 黄瓜 (its standard identity), the second 虾皮 (identity not settled).
+    const answer = view => batch([{ subject: view.subject, rows: view.rows.map((r, i) => ({ rowId: r.rowId, fingerprint: r.fingerprint, role: i === 0 ? 'main' : 'seasoning',
+      roleBasis: '按厨房备注', identity: i === 0 ? identified('vegetable', '黄瓜', '黄瓜') : undetermined('虾皮的身份未定') })) }]);
+    const lateReceipt = late ? await ok(await call(f.app, 'POST', '/kitchen/batches', answer(collected)), 201) : null;
+    const current = await ok(await call(f.app, 'POST', '/kitchen/batches', answer(await viewOf())), 201);
+    const detail = await ok(await call(f.app, 'GET', `/recipes/${first.id}`));
+    return { lateReceipt, current, bound: detail.recipe.ingredients.map(r => r.ingredientId === cucumberId), unbound: detail.recipe.ingredients.map(r => !r.ingredientId) };
+  };
+  const late = await run(true), control = await run(false);
+  assert.deepEqual(late.lateReceipt.items[0].rows.map(r => r.binding), ['stale', 'stale'], 'the late answer binds nothing');
+  assert.deepEqual(late.current.items[0].rows.map(r => r.binding), ['bound', 'undetermined']);
+  for (const result of [late, control]) {
+    assert.deepEqual(result.bound, [true, false], 'only the first 配料 is 黄瓜');
+    assert.deepEqual(result.unbound, [false, true], '虾皮 stays on its own line');
+  }
+});
+
+// Proposals rest on the same check (Astra's check of 9b8d138): a proposal judged in a dish that has changed since is not
+// offered for adoption; the row waits for an answer on the dish as it is now, and that answer proposes it again.
+test('a proposal judged before its dish changed is not offered until the dish is answered again', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, { title: { zh: '工程夹具·姜汁菠菜' }, ingredients: [row('菠菜'), row('生姜')], steps: [{ id: randomUUID(), text: { zh: '菠菜焯水，淋姜汁。' } }] });
+  const answer = detail => batch([recipeItem(detail, { rows: [rowResult(detail.recipe, '菠菜', 'main', identified('vegetable', '菠菜', '菠菜')),
+    rowResult(detail.recipe, '生姜', 'seasoning', identified('vegetable', '姜', '生姜'))] })]);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(a)), 201);
+  const keys = async () => (await ok(await call(f.app, 'GET', '/kitchen/proposals'))).groups.map(group => group.key).sort();
+  assert.equal((await keys()).length, 2);
+  const roled = await ok(await call(f.app, 'GET', `/recipes/${a.id}`)); // the batch wrote the roles as a new version
+  const changed = await ok(await call(f.app, 'PUT', `/recipes/${a.id}`, (recipe => { recipe.steps[0].text = { zh: '菠菜焯水，姜切末同拌。' }; return recipe; })(structuredClone(roled.recipe)),
+    { 'x-kb-client': 'web', 'if-match': `"v${roled.version}"` }));
+  assert.deepEqual(await keys(), [], 'judged in a dish that has changed since');
+  assert.equal((await statuses(f.app, a.id)).生姜.status, 'stale', 'the row waits for a new answer');
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(changed)), 201);
+  assert.equal((await keys()).length, 2, 'the answer on the dish as it is now proposes them again');
 });

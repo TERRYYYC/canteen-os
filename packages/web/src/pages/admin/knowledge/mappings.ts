@@ -36,7 +36,10 @@ export async function renderMappings(root:HTMLElement,ctx:PageCtx,active:()=>boo
   attempt:undefined as Attempt|undefined,busy:false,unknown:false,receipt:undefined as Receipt|undefined,notice:'',
   // The list shown is fresh only right after a successful read. After a batch, or a failed reread, its digests may be
   // out of date: picking and adopting wait until 重新读取建议 succeeds (Astra's check of 7f1996c).
-  fresh:false,reloadError:undefined as unknown};
+  fresh:false,reloadError:undefined as unknown,
+  // One read at a time, and only the latest read may change the page (Astra's check of de84701): an older read that
+  // comes back late, ok or failed, is dropped, so it can neither bring back an adopted group nor fail a fresh page.
+  loading:false,readSeq:0};
  const box=h('div',{class:'kb-mappings','data-testid':'mappings'});
  root.append(h('div',{class:'kb-header'},h('h2',{},t('标准食材映射：待采纳','Standard ingredient mappings to adopt','Зіставлення зі стандартними інгредієнтами: на схвалення')),
   h('a',{class:'kb-link',href:'#/admin/knowledge'},t('返回菜谱库','Back to recipes','Назад до рецептів'))),
@@ -49,9 +52,14 @@ export async function renderMappings(root:HTMLElement,ctx:PageCtx,active:()=>boo
  };
  const capped=()=>{s.notice=t(`每批最多采纳 ${BATCH_LIMIT} 组。已勾选 ${s.picked.size} 组，其余请在采纳本批后再选。`,`Up to ${BATCH_LIMIT} groups per batch. ${s.picked.size} are picked; pick the rest after adopting this batch.`,`Не більше ${BATCH_LIMIT} груп за раз. Вибрано ${s.picked.size}; решту виберіть після схвалення цієї партії.`);};
  async function load(){
-  try{const {data}=await api.request<Preview>('/kitchen/proposals');if(!active())return;s.preview=data;s.error=undefined;s.fresh=true;s.reloadError=undefined;
+  const seq=++s.readSeq;s.loading=true;paint();
+  let data:Preview|undefined,failure:unknown;
+  try{({data}=await api.request<Preview>('/kitchen/proposals'));}catch(error){failure=error;}
+  if(!active()||seq!==s.readSeq)return;
+  s.loading=false;
+  if(data){s.preview=data;s.error=undefined;s.fresh=true;s.reloadError=undefined;
    for(const key of [...s.picked])if(!data.groups.some(group=>group.key===key&&!group.conflict))s.picked.delete(key);}
-  catch(error){if(!active())return;if(s.preview){s.fresh=false;s.reloadError=error;}else s.error=error;}
+  else if(s.preview){s.fresh=false;s.reloadError=failure;}else s.error=failure;
   paint();
  }
  async function adopt(){
@@ -133,7 +141,7 @@ export async function renderMappings(root:HTMLElement,ctx:PageCtx,active:()=>boo
    `Adoptable: ${free} · Name conflicts: ${clash} · Picked: ${s.picked.size} (1 to ${BATCH_LIMIT} per batch) · Left after this batch: ${free-s.picked.size}`,
    `Можна схвалити: ${free} · Конфлікти назв: ${clash} · Вибрано: ${s.picked.size} (від 1 до ${BATCH_LIMIT} за раз) · Залишиться після цієї партії: ${free-s.picked.size}`):'';
   go.textContent=t(`采纳所选 ${s.picked.size} 组`,`Adopt ${s.picked.size} selected groups`,`Схвалити вибрані групи: ${s.picked.size}`);
-  go.disabled=s.busy||s.unknown||!s.fresh||!s.picked.size||s.picked.size>BATCH_LIMIT||!s.operator.trim();all.disabled=none.disabled=s.busy||s.unknown||!s.fresh;controls.hidden=!s.preview;
+  go.disabled=s.busy||s.unknown||s.loading||!s.fresh||!s.picked.size||s.picked.size>BATCH_LIMIT||!s.operator.trim();all.disabled=none.disabled=s.busy||s.unknown||s.loading||!s.fresh;controls.hidden=!s.preview;
  }
  function renderMessages(){
   messages.replaceChildren();
@@ -148,7 +156,7 @@ export async function renderMappings(root:HTMLElement,ctx:PageCtx,active:()=>boo
   // The list could not be read again: say so, keep picking off, and offer a reread that never adopts anything.
   if((s.preview&&!s.fresh&&s.reloadError)||(!s.preview&&s.error)){
    if(s.preview)messages.append(h('p',{role:'alert'},t('建议列表没能重新读取，下面可能已经过期，勾选和采纳已停用。请先重新读取。','The proposal list could not be read again and may be out of date below; picking and adopting are off. Read it again first.','Список пропозицій не вдалося прочитати знову, нижче він може бути застарілим; вибір і схвалення вимкнено. Спершу прочитайте його знову.')));
-   const again=button(t('重新读取建议','Read the proposals again','Прочитати пропозиції знову'),()=>void load());again.disabled=s.busy;messages.append(again);
+   const again=button(t('重新读取建议','Read the proposals again','Прочитати пропозиції знову'),()=>{if(!s.loading&&!s.busy)void load();});again.disabled=s.busy||s.loading;messages.append(again);
   }
   if(s.unknown&&s.attempt){
    const verify=button(t('确认采纳结果（使用同一请求）','Check the adoption result (same request)','Перевірити результат (той самий запит)'),()=>void adopt(),true);verify.disabled=s.busy;

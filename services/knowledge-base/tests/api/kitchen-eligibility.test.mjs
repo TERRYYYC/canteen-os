@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { buildApp } from '../../apps/api/app.mjs';
 import { dishFingerprint, rowFingerprint, fieldFingerprint } from '../../apps/api/kitchen-locator.mjs';
 
@@ -196,4 +197,100 @@ test('a judgment that cannot prove it saw every step does not count; one from a 
   const short = await save(app, { title: { zh: '工程夹具·两步' }, ingredients: [row('黄瓜')], steps: steps('拍黄瓜。', '拌匀。') });
   await judgeWith(app, short, { ...GENERATOR, version: '1' }, { course: 'side', composition: 'vegetable', standalone: true, containsAnimalIngredients: false }, { 黄瓜: { role: 'main', animal: 'none' } });
   assert.equal((await eligibility(app, await ok(await call(app, 'GET', `/recipes/${short.id}`)))).status, 'valid', 'an old job saw all of a dish that fit its cut');
+});
+
+// Astra's check of 9b8d138 (catalog-9b8d138.json, swap.withoutRule): two rows both 「配料」, told apart by their kitchen
+// notes. An answer collected before their ids swapped decides nothing about either row, and the answer made on the dish as
+// it is now gives each position its own role: the result is the same as if the late answer had never come.
+test('a late answer from before same-name rows swapped decides no row; the current answer then reads by position', async t => {
+  const run = async late => {
+    const app = await fixture(t);
+    const first = await save(app, { title: { zh: '工程夹具·两行配料' }, recipeFormatVersion: '2', ingredients: [
+      row('配料', { kitchenPrep: { note: { zh: '黄瓜，作主料' } } }), row('配料', { kitchenPrep: { note: { zh: '虾皮，只提鲜' } } })], steps: steps('拌匀。') });
+    await ok(await call(app, 'PUT', `/recipes/${first.id}/classification`, { composition: 'meat', note: '师傅原标签' }, { 'x-kb-client': 'web', 'if-match': '"v1"' }));
+    const viewOf = async () => (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === first.id);
+    const collected = await viewOf();
+    await edit(app, first, recipe => { const [x, y] = recipe.ingredients; [x.id, y.id] = [y.id, x.id]; return recipe; });
+    // By position, as the kitchen notes say: the first is 黄瓜 as the main, the second 虾皮 only to season.
+    const answer = view => ({ batchVersion: '1', generator: { ...GENERATOR, version: '2' }, items: [{ subject: view.subject,
+      dish: { fingerprint: view.dish.fingerprint, course: 'side', composition: 'mixed', basis: '按厨房备注', standalone: true, containsAnimalIngredients: true, animalBasis: '虾皮只提鲜' },
+      rows: view.rows.map((r, i) => ({ rowId: r.rowId, fingerprint: r.fingerprint, role: i === 0 ? 'main' : 'seasoning', roleBasis: i === 0 ? '黄瓜作主料' : '虾皮只提鲜',
+        animal: i === 0 ? 'none' : 'flesh', identity: { status: 'undetermined', reason: '本测试不判身份' } })) }] });
+    const lateReceipt = late ? await ok(await call(app, 'POST', '/kitchen/batches', answer(collected)), 201) : null;
+    const current = await ok(await call(app, 'POST', '/kitchen/batches', answer(await viewOf())), 201);
+    const detail = await ok(await call(app, 'GET', `/recipes/${first.id}`));
+    return { lateReceipt, current, roles: detail.recipe.ingredients.map(r => r.role ?? 'unspecified'), read: await eligibility(app, detail) };
+  };
+  const late = await run(true), control = await run(false);
+  assert.deepEqual(late.lateReceipt.items[0].rows.map(r => [r.role, r.binding]), [['stale', 'stale'], ['stale', 'stale']], 'nothing the late answer says about a row is applied');
+  assert.equal(late.lateReceipt.items[0].dish.course, 'stale');
+  assert.deepEqual(late.current.items[0].rows.map(r => r.role), ['applied', 'applied'], 'the answer on the dish as it is now decides both rows');
+  for (const result of [late, control]) {
+    assert.deepEqual(result.roles, ['main', 'seasoning'], 'by position: the first 配料 is 黄瓜 as the main');
+    assert.deepEqual([result.read.status, result.read.meatSlotEligible], ['valid', false], 'shrimp only to season is no meat slot; the person\'s meat label alone is not either');
+  }
+});
+
+// Sol's review of 9b8d138 (finding 1): the job collected the dish, then only a step changed. Its late answer is refused as a
+// whole and row by row, so nothing is recorded against the new version and the answer made on that version decides. The
+// same holds for an answer that carries rows only (Astra's check of the same commit).
+test('an answer collected before a step changed decides no row role, with or without a dish answer', async t => {
+  for (const withDish of [true, false]) {
+    const app = await fixture(t);
+    const first = await save(app, { title: { zh: '工程夹具·鲜虾黄瓜' }, ingredients: [row('黄瓜'), row('鲜虾')], steps: steps('鲜虾作主料，与黄瓜同炒。') });
+    const viewOf = async () => (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === first.id);
+    const collected = await viewOf();
+    const changed = await edit(app, first, recipe => { recipe.steps[0].text = { zh: '黄瓜作主料，鲜虾少许提鲜。' }; return recipe; });
+    const answer = (view, shrimp) => ({ batchVersion: '1', generator: { ...GENERATOR, version: '2' }, items: [{ subject: view.subject,
+      ...(withDish ? { dish: { fingerprint: view.dish.fingerprint, course: 'main', composition: shrimp === 'main' ? 'meat' : 'mixed', basis: '按步骤', standalone: true, containsAnimalIngredients: true, animalBasis: '鲜虾' } } : {}),
+      rows: view.rows.map(r => ({ rowId: r.rowId, fingerprint: r.fingerprint, role: r.name.zh === '鲜虾' ? shrimp : 'main', roleBasis: '按步骤',
+        animal: r.name.zh === '鲜虾' ? 'flesh' : 'none', identity: { status: 'undetermined', reason: '本测试不判身份' } })) }] });
+    const late = await ok(await call(app, 'POST', '/kitchen/batches', answer(collected, 'main')), 201);
+    const label = withDish ? 'with a dish answer' : 'rows only';
+    assert.deepEqual(late.items[0].rows.map(r => r.role), ['stale', 'stale'], `the late rows are refused (${label})`);
+    let detail = await ok(await call(app, 'GET', `/recipes/${first.id}`));
+    assert.equal(detail.version, changed.version, `nothing is written (${label})`);
+    await ok(await call(app, 'POST', '/kitchen/batches', answer(await viewOf(), 'seasoning')), 201);
+    detail = await ok(await call(app, 'GET', `/recipes/${first.id}`));
+    assert.equal(detail.recipe.ingredients.find(r => r.name.zh === '鲜虾').role, 'seasoning', `the answer on the new version decides (${label})`);
+    if (withDish) {
+      const read = await eligibility(app, detail);
+      assert.deepEqual([read.status, read.meatSlotEligible], ['valid', false]);
+    }
+  }
+});
+
+// Sol's review of 9b8d138 (finding 3) and Astra's role scenarios: an answer the old job made from a cut input (31 steps, or one
+// step over 240 characters, the last words saying the shrimp only seasons) did not see the dish. From now on it is refused
+// outright; a role it wrote before this rule is judged again, and the full-input answer replaces it and decides the meat slot.
+test('a role an old job wrote from a cut input is judged again; the full answer replaces it', async t => {
+  const thirtyOne = [...Array.from({ length: 30 }, (_, i) => `第${i + 1}步，翻炒。`), '鲜虾只提鲜。'];
+  const long = [`${'翻炒均匀。'.repeat(48)}最后：鲜虾只提鲜。`];
+  assert.equal(long[0].length, 249);
+  for (const texts of [thirtyOne, long]) {
+    const app = await fixture(t);
+    const first = await save(app, { title: { zh: '工程夹具·鲜虾炒黄瓜' }, ingredients: [row('黄瓜'), row('鲜虾')], steps: steps(...texts) });
+    const label = `${texts.length} step(s)`;
+    const answer = (version, shrimp, composition) => judgeWith(app, first, { ...GENERATOR, version },
+      { course: 'main', composition, standalone: true, containsAnimalIngredients: true, animalBasis: '鲜虾' }, { 黄瓜: { role: 'main', animal: 'none' }, 鲜虾: { role: shrimp, animal: 'flesh' } });
+    const refused = await answer('1', 'main', 'meat');
+    assert.deepEqual(refused.items[0].rows.map(r => r.role), ['stale', 'stale'], `an answer on a cut input writes no role (${label})`);
+    // A role the old job wrote before this rule, as an upgraded library holds it: the same answer, its batch recorded as the
+    // old job's. Batches are immutable, so this temporary test library lifts the guard for that one row and restores it as it was.
+    const legacy = await answer('2', 'main', 'meat');
+    const db = new DatabaseSync(app.kbConfig.dbPath);
+    const guard = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='kitchen_batches_no_update'").get().sql;
+    db.exec('DROP TRIGGER kitchen_batches_no_update');
+    db.prepare('UPDATE kitchen_batches SET generator=? WHERE id=?').run(JSON.stringify({ ...GENERATOR, version: '1' }), legacy.batchId);
+    db.exec(guard);
+    db.close();
+    const shrimpRole = async () => (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === first.id).rows.find(r => r.name.zh === '鲜虾').role;
+    assert.deepEqual([(await shrimpRole()).value, (await shrimpRole()).status], ['main', 'stale'], `the old job's role is to be judged again (${label})`);
+    const rerun = await answer('2', 'seasoning', 'mixed');
+    assert.equal(rerun.items[0].rows.find(r => r.rowId === first.recipe.ingredients[1].id).role, 'applied', label);
+    const detail = await ok(await call(app, 'GET', `/recipes/${first.id}`));
+    assert.equal(detail.recipe.ingredients[1].role, 'seasoning', label);
+    const read = await eligibility(app, detail);
+    assert.deepEqual([read.status, read.meatSlotEligible], ['valid', false], label);
+  }
 });

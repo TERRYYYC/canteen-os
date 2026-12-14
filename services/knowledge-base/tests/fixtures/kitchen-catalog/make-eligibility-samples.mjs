@@ -2,8 +2,10 @@
 // recipes in a temporary KB, runs the local AI job on them, and reads every judgment back per exact version. Each case
 // also keeps what 08 needs to replay it without a model: the document as created (row and step ids included), the
 // person's labels, every batch item the job actually posted for it, and the document of each version read.
-//   node tests/fixtures/kitchen-catalog/make-eligibility-samples.mjs [--model <id>]   (run from services/knowledge-base)
-// Calls the model through scripts/kitchen-classify.mjs (about 0.2 USD); answers are kept in eligibility-samples.json.
+//   node tests/fixtures/kitchen-catalog/make-eligibility-samples.mjs --live [--model <id>]   (run from services/knowledge-base)
+// Calls the paid model through scripts/kitchen-classify.mjs: about 0.8–1.0 USD for its five runs (verification record
+// model-costs.md), an estimate, not a spending limit. Costs are written only when the whole run succeeds; an interrupted
+// run loses them. Never the default: no flag or any other flag prints the usage and exits before anything is created.
 //   node tests/fixtures/kitchen-catalog/make-eligibility-samples.mjs --replay
 // Rebuilds every case from the recorded documents, labels and batch items in a fresh KB, without any model call, and
 // reads every judgment again: the same replay 08 runs, and a way to refresh the reads after a KB fix.
@@ -20,8 +22,16 @@ import { buildApp } from '../../../apps/api/app.mjs';
 const execute = promisify(execFile);
 const here = fileURLToPath(new URL('.', import.meta.url));
 const job = fileURLToPath(new URL('../../../scripts/kitchen-classify.mjs', import.meta.url));
-const model = process.argv.includes('--model') ? process.argv[process.argv.indexOf('--model') + 1] : undefined;
-const recorded = process.argv.includes('--replay') ? JSON.parse(await readFile(join(fileURLToPath(new URL('.', import.meta.url)), 'eligibility-samples.json'), 'utf8')) : null;
+// Spending is explicit (05 started a paid run by passing an unknown flag on 2026-12-14): only --replay, or --live with an
+// optional --model <id>, gets past this line.
+const args = process.argv.slice(2), replay = args.length === 1 && args[0] === '--replay', live = args[0] === '--live';
+const model = live && args.length === 3 && args[1] === '--model' && !args[2].startsWith('-') ? args[2] : undefined;
+if (!replay && !(live && (args.length === 1 || model))) {
+  console.error('usage: make-eligibility-samples.mjs --replay              rebuild from the recorded answers, no model call\n' +
+    '       make-eligibility-samples.mjs --live [--model <id>]  run the paid model job (about 0.8–1.0 USD, an estimate, not a limit)');
+  process.exit(2);
+}
+const recorded = replay ? JSON.parse(await readFile(join(fileURLToPath(new URL('.', import.meta.url)), 'eligibility-samples.json'), 'utf8')) : null;
 const idMap = new Map();
 const dataDir = await mkdtemp(join(tmpdir(), 'kb-eligibility-samples-'));
 const app = await buildApp({ dataDir });
