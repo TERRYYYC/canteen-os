@@ -427,6 +427,8 @@ const OTHER_ASKS = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹�
 const EDGE_WORD = /^[给帮请问我你他麻烦来要用备称拿放加记填上是为就还也都把将吧啊呢]|[来要用备称拿放加记填上是为就还也都把将吧啊呢]$/u;
 const CANCEL_ALL = /算了|都?不要改|全部取消|都取消|都?不用改/u;
 const KEEP = /不改|先不改|暂不改|不用改|不必改|别改|不要改|不动|先不动|保持/u;
+/** A request refused in the same breath ("不参考", "先不用设为"): it asks nothing of the row, whatever amount follows it. */
+const REFUSAL = /(?:不|别|不用|不要|不必|无需|不需要|先不|暂不)(?:参考|设为|设置|设成|设|填|换成|改为|改成)/u;
 const CLEAR = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零/u;
 const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
 const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
@@ -705,7 +707,9 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
         target = undefined;
         continue;
       }
-      if (KEEP.test(part) && !CLEAR.test(part) && !wantsAmount) {
+      // A refused request is a keep whatever amount follows the refusal; "先不改" is one only when no amount is asked.
+      const refusing = REFUSAL.test(part);
+      if (((KEEP.test(part) && !CLEAR.test(part)) || refusing) && (!wantsAmount || refusing)) {
         // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too.
         // It is not what a bare amount after it is for either.
         const kept = hit && hit.hits.length === 1 ? hit.hits[0]!.row.ingredientRef : undefined;

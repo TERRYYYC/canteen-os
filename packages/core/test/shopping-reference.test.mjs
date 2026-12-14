@@ -445,6 +445,11 @@ test("Sol's second review, item 3: a name the list does not have ends the row na
     assert.equal(preview.ready,false,text);
     assert.equal(preview.changes.some(change=>change.status==='ready'&&change.quantity?.value===3&&change.quantity.unit==='kg'),false,`${text} is not a positive amount`);
   }
+  // "萝卜不参考三公斤" refuses a change of the radish; the amount after the refusal is not a request either.
+  const radish=w.row('萝卜').ingredientRef,refused=w.preview('萝卜不参考三公斤');
+  assert.deepEqual([refused.ready,refused.changes.some(change=>change.status==='ready'),refused.notes.some(note=>note.code==='keep'&&note.ingredientRef===radish)],[false,false,true]);
+  const mixed=w.preview('羊腩参考三公斤，萝卜不参考两公斤');
+  assert.deepEqual([mixed.ready,mixed.changes.map(change=>change.label)],[true,[LAMB]]);
 });
 
 test("Sol's second review, item 3: a weekday said without a meal is judged by the slots the list has",()=>{
