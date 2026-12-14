@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -97,5 +97,42 @@ test('a name-conflict retry stopped part way and resumed keeps what its finished
   const state = JSON.parse(await readFile(join(planDir, 'state.json'), 'utf8'));
   assert.ok(Math.abs(state.cost - 0.0615) < 1e-9, `the plan's total: ${state.cost}`);
   assert.equal(state.costUnknownCalls, 1, 'and its call of unknown cost');
+  assert.match(await readFile(join(planDir, 'report.md'), 'utf8'), /模型费用：\$0\.06，另有 1 次调用费用未知/);
+});
+
+// Sol's review of 717f62d: a plan from an older job, stopped in its name-conflict retry, was upgraded by archiving the retry
+// and planning it again; the new retry asked under the old retry's request keys (409 IDEMPOTENCY_KEY_REUSED, exit 1) and
+// what the old retry's calls cost was left behind with it. The upgrade now first gets back by its original key the receipt
+// of an old retry batch that may have gone through, carries the old retry's recorded cost into the plan, and the new retry
+// asks under keys of its own.
+test('an older plan stopped in its name-conflict retry keeps its receipts and costs when upgraded, and asks again under new keys', async t => {
+  const { base, planDir, costLog } = await library(t, ['工程夹具·甲', '工程夹具·乙', '工程夹具·丙'], ['黄瓜', '虾皮']);
+  const args = [script, 'run', '--api', base, '--dir', planDir, '--yes', '--batch-size', '1', '--cost-log', costLog];
+  // Calls 1–3: the first pass. 4–5: the first two retry batches, the second reporting no cost. 6: the third, cut off.
+  // 7: the third dish again, in the retry planned after the upgrade.
+  const fake = await fakeClaude({ FAKE_CLAUDE_IDENTITY: 'conflict', FAKE_CLAUDE_COSTS: '0.0123,0.0123,0.0123,0.0123,none,0.0123,0.0123' });
+  const child = spawn(process.execPath, args, { env: { ...fake.env, FAKE_CLAUDE_HANG_AFTER: '5' }, detached: true, stdio: 'ignore' });
+  t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+  await until(async () => (await fake.calls()) === 6 && existsSync(join(planDir, 'retry', 'batches', '002', 'receipt.json')));
+  process.kill(-child.pid, 'SIGKILL');
+  await new Promise(resolve => child.once('exit', resolve));
+  // As an older job left it: plan version 2, and the second retry batch's request went through but its receipt was not saved.
+  const state = JSON.parse(await readFile(join(planDir, 'state.json'), 'utf8'));
+  state.planVersion = 2;
+  await writeFile(join(planDir, 'state.json'), JSON.stringify(state));
+  const receipt = JSON.parse(await readFile(join(planDir, 'retry', 'batches', '002', 'receipt.json'), 'utf8'));
+  await unlink(join(planDir, 'retry', 'batches', '002', 'receipt.json'));
+  const resumed = await new Promise(resolve => execFile(process.execPath, args, { env: fake.env }, (error, stdout) => resolve({ code: error ? error.code : 0, stdout })));
+  assert.equal(resumed.code, 0, resumed.stdout);
+  assert.match(resumed.stdout, /old name-conflict retry: 2 batches kept, 1 retrieved by their key/);
+  assert.equal(await fake.calls(), 7, 'only the dish whose retry never went through is asked again');
+  const archived = (await readdir(planDir)).find(name => name.startsWith('retry-older-plan-'));
+  assert.ok(archived, 'the old retry is kept aside');
+  assert.equal(JSON.parse(await readFile(join(planDir, archived, 'batches', '002', 'receipt.json'), 'utf8')).batchId, receipt.batchId, 'its lost receipt got back by its key');
+  assert.ok(existsSync(join(planDir, archived, 'batches', '001', 'receipt.json')));
+  assert.ok(existsSync(join(planDir, 'retry', 'batches', '001', 'receipt.json')), 'the new retry went through, under a key of its own');
+  const after = JSON.parse(await readFile(join(planDir, 'state.json'), 'utf8'));
+  assert.ok(Math.abs(after.cost - 0.0615) < 1e-9, `the plan's total: ${after.cost}`);
+  assert.equal(after.costUnknownCalls, 1);
   assert.match(await readFile(join(planDir, 'report.md'), 'utf8'), /模型费用：\$0\.06，另有 1 次调用费用未知/);
 });

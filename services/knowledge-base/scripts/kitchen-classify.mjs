@@ -105,6 +105,9 @@ const NOT_SENT = '来源网址、作者、原片、证据引文、审核记录�
 // first asks for its receipt by its original key, which never applies anything; every other unfinished batch is set aside
 // and taken again from the knowledge base, whole or not at all. Finished batches stay as they are.
 const PLAN_VERSION = 3;
+// The retry's own id, under which its batches' request keys are made. A retry planned again after an upgrade is a new
+// generation, with keys of its own: the old retry's keys were used (Sol's review of 717f62d).
+const retryId = state => `${state.id}-retry${(state.retry?.generation ?? 1) > 1 ? `-${state.retry.generation}` : ''}`;
 const subjectKey = subject => (subject.kind === 'recipe' ? `recipe:${subject.recipeId}` : `candidate:${subject.candidateId}`);
 async function upgradeLegacy(opts, state, statePath) {
   const was = state.planVersion ?? 1, tooLong = [];
@@ -125,10 +128,31 @@ async function upgradeLegacy(opts, state, statePath) {
     state.batches[index] = taken.filter(s => !s.tooLong);
     rebuilt++;
   }
-  // An unfinished name-conflict retry from the old plan is planned again (after the first pass) from what conflicts now.
+  // An unfinished name-conflict retry from the old plan is planned again (after the first pass) from what conflicts now
+  // (Sol's review of 717f62d). Its batches that may have gone through first get their receipts back by their original keys,
+  // so the folder kept aside holds every receipt; what its calls cost, recorded in its own state file the moment each one
+  // returned, is carried into the plan; and the new retry is a new generation that asks under keys of its own.
   if (state.retry && state.retry.batches.some((_, index) => !existsSync(join(opts.dir, 'retry', 'batches', pad(index + 1), 'receipt.json')))) {
-    if (existsSync(join(opts.dir, 'retry'))) await rename(join(opts.dir, 'retry'), join(opts.dir, `retry-older-plan-${Date.now()}`));
+    const dir = join(opts.dir, 'retry'), oldId = retryId(state);
+    let kept = 0, got = 0;
+    for (const index of state.retry.batches.keys()) {
+      const folder = join(dir, 'batches', pad(index + 1));
+      if (existsSync(join(folder, 'receipt.json'))) { kept++; continue; }
+      if (!existsSync(join(folder, 'request.json'))) continue;
+      const answer = await send(opts, 'POST', '/kitchen/batches', await readJson(join(folder, 'request.json')), `kitchen-${oldId}-${pad(index + 1)}`, { 'X-KB-Replay-Only': '1' });
+      if (answer.ok) { await writeJson(join(folder, 'receipt.json'), JSON.parse(answer.text)); kept++; got++; continue; }
+      if (answer.status !== 409) throw new Error(`retry batch ${index + 1}: asking for its receipt → ${answer.status} ${answer.text.slice(0, 300)}`);
+    }
+    const saved = existsSync(join(dir, 'state.json')) ? await readJson(join(dir, 'state.json')) : null;
+    if (saved?.id === oldId) {
+      // The retry's totals carry on from the plan's when it began, so they hold the plan's as well.
+      state.cost = Math.max(state.cost ?? 0, saved.cost ?? 0);
+      state.costUnknownCalls = Math.max(state.costUnknownCalls ?? 0, saved.costUnknownCalls ?? 0);
+    }
+    if (existsSync(dir)) await rename(dir, join(opts.dir, `retry-older-plan-${Date.now()}`));
+    state.retryGeneration = (state.retry.generation ?? 1) + 1;
     delete state.retry;
+    log(`the old name-conflict retry: ${kept} batches kept, ${got} retrieved by their key, its cost carried over; planned again from what conflicts now, under new keys`);
   }
   state.planVersion = PLAN_VERSION;
   state.tooLong = tooLong;
@@ -414,7 +438,7 @@ async function main() {
         : `上次提议的标准名${row.ingredient.proposed ? `「${row.ingredient.proposed}」` : ''}与${row.ingredient.conflictWith?.length ? `现有标准食材「${row.ingredient.conflictWith.map(id => names.get(id)).join('、')}」的名称或别名`
           : row.ingredient.conflictWith ? '同批另一种身份的标准名' : '现有标准食材的名称或别名'}重复`;
       const planned = views.length ? plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap, hint) : { batches: [], tooLong: [] };
-      state.retry = { batches: planned.batches, tooLong: planned.tooLong };
+      state.retry = { batches: planned.batches, tooLong: planned.tooLong, ...((state.retryGeneration ?? 1) > 1 ? { generation: state.retryGeneration } : {}) };
       await writeJson(statePath, state);
       if (planned.tooLong.length) log(`name-conflict retry: ${planned.tooLong.length} dishes are too large to send whole and are not sent: ${planned.tooLong.map(s => sourceText(s.title)).join('、')}`);
       if (planned.batches.length) log(`retrying ${planned.batches.flat().length} dishes with name conflicts`);
@@ -423,9 +447,9 @@ async function main() {
       // The retry records what each of its calls cost in its own state file the moment the call returns, carrying on from
       // the plan's total when it began. A retry resumed after an interruption carries on from that file, so its finished
       // batches still count, and once: a batch with its receipt is not asked again (Sol's review of 79859b7).
-      const retryPath = join(opts.dir, 'retry', 'state.json'), saved = existsSync(retryPath) ? await readJson(retryPath) : null;
-      const carried = saved?.id === `${state.id}-retry` ? { cost: saved.cost ?? 0, costUnknownCalls: saved.costUnknownCalls ?? 0 } : {};
-      const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches, ...carried };
+      const id = retryId(state), retryPath = join(opts.dir, 'retry', 'state.json'), saved = existsSync(retryPath) ? await readJson(retryPath) : null;
+      const carried = saved?.id === id ? { cost: saved.cost ?? 0, costUnknownCalls: saved.costUnknownCalls ?? 0 } : {};
+      const retryState = { ...state, id, batches: state.retry.batches, ...carried };
       second = await execute({ ...opts, dir: join(opts.dir, 'retry'), pass: 'retry' }, retryState, instructions);
       state.cost = retryState.cost;
       state.costUnknownCalls = retryState.costUnknownCalls;
