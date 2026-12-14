@@ -84,10 +84,10 @@ async function knowledgeBase(t){
   return new Response([204,304].includes(response.statusCode)?null:response.rawPayload,{status:response.statusCode,headers});};
  // One answer per dish with roles and animal sources per row, sent as 05's engineering tests send it
  // (tests/api/kitchen-eligibility.test.mjs). The job may write a new version with the roles; the latest is returned.
- const judge=async(detail,dish,rows)=>{
+ const judge=async(detail,dish,rows,generator=GENERATOR)=>{
   let view,cursor=null;
   do{const page=await call('GET',`/kitchen/subjects?scope=all&limit=50${cursor?`&cursor=${cursor}`:''}`);view=page.items.find(s=>s.subject.recipeId===detail.id);cursor=page.nextCursor;}while(!view&&cursor);
-  await call('POST','/kitchen/batches',{batchVersion:'1',generator:GENERATOR,items:[{subject:view.subject,dish:{fingerprint:view.dish.fingerprint,basis:'按同版菜名、用料、用途、预处理和步骤判断',...dish},
+  await call('POST','/kitchen/batches',{batchVersion:'1',generator,items:[{subject:view.subject,dish:{fingerprint:view.dish.fingerprint,basis:'按同版菜名、用料、用途、预处理和步骤判断',...dish},
    rows:view.rows.map(r=>({rowId:r.rowId,fingerprint:r.fingerprint,roleBasis:'按本菜用途',identity:{status:'undetermined',reason:'本测试不判身份'},...rows[r.name.zh]}))}]});
   return call('GET',`/recipes/${detail.id}`);
  };
@@ -104,7 +104,7 @@ async function planPage(t,role,k){
  // The Mac binding: the local repository enables the purchase account's local-team extension; it is the same fake repository.
  const local=new GitHubClient({repo:REPO,branch:'main',apiBase:API,token:'pat-not-a-real-token',fetch:makeFetch(repo)});
  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:k.fetch,LOCAL_REPOSITORY:local});
- const sent=[],reads=[],answers=[];let lose=null,drop=null,before=null,inflight=0;
+ const sent=[],reads=[],answers=[];let lose=null,drop=null,before=null,held=null,inflight=0;
  const transport=async(url,init={})=>{
   inflight++;try{
    const u=new URL(String(url)),method=init.method??'GET';
@@ -112,6 +112,8 @@ async function planPage(t,role,k){
    else reads.push(u.pathname+u.search);
    // Lost on the way out: the Worker never sees it.
    if(drop?.(u,method,init)){drop=null;throw new TypeError('Failed to fetch');}
+   // Held on the way out (the Worker has not seen it) until released, then lost; not counted as in flight meanwhile.
+   if(held?.match(u,method,init)){const h=held;held=null;inflight--;try{await h.gate;}finally{inflight++;}throw new TypeError('Failed to fetch');}
    // Something happens elsewhere just before this request reaches the Worker (one shot, once it acted).
    if(before&&await before(u,method,init))before=null;
    const response=await worker.fetch(new Request(`https://worker.example${u.pathname}${u.search}`,{method,headers:init.headers,...(init.body==null?{}:{body:init.body})}),env);
@@ -139,7 +141,7 @@ async function planPage(t,role,k){
   await page.renderImport(el,{lang:'zh',route:'admin',rest:planId,planId,setReloadCoverage:coverage.beginRender('admin',`plan/${planId}/import`)},planId,api);await flush();
   const area=cls(el,'adm-import-ta')[0];area.value=text;area.dispatch('input');cls(el,'adm-import-parse')[0].click();await flush();
   const submit=cls(el,'adm-import-submit')[0];assert.ok(submit&&!submit.disabled,`import ready: ${el.textContent.slice(0,300)}`);submit.click();await flush();return el;};
- return {repo,env,sent,reads,answers,mount,importRows,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},before(fn){before=fn;},page,json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
+ return {repo,env,sent,reads,answers,mount,importRows,flush,lose(fn){lose=fn;},drop(fn){drop=fn;},before(fn){before=fn;},hold(match){let open;const gate=new Promise(ok=>open=ok);held={match,gate};return ()=>open();},page,json:path=>JSON.parse(repo.fileText(path)),has:path=>repo.fileText(path)!==undefined&&repo.fileText(path)!==null,
   // Another page or account acting on the same Worker.
   worker:(method,path,body,role='chef')=>worker.fetch(new Request(`https://worker.example${path}`,{method,headers:{Authorization:`Bearer ${TOKENS[role]}`,'Content-Type':'application/json','Idempotency-Key':randomUUID()},...(body?{body:JSON.stringify(body)}:{})}),env)};
 }
@@ -678,4 +680,81 @@ test('chef: an archived dish kept in its saved row cannot move to another day; t
  assert.equal(direct.status,422,JSON.stringify(refused));
  assert.deepEqual(refused.errors.map(e=>[e.code,e.path]),[['recipe_archived','/meals/1/dishRef']]);
  assert.equal(f.repo.fileText(file),keep);
+});
+
+// Sol's seventh review of 8959e64, item 2: the confirmation can come first and the loss later. Week 51's weekly request is
+// still on its way when Add in week 52 confirms the same version with another snapshot; it settles the moment it fails.
+test('chef: a weekly request still on its way when Add in week 52 confirms the same version with another snapshot is settled the moment it fails; nothing unknown is left',async t=>{
+ const k=await knowledgeBase(t);
+ const {shank,made,judged}=await weeklyKitchen(k);
+ const f=await planPage(t,'chef',k);
+ let el=await f.mount();
+ await mondayWeek(f,el);
+ const weekly=(u,method,init)=>method==='POST'&&u.pathname.endsWith(made.beef.id)&&JSON.parse(init.body).expectedSnapshotHash!==undefined;
+ const release=f.hold(weekly);
+ attr(el,'data-focus','weekly-adopt').click();await f.flush();
+ // Week 52 meanwhile: the standard ingredient renamed, Add fixes the beef with it and the plan saves one row.
+ const ingredient=await k.call('GET',`/ingredients/${shank.id}`);
+ await k.call('PUT',`/ingredients/${shank.id}`,{...ingredient.ingredient,name:{zh:'牛腱子'}},{'x-kb-client':'web','if-match':`"v${ingredient.version}"`});
+ el=await f.mount('week-2026-52');
+ input(el,'add-date','2026-12-21');input(el,'add-dish',`recipe:${made.beef.id}:${judged.beef.version}`,'change');
+ press(addButton(el));await f.flush();
+ assert.equal(rows(el).length,1,'week 52: Add fixed the beef with the renamed ingredient');
+ save(el).click();await f.flush();
+ assert.equal(f.json('data/menu-plans/week-2026-52.json').meals.length,1);
+ // Only now does week 51's request come back, as a network failure.
+ release();await f.flush();
+ assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','settled from the version Add confirmed: the earlier snapshot can never land');
+ assert.equal(f.sent.filter(w=>w.path===`/knowledge-materializations/recipes/${made.beef.id}`&&w.body?.expectedSnapshotHash).length,1,'sent once, never repeated');
+ assert.equal(f.answers.filter(a=>a.method==='POST'&&a.path===`/knowledge-materializations/recipes/${made.beef.id}`).length,1,'only Add’s fix reached the Worker');
+});
+
+// Sol's seventh review of 8959e64, item 1, with 05 9b8d138 (53c5adc): the older job sent at most 30 steps of 240 characters,
+// so its judgment counts only on a version inside that cut. A cucumber whose 31st step adds minced meat, or whose one step
+// names the meat past 240 characters, judged vegetable by that job, takes no place and gets no read-only check; the planned
+// original of 30 steps keeps the vegetable place. Judged by a job that sends every step, the same dish counts as it is.
+test('05 9b8d138: a vegetable judgment from the older job that saw only 30 steps of 240 characters places nothing; the planned 30-step original keeps the vegetable place; judged with every step the dish counts as what it is',async t=>{
+ const k=await knowledgeBase(t);
+ const r=zh=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'}}),step=zh=>({id:randomUUID(),text:{zh}});
+ const thirty=()=>Array.from({length:30},(_,i)=>step(`第 ${i+1} 步：黄瓜拍碎，加蒜和醋拌匀。`));
+ const saveRecipe=recipe=>k.call('POST','/recipes',recipe,{'x-kb-client':'web'});
+ const vegetable={course:'side',composition:'vegetable',standalone:true,containsAnimalIngredients:false,animalBasis:'看到的用料与步骤都没有动物配料'};
+ const rows={黄瓜:{role:'main',animal:'none'},蒜:{role:'seasoning',animal:'none'}};
+ const original=await saveRecipe({title:{zh:'工程夹具·三十步凉拌黄瓜'},ingredients:[r('黄瓜'),r('蒜')],steps:thirty()});
+ const longer=await saveRecipe({title:{zh:'工程夹具·三十一步凉拌黄瓜'},ingredients:[r('黄瓜'),r('蒜')],steps:[...thirty(),step('第 31 步：加入炒熟的猪肉末拌匀。')]});
+ const wordy=await saveRecipe({title:{zh:'工程夹具·长步骤凉拌黄瓜'},ingredients:[r('黄瓜'),r('蒜')],steps:[step(`${'黄瓜拍碎，加蒜和醋拌匀，'.repeat(20)}最后加入炒熟的猪肉末。`)]});
+ const judged={original:await k.judge(original,vegetable,rows),longer:await k.judge(longer,vegetable,rows),wordy:await k.judge(wordy,vegetable,rows)};
+ const answer=async key=>k.call('GET',`/recipes/${judged[key].id}/revisions/${judged[key].version}/eligibility`);
+ assert.equal((await answer('original')).status,'valid','30 short steps fit the older job’s cut');
+ for(const key of ['longer','wordy'])assert.equal((await answer(key)).status,'stale',`${key}: 05 does not count a judgment made on a cut input`);
+ // The original planned for Monday, fixed on the Worker.
+ const f=await planPage(t,'chef',k);
+ assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${original.id}`,{recipeVersion:judged.original.version})).status,200);
+ let el=await f.mount();
+ input(el,'add-date','2026-12-14');input(el,'add-dish',dishRefOf(original.id,judged.original.version),'change');press(addButton(el));await f.flush();
+ save(el).click();await f.flush();
+ // Monday and Tuesday generated.
+ const twoDays=async el=>{attr(el,'data-focus','weekly-open').click();await f.flush();
+  for(const day of ['2026-12-16','2026-12-17','2026-12-18'])attr(el,'data-weekly-day',day).click();await f.flush();
+  attr(el,'data-focus','weekly-generate').click();await f.flush();};
+ await twoDays(el);
+ const key=name=>`recipe:${judged[name].id}`,items=weeklyItems(el);
+ t.diagnostic(`cut judgments: ${items.map(item=>`${item.slot} ${item.source} ${item.role} ${Object.keys(judged).find(name=>key(name)===item.key)??item.key}`).join('; ')}`);
+ assert.deepEqual(items.filter(item=>item.key===key('original')).map(item=>[item.slot,item.source,item.role]),[['2026-12-14|lunch','existing','vegetable']],'the planned original keeps the vegetable place');
+ assert.ok(!items.some(item=>item.key===key('longer')||item.key===key('wordy')),'neither cut judgment takes any place');
+ const tuesday=walk(el).find(x=>x.attrs['data-weekly-slot']==='2026-12-15|lunch');
+ assert.ok(walk(tuesday).some(x=>x.attrs['data-weekly-gap']==='vegetable'),'Tuesday’s vegetable place stays open');
+ const stale=walk(el).filter(x=>x.attrs['data-weekly-reason']==='stale').map(x=>x.textContent).join(' ');
+ for(const title of ['三十一步凉拌黄瓜','长步骤凉拌黄瓜'])assert.match(stale,new RegExp(title),`${title} is listed as judged on older content`);
+ assert.ok(!f.answers.some(a=>a.method==='GET'&&(a.path.includes(longer.id)||a.path.includes(wordy.id))),'no read-only check for them');
+ // Judged again by a job that sends every step: the minced meat is seen, so it counts, but never as the vegetable dish.
+ judged.longer=await k.judge(longer,{course:'side',composition:'mixed',standalone:true,containsAnimalIngredients:true,animalBasis:'第 31 步加入猪肉末'},
+  {黄瓜:{role:'main',animal:'none'},蒜:{role:'seasoning',animal:'none'}},{...GENERATOR,version:'2'});
+ assert.deepEqual([(await answer('longer')).status,(await answer('longer')).composition],['valid','mixed']);
+ attr(el,'data-focus','weekly-cancel').click();await f.flush();
+ el=await f.mount();
+ await twoDays(el);
+ const again=weeklyItems(el).filter(item=>item.key===key('longer'));
+ t.diagnostic(`full input: ${again.map(item=>`${item.slot} ${item.source} ${item.role}`).join('; ')}`);
+ assert.deepEqual(again.map(item=>[item.source,item.role]),[['suggested','any']],'counted as what it is: an open place, never the vegetable one');
 });

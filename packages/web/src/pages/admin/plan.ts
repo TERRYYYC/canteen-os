@@ -89,6 +89,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
   const views=new Map<string,View>();
   const auxiliary=new WeakMap<View,AuxiliaryEditHandle>();
   const fixing=new WeakMap<View,Fixing>();
+  // Versions the Worker confirmed fixed, with their snapshot: immutable for this account, Worker and repository.
+  const proven=new Map<string,string>();
   let choices:Choices|undefined,choicesError:unknown;
   // The plan page in front: a knowledge write that ends after its own page was left repaints this one instead.
   let repaint:()=>void=()=>{};
@@ -403,17 +405,28 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       // Its own retry identity: this operation, this version and this snapshot. An unconfirmed Add request is never
       // sent in its place, and Add never sends this one; the same weekly request keeps its key.
       const prefix=`weekly:${recipeChoice(id,version)}:`,key=`${prefix}${expectedSnapshotHash}`;
-      const data=await send<Materialization>(state,key,()=>knowledge!().materializationAttempt(id,version,expectedSnapshotHash),
-        data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef)&&typeof data.snapshotHash==='string'&&/^[0-9a-f]{64}$/.test(data.snapshotHash));
+      let data:Materialization;
+      try{
+        data=await send<Materialization>(state,key,()=>knowledge!().materializationAttempt(id,version,expectedSnapshotHash),
+          data=>data.recipeId===id&&data.recipeVersion===version&&typeof data.dishRef==='string'&&/^kb[a-z0-9-]+$/.test(data.dishRef)&&typeof data.snapshotHash==='string'&&/^[0-9a-f]{64}$/.test(data.snapshotHash));
+      }catch(error){
+        // Confirmed first, lost later: the version was proven fixed while this request was still on its way, so the
+        // proof settles it the moment it turns unknown, as settleWeekly would have.
+        const fix=state.fixes.get(key),proof=proven.get(recipeChoice(id,version));
+        if(fix?.unknown&&proof!==undefined){if(fix.ticket)auxiliary.get(view)!.settleOperation(fix.ticket,proof===expectedSnapshotHash?'completed':'failed');state.fixes.delete(key);}
+        throw error;
+      }
       if(data.snapshotHash===expectedSnapshotHash)settleWeekly(id,version,data.snapshotHash);
       return {dishRef:data.dishRef,snapshotHash:data.snapshotHash!,archived:data.archived===true};
     }
     /**
      * The Worker confirmed this exact version fixed with this snapshot, by either route. Unconfirmed weekly requests for
      * the same version are settled from it: the same snapshot is done; another can never land, the version being fixed.
-     * Each request keeps its own key until then.
+     * The proof is kept, so a request still on its way now settles when it turns unknown later (fixExact). Each request
+     * keeps its own key until then.
      */
     function settleWeekly(id:string,version:number,snapshotHash:string):void{
+      proven.set(recipeChoice(id,version),snapshotHash);
       const prefix=`weekly:${recipeChoice(id,version)}:`;
       // A fixed version is the same for every plan on this Worker and repository: unknown requests in any plan page settle.
       for(const page of views.values()){
