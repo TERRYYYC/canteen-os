@@ -131,3 +131,20 @@ test('swapping two row ids never moves the animal evidence; the new version wait
   assert.deepEqual([old.status, old.meatSlotEligible, old.course, old.classification.course.origin], ['valid', false, 'side', 'ai'], 'the judged version keeps its own class and eligibility');
   assert.equal(old.composition, 'meat', 'a person\'s label still comes first');
 });
+
+// Sol's review of 510c615 (finding 1): an answer the job collected before two rows swapped ids, submitted afterwards.
+// Both row results are refused as stale; the whole-dish answer rested on those rows, so it is refused too.
+test('an answer made before two rows swapped ids is not recorded for the new version', async t => {
+  const app = await fixture(t);
+  const first = await save(app, { title: { zh: '工程夹具·迟到的判断' }, ingredients: [row('黄瓜'), row('虾皮', { preparation: { zh: '少许，提鲜' } })], steps: steps('拌匀。') });
+  const view = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === first.id);
+  await edit(app, first, recipe => { const [a, b] = recipe.ingredients; [a.id, b.id] = [b.id, a.id]; return recipe; });
+  const answers = { 黄瓜: { role: 'main', animal: 'none' }, 虾皮: { role: 'seasoning', animal: 'flesh' } };
+  const late = await ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: GENERATOR, items: [{ subject: view.subject,
+    dish: { fingerprint: view.dish.fingerprint, course: 'side', composition: 'mixed', basis: '按收集时的用料判断', standalone: true, containsAnimalIngredients: true, animalBasis: '只有虾皮且仅提鲜' },
+    rows: view.rows.map(r => ({ rowId: r.rowId, fingerprint: r.fingerprint, roleBasis: '按本菜用途', identity: { status: 'undetermined', reason: '本测试不判身份' }, ...answers[r.name.zh] })) }] }), 201);
+  assert.deepEqual(late.items[0].rows.map(r => r.role), ['stale', 'stale']);
+  assert.deepEqual([late.items[0].dish.course, late.items[0].dish.composition], ['stale', 'stale'], 'the answer rested on rows that have since moved');
+  const read = await eligibility(app, await ok(await call(app, 'GET', `/recipes/${first.id}`)));
+  assert.deepEqual([read.status, read.standalone, read.course], ['missing', null, null], 'the new version keeps its gap');
+});

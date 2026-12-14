@@ -587,3 +587,22 @@ test('a role a person set is never claimed by an AI answer that agrees; only a r
   await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 香油: 'main' })), 201);
   assert.equal(rowOf((await read()).recipe, '香油').role, 'seasoning');
 });
+
+// Sol's review of 510c615 (finding 3): a 主料 AI wrote, re-judged as unknown after its basis changed, stayed in the recipe
+// and kept counting for the meat slot. A valid unknown answer clears AI's own outdated role; a person's role is never cleared.
+test('an AI role re-judged as unknown on a changed basis is cleared; a person\'s role is not', async t => {
+  const f = await fixture(t);
+  const a = await saved(f.app, { title: { zh: '工程夹具·牛肉白菜' }, ingredients: [row('牛肉'), row('白菜'), row('葱', { role: 'seasoning' })], steps: [{ id: randomUUID(), text: { zh: '同炒。' } }] });
+  const read = async () => ok(await call(f.app, 'GET', `/recipes/${a.id}`));
+  const rowOf = (recipe, name) => recipe.ingredients.find(r => r.name.zh === name);
+  const answer = (detail, roles) => batch([recipeItem(detail, { rows: Object.entries(roles).map(([name, value]) => rowResult(detail.recipe, name, value, undetermined('工程夹具'))) })]);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(a, { 牛肉: 'main', 白菜: 'main', 葱: 'seasoning' })), 201);
+  let current = await read();
+  assert.equal(rowOf(current.recipe, '牛肉').role, 'main', 'AI filled the blank');
+  current = await ok(await call(f.app, 'PUT', `/recipes/${a.id}`, (recipe => { rowOf(recipe, '牛肉').preparation = { zh: '用途待核' }; rowOf(recipe, '葱').preparation = { zh: '切段' }; return recipe; })(structuredClone(current.recipe)),
+    { 'x-kb-client': 'web', 'if-match': `"v${current.version}"` }));
+  await ok(await call(f.app, 'POST', '/kitchen/batches', answer(current, { 牛肉: 'unspecified', 葱: 'unspecified' })), 201);
+  current = await read();
+  assert.equal(rowOf(current.recipe, '牛肉').role ?? 'unspecified', 'unspecified', 'AI\'s own outdated 主料 is cleared by the valid unknown answer');
+  assert.equal(rowOf(current.recipe, '葱').role, 'seasoning', 'a role a person set is never cleared');
+});

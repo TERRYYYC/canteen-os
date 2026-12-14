@@ -166,14 +166,20 @@ export class KitchenCatalog {
   // judgment, so they never mix answers from different judgments (08's relay of Sol's review of 3c5c868).
   aiJudgment(lineage, recipe, fingerprint) {
     const current = json((recipe.ingredients ?? []).map(item => item.id));
-    return this.repo.all("SELECT batch_id,basis,subject_kind,subject_id,subject_version FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
+    return this.repo.all("SELECT id,batch_id,value,basis,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
       .find(result => json(this.judgedRowIds(result)) === current) ?? null;
+  }
+  // One field of the judgment found above, from its exact subject: one batch can carry answers for two candidate versions of
+  // the same source with the same words, which share a lineage and a fingerprint (Sol's review of 510c615, finding 2).
+  judgmentField(judgment, field) {
+    if (field === 'course') return judgment;
+    return this.repo.one(`SELECT value,basis,batch_id FROM kitchen_results WHERE batch_id=? AND subject_kind=? AND subject_id=? AND subject_version IS ? AND subject_digest IS ?
+      AND field=? AND origin='ai' AND row_id IS NULL ORDER BY rowid DESC LIMIT 1`, judgment.batch_id, judgment.subject_kind, judgment.subject_id, judgment.subject_version, judgment.subject_digest, field);
   }
   dishField(lineage, field, fingerprint, judgment) {
     const human = this.humanDish(lineage, field);
     if (human) return { value: human.value, status: human.value === null ? 'unknown' : 'classified', origin: 'human' };
-    const ai = judgment ? this.repo.one('SELECT value,basis FROM kitchen_results WHERE batch_id=? AND lineage=? AND field=? AND origin=\'ai\' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1',
-      judgment.batch_id, lineage, field, fingerprint) : null;
+    const ai = judgment ? this.judgmentField(judgment, field) : null;
     if (ai) return { value: ai.value, status: ai.value === null ? 'unknown' : 'classified', origin: 'ai', basis: JSON.parse(ai.basis).text };
     const old = this.repo.one('SELECT 1 FROM kitchen_results WHERE lineage=? AND field=? AND row_id IS NULL LIMIT 1', lineage, field);
     return { value: null, status: old ? 'stale' : 'missing', origin: null };
@@ -341,7 +347,10 @@ export class KitchenCatalog {
       const row = byId.get(result.rowId);
       return { result, row, fresh: Boolean(row) && rowFingerprint(target.recipe, row) === result.fingerprint };
     });
-    return { item, target, rows, dishFresh: item.dish ? item.dish.fingerprint === this.judgmentPrint(target) : false };
+    // The whole-dish answer rested on the rows it carries (their roles and animal sources, keyed by row id). An answer whose
+    // rows no longer hold the same content under those ids (ids swapped after the job collected it) is refused with them,
+    // even though the content fingerprint cannot tell (Sol's review of 510c615, finding 1).
+    return { item, target, rows, dishFresh: item.dish ? item.dish.fingerprint === this.judgmentPrint(target) && rows.every(row => row.fresh) : false };
   }
 
   nameIndex() {
@@ -426,9 +435,12 @@ export class KitchenCatalog {
       const change = {}, decided = Boolean(this.humanDecision(row.id, lineages)), personRole = roleBefore.status === 'human';
       // Never over a person; over AI's own role only when its basis changed (Astra's design 003e519).
       if (!personRole && (!hasRole || roleBefore.status === 'stale') && role && role !== row.role) change.role = role;
+      // AI's own role on a changed basis, answered as unknown now: the outdated value goes rather than keep counting
+      // (e.g. for the meat slot) (Sol's review of 510c615, finding 3).
+      if (!personRole && hasRole && roleBefore.status === 'stale' && !role) change.role = 'unspecified';
       if (!row.ingredientId && ingredientId && !decided) change.ingredientId = ingredientId;
       if (Object.keys(change).length) updates.set(row.id, change);
-      return { rowId: row.id, role: personRole ? 'human' : change.role ? 'applied' : hasRole ? 'kept' : role ? 'applied' : 'unknown',
+      return { rowId: row.id, role: personRole ? 'human' : change.role === 'unspecified' ? 'cleared' : change.role ? 'applied' : hasRole ? 'kept' : role ? 'applied' : 'unknown',
         binding: decided ? 'human' : row.ingredientId ? 'kept' : ingredientId ? 'bound' : binding.outcome, ...extra };
     });
     let after = target;
@@ -511,8 +523,7 @@ export class KitchenCatalog {
     // same source item that happens to share the words).
     const fingerprint = this.judgmentPrint(target), judgment = this.aiJudgment(`source:${sourceItemId}`, target.recipe, fingerprint);
     for (const field of judgment ? DISH_FIELDS : []) {
-      const result = this.repo.one("SELECT * FROM kitchen_results WHERE batch_id=? AND lineage=? AND field=? AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1",
-        judgment.batch_id, `source:${sourceItemId}`, field, fingerprint);
+      const result = this.judgmentField(judgment, field);
       if (!result) continue;
       this.insertResult({ ...ctx, batchId: result.batch_id }, target, null, field, result.value, fingerprint,
         { ...JSON.parse(result.basis), migratedFrom: { candidateId, digest } });
