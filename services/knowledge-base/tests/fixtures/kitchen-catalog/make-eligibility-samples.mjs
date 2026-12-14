@@ -38,6 +38,9 @@ const row = (zh, preparation) => ({ id: randomUUID(), name: { zh }, amount: { ki
 const steps = (...texts) => texts.map(zh => ({ id: randomUUID(), text: { zh } }));
 let runs = 0;
 const posted = [];
+// What each paid run cost, as the job recorded it (state.json: the claude CLI's total_cost_usd per call, at list price).
+// Kept in the samples so the record survives the temporary plan folders (Astra: record rounds and cost basis).
+const paid = [];
 async function judge() {
   if (recorded) {
     // Replay: post this run's recorded batch items, each as its own batch, with this KB's recipe ids.
@@ -56,6 +59,8 @@ async function judge() {
   try {
     await execute(process.execPath, [job, 'run', '--api', base, '--dir', dir, '--yes', ...(model ? ['--model', model] : [])], { timeout: 15 * 60 * 1000 });
     runs++;
+    const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
+    paid.push({ run: runs, batches: state.batches.length + (state.retry?.batches.length ?? 0), recordedCostUSD: Number((state.cost ?? 0).toFixed(4)) });
     // The batch bodies exactly as the job posted them (subject, whole-dish answer, row answers, rule).
     for (const sub of ['batches', join('retry', 'batches')]) {
       const folder = join(dir, sub);
@@ -148,7 +153,8 @@ try {
   const samples = {
     sampleVersion: '2',
     contract: 'services/knowledge-base/docs/KITCHEN-CATALOG.md#5-08-怎么读菜类与资格',
-    generator: recorded ? { ...recorded.generator, replayedAt: new Date().toISOString(), replayedWithoutModel: true } : { job: 'scripts/kitchen-classify.mjs', model: model ?? 'claude CLI default', runs },
+    generator: recorded ? { ...recorded.generator, replayedAt: new Date().toISOString(), replayedWithoutModel: true }
+      : { job: 'scripts/kitchen-classify.mjs', model: model ?? 'claude CLI default', runs, paid, recordedCostUSD: Number(paid.reduce((sum, run) => sum + run.recordedCostUSD, 0).toFixed(4)) },
     note: 'Real 05 output on synthetic recipes. Read GET /knowledge/recipes/:id/revisions/:version/eligibility (exact version) or the eligibility block of GET /knowledge/kitchen/catalog (current versions). Use a judgment only when status is valid; pass ?fingerprint= at adoption to recheck it.',
     replay: '08 可不经模型重放：POST /recipes 用 replay.created（行 ID、步骤 ID 原样）→ 有 labels 时以 If-Match 当前版本 PUT /recipes/:id/classification → 按顺序以 X-KB-Client: agent POST /kitchen/batches，正文为 { batchVersion: "1", generator, items: [item] }，把 item.subject.recipeId 换成新菜谱 ID（version 与记录一致，指纹不变）→ 读 /recipes/:id/revisions/:version/eligibility 与记录比对。派生版本与换 ID 版本先 PUT 对应 document，再按记录的批次重放。',
     cases, cucumberDerived: derived, rowSwap,
