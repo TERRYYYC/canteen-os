@@ -141,7 +141,7 @@ export function prepareFavorites(body) {
 }
 
 export class FavoritesRepository {
-  constructor(db, recipes) { this.db = db; this.recipes = recipes; }
+  constructor(db, recipes, kitchen) { this.db = db; this.recipes = recipes; this.kitchen = kitchen; }
   one(sql, ...args) { return this.db.prepare(sql).get(...args); }
   all(sql, ...args) { return this.db.prepare(sql).all(...args); }
   run(sql, ...args) { return this.db.prepare(sql).run(...args); }
@@ -329,6 +329,8 @@ export class FavoritesRepository {
       this.run("UPDATE favorite_candidates SET status='approved',reviewer=?,review_note=?,recipe_id=?,recipe_version=?,reviewed_at=? WHERE id=?",
         body.reviewer,body.note,saved.body.id,saved.body.version,now,id);
       this.run("UPDATE favorite_source_items SET state='approved',updated_at=? WHERE id=?",now,item.id);
+      // ADR-0013 §2.3: still-valid AI roles, bindings and dish class follow the candidate into its next recipe revision.
+      this.kitchen?.applyOnTransfer({ candidateId:id,digest:candidate.digest,sourceItemId:item.id,recipeId:saved.body.id });
       return this.candidate(id);
     });
   }
