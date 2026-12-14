@@ -262,6 +262,9 @@ test('a candidate keeps its original document; results apply when it is saved', 
   assert.deepEqual(receipt.items[0].rows.map(x => x.role), ['recorded', 'recorded']);
   const unchanged = await ok(await call(f.app, 'GET', `/favorites/candidates/${candidate.id}`));
   assert.deepEqual(unchanged.recipe, candidate.recipe, 'candidate document is the original');
+  // The preview shows each row's use as judged for this dish, not the candidate's unchanged 'unspecified' original.
+  const preview = await ok(await call(f.app, 'GET', '/kitchen/proposals'));
+  assert.deepEqual(preview.groups.flatMap(group => group.rows).map(x => [x.name.zh, x.role]).sort(), [['牛里脊', 'main'], ['白胡椒粉', 'seasoning']].sort());
 
   const adoption = await adopt(f.app);
   assert.equal(adoption.receipt.applied.length, 2, 'adopted while still a candidate');

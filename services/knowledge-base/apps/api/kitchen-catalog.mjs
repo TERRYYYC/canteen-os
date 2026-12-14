@@ -526,7 +526,9 @@ export class KitchenCatalog {
         if (!groups.has(basis.key)) groups.set(basis.key, { key: basis.key, attributes: { category: identity.category, base: identity.base.trim(),
           ...Object.fromEntries(['part', 'form', 'variety'].filter(name => identity[name]).map(name => [name, identity[name].trim()])) }, names: new Map(), rows: [], batches: new Set() });
         const group = groups.get(basis.key);
-        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role: row.role ?? 'unspecified', fingerprint: print });
+        // Each row's use in its own dish: the saved role, or for a candidate the role recorded for it (its document never changes).
+        const role = this.rowField(row.id, 'role', print, row.role && row.role !== 'unspecified' ? row.role : null, lineages).value ?? 'unspecified';
+        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role, fingerprint: print });
         group.names.set(identity.standardName.zh.trim(), (group.names.get(identity.standardName.zh.trim()) ?? 0) + 1);
         group.batches.add(this.repo.one('SELECT batch_id FROM kitchen_results WHERE row_id=? AND field=\'ingredient\' AND fingerprint=? ORDER BY rowid DESC LIMIT 1', row.id, print).batch_id);
       }
