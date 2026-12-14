@@ -177,19 +177,24 @@ Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/descr
 
 ### 迁移
 
-格式 3 本身不需要新迁移：新字段都在修订文档（JSON）里，旧库打开后不改任何行。厨房目录迁移 007（05）把 `schemaVersion` 升到 7，附译迁移 008 升到 8，见下节。
+格式 3 本身不需要新迁移：新字段都在修订文档（JSON）里，旧库打开后不改任何行。厨房目录迁移 007（05）把 `schemaVersion` 升到 7，附译迁移 008、009 升到 9，见下节。
 
-## 英乌附译（ADR-0013 §3、§6，迁移 008）
+## 英乌附译（ADR-0013 §3、§6，迁移 008、009）
 
 模块说明见 [菜谱内容的英乌译文](../../../docs/modules/recipe-locales.md)。定位沿用 05 的共享定位器 `apps/api/kitchen-locator.mjs`：对象为菜谱修订、候选（ID + 摘要）或标准食材修订；目标为整道菜、食材行、步骤或标准食材记录本身；字段为 `title` `description` `name` `preparation` `original` `kitchenPrep.note` `kitchenPrep.size` `text`；指纹为 `fieldFingerprint(源文)`。定位器里的 `rawText` 是来源证据，不盘点、不附译，写入会被拒绝。
 
-- 迁移 008 新增 `content_translation_batches` 和只增不改的 `content_translations`，接在 05 的 007 之后，`schemaVersion` 为 8。备份清单计入这两张表。
+- 迁移 008 新增 `content_translation_batches` 和只增不改的 `content_translations`，接在 05 的 007 之后。迁移 009 给批次表加 `revises`：这一批是不是更正、更正哪个作业，首次写入时记下，之后不能改；之前写的批次为空，仍是普通批次，行和回执都不动。`schemaVersion` 为 9。备份清单计入这两张表。
 - 附译只在显式请求时返回：读接口加 `translations=1`（其他值 400）。Worker 只在页面的显示类读取上替调用方加；固定器读取不带，所以附译不进入快照哈希。`POST/PUT /recipes`、候选审核等写入响应不带附译，回执逐字节原样重放。
 - 带 `translations=1` 的读接口：`GET /recipes`（每项 `translations.title`）、`GET /recipes/:id`、`GET /recipes/:id/revisions/:v`、`GET /favorites/items`（`candidateSummary.translations.title`）、`GET /favorites/candidates/:id`、`GET /ingredients/:id`、`GET /ingredients/:id/revisions/:v`。形状 `{title?, description?: {en?|uk?: {text, origin:'machine'}}, ingredients?: {<行ID>: {<字段>: …}}, steps?: {<步骤ID>: {text: …}}, record?: {name: …}}`，`record` 只出现在标准食材上。只列文档本身缺的语言、且指纹与当前源文相同的机器译文。菜谱修订只借本修订、同一谱系更早的修订和所存自的候选，从不借更新的版本；标准食材只用确切版本自己的译文；行内名称以外的字段从其他修订借用时，还要求那一版该行的名称源文相同。同一落点有多条时取最近的修订，再取最新、再取 ID。没有时不带这个键。
 - 搜索：`GET /recipes?q=` 匹配标题和食材名的各语言原文，以及页面实际显示的那条机器译文（文档缺该语言、指纹仍相同、按上面的优先级选出）。人工值会遮住机器词，以最新更正为准。`GET /favorites/items?q=` 匹配最新候选的标题译文，带 `scope` 时匹配全部已译字段。`scope=visible` 只匹配受限视图看得到的字段：菜名、说明、行名、预处理、用量原话、厨房备注和尺寸、步骤，以及这些字段的译文；不含 `rawText`、未说清和来源证据。Worker 把采购的 `scope=recipe` 改成 `visible`。各语言都按 Unicode 折叠大小写。
 - `GET /translations/inventory?scope=missing|all&revision=<菜谱ID@版本>&ingredient=<标准食材ID@版本>`（每种最多 200 个）：当前可见的最新候选、未归档菜谱的当前版、标准食材的当前版，加上点名的历史版本（`pinned: true`）。历史版本按确切修订读取，不从当前版补；知识库里没有的点名修订列在 `missing: [{kind, id, version}]`，其余对象照常列出。每个字段含 `target`、`field`、`source`、`context`（行名）、`sourceHash` 和每种语言的 `document | machine | missing | not_needed`。
-- `POST /translations`：需 `X-KB-Client: agent`（否则 403 `AGENT_CLIENT_REQUIRED`）和 `Idempotency-Key`。请求 `{job:{id,batch,generator}, entries:[{subject:{kind:'candidate'|'recipe'|'ingredient',id,version}, target:{kind:'dish'|'ingredient'|'step'|'record',id}, field, lang, sourceHash, text}]}`，每批 1–500 条；标准食材只接受 `record` 目标的 `name`，任何对象都不接受 `rawText`。逐条返回 `written`、`unchanged`、`stale`、`protected`、`not_needed`、`rejected`（附 `reasons`）、`conflict`、`filled`（附 `by: {job, batch}`）、`missing_subject`、`missing_target`。同一批次换生成方式返回 409 `BATCH_GENERATOR_MISMATCH`，已停用批次返回 409 `BATCH_DISABLED`。
+- `POST /translations`：需 `X-KB-Client: agent`（否则 403 `AGENT_CLIENT_REQUIRED`）和 `Idempotency-Key`。请求 `{job:{id,batch,generator,revises?}, entries:[{subject:{kind:'candidate'|'recipe'|'ingredient',id,version}, target:{kind:'dish'|'ingredient'|'step'|'record',id}, field, lang, sourceHash, text}]}`，每批 1–500 条；标准食材只接受 `record` 目标的 `name`，任何对象都不接受 `rawText`。逐条返回 `written`、`unchanged`、`stale`、`protected`、`not_needed`、`rejected`（附 `reasons`）、`conflict`、`filled`（附 `by: {job, batch}`）、`superseded`（附 `by`）、`not_in_batch`、`missing_subject`、`missing_target`。同一批次换生成方式返回 409 `BATCH_GENERATOR_MISMATCH`，同一批次前后是否为更正、更正哪个作业不一致返回 409 `BATCH_REVISES_MISMATCH`，已停用批次返回 409 `BATCH_DISABLED`。
   - **补缺只补写入时仍缺的位置。** 逐条判断顺序：同键回执原样重放 → 源文 `stale` → 文档自有 `protected` → 核对 `rejected` → 本作业在该落点已有有效行时 `unchanged` 或 `conflict` → 读者此刻在该落点已看到机器译文（直接写给这一修订，或从更早修订、所存自的候选借来）时 `filled`，不写，`by` 是显示那条译文的作业和批次 → 否则 `written`。按写入时判断，不按收集时，所以收集后才补好的位置不会被迟到的答案改掉。本批次自己先写下的行（同一批分几次提交）不算别的批次。撤回让位置重新缺译后，新批次照常按各修订补上。
-  - **明确更正**：`job.revises` 写所修订的作业，自己的作业编号必须是 `<该作业>.r<n>`（否则 400），被修订作业下必须已有同一批次编号（否则 409 `REVISED_BATCH_NOT_FOUND`）。更正只替换这个批次或它更早的更正显示在落点上的文字；别的批次显示的仍是 `filled`；落点缺译时照常补上。不带 `revises` 的写入一律按补缺处理。
+  - **明确更正**：`job.revises` 写原作业，自己的作业编号必须是 `<原作业>.r<n>`（否则 400）；原作业下要有同一批次编号，而且那一批本身不是更正（否则 409 `REVISED_BATCH_NOT_FOUND`）。`revises` 参与请求内容校验，并在批次首次写入时记下。名字、请求键和后缀本身都不构成更正。更正按每个落点和语言判断：
+    - 原批在这个确切落点没有写过行（包括只是借给后一版的）：`not_in_batch`；
+    - 在用的是别的批次的文字（另一作业、只是名字像更正的普通批次、借来的别批译文）：`filled`；
+    - 在用的是同一原批编号更大的更正：`superseded`，迟到的低编号更正不会盖过新的；
+    - 在用的是原批本身或编号更小的更正，或者原批已停用、这里确实缺译：`written`，只追加新行。
+    - 不带 `revises` 的写入一律按补缺处理。
 - `POST /translations/batches/:job/:batch/disable {reason}`：需 agent 客户端。停用后该批译文不再显示、不参与搜索，行仍保留备查。本机作业把英、乌写成 `<批次>.en`、`<批次>.uk` 两个批次，可以分别撤回。
 

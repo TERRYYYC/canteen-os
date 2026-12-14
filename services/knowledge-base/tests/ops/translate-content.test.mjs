@@ -202,14 +202,17 @@ test('a late answer fills only the real gaps: a place another job filled after c
   for (const b of Object.keys(state.batches)) await respond(f.jobDir, b, unit => ({ en: EN[unit.source] ?? more[unit.source]?.[0], uk: UK[unit.source] ?? more[unit.source]?.[1] }));
   assert.match((await f.job('apply')).stdout, /"filled":1/);
   const record = JSON.parse(await readFile(join(f.jobDir, 'batches', `${batch}.applied.json`), 'utf8'));
-  assert.deepEqual(record.filled.map(x => [x.entry.subject.version, x.entry.field, x.entry.lang, x.by]), [['2', 'title', 'uk', { job: 'job-b', batch: '0001.uk' }]]);
+  assert.deepEqual(record.kept.map(x => [x.status, x.entry.subject.version, x.entry.field, x.entry.lang, x.by]), [['filled', '2', 'title', 'uk', { job: 'job-b', batch: '0001.uk' }]]);
+  // Another batch's place is never this batch's: version 2's Ukrainian title is not in its placed set, version 1's is.
+  const placed = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8')).batches[batch].placed.map(k => JSON.parse(k)).filter(k => k[5] === 'title' && k[6] === 'uk');
+  assert.deepEqual(placed.map(k => k[2]), ['1']);
   const shown = async (version, lang) => (await f.call('GET', `/recipes/${recipeId}/revisions/${version}?translations=1`)).json().translations.title[lang].text;
   assert.deepEqual([await shown(1, 'uk'), await shown(2, 'uk'), await shown(1, 'en'), await shown(2, 'en')], ['Суп-карі', 'Карі-суп', 'Soup curry', 'Soup curry']);
   assert.equal(JSON.parse((await f.job('report')).stdout).missing, 0);
   const coverage = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));
   assert.equal(coverage.batches.find(b => b.batch === batch).counts.filled, 1);
-  assert.deepEqual(coverage.filled.map(x => [x.batch, x.entry.subject.version, x.by.job]), [[batch, '2', 'job-b']]);
-  assert.match(await readFile(join(f.jobDir, 'coverage.md'), 'utf8'), /其他批次已先补好、本作业没有覆盖 1 处/);
+  assert.deepEqual(coverage.kept.map(x => [x.batch, x.status, x.entry.subject.version, x.by.job]), [[batch, 'filled', '2', 'job-b']]);
+  assert.match(await readFile(join(f.jobDir, 'coverage.md'), 'utf8'), /写入时原样保留、本作业没有改动 1 处[\s\S]*由 job-b\/0001\.uk 显示/);
 
   // A correction of the batch reaches only what it wrote: version 1, never job B's version 2.
   const file = join(f.jobDir, 'batches', `${batch}.response.json`), corrected = JSON.parse(await readFile(file, 'utf8'));
@@ -220,5 +223,5 @@ test('a late answer fills only the real gaps: a place another job filled after c
   // The report still counts what the batch left to job B after the correction, from the same records it lists.
   await f.job('report');
   const later = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));
-  assert.deepEqual([later.filled.length, later.batches.find(b => b.batch === batch).filled], [1, 1]);
+  assert.deepEqual([later.kept.length, later.batches.find(b => b.batch === batch).kept], [1, 1]);
 });

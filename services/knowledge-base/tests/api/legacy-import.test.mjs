@@ -150,7 +150,7 @@ test('SQLite backup/restore includes new evidence tables and exact original byte
   const f=await fixture(t,{image:true}), result=f.apply();
   const target=join(f.root,'backup'), restored=join(f.root,'restored');
   const manifest=await createBackup({dataDir:f.dataDir,targetDir:target});
-  assert.equal(manifest.database.schemaVersion,8);assert.equal(manifest.database.counts.legacy_imports,1);
+  assert.equal(manifest.database.schemaVersion,9);assert.equal(manifest.database.counts.legacy_imports,1);
   assert.equal(manifest.database.counts.legacy_files,5);assert.equal(manifest.database.counts.techniques,1);
   await restoreBackup({bundleDir:target,targetDir:restored});
   const {db}=openDatabase(join(restored,'knowledge.sqlite'));
@@ -201,12 +201,12 @@ test('001 database upgrades additively and its old backup remains restorable',as
   assert.equal(manifest.database.schemaVersion,1);assert.equal('legacy_imports' in manifest.database.counts,false);
   const upgraded=openDatabase(join(dataDir,'knowledge.sqlite'));
   try{
-    assert.equal(upgraded.schemaVersion,8);
+    assert.equal(upgraded.schemaVersion,9);
     assert.equal(upgraded.db.prepare('SELECT title FROM recipes WHERE id=?').get(id).title,'{"zh":"升级前的资料"}');
     assert.equal(count(upgraded.db,'legacy_imports'),0);
     assert.equal(upgraded.db.prepare('SELECT sha256 FROM schema_migrations WHERE version=1').get().sha256,createHash('sha256').update(originalDDL).digest('hex'));
   }finally{upgraded.db.close();}
   const restored=join(root,'restored');await restoreBackup({bundleDir:backup,targetDir:restored});
   const reopened=openDatabase(join(restored,'knowledge.sqlite'));
-  try{assert.equal(reopened.schemaVersion,8);assert.equal(count(reopened.db,'recipes'),1);}finally{reopened.db.close();}
+  try{assert.equal(reopened.schemaVersion,9);assert.equal(count(reopened.db,'recipes'),1);}finally{reopened.db.close();}
 });

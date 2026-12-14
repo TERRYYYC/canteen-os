@@ -256,13 +256,16 @@ export class ContentTranslations {
   }
 
   /**
-   * Writes one batch of machine translations; every entry is judged on its own and reported. A batch fills gaps: a
-   * place a reader already sees a translation at (written there, or borrowed from an earlier revision) is left as it
-   * is and reported `filled`, with the batch that shows. That is judged when the batch is written, not when it was
-   * collected, so an answer that arrives late never replaces text another batch put there meanwhile. Only an explicit
-   * correction (`job.revises`, its ID `<that job>.r<n>`) replaces text, and only text of the batch it names (the same
-   * batch ID under that job or an earlier correction of it); elsewhere it fills gaps like any batch. This batch's own
-   * rows (an earlier part of it) never count as another batch's.
+   * Writes one batch of machine translations; every entry is judged on its own, when it is written, and reported.
+   * Without `job.revises` a batch fills gaps: a place a reader already sees machine text at (written there, or
+   * borrowed from an earlier revision) is kept and reported `filled`, with the batch that shows, so an answer that
+   * arrives late never replaces text another batch put there after collect. This batch's own rows (an earlier part of
+   * it) never count as another batch's.
+   * With `job.revises` (ID `<that job>.r<n>`, recorded on the batch when it is first written) the batch corrects that
+   * job's batch of the same ID, place by place: only where that original batch itself wrote a row (`not_in_batch`
+   * otherwise), and only over the original's text or a correction recorded with a lower number (`superseded` by a
+   * higher one, `filled` by any other batch, a borrowed text included). A place left truly missing (the original
+   * withdrawn) is restored. Names and keys alone never make a correction.
    */
   write(body, headers) {
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['job', 'entries'].includes(k))) fail(400, 'INVALID_TRANSLATIONS', '译文批次格式不正确。');
@@ -272,12 +275,20 @@ export class ContentTranslations {
       fail(400, 'INVALID_TRANSLATIONS', '需要作业编号、批次编号和生成方式。');
     }
     const revises = job.revises;
-    const correctionOf = id => id.startsWith(`${revises}.r`) && /^[1-9][0-9]{0,5}$/.test(id.slice(revises.length + 2));
-    if (revises !== undefined && (typeof revises !== 'string' || !SLUG.test(revises) || !correctionOf(job.id))) {
+    const numberOf = id => id.startsWith(`${revises}.r`) && /^[1-9][0-9]{0,5}$/.test(id.slice(revises.length + 2)) ? Number(id.slice(revises.length + 2)) : null;
+    if (revises !== undefined && (typeof revises !== 'string' || !SLUG.test(revises) || numberOf(job.id) === null)) {
       fail(400, 'INVALID_TRANSLATIONS', '更正要写明所修订的作业，作业编号为「原作业.r序号」。');
     }
-    /** Text of the corrected batch: that batch ID under the revised job or an earlier correction of it. */
-    const corrected = row => revises !== undefined && row.batch_id === job.batch && (row.job_id === revises || correctionOf(row.job_id));
+    const revision = revises === undefined ? null : numberOf(job.id);
+    // The number of a row's batch in the corrected batch's line: 0 the original, n its correction recorded as `.r<n>`,
+    // null anything else (another batch, or an ordinary batch named like a correction).
+    const recorded = new Map();
+    const lineNumber = row => {
+      if (row.batch_id !== job.batch) return null;
+      if (row.job_id === revises) return 0;
+      if (!recorded.has(row.job_id)) recorded.set(row.job_id, this.one('SELECT revises FROM content_translation_batches WHERE job_id=? AND batch_id=?', row.job_id, row.batch_id)?.revises ?? null);
+      return recorded.get(row.job_id) === revises ? numberOf(row.job_id) : null;
+    };
     if (!Array.isArray(body.entries) || !body.entries.length || body.entries.length > MAX_ENTRIES) fail(400, 'INVALID_TRANSLATIONS', `每批 1 到 ${MAX_ENTRIES} 条。`);
     for (const entry of body.entries) {
       const target = entry?.target;
@@ -297,13 +308,16 @@ export class ContentTranslations {
         return { status: receipt.http_status, body: JSON.parse(receipt.response), replayed: true };
       }
       const now = new Date().toISOString();
-      const batch = this.one('SELECT generator,disabled_at FROM content_translation_batches WHERE job_id=? AND batch_id=?', job.id, job.batch);
+      const batch = this.one('SELECT generator,disabled_at,revises FROM content_translation_batches WHERE job_id=? AND batch_id=?', job.id, job.batch);
       if (batch && batch.generator !== job.generator) fail(409, 'BATCH_GENERATOR_MISMATCH', '同一批次的生成方式不同。');
+      if (batch && (batch.revises ?? null) !== (revises ?? null)) fail(409, 'BATCH_REVISES_MISMATCH', '同一批次是否为更正、更正哪个作业，要与首次写入时一致。');
       if (batch?.disabled_at) fail(409, 'BATCH_DISABLED', '这个批次已停用。');
-      if (revises !== undefined && !this.one('SELECT 1 FROM content_translation_batches WHERE job_id=? AND batch_id=?', revises, job.batch)) {
-        fail(409, 'REVISED_BATCH_NOT_FOUND', '要更正的批次不存在。');
+      if (revises !== undefined) {
+        // The corrected batch is an original one of that job: a correction never revises another correction.
+        const original = this.one('SELECT revises FROM content_translation_batches WHERE job_id=? AND batch_id=?', revises, job.batch);
+        if (!original || original.revises !== null) fail(409, 'REVISED_BATCH_NOT_FOUND', '要更正的原批不存在；revises 要写原作业。');
       }
-      if (!batch) this.db.prepare('INSERT INTO content_translation_batches(job_id,batch_id,generator,created_at) VALUES(?,?,?,?)').run(job.id, job.batch, job.generator.trim(), now);
+      if (!batch) this.db.prepare('INSERT INTO content_translation_batches(job_id,batch_id,generator,created_at,revises) VALUES(?,?,?,?,?)').run(job.id, job.batch, job.generator.trim(), now, revises ?? null);
       const documents = new Map(), shown = new Map(), counts = {}, results = [];
       body.entries.forEach((entry, index) => {
         const subjectKey = `${entry.subject.kind}\u0000${entry.subject.id}\u0000${entry.subject.version}`;
@@ -336,8 +350,14 @@ export class ContentTranslations {
               shown.set(subjectKey, this.index(this.lineage(subject), null, current(loaded.document), { job: job.id, batch: job.batch }));
             }
             const hit = shown.get(subjectKey).get(`${key(entry.target.kind, entry.target.id, entry.field)}\u0000${entry.lang}\u0000${entry.sourceHash}`);
-            if (hit && !corrected(hit.row)) {
-              status = 'filled';
+            // A correction reaches only a place its original batch itself wrote (a row there, withdrawn or not).
+            const wrote = revises === undefined || this.one(`SELECT 1 FROM content_translations WHERE subject_kind=? AND subject_id=? AND subject_version=? AND target_kind=?
+              AND target_id=? AND field=? AND lang=? AND source_hash=? AND job_id=? AND batch_id=?`, entry.subject.kind, entry.subject.id, entry.subject.version,
+              entry.target.kind, entry.target.id, entry.field, entry.lang, entry.sourceHash, revises, job.batch);
+            const line = hit && revises !== undefined ? lineNumber(hit.row) : null;
+            if (!wrote) status = 'not_in_batch';
+            else if (hit && (line === null || line > revision)) {
+              status = line === null ? 'filled' : 'superseded';
               by = { job: hit.row.job_id, batch: hit.row.batch_id };
             } else {
               this.db.prepare(`INSERT INTO content_translations(id,subject_kind,subject_id,subject_version,target_kind,target_id,field,lang,source_hash,text,origin,job_id,batch_id,created_at)

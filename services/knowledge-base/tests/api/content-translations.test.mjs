@@ -204,7 +204,7 @@ test('translation rows and batches are append-only in SQLite', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
   const app = await buildApp({ dataDir });
   t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
-  assert.equal((await request(app, 'GET', '/health')).json().schemaVersion, 8);
+  assert.equal((await request(app, 'GET', '/health')).json().schemaVersion, 9);
   await candidate(app);
   const item = (await request(app, 'GET', '/translations/inventory')).json().items[0];
   await write(app, 'en', { job: job('b1'), entries: entries(item, EN, 'en') });
@@ -214,6 +214,7 @@ test('translation rows and batches are append-only in SQLite', async t => {
     assert.throws(() => db.exec("UPDATE content_translations SET text='x'"), /append-only/);
     assert.throws(() => db.exec('DELETE FROM content_translations'), /append-only/);
     assert.throws(() => db.exec("UPDATE content_translation_batches SET generator='x'"), /disabled once/);
+    assert.throws(() => db.exec("UPDATE content_translation_batches SET revises='job-test'"), /disabled once/, 'whether a batch is a correction is fixed when it is first written');
     assert.throws(() => db.exec('DELETE FROM content_translation_batches'), /kept/);
   } finally { db.close(); }
 });
@@ -488,38 +489,122 @@ test('a late gap fill keeps what another batch already shows and still fills the
   assert.deepEqual((await write(app, 'a-uk-other', { job: jobA('0006.uk'), entries: [at(t1, 'uk', 'Карі суп')] })).json().counts, { conflict: 1 });
 });
 
-test('an explicit correction replaces only the text of the batch it revises, never another batch\'s, and may fill a real gap; it names its job and an existing batch', async t => {
+/** Direct rows of one field and language, in write order: [version, job, text]. Read beside the running app. */
+async function directRows(dataDir, field = 'title', lang = 'uk') {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(dataDir, 'knowledge.sqlite'), { readOnly: true });
+  try { return db.prepare('SELECT subject_version AS v, job_id AS job, text FROM content_translations WHERE field=? AND lang=? ORDER BY rowid').all(field, lang).map(r => [r.v, r.job, r.text]); }
+  finally { db.close(); }
+}
+
+test('an explicit correction names the original job and batch: it changes only places that batch wrote, never another batch\'s text or a newer revision, and a replay adds nothing (Astra, review of the correction draft)', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
   const app = await buildApp({ dataDir });
   t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
-  const { place, shown } = await twoVersions(app);
+  const { recipeId, place, shown } = await twoVersions(app);
   const [t1, t2] = [place('1', 'title'), place('2', 'title')];
+  const words = async lang => [await shown('1', 'title', lang), await shown('2', 'title', lang)];
+  const fix = (job, n) => ({ id: `${job}.r${n}`, batch: '0001.uk', generator: 'test translator v2', revises: job });
+  const jobA = batch => ({ id: 'job-a', batch, generator: 'test translator v1' });
+
+  // Job B fills version 2 first. Job A's late batch fills version 1 and writes no row for version 2.
   await write(app, 'b-uk', { job: { id: 'job-b', batch: '0001.uk', generator: 'test translator v2' }, entries: [at(t2, 'uk', 'Карі-суп')] });
-  await write(app, 'a-uk', { job: { id: 'job-a', batch: '0001.uk', generator: 'test translator v1' }, entries: [at(t1, 'uk', 'Суп-карі'), at(t2, 'uk', 'Суп-карі')] });
-  const revision = (n, batch) => ({ id: `job-a.r${n}`, batch, generator: 'test translator v1', revises: 'job-a' });
+  const lateBody = { job: jobA('0001.uk'), entries: [at(t1, 'uk', 'Суп-карі'), at(t2, 'uk', 'Суп-карі')] };
+  const late = await write(app, 'a-uk', lateBody);
+  assert.deepEqual(late.json().results.map(r => r.status), ['written', 'filled']);
+  assert.deepEqual((await directRows(dataDir)).filter(([v, job]) => v === '2' && job === 'job-a'), [], 'no direct row of job A for version 2');
+  await write(app, 'a-en', { job: jobA('0001.en'), entries: [at(t1, 'en', 'Soup curry'), at(t2, 'en', 'Soup curry')] });
 
-  // A plain write by another job is no correction: job A's answer stays.
-  assert.deepEqual((await write(app, 'x-uk', { job: { id: 'job-x', batch: '0001.uk', generator: 'test translator v4' }, entries: [at(t1, 'uk', 'Карі суп')] })).json().results.map(r => r.status), ['filled']);
-  assert.equal(await shown('1', 'title', 'uk'), 'Суп-карі');
-  // Job A's correction of batch 0001.uk replaces its own text in version 1; version 2 stays job B's.
-  const fixed = await write(app, 'a-uk-r1', { job: revision(1, '0001.uk'), entries: [at(t1, 'uk', 'Карі суп'), at(t2, 'uk', 'Карі суп')] });
-  assert.deepEqual(fixed.json().results.map(r => [r.status, r.by ?? null]), [['written', null], ['filled', { job: 'job-b', batch: '0001.uk' }]]);
-  assert.deepEqual([await shown('1', 'title', 'uk'), await shown('2', 'title', 'uk')], ['Карі суп', 'Карі-суп']);
-  // A later correction of the same batch replaces the earlier correction.
-  assert.deepEqual((await write(app, 'a-uk-r2', { job: revision(2, '0001.uk'), entries: [at(t1, 'uk', 'Суп карі')] })).json().counts, { written: 1 });
-  assert.equal(await shown('1', 'title', 'uk'), 'Суп карі');
-  // A correction of another batch of job A does not reach batch 0001's text.
-  const c1 = place('1', 'name', CURRY);
-  await write(app, 'a-uk-2', { job: { id: 'job-a', batch: '0002.uk', generator: 'test translator v1' }, entries: [at(c1, 'uk', UK[`${CURRY}:name`])] });
-  assert.deepEqual((await write(app, 'a-uk-r3', { job: revision(3, '0002.uk'), entries: [at(t1, 'uk', 'Суп-карі')] })).json().results.map(r => [r.status, r.by]),
-    [['filled', { job: 'job-a.r2', batch: '0001.uk' }]]);
-  // Once its batch is withdrawn, a correction may fill the real gap that left.
-  assert.equal((await request(app, 'POST', '/translations/batches/job-a/0002.uk/disable', { reason: '工程测试：撤回' })).statusCode, 200);
-  assert.deepEqual((await write(app, 'a-uk-r3b', { job: revision(3, '0002.uk'), entries: [at(c1, 'uk', 'Порошок карі')] })).json().counts, { written: 1 });
+  // A.r1 has no say over version 2: job A's batch 0001.uk never wrote it.
+  assert.deepEqual((await write(app, 'a-r1', { job: fix('job-a', 1), entries: [at(t2, 'uk', 'Карі суп')] })).json().results, [{ index: 0, status: 'not_in_batch' }]);
+  // B.r1 names job B and its batch, so it appends a correction for version 2 only.
+  const fixBody = { job: fix('job-b', 1), entries: [at(t2, 'uk', 'Карі суп')] };
+  const corrected = await write(app, 'b-r1', fixBody);
+  assert.deepEqual(corrected.json().results, [{ index: 0, status: 'written' }]);
+  assert.deepEqual(await words('uk'), ['Суп-карі', 'Карі суп']);
+  // A newer revision first and an older one later: at that place the older one is superseded.
+  assert.deepEqual((await write(app, 'b-r3', { job: fix('job-b', 3), entries: [at(t2, 'uk', 'Суп з карі')] })).json().counts, { written: 1 });
+  const older = await write(app, 'b-r2', { job: fix('job-b', 2), entries: [at(t2, 'uk', 'Суп із карі')] });
+  assert.deepEqual(older.json().results, [{ index: 0, status: 'superseded', by: { job: 'job-b.r3', batch: '0001.uk' } }]);
+  assert.deepEqual(await words('uk'), ['Суп-карі', 'Суп з карі']);
 
-  // A correction carries the job it revises in its own ID, and revises a batch that job has.
-  assert.equal((await write(app, 'bad-id', { job: { id: 'job-x', batch: '0001.uk', generator: 'g', revises: 'job-a' }, entries: [at(t1, 'uk', 'Суп карі')] })).statusCode, 400);
-  const missing = await write(app, 'bad-batch', { job: revision(4, '0099.uk'), entries: [at(t1, 'uk', 'Суп карі')] });
-  assert.equal(missing.statusCode, 409, missing.body);
-  assert.equal(missing.json().error.code, 'REVISED_BATCH_NOT_FOUND');
+  // Replays under the original keys return the original receipts and change nothing: words, the other language, rows.
+  const rows = await directRows(dataDir);
+  assert.deepEqual(rows, [['2', 'job-b', 'Карі-суп'], ['1', 'job-a', 'Суп-карі'], ['2', 'job-b.r1', 'Карі суп'], ['2', 'job-b.r3', 'Суп з карі']]);
+  for (const [key, body, original] of [['b-r1', fixBody, corrected], ['a-uk', lateBody, late]]) {
+    const replay = await write(app, key, body);
+    assert.deepEqual([replay.headers['idempotency-replayed'], replay.json()], ['true', original.json()], key);
+  }
+  assert.deepEqual(await directRows(dataDir), rows);
+  assert.deepEqual([await words('uk'), await words('en')], [['Суп-карі', 'Суп з карі'], ['Soup curry', 'Soup curry']]);
+
+  // A person's value comes before any correction.
+  const signed = structuredClone((await request(app, 'GET', `/recipes/${recipeId}`)).json().recipe);
+  signed.title = { zh: '汤咖喱', uk: 'Суп-карі від шефа' };
+  assert.equal((await request(app, 'PUT', `/recipes/${recipeId}`, signed, { 'idempotency-key': 'fix-v3', 'if-match': '"v2"' })).statusCode, 200);
+  assert.deepEqual((await write(app, 'b-r4', { job: fix('job-b', 4), entries: [at({ ...t2, subject: { ...t2.subject, version: '3' } }, 'uk', 'Суп')] })).json().counts, { protected: 1 });
+
+  // The marker is checked: the ID carries the original job and a number, the original batch exists and is not itself
+  // a correction, and a batch keeps the kind it was first written as.
+  assert.equal((await write(app, 'bad-id', { job: { ...fix('job-b', 5), id: 'job-x' }, entries: [at(t2, 'uk', 'Суп')] })).statusCode, 400);
+  const code = async (key, job) => (await write(app, key, { job, entries: [at(t2, 'uk', 'Суп')] })).json().error?.code;
+  assert.equal(await code('no-batch', { ...fix('job-b', 5), batch: '0099.uk' }), 'REVISED_BATCH_NOT_FOUND');
+  assert.equal(await code('of-a-fix', { id: 'job-b.r1.r1', batch: '0001.uk', generator: 'g', revises: 'job-b.r1' }), 'REVISED_BATCH_NOT_FOUND');
+  assert.equal(await code('kind-changed', { id: 'job-b.r1', batch: '0001.uk', generator: 'test translator v2' }), 'BATCH_REVISES_MISMATCH');
+});
+
+test('a correction is judged by what its batch actually wrote and what is recorded as its revision, place by place, never by names or borrowed text (Astra, scope cases of the correction draft)', async () => {
+  const fix = n => ({ id: `job-b.r${n}`, batch: '0001.uk', generator: 'offline-probe', revises: 'job-b' });
+  const plain = (id, batch = '0001.uk') => ({ id, batch, generator: 'offline-probe' });
+  // Steps: [job or 'disable' (job-b/0001.uk), {version: text}, statuses, words of v1 and v2 after it]; then direct rows.
+  const cases = {
+    inherited: [[[plain('job-b'), { 1: 'Суп-карі' }, ['written'], ['Суп-карі', 'Суп-карі']],
+      [fix(1), { 2: 'Карі суп' }, ['not_in_batch'], ['Суп-карі', 'Суп-карі']]],
+    [['1', 'job-b', 'Суп-карі']]],
+    direct: [[[plain('job-b'), { 1: 'Суп-карі', 2: 'Карі-суп' }, ['written', 'written'], ['Суп-карі', 'Карі-суп']],
+      [fix(1), { 2: 'Карі суп' }, ['written'], ['Суп-карі', 'Карі суп']]],
+    [['1', 'job-b', 'Суп-карі'], ['2', 'job-b', 'Карі-суп'], ['2', 'job-b.r1', 'Карі суп']]],
+    similarName: [[[plain('job-b.r1'), { 2: 'Карі-суп' }, ['written'], [null, 'Карі-суп']],
+      [plain('job-b'), { 1: 'Суп-карі' }, ['written'], ['Суп-карі', 'Карі-суп']],
+      [fix(2), { 2: 'Карі суп' }, ['not_in_batch'], ['Суп-карі', 'Карі-суп']]],
+    [['2', 'job-b.r1', 'Карі-суп'], ['1', 'job-b', 'Суп-карі']]],
+    suffixOnly: [[[plain('job-b'), { 1: 'Суп-карі', 2: 'Карі-суп' }, ['written', 'written'], ['Суп-карі', 'Карі-суп']],
+      ['disable', null, null, [null, null]],
+      [plain('job-b.r1'), { 2: 'Суп з карі' }, ['written'], [null, 'Суп з карі']],
+      [fix(2), { 2: 'Суп із карі' }, ['filled'], [null, 'Суп з карі']]],
+    [['1', 'job-b', 'Суп-карі'], ['2', 'job-b', 'Карі-суп'], ['2', 'job-b.r1', 'Суп з карі']]],
+    mixedOrder: [[[plain('job-b'), { 1: 'Суп-карі', 2: 'Карі-суп' }, ['written', 'written'], ['Суп-карі', 'Карі-суп']],
+      [fix(3), { 1: 'Суп з карі' }, ['written'], ['Суп з карі', 'Карі-суп']],
+      [fix(2), { 1: 'Суп із карі', 2: 'Карі суп' }, ['superseded', 'written'], ['Суп з карі', 'Карі суп']]],
+    [['1', 'job-b', 'Суп-карі'], ['2', 'job-b', 'Карі-суп'], ['1', 'job-b.r3', 'Суп з карі'], ['2', 'job-b.r2', 'Карі суп']]],
+    // The original batch withdrawn and the place truly missing: its correction may restore it.
+    restore: [[[plain('job-b'), { 1: 'Суп-карі', 2: 'Карі-суп' }, ['written', 'written'], ['Суп-карі', 'Карі-суп']],
+      ['disable', null, null, [null, null]],
+      [fix(1), { 2: 'Карі суп' }, ['written'], [null, 'Карі суп']]],
+    [['1', 'job-b', 'Суп-карі'], ['2', 'job-b', 'Карі-суп'], ['2', 'job-b.r1', 'Карі суп']]],
+    // Another batch of the same job is another batch: its correction does not reach batch 0001's place.
+    otherBatch: [[[plain('job-b'), { 2: 'Карі-суп' }, ['written'], [null, 'Карі-суп']],
+      [plain('job-b', '0002.uk'), { 1: 'Суп-карі' }, ['written'], ['Суп-карі', 'Карі-суп']],
+      [{ ...fix(1), batch: '0002.uk' }, { 1: 'Карі суп', 2: 'Карі суп' }, ['written', 'not_in_batch'], ['Карі суп', 'Карі-суп']]],
+    [['2', 'job-b', 'Карі-суп'], ['1', 'job-b', 'Суп-карі'], ['1', 'job-b.r1', 'Карі суп']]],
+  };
+  for (const [name, [steps, expectedRows]] of Object.entries(cases)) {
+    const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+    const app = await buildApp({ dataDir });
+    try {
+      const { place, shown } = await twoVersions(app);
+      for (const [n, [job, texts, statuses, words]] of steps.entries()) {
+        if (job === 'disable') assert.equal((await request(app, 'POST', '/translations/batches/job-b/0001.uk/disable', { reason: '工程测试：停用原批' })).statusCode, 200);
+        else {
+          const body = { job, entries: Object.entries(texts).map(([version, text]) => at(place(version, 'title'), 'uk', text)) };
+          const response = await write(app, `${name}-${n}`, body);
+          assert.deepEqual(response.json().results?.map(r => r.status), statuses, `${name} step ${n}: ${response.body}`);
+          const replay = await write(app, `${name}-${n}`, body);
+          assert.deepEqual([replay.headers['idempotency-replayed'], replay.body], ['true', response.body], `${name} step ${n} replays its receipt`);
+        }
+        assert.deepEqual([await shown('1', 'title', 'uk'), await shown('2', 'title', 'uk')], words, `${name} step ${n} words`);
+      }
+      assert.deepEqual(await directRows(dataDir), expectedRows, `${name} direct rows`);
+    } finally { await app.close(); await rm(dataDir, { recursive: true, force: true }); }
+  }
 });

@@ -15,15 +15,15 @@ const script = fileURLToPath(new URL('../../scripts/migrate-database.mjs', impor
 test('deployment migration uses application ledger and reruns without losing rows', async t => {
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'canteen-migrate-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const first = JSON.parse((await execute(process.execPath, [script, directory, '8'])).stdout);
-  assert.equal(first.schemaVersion, 8);
+  const first = JSON.parse((await execute(process.execPath, [script, directory, '9'])).stdout);
+  assert.equal(first.schemaVersion, 9);
   const file = path.join(directory, 'knowledge.sqlite');
   const db = new DatabaseSync(file);
   try {
-    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 8);
+    assert.equal(db.prepare('SELECT count(*) n FROM schema_migrations').get().n, 9);
     db.prepare('INSERT INTO recipes(id,title) VALUES(?,?)').run(randomUUID(), '{"zh":"保留这道菜"}');
   } finally { db.close(); }
-  await execute(process.execPath, [script, directory, '8']);
+  await execute(process.execPath, [script, directory, '9']);
   const reopened = new DatabaseSync(file, { readOnly: true });
   try { assert.equal(reopened.prepare('SELECT count(*) n FROM recipes').get().n, 1); } finally { reopened.close(); }
 });
@@ -31,6 +31,6 @@ test('deployment migration uses application ledger and reruns without losing row
 test('manifest schema mismatch fails before creating or migrating database', async t => {
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'canteen-mismatch-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  await assert.rejects(execute(process.execPath, [script, directory, '9']), /Manifest schema version differs/);
+  await assert.rejects(execute(process.execPath, [script, directory, '10']), /Manifest schema version differs/);
   await assert.rejects(fs.stat(path.join(directory, 'knowledge.sqlite')), { code: 'ENOENT' });
 });
