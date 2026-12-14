@@ -16,6 +16,16 @@ export {createKnowledgeApi} from ${JSON.stringify(join(here,'../src/api/knowledg
  resolveDir:dirname(entry),loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
 const fixture=JSON.parse(await readFile(join(here,'../../core/test/fixtures/weekly-synthetic.json'),'utf8'));
+/**
+ * One item of 05's GET /knowledge/kitchen/catalog (977f0c4 shape) for a recipe in 08's internal model. The three
+ * eligibility fields sit at the top level under the contract names until 05's handoff gives their path; `incomplete`
+ * leaves them out, as 05's interface commit does today.
+ */
+const field=(value,judged)=>judged?{value,status:value===null?'unknown':'classified',origin:'ai'}:{value:null,status:'missing',origin:null};
+const catalogItem=(r,{incomplete=false}={})=>({recipeId:r.id,version:r.version,title:r.title,course:r.judgment?.course??null,composition:r.judgment?.composition??null,
+ classification:{fingerprint:r.judgment?.fingerprint??'0'.repeat(64),course:field(r.judgment?.course??null,!!r.judgment),composition:field(r.judgment?.composition??null,!!r.judgment)},
+ ingredientCount:r.ingredientCount??3,stepCount:2,updatedAt:'2026-12-13T00:00:00.000Z',
+ ...(r.judgment&&!incomplete?{standalone:r.judgment.standalone,containsAnimalIngredients:r.judgment.containsAnimalIngredients,meatSlotEligible:r.judgment.meatSlotEligible}:{})});
 
 class Element{
  constructor(tag='',text=''){this.tagName=tag.toUpperCase();this.text=text;this.children=[];this.attrs={};this.listeners={};this.style={};this.value='';this.disabled=false;this.validity={badInput:false};this.parentNode=null;this.classList={add:x=>this.setAttribute('class',`${this.attrs.class??''} ${x}`),remove:x=>this.setAttribute('class',(this.attrs.class??'').split(' ').filter(c=>c!==x).join(' '))};}
@@ -43,7 +53,7 @@ const MEAT05=R('合成荤菜 05');
 let serial=0;
 
 /** A controlled week: plan week-2026-51 (or another id), one fixed knowledge dish on Monday, a paged recipe list. */
-async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2026-12-20'},meals,recipes=fixture.recipes,materialize,pageSize=15}={}){
+async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2026-12-20'},meals,recipes=fixture.recipes,materialize,pageSize=15,incomplete=false}={}){
  globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:`#/admin/plan/${planId}`};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
@@ -62,11 +72,10 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
  const kbFetch=async(url,init={})=>{const u=new URL(url),method=init.method??'GET';
   if(method==='GET'){
    kbReads.push(u.pathname+u.search);
-   if(u.pathname==='/knowledge/recipes'){
-    // The service may return fewer than asked: the page must follow every cursor.
-    const start=Number(u.searchParams.get('cursor')?.slice(1)??0),list=recipes.slice(start,start+pageSize);
-    return Response.json({items:list.map(r=>({id:r.id,title:r.title,tags:[],version:r.version,updatedAt:'2026-12-13T00:00:00.000Z',...(r.classification?{classification:r.classification}:{})})),nextCursor:start+pageSize<recipes.length?`p${start+pageSize}`:null});
-   }
+   // The service may return fewer than asked: the page must follow every cursor.
+   const page=list=>{const start=Number(u.searchParams.get('cursor')?.slice(1)??0);return {list:list.slice(start,start+pageSize),nextCursor:start+pageSize<list.length?`p${start+pageSize}`:null};};
+   if(u.pathname==='/knowledge/recipes'){const {list,nextCursor}=page(recipes);return Response.json({items:list.map(r=>({id:r.id,title:r.title,tags:[],version:r.version,updatedAt:'2026-12-13T00:00:00.000Z'})),nextCursor});}
+   if(u.pathname==='/knowledge/kitchen/catalog'){const {list,nextCursor}=page([...recipes].sort((a,b)=>a.id<b.id?-1:1));return Response.json({items:list.map(r=>catalogItem(r,{incomplete})),nextCursor});}
    if(u.pathname==='/knowledge/favorites/items')return Response.json({items:[{id:'item-1',candidateSummary:{candidateId:'44444444-4444-4444-8444-444444444444',title:{zh:'候选汤',en:'Candidate soup'},status:'needs_review'}}],nextCursor:null});
    return Response.json({error:{code:'not_found',message:'no'}},{status:404});
   }
@@ -86,7 +95,7 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
  return {head,teamWrites,kbWrites,kbReads,mount,flush,saved:()=>saved,
   // Reopening is a fresh page load: a new module instance, API and renderer over the same saved state.
   async reopen(){api.dispose();document.body.replaceChildren();page=await import(`${pathToFileURL(file)}?case=${++serial}`);instance();},
-  cleanup(){api.dispose();document.body.replaceChildren();delete globalThis.crypto.getRandomValues;}};
+  recipes,cleanup(){api.dispose();document.body.replaceChildren();delete globalThis.crypto.getRandomValues;}};
 }
 async function openWeekly(f,el){focus(el,'weekly-open').click();await f.flush();assert.ok(panel(el),'the weekly panel opens');}
 async function generate(f,el){focus(el,'weekly-generate').click();await f.flush();}
@@ -103,14 +112,17 @@ test('the plan page offers weekly suggestions: Monday to Friday lunch, three dis
   const before=f.kbReads.length;
   await generate(f,el);
   // Every page of saved recipes was read for the suggestion; candidates are never offered.
-  assert.deepEqual(f.kbReads.slice(before).map(r=>[r.split('?')[0],new URL(`https://x${r}`).searchParams.get('cursor')]),[['/knowledge/recipes',null],['/knowledge/recipes','p15'],['/knowledge/recipes','p30']]);
+  assert.deepEqual(f.kbReads.slice(before).map(r=>[r.split('?')[0],new URL(`https://x${r}`).searchParams.get('cursor'),new URL(`https://x${r}`).searchParams.get('limit')]),
+   [['/knowledge/kitchen/catalog',null,'100'],['/knowledge/kitchen/catalog','p15','100'],['/knowledge/kitchen/catalog','p30','100']]);
   const list=items(el);
   assert.equal(list.length,20,'Monday keeps its fixed dish and four meals of four are suggested, plus three on Monday');
   assert.equal(list.filter(item=>item.source==='existing').length,1);
   assert.equal(new Set(list.map(item=>item.key)).size,20,'no dish twice');
   assert.ok(!list.some(item=>item.key===recipeKey('44444444-4444-4444-8444-444444444444')));
   assert.equal(all(el,'data-weekly-gap').length,0);
-  assert.match(by(el,'data-weekly-unclassified').textContent,/3/);
+  assert.equal(by(el,'data-weekly-excluded','judgment').attrs['data-weekly-count'],'3');
+  assert.deepEqual(all(by(el,'data-weekly-excluded','judgment'),'data-weekly-reason').map(x=>x.attrs['data-weekly-reason']),['missing','missing','missing']);
+  assert.equal(by(el,'data-weekly-excluded','unsuitable').attrs['data-weekly-count'],'4');
   assert.deepEqual(f.teamWrites,[],'preview never writes the plan');
   assert.deepEqual(f.kbWrites,[],'preview never fixes or saves recipes');
   assert.equal(save(el).disabled,true,'preview leaves the draft unchanged');
@@ -246,7 +258,8 @@ test('a lock that the draft now repeats is reported, not placed twice; an older 
 
 test('six saved recipes: the gaps name the day, meal and kind, and adoption adds only what was placed',async()=>{
  const six=[['陈皮排骨','main','meat'],['烧椒豆花牛肉','main','meat'],['古法羊腩煲','main','meat'],['汤咖喱','soup'],['芒果、草莓及奥利奥糯米糍','dessert'],['游龙戏凤饺子馅','staple']]
-  .map(([zh,course,composition],i)=>({id:`6a000000-0000-4000-8000-00000000000${i+1}`,version:1,title:{zh},classification:{course,...(composition?{composition}:{})}}));
+  .map(([zh,course,composition],i)=>({id:`6a000000-0000-4000-8000-00000000000${i+1}`,version:1,title:{zh},
+   judgment:{fingerprint:String(i+1).padStart(64,'6'),course,composition:composition??null,standalone:course!=='staple',containsAnimalIngredients:composition==='meat'?true:null,meatSlotEligible:composition==='meat'}}));
  const f=await setup({recipes:six,meals:[]});try{
   const el=await f.mount('zh');
   await openWeekly(f,el);await generate(f,el);
@@ -263,7 +276,7 @@ test('six saved recipes: the gaps name the day, meal and kind, and adoption adds
 });
 
 test('adoption waits while Add is fixing a dish: the Add write finishes first and adoption only starts after it',async()=>{
- const target=R('合成未分类 01').id;let open;const gate=new Promise(resolve=>{open=resolve;});
+ const target=R('合成未判断 01').id;let open;const gate=new Promise(resolve=>{open=resolve;});
  const f=await setup({materialize:async write=>{if(write.path.endsWith(target))await gate;return undefined;}});
  try{
   const el=await f.mount('en');
@@ -316,5 +329,56 @@ test('a redraw during adoption (another language) leaves the draft alone; adopti
   assert.ok(writes>=1);
   save(el).click();await f.flush();
   assert.equal(f.teamWrites.at(-1).body.meals.length,1+total);
+ }finally{f.cleanup();}
+});
+
+test('before adopting, every chosen version and judgment is read again: a meat verdict that turned to no stops it, nothing is fixed and the draft stays',async()=>{
+ const recipes=structuredClone(fixture.recipes);
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  const meat=suggested(el).find(item=>item.role==='meat');
+  const recipe=f.recipes.find(r=>recipeKey(r.id)===meat.key);
+  // A person corrects the same version after the preview: seasoning only, not a meat dish.
+  recipe.judgment={...recipe.judgment,meatSlotEligible:false,fingerprint:'e'.repeat(64)};
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.deepEqual(f.kbWrites,[],'nothing is fixed');
+  assert.equal(save(el).disabled,true,'the draft is unchanged');
+  assert.ok(panel(el),'the preview stays open');
+  assert.deepEqual(all(el,'data-weekly-change').map(x=>x.attrs['data-weekly-change']),['judgment']);
+  // The preview is drawn again with the new verdict: that dish no longer holds a meat place.
+  assert.notEqual(items(el).find(item=>item.key===meat.key)?.role,'meat');
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.equal(panel(el),undefined,'once looked at, the redrawn week adopts');
+  assert.equal(save(el).disabled,false);
+ }finally{f.cleanup();}
+});
+
+test('a new recipe version after the preview is not taken silently: adoption stops and the week is drawn again',async()=>{
+ const recipes=structuredClone(fixture.recipes);
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  const soup=suggested(el).find(item=>item.role==='soup');
+  const recipe=f.recipes.find(r=>recipeKey(r.id)===soup.key);
+  recipe.version=2;
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.deepEqual(f.kbWrites,[]);
+  assert.deepEqual(all(el,'data-weekly-change').map(x=>x.attrs['data-weekly-change']),['version']);
+  assert.equal(save(el).disabled,true);
+ }finally{f.cleanup();}
+});
+
+test('05’s catalog without the eligibility fields places nothing: course and composition alone never fill a place',async()=>{
+ const f=await setup({incomplete:true});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.equal(suggested(el).length,0);
+  assert.equal(all(el,'data-weekly-gap').length,20,'Monday’s planned dish has no judgment of its version either, so all four places stay open');
+  const judged=by(el,'data-weekly-excluded','judgment');
+  assert.equal(judged.attrs['data-weekly-count'],'40');
+  assert.deepEqual([...new Set(all(judged,'data-weekly-reason').map(x=>x.attrs['data-weekly-reason']))].sort(),['incomplete','missing']);
+  assert.equal(focus(el,'weekly-adopt').disabled,true);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
  }finally{f.cleanup();}
 });

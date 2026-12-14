@@ -1,14 +1,20 @@
 /**
- * Weekly dish suggestions (ADR-0013 §5): three or four dishes and a soup per chosen meal, no dish twice in the plan.
+ * Weekly dish suggestions (ADR-0013 §5-§6, docs/modules/weekly-menu-eligibility.md): three or four dishes and a soup
+ * per chosen meal, no dish twice in the plan.
  *
  * Pure and deterministic. The same input and seed always give the same result, whatever order the recipes arrive in.
- * Nothing here reads or writes a store: the caller supplies saved recipes, the plan rows and the chef's locks,
- * and applies an adopted result to its own draft.
+ * Nothing here reads or writes a store: the caller supplies saved recipes with 05's judgment of their exact version,
+ * the plan rows and the chef's locks, and applies an adopted result to its own draft.
  *
- * Matching: every open place (a soup, meat, vegetable or free dish in one meal) is a left vertex, every usable recipe
- * a right vertex. A recipe fills at most one place in the whole plan. Required places (soup, meat, vegetable) are
- * matched before free ones with augmenting paths, so a free place never takes the last recipe a required place needs,
- * and as many places as possible are filled. The seed only shuffles the recipe order.
+ * Eligibility is decided per exact recipe version and shared by new suggestions, rows already planned, locks and kept
+ * picks: every automatic place needs a valid judgment that the dish stands on its own; a vegetable place needs a
+ * vegetable dish explicitly without animal ingredients; a meat place needs 05's explicit meat-slot verdict, consistent
+ * with a meat composition and animal ingredients. Missing, unknown, stale or contradictory evidence never fills a
+ * place it does not prove; the place is reported as a gap.
+ *
+ * Matching: every open place is a left vertex, every usable recipe a right vertex; a recipe fills at most one place in
+ * the whole plan. Required places (soup, meat, vegetable) are matched before free ones with augmenting paths, so a free
+ * place never takes the last recipe a required place needs. The seed only shuffles the recipe order.
  */
 import type { I18nString, MealType } from "./types.js";
 
@@ -17,26 +23,65 @@ export const DISH_COURSES = ["main", "side", "soup", "staple", "dessert", "other
 export type DishCourse = (typeof DISH_COURSES)[number];
 export const DISH_COMPOSITIONS = ["meat", "vegetable", "mixed", "other"] as const;
 export type DishComposition = (typeof DISH_COMPOSITIONS)[number];
-export interface DishClassification { course?: DishCourse; composition?: DishComposition }
 
-/** A place in one meal. `any` takes any main or side dish; `meat` and `vegetable` need that composition. */
+/** 05's judgment of one exact recipe version. `null` is an explicit "unknown". */
+export interface DishJudgment {
+  /** The recipe version this judgment was made for. */
+  version: number;
+  /** 05's basis fingerprint, kept with a preview so a changed judgment is noticed before adopting. */
+  fingerprint: string;
+  course: DishCourse | null;
+  composition: DishComposition | null;
+  /** Can be served as a dish on its own: not a sauce, filling, semi-finished part or technique fragment. */
+  standalone: boolean | null;
+  containsAnimalIngredients: boolean | null;
+  /** 05's verdict that meat is a main ingredient of this version, not only a seasoning. */
+  meatSlotEligible: boolean | null;
+}
+/** Why a reader found no usable judgment: never judged, judged for older content, or judged without the eligibility fields. */
+export type WeeklyWithheld = "missing" | "stale" | "incomplete";
+/** Why a saved recipe takes no automatic place. */
+export type WeeklyExclusion = WeeklyWithheld | "unknown" | "standalone-unknown" | "not-standalone" | "unsuitable" | "unfixable";
+
+/** A place in one meal. `any` takes any standalone main or side dish. */
 export type WeeklyRole = "soup" | "meat" | "vegetable" | "any";
 export interface WeeklySlot { date: string; mealType: MealType }
 /** `dishes` main or side dishes, of which at least `meat` meat and `vegetable` vegetable ones, plus `soups` soups. */
 export interface WeeklyTemplate { dishes: number; soups: number; meat: number; vegetable: number }
 /** One saved recipe at the version a suggestion would fix. `key` is its stable identity across versions. */
-export interface WeeklyCandidate extends DishClassification { key: string; recipeId: string; version: number; title: I18nString }
+export interface WeeklyCandidate {
+  key: string;
+  recipeId: string;
+  version: number;
+  title: I18nString;
+  /** 05's judgment; used only when it was made for exactly `version`. */
+  judgment?: DishJudgment;
+  /** Set by the reader when there is no usable judgment. */
+  withheld?: WeeklyWithheld;
+  /** False when this version cannot be put on a menu (for instance it has no ingredient rows). */
+  fixable?: boolean;
+}
 /** One row already in the plan being edited, anywhere in the plan. `index` is its position in plan.meals. */
-export interface WeeklyPlanRow extends DishClassification { date: string; mealType: MealType; dishRef: string; key: string; index: number }
-/** A dish the chef keeps in one meal while the rest is drawn again. */
-export interface WeeklyPin { date: string; mealType: MealType; key: string; role?: WeeklyRole }
+export interface WeeklyPlanRow {
+  date: string;
+  mealType: MealType;
+  dishRef: string;
+  key: string;
+  index: number;
+  /** The recipe version this row fixed, when it is a knowledge dish. */
+  version?: number;
+  /** 05's judgment of that exact version, when the reader has it. */
+  judgment?: DishJudgment;
+}
+/** A dish the chef keeps in one meal while the rest is drawn again, at the version it was shown. */
+export interface WeeklyPin { date: string; mealType: MealType; key: string; version: number; fingerprint?: string; role?: WeeklyRole }
 export interface WeeklyInput {
   slots: readonly WeeklySlot[];
   template: WeeklyTemplate;
   candidates: readonly WeeklyCandidate[];
   /** Every row of the plan, including meals that are not being filled: none of these dishes is suggested again. */
   plan: readonly WeeklyPlanRow[];
-  /** The chef's locks. One that cannot be kept is reported, never moved or repeated. */
+  /** The chef's locks. One that cannot be kept is reported, never moved to another version or repeated. */
   locks?: readonly WeeklyPin[];
   /** Earlier suggestions to keep while one dish is swapped. Ones that no longer fit are dropped silently. */
   keep?: readonly WeeklyPin[];
@@ -46,7 +91,7 @@ export interface WeeklyInput {
 }
 export type WeeklySource = "existing" | "locked" | "kept" | "suggested";
 export interface WeeklyItem {
-  /** `extra`: a row already in the meal that fits no remaining place. It stays in the plan. */
+  /** `extra`: a row already in the meal that fits no remaining place or has no judgment of its version. It stays. */
   role: WeeklyRole | "extra";
   source: WeeklySource;
   key: string;
@@ -57,14 +102,14 @@ export interface WeeklySlotResult extends WeeklySlot {
   items: WeeklyItem[];
   /** Places left empty, in display order. */
   gaps: WeeklyRole[];
-  /** Rows already in this meal without a course: they take a free place first but are not counted as meat, vegetable or soup. */
-  unclassifiedExisting: number;
+  /** Rows already in this meal with no judgment of the version they fixed: kept, but they fill no place. */
+  unverifiedExisting: number;
 }
-export type WeeklyUnavailable = "missing" | "unclassified" | "unsuitable" | "excluded";
 export type WeeklyConflict =
   | { kind: "lock-repeat"; pin: WeeklyPin; rows: WeeklyPlanRow[] }
   | { kind: "lock-duplicate"; pin: WeeklyPin; first: WeeklyPin }
-  | { kind: "lock-unavailable"; pin: WeeklyPin; reason: WeeklyUnavailable }
+  | { kind: "lock-version"; pin: WeeklyPin; current: number }
+  | { kind: "lock-unavailable"; pin: WeeklyPin; reason: WeeklyExclusion | "gone" | "excluded" }
   | { kind: "lock-no-room"; pin: WeeklyPin };
 export interface WeeklyGap extends WeeklySlot { role: WeeklyRole }
 /** A role with empty places: how many places were open, how many were filled, and how many usable recipes it had. */
@@ -77,50 +122,64 @@ export interface WeeklyResult {
   conflicts: WeeklyConflict[];
   /** Dishes the plan already repeats. Reported only; existing rows are never changed. */
   planRepeats: { key: string; rows: WeeklyPlanRow[] }[];
-  /** Saved recipes without a course. They are not suggested. */
-  unclassified: WeeklyCandidate[];
-  /** Staple, dessert and other courses: not a dish or soup of these menus. */
-  unsuitable: WeeklyCandidate[];
+  /** Saved recipes that take no automatic place, with the reason. */
+  exclusions: { candidate: WeeklyCandidate; reason: WeeklyExclusion }[];
   /** Saved recipes skipped because the plan already has them, in any version. */
   alreadyPlanned: WeeklyCandidate[];
   counts: { existing: number; locked: number; kept: number; suggested: number; places: number; filled: number };
 }
 
 const MEAL_ORDER: Record<MealType, number> = { breakfast: 0, lunch: 1, dinner: 2 };
-/** Display order inside a meal: dishes first, the soup last, rows that fit no place after that. */
+/** Display order inside a meal: dishes first, the soup last, rows that fill no place after that. */
 const DISPLAY: Record<WeeklyItem["role"], number> = { meat: 0, vegetable: 1, any: 2, soup: 3, extra: 4 };
 /** Matching order: required places first. Meat, vegetable and soup never compete with each other. */
 const PRIORITY: Record<WeeklyRole, number> = { soup: 0, meat: 1, vegetable: 2, any: 3 };
-function calendarDate(value: string): boolean {
-  const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(`${value}T00:00:00Z`) : Number.NaN;
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
-}
-const KB_DISH = /^kb-([0-9a-f]{32})-v[1-9][0-9]*$/;
+const KB_DISH = /^kb-([0-9a-f]{32})-v([1-9][0-9]*)$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const recipeKey = (recipeId: string): string => `recipe:${recipeId}`;
 /**
- * Stable identity of a plan row's dish. Knowledge dishes are one dish across versions (ADR-0013 §5): the recipe id
- * comes from the fixed dish's provenance or from its `kb-<id>-v<n>` reference. Other dishes keep their own reference.
+ * Stable identity and fixed version of a plan row's dish. Knowledge dishes are one dish across versions (ADR-0013 §5):
+ * the recipe comes from the fixed dish's provenance or from its `kb-<id>-v<n>` reference. Other dishes keep their own.
  */
-export function stableDishKey(dishRef: string, provenance?: { source?: string; recipeId?: string } | null): string {
-  if (provenance?.source === "knowledge" && typeof provenance.recipeId === "string" && UUID.test(provenance.recipeId)) return recipeKey(provenance.recipeId);
+export function plannedDish(dishRef: string, provenance?: { source?: string; recipeId?: string; recipeVersion?: number } | null): { key: string; version?: number } {
+  if (provenance?.source === "knowledge" && typeof provenance.recipeId === "string" && UUID.test(provenance.recipeId))
+    return { key: recipeKey(provenance.recipeId), ...(Number.isSafeInteger(provenance.recipeVersion) ? { version: provenance.recipeVersion } : {}) };
   const kb = KB_DISH.exec(dishRef);
-  if (kb) { const h = kb[1]!; return recipeKey(`${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`); }
-  return `dish:${dishRef}`;
+  if (kb) { const h = kb[1]!; return { key: recipeKey(`${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`), version: Number(kb[2]) }; }
+  return { key: `dish:${dishRef}` };
 }
+export const stableDishKey = (dishRef: string, provenance?: { source?: string; recipeId?: string } | null): string => plannedDish(dishRef, provenance).key;
 
 export const isDishCourse = (value: unknown): value is DishCourse => typeof value === "string" && (DISH_COURSES as readonly string[]).includes(value);
 export const isDishComposition = (value: unknown): value is DishComposition => typeof value === "string" && (DISH_COMPOSITIONS as readonly string[]).includes(value);
 
-/** The places a classified dish can take, most specific first. Empty: not a dish or soup of these menus. */
-export function rolesOf(dish: DishClassification): WeeklyRole[] {
-  if (dish.course === "soup") return ["soup"];
-  if (dish.course !== "main" && dish.course !== "side") return [];
-  if (dish.composition === "meat") return ["meat", "any"];
-  if (dish.composition === "vegetable") return ["vegetable", "any"];
-  return ["any"];
+/** The places a judged dish can take, most specific first. Empty: no automatic place. */
+export function rolesOf(judgment: DishJudgment | undefined): WeeklyRole[] {
+  if (!judgment || judgment.standalone !== true) return [];
+  if (judgment.course === "soup") return ["soup"];
+  if (judgment.course !== "main" && judgment.course !== "side") return [];
+  const roles: WeeklyRole[] = [];
+  if (judgment.meatSlotEligible === true && judgment.composition === "meat" && judgment.containsAnimalIngredients === true) roles.push("meat");
+  if (judgment.composition === "vegetable" && judgment.containsAnimalIngredients === false) roles.push("vegetable");
+  roles.push("any");
+  return roles;
 }
+/** Why a candidate takes no automatic place, or null when it can take one. */
+export function exclusionOf(candidate: WeeklyCandidate): WeeklyExclusion | null {
+  if (candidate.fixable === false) return "unfixable";
+  const judgment = candidate.judgment;
+  // The version is decided first; a judgment of another version is no judgment of this one.
+  if (!judgment || judgment.version !== candidate.version) return candidate.withheld ?? "missing";
+  if (judgment.course === null) return "unknown";
+  if (judgment.course !== "main" && judgment.course !== "side" && judgment.course !== "soup") return "unsuitable";
+  if (judgment.standalone === false) return "not-standalone";
+  if (judgment.standalone !== true) return "standalone-unknown";
+  return null;
+}
+export const sameJudgment = (a: DishJudgment | undefined, b: DishJudgment | undefined): boolean =>
+  !!a && !!b && a.version === b.version && a.fingerprint === b.fingerprint && a.course === b.course && a.composition === b.composition &&
+  a.standalone === b.standalone && a.containsAnimalIngredients === b.containsAnimalIngredients && a.meatSlotEligible === b.meatSlotEligible;
 
 export function validateWeeklyTemplate(template: WeeklyTemplate): string | null {
   const { dishes, soups, meat, vegetable } = template;
@@ -145,6 +204,10 @@ function random(seed: string): () => number {
 function shuffle<T>(items: T[], next: () => number): T[] {
   for (let i = items.length - 1; i > 0; i--) { const j = Math.floor(next() * (i + 1)); [items[i], items[j]] = [items[j]!, items[i]!]; }
   return items;
+}
+function calendarDate(value: string): boolean {
+  const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(`${value}T00:00:00Z`) : Number.NaN;
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
 }
 const slotKey = (slot: WeeklySlot): string => `${slot.date}|${slot.mealType}`;
 const bySlot = (a: WeeklySlot, b: WeeklySlot): number => a.date.localeCompare(b.date) || MEAL_ORDER[a.mealType] - MEAL_ORDER[b.mealType];
@@ -178,17 +241,16 @@ export function suggestWeeklyMenu(input: WeeklyInput): WeeklyResult {
   const planRepeats = [...planned].filter(([, rows]) => rows.length > 1).map(([key, rows]) => ({ key, rows })).sort((a, b) => compare(a.key, b.key));
   const excluded = new Set(input.exclude ?? []);
 
-  const unclassified: WeeklyCandidate[] = [], unsuitable: WeeklyCandidate[] = [], alreadyPlanned: WeeklyCandidate[] = [];
+  const exclusions: WeeklyResult["exclusions"] = [], alreadyPlanned: WeeklyCandidate[] = [];
   const usable = new Map<string, WeeklyRole[]>();
   for (const candidate of candidates) {
     if (planned.has(candidate.key)) { alreadyPlanned.push(candidate); continue; }
-    if (!candidate.course) { unclassified.push(candidate); continue; }
-    const roles = rolesOf(candidate);
-    if (!roles.length) { unsuitable.push(candidate); continue; }
-    if (!excluded.has(candidate.key)) usable.set(candidate.key, roles);
+    const reason = exclusionOf(candidate);
+    if (reason) { exclusions.push({ candidate, reason }); continue; }
+    if (!excluded.has(candidate.key)) usable.set(candidate.key, rolesOf(candidate.judgment));
   }
 
-  // Places per meal, then the rows already there: specific places first, a free place for a row without a course.
+  // Places per meal, then the rows already there, judged at the version each row fixed.
   const places: Place[] = [];
   const placesOf: Place[][] = slots.map((_, slot) => {
     const own: Place[] = [];
@@ -198,14 +260,17 @@ export function suggestWeeklyMenu(input: WeeklyInput): WeeklyResult {
     return own;
   });
   const extras: WeeklyItem[][] = slots.map(() => []);
-  const unclassifiedExisting = slots.map(() => 0);
+  const unverifiedExisting = slots.map(() => 0);
   const rowsBySlot = new Map<string, WeeklyPlanRow[]>();
   for (const row of input.plan) if (slotIndex.has(slotKey(row))) rowsBySlot.set(slotKey(row), [...(rowsBySlot.get(slotKey(row)) ?? []), row]);
   for (const [key, rows] of rowsBySlot) {
     const slot = slotIndex.get(key)!;
     const ordered = [...rows].sort((a, b) => a.index - b.index);
-    const options = ordered.map(row => row.course ? rolesOf(row) : ["any" as const]);
-    for (const row of ordered) if (!row.course) unclassifiedExisting[slot]!++;
+    const options = ordered.map(row => {
+      const verified = row.judgment !== undefined && row.version !== undefined && row.judgment.version === row.version;
+      if (!verified) unverifiedExisting[slot]!++;
+      return verified ? rolesOf(row.judgment) : [];
+    });
     const assigned = matchSmall(placesOf[slot]!, options);
     ordered.forEach((row, at) => {
       const item: WeeklyItem = { role: "extra", source: "existing", key: row.key, row };
@@ -215,7 +280,7 @@ export function suggestWeeklyMenu(input: WeeklyInput): WeeklyResult {
     });
   }
 
-  // Locks, then kept suggestions. A lock that cannot stay where the chef put it is reported and left out.
+  // Locks, then kept suggestions, at the version they were shown. A lock that cannot stay is reported and left out.
   const conflicts: WeeklyConflict[] = [];
   const pinned = new Map<string, WeeklyPin>();
   const pin = (entry: WeeklyPin, source: "locked" | "kept") => {
@@ -227,11 +292,12 @@ export function suggestWeeklyMenu(input: WeeklyInput): WeeklyResult {
     const rows = planned.get(entry.key);
     if (rows) return report({ kind: "lock-repeat", pin: entry, rows });
     const candidate = byKey.get(entry.key);
-    if (!candidate) return report({ kind: "lock-unavailable", pin: entry, reason: "missing" });
-    if (!candidate.course) return report({ kind: "lock-unavailable", pin: entry, reason: "unclassified" });
-    const roles = rolesOf(candidate);
-    if (!roles.length) return report({ kind: "lock-unavailable", pin: entry, reason: "unsuitable" });
+    if (!candidate) return report({ kind: "lock-unavailable", pin: entry, reason: "gone" });
+    if (candidate.version !== entry.version) return report({ kind: "lock-version", pin: entry, current: candidate.version });
+    const reason = exclusionOf(candidate);
+    if (reason) return report({ kind: "lock-unavailable", pin: entry, reason });
     if (excluded.has(entry.key)) return report({ kind: "lock-unavailable", pin: entry, reason: "excluded" });
+    const roles = rolesOf(candidate.judgment);
     const free = placesOf[slot]!.filter(place => !place.item);
     const place = (entry.role && roles.includes(entry.role) ? free.find(p => p.role === entry.role) : undefined)
       ?? roles.map(role => free.find(p => p.role === role)).find(Boolean);
@@ -244,9 +310,9 @@ export function suggestWeeklyMenu(input: WeeklyInput): WeeklyResult {
   for (const entry of ordered(input.locks)) pin(entry, "locked");
   for (const entry of ordered(input.keep)) pin(entry, "kept");
 
-  // Open places: required roles first, then by day and meal. The seed only orders the recipes.
+  // Open places: required roles first, then by day and meal. Shuffle every candidate, then drop the unusable:
+  // locking or excluding one dish leaves the others' order alone.
   const open = places.filter(place => !place.item).sort((a, b) => PRIORITY[a.role] - PRIORITY[b.role] || a.slot - b.slot || a.order - b.order);
-  // Shuffle every candidate, then drop the unusable: locking or excluding one dish leaves the others' order alone.
   const pool = shuffle(candidates.map(c => c.key), random(input.seed)).filter(key => usable.has(key));
   const roleSets = pool.map(key => new Set(usable.get(key)));
   const owner = new Map<number, number>(), holds = new Map<number, number>();
@@ -285,9 +351,9 @@ export function suggestWeeklyMenu(input: WeeklyInput): WeeklyResult {
     for (const role of empty) gaps.push({ ...slot, role });
     for (const item of items) counts[item.source]++;
     counts.filled += own.filter(place => place.item).length;
-    return { ...slot, items, gaps: empty, unclassifiedExisting: unclassifiedExisting[index]! };
+    return { ...slot, items, gaps: empty, unverifiedExisting: unverifiedExisting[index]! };
   });
-  return { seed: input.seed, slots: slotResults, gaps, shortages, conflicts, planRepeats, unclassified, unsuitable, alreadyPlanned, counts };
+  return { seed: input.seed, slots: slotResults, gaps, shortages, conflicts, planRepeats, exclusions, alreadyPlanned, counts };
 }
 
 /** Rows already in one meal: each takes at most one place, as many rows as possible, specific places first. */
@@ -312,10 +378,27 @@ function matchSmall(places: readonly Place[], options: readonly (readonly Weekly
   return assigned;
 }
 
+/** One row an adopted result adds to the draft, with the version, place and judgment the preview used. */
+export interface WeeklyAdoptionRow { date: string; mealType: MealType; key: string; recipeId: string; version: number; role: WeeklyRole; judgment: DishJudgment }
 /** Rows an adopted result adds to the draft, in plan order: by day and meal, dishes before the soup. */
-export function weeklyAdoption(result: WeeklyResult): { date: string; mealType: MealType; key: string; recipeId: string; version: number }[] {
+export function weeklyAdoption(result: WeeklyResult): WeeklyAdoptionRow[] {
   return result.slots.flatMap(slot => slot.items.flatMap(item =>
-    item.source !== "existing" && item.candidate
-      ? [{ date: slot.date, mealType: slot.mealType, key: item.key, recipeId: item.candidate.recipeId, version: item.candidate.version }]
+    item.source !== "existing" && item.candidate?.judgment && item.role !== "extra"
+      ? [{ date: slot.date, mealType: slot.mealType, key: item.key, recipeId: item.candidate.recipeId, version: item.candidate.version, role: item.role, judgment: item.candidate.judgment }]
       : []));
+}
+/**
+ * Before adopting: every row must still be the same version with the same judgment, and still fit its place.
+ * Returns the rows that changed; adopting goes ahead only when the list is empty.
+ */
+export function changedSincePreview(rows: readonly WeeklyAdoptionRow[], fresh: readonly WeeklyCandidate[]): { row: WeeklyAdoptionRow; reason: "gone" | "version" | "judgment" | "place" }[] {
+  const byKey = new Map(fresh.map(candidate => [candidate.key, candidate]));
+  return rows.flatMap(row => {
+    const now = byKey.get(row.key);
+    const reason = !now ? "gone" as const
+      : now.version !== row.version ? "version" as const
+      : exclusionOf(now) || !sameJudgment(now.judgment, row.judgment) ? "judgment" as const
+      : !rolesOf(now.judgment).includes(row.role) ? "place" as const : null;
+    return reason ? [{ row, reason }] : [];
+  });
 }

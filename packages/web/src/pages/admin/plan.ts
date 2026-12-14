@@ -605,10 +605,14 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       try{
         const candidate=/^candidate:([0-9a-f-]{36})$/.exec(key);
         if(candidate){
-          const saved=await send<{status?:string;recipeId?:string;recipeVersion?:number}>(state,key,()=>createAttempt(`/favorites/candidates/${candidate[1]}/review`,'POST',{decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE}),
-            data=>data.status==='approved'&&typeof data.recipeId==='string'&&UUID.test(data.recipeId)&&Number.isSafeInteger(data.recipeVersion)&&data.recipeVersion!>0);
+          const saved=await send<{status?:string;recipeId?:string;recipeVersion?:number;effectiveRecipeVersion?:unknown}>(state,key,()=>createAttempt(`/favorites/candidates/${candidate[1]}/review`,'POST',{decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE}),
+            data=>data.status==='approved'&&typeof data.recipeId==='string'&&UUID.test(data.recipeId)&&Number.isSafeInteger(data.recipeVersion)&&data.recipeVersion!>0&&
+              (data.effectiveRecipeVersion===undefined||(typeof data.effectiveRecipeVersion==='number'&&Number.isSafeInteger(data.effectiveRecipeVersion)&&data.effectiveRecipeVersion>=data.recipeVersion!)));
           // It is a saved recipe from here on: a refusal or a retry continues with the recipe and never saves it twice.
-          changed=true;key=recipeChoice(saved.recipeId!,saved.recipeVersion!);
+          // The save keeps the source version and the organized one to use (effectiveRecipeVersion, same transaction);
+          // the choice key and the fix use the organized one, so a retry after a lost answer still fixes it even once
+          // the recipe has been edited again. An older receipt without the field keeps the source version.
+          changed=true;key=recipeChoice(saved.recipeId!,(saved.effectiveRecipeVersion as number|undefined)??saved.recipeVersion!);
           if(view.addDish===choice){view.addDish=key;touch(view);}
         }
         const recipe=/^recipe:([0-9a-f-]{36}):([1-9][0-9]*)$/.exec(key);

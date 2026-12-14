@@ -22,7 +22,9 @@ export function createKnowledgeApi(options: { base: string; fetch?: typeof fetch
   async function raw(path: string, init: RequestInit = {}): Promise<Response> {
     if (!base) throw new KnowledgeError('Knowledge service is not configured', 503, 'knowledge_unconfigured');
     const materialization=/^\/materializations\/(?:recipes\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(path);
-    if (!materialization && !/^\/(?:recipes|health|assets|sources|ingredients|techniques|favorites)(?:[/?]|$)/.test(path)) throw new KnowledgeError('Invalid knowledge path', 400);
+    // The weekly planner reads 05's dish classes through the one catalog route; other kitchen routes stay closed here.
+    const kitchenCatalog=/^\/kitchen\/catalog(?:\?|$)/.test(path);
+    if (!materialization && !kitchenCatalog && !/^\/(?:recipes|health|assets|sources|ingredients|techniques|favorites)(?:[/?]|$)/.test(path)) throw new KnowledgeError('Invalid knowledge path', 400);
     const credential = token(), generation = session();
     if (!credential) throw new KnowledgeError('Access link required', 401, 'unauthorized');
     const controller = new AbortController();

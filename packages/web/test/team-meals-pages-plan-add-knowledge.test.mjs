@@ -354,3 +354,40 @@ test('filtering by title never adds, saves or replaces an unfinished choice',asy
   assert.equal(f.writes.length+f.kbWrites.length,0);
  }finally{f.cleanup();}
 });
+
+test('08: a candidate saved as v1 and organized as v2 is fixed at v2; after a lost answer the retry still sends v2 with the same key',async()=>{
+ // The KB keeps the source as v1 and the organized revision as v2 in one transaction; the recipe is edited to v3 later,
+ // which the client never asks for: the retry repeats the recorded request.
+ let lose=true;
+ const f=await setup({review:()=>Response.json({id:CANDIDATE,status:'approved',recipeId:NEW,recipeVersion:1,effectiveRecipeVersion:2,reviewer:REVIEWER}),
+  materialize:()=>{if(!lose)return undefined;lose=false;return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}});
+ try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  press(addButton(el));await f.flush();
+  assert.deepEqual(f.kbWrites.map(w=>[w.path,w.body]).slice(1),[[`/knowledge-materializations/recipes/${NEW}`,{recipeVersion:2}]]);
+  assert.match(notes(el).textContent,/The result is not confirmed yet/);
+  assert.equal(rows(el).length,3);
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,3,'the candidate is not saved twice');
+  assert.equal(f.kbWrites[2].key,f.kbWrites[1].key,'the same Idempotency-Key');
+  assert.deepEqual(f.kbWrites[2].body,{recipeVersion:2});
+  assert.equal(rows(el).length,4);
+  save(el).click();await f.flush();
+  assert.deepEqual(f.writes.at(-1).body.meals.at(-1),{date:'2026-09-14',mealType:'lunch',dishRef:dishRefOf(NEW,2)});
+ }finally{f.cleanup();}
+});
+
+test('08: a receipt whose organized version is not a valid version fixes nothing and adds nothing; it is never replaced by a guess',async()=>{
+ for(const bad of ['2',0,1.5]){
+  const f=await setup({review:()=>Response.json({id:CANDIDATE,status:'approved',recipeId:NEW,recipeVersion:1,effectiveRecipeVersion:bad,reviewer:REVIEWER})});
+  try{
+   const el=await f.mount();
+   input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+   press(addButton(el));await f.flush();
+   assert.deepEqual(f.kbWrites.map(w=>w.path),[`/knowledge/favorites/candidates/${CANDIDATE}/review`],JSON.stringify(bad));
+   assert.equal(rows(el).length,3);
+   assert.match(notes(el).textContent,/not confirmed yet/);
+  }finally{f.cleanup();}
+ }
+});

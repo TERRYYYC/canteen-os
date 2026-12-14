@@ -1,5 +1,5 @@
 {
- "//": "Synthetic weekly-suggestion pool (08). Not real recipes. Classification uses ADR-0013 §2.3 course/composition; the field shape is provisional until 05's exact commit.",
+ "//": "08 allocation unit tests only. Synthetic recipes in 08's internal judgment model (core DishJudgment); judgment.version is the recipe version. Not a stand-in for 05's output: the joint acceptance reads 05's real endpoint.",
  "recipes": [
   {
    "id": "5e000000-0000-4000-8000-000000000001",
@@ -9,9 +9,13 @@
     "en": "Synthetic meat dish 01",
     "uk": "Синтетична м'ясна страва 01"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000001",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -22,9 +26,13 @@
     "en": "Synthetic meat dish 02",
     "uk": "Синтетична м'ясна страва 02"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -35,9 +43,13 @@
     "en": "Synthetic meat dish 03",
     "uk": "Синтетична м'ясна страва 03"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000003",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -48,9 +60,13 @@
     "en": "Synthetic meat dish 04",
     "uk": "Синтетична м'ясна страва 04"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000004",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -61,9 +77,13 @@
     "en": "Synthetic meat dish 05",
     "uk": "Синтетична м'ясна страва 05"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000005",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -74,9 +94,13 @@
     "en": "Synthetic meat dish 06",
     "uk": "Синтетична м'ясна страва 06"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000006",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -87,9 +111,13 @@
     "en": "Synthetic meat dish 07",
     "uk": "Синтетична м'ясна страва 07"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000007",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -100,9 +128,13 @@
     "en": "Synthetic meat dish 08",
     "uk": "Синтетична м'ясна страва 08"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000008",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -113,9 +145,13 @@
     "en": "Synthetic meat dish 09",
     "uk": "Синтетична м'ясна страва 09"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000009",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -126,9 +162,13 @@
     "en": "Synthetic meat dish 10",
     "uk": "Синтетична м'ясна страва 10"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000000a",
     "course": "main",
-    "composition": "meat"
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": true
    }
   },
   {
@@ -139,9 +179,13 @@
     "en": "Synthetic vegetable dish 01",
     "uk": "Синтетична овочева страва 01"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000000b",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -152,9 +196,13 @@
     "en": "Synthetic vegetable dish 02",
     "uk": "Синтетична овочева страва 02"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000000c",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -165,9 +213,13 @@
     "en": "Synthetic vegetable dish 03",
     "uk": "Синтетична овочева страва 03"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000000d",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -178,9 +230,13 @@
     "en": "Synthetic vegetable dish 04",
     "uk": "Синтетична овочева страва 04"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000000e",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -191,9 +247,13 @@
     "en": "Synthetic vegetable dish 05",
     "uk": "Синтетична овочева страва 05"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000000f",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -204,9 +264,13 @@
     "en": "Synthetic vegetable dish 06",
     "uk": "Синтетична овочева страва 06"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000010",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -217,9 +281,13 @@
     "en": "Synthetic vegetable dish 07",
     "uk": "Синтетична овочева страва 07"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000011",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -230,9 +298,13 @@
     "en": "Synthetic vegetable dish 08",
     "uk": "Синтетична овочева страва 08"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000012",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -243,9 +315,13 @@
     "en": "Synthetic vegetable dish 09",
     "uk": "Синтетична овочева страва 09"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000013",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -256,9 +332,13 @@
     "en": "Synthetic vegetable dish 10",
     "uk": "Синтетична овочева страва 10"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000014",
     "course": "side",
-    "composition": "vegetable"
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -269,9 +349,13 @@
     "en": "Synthetic mixed dish 01",
     "uk": "Синтетична змішана страва 01"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000015",
     "course": "main",
-    "composition": "mixed"
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -282,9 +366,13 @@
     "en": "Synthetic mixed dish 02",
     "uk": "Синтетична змішана страва 02"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000016",
     "course": "main",
-    "composition": "mixed"
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -295,9 +383,13 @@
     "en": "Synthetic mixed dish 03",
     "uk": "Синтетична змішана страва 03"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000017",
     "course": "main",
-    "composition": "mixed"
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -308,9 +400,13 @@
     "en": "Synthetic mixed dish 04",
     "uk": "Синтетична змішана страва 04"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000018",
     "course": "main",
-    "composition": "mixed"
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -321,9 +417,13 @@
     "en": "Synthetic mixed dish 05",
     "uk": "Синтетична змішана страва 05"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000019",
     "course": "main",
-    "composition": "mixed"
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -334,9 +434,13 @@
     "en": "Synthetic mixed dish 06",
     "uk": "Синтетична змішана страва 06"
    },
-   "classification": {
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000001a",
     "course": "main",
-    "composition": "mixed"
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -347,8 +451,13 @@
     "en": "Synthetic soup 01",
     "uk": "Синтетичний суп 01"
    },
-   "classification": {
-    "course": "soup"
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000001b",
+    "course": "soup",
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -359,8 +468,13 @@
     "en": "Synthetic soup 02",
     "uk": "Синтетичний суп 02"
    },
-   "classification": {
-    "course": "soup"
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000001c",
+    "course": "soup",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -371,8 +485,13 @@
     "en": "Synthetic soup 03",
     "uk": "Синтетичний суп 03"
    },
-   "classification": {
-    "course": "soup"
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000001d",
+    "course": "soup",
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -383,8 +502,13 @@
     "en": "Synthetic soup 04",
     "uk": "Синтетичний суп 04"
    },
-   "classification": {
-    "course": "soup"
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000001e",
+    "course": "soup",
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -395,8 +519,13 @@
     "en": "Synthetic soup 05",
     "uk": "Синтетичний суп 05"
    },
-   "classification": {
-    "course": "soup"
+   "judgment": {
+    "fingerprint": "000000000000000000000000000000000000000000000000000000000000001f",
+    "course": "soup",
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": null,
+    "meatSlotEligible": false
    }
   },
   {
@@ -407,8 +536,13 @@
     "en": "Synthetic soup 06",
     "uk": "Синтетичний суп 06"
    },
-   "classification": {
-    "course": "soup"
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000020",
+    "course": "soup",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
    }
   },
   {
@@ -419,8 +553,13 @@
     "en": "Synthetic soup 07",
     "uk": "Синтетичний суп 07"
    },
-   "classification": {
-    "course": "soup"
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000021",
+    "course": "soup",
+    "composition": "vegetable",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -431,8 +570,13 @@
     "en": "Synthetic staple 01",
     "uk": "Синтетична основна страва 01"
    },
-   "classification": {
-    "course": "staple"
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000022",
+    "course": "staple",
+    "composition": "other",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -443,8 +587,13 @@
     "en": "Synthetic staple 02",
     "uk": "Синтетична основна страва 02"
    },
-   "classification": {
-    "course": "staple"
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000023",
+    "course": "staple",
+    "composition": "other",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -455,8 +604,13 @@
     "en": "Synthetic dessert 01",
     "uk": "Синтетичний десерт 01"
    },
-   "classification": {
-    "course": "dessert"
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000024",
+    "course": "dessert",
+    "composition": "other",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
@@ -467,35 +621,40 @@
     "en": "Synthetic other 01",
     "uk": "Синтетичне інше 01"
    },
-   "classification": {
-    "course": "other"
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000025",
+    "course": "other",
+    "composition": "other",
+    "standalone": true,
+    "containsAnimalIngredients": false,
+    "meatSlotEligible": false
    }
   },
   {
    "id": "5e000000-0000-4000-8000-000000000038",
    "version": 1,
    "title": {
-    "zh": "合成未分类 01",
-    "en": "Synthetic unclassified 01",
-    "uk": "Синтетична некласифікована 01"
+    "zh": "合成未判断 01",
+    "en": "Synthetic not judged 01",
+    "uk": "Синтетична без оцінки 01"
    }
   },
   {
    "id": "5e000000-0000-4000-8000-000000000039",
    "version": 1,
    "title": {
-    "zh": "合成未分类 02",
-    "en": "Synthetic unclassified 02",
-    "uk": "Синтетична некласифікована 02"
+    "zh": "合成未判断 02",
+    "en": "Synthetic not judged 02",
+    "uk": "Синтетична без оцінки 02"
    }
   },
   {
    "id": "5e000000-0000-4000-8000-000000000040",
    "version": 1,
    "title": {
-    "zh": "合成未分类 03",
-    "en": "Synthetic unclassified 03",
-    "uk": "Синтетична некласифікована 03"
+    "zh": "合成未判断 03",
+    "en": "Synthetic not judged 03",
+    "uk": "Синтетична без оцінки 03"
    }
   },
   {
@@ -506,8 +665,13 @@
     "en": "Synthetic main without composition 01",
     "uk": "Синтетична основна без складу 01"
    },
-   "classification": {
-    "course": "main"
+   "judgment": {
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000029",
+    "course": "main",
+    "composition": null,
+    "standalone": true,
+    "containsAnimalIngredients": null,
+    "meatSlotEligible": null
    }
   }
  ]
