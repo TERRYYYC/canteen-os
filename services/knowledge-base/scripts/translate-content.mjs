@@ -205,29 +205,33 @@ async function apply(options) {
   for (const [batch, info] of Object.entries(state.batches)) {
     const responseFile = join(dir, 'batches', `${batch}.response.json`);
     if (!existsSync(responseFile)) continue;
+    const previousFile = join(dir, 'batches', `${batch}.applied-response.json`);
+    // First finish an apply recorded but not yet in state.json (a run stopped in between), whatever the response file
+    // says now: the record holds what the KB answered and the response it came from, so nothing is sent or counted
+    // again and the record is never overwritten. Only then is the response compared with what was applied.
+    for (;;) {
+      const next = info.appliedAt ? (info.revisions ?? 0) + 1 : 0;
+      const pendingFile = join(dir, 'batches', next ? `${batch}.r${next}.applied.json` : `${batch}.applied.json`);
+      const pending = existsSync(pendingFile) ? readJson(pendingFile) : null;
+      if (pending?.responseHash === undefined) break;
+      const appliedFrom = pending.response ?? (existsSync(previousFile) && sha(readJson(previousFile)) === pending.responseHash ? readJson(previousFile) : null);
+      if (!appliedFrom || sha(appliedFrom) !== pending.responseHash) throw new Error(`batch ${batch}${next ? ` revision ${next}` : ''} was applied (${pendingFile}) but the response it came from is gone: restore it as ${previousFile} and run apply again`);
+      writeJson(previousFile, appliedFrom);
+      Object.assign(info, { appliedAt: pending.appliedAt, responseHash: pending.responseHash, counts: pending.counts, rejected: pending.rejected.length, kept: pending.kept.length, placed: pending.placed, ...(next ? { revisions: next } : {}) });
+      writeJson(stateFile, state);
+      console.log(`batch ${batch}${next ? ` revision ${next}` : ''}: ${JSON.stringify(pending.counts)} (recorded earlier; state.json brought up to date)`);
+    }
     const response = readJson(responseFile), responseHash = sha(response);
     if (info.appliedAt && info.responseHash === responseHash) continue;
-    // A response edited after it was applied is a correction: only its changed texts are written, as a revision
+    // A response that differs from the one applied is a correction: only its changed texts are written, as a revision
     // job of their own, and reads prefer the newer text. Earlier rows stay for the record. A correction reaches only
-    // the places and languages this batch itself put text in, never another batch's answer.
-    const previousFile = join(dir, 'batches', `${batch}.applied-response.json`);
+    // the places and languages this batch itself put text in, never another batch's answer. Putting an earlier answer
+    // back is a correction too: its words are written again.
     const previous = info.appliedAt && existsSync(previousFile) ? new Map(readJson(previousFile).units.map(unit => [unit.id, unit])) : null;
     const revision = info.appliedAt ? (info.revisions ?? 0) + 1 : 0;
     const jobId = revision ? `${state.job}.r${revision}` : state.job;
     const placed = new Set(info.placed ?? []);
     const recordFile = join(dir, 'batches', revision ? `${batch}.r${revision}.applied.json` : `${batch}.applied.json`);
-    // A run stopped after this apply was recorded but before state.json was saved: the record holds what the KB
-    // answered, so this run finishes from it and never sends or counts again (an empty count would overwrite it). A
-    // record of another response means the response was edited after the stop: refuse rather than guess.
-    const recorded = existsSync(recordFile) ? readJson(recordFile) : null;
-    if (recorded?.responseHash !== undefined) {
-      if (recorded.responseHash !== responseHash) throw new Error(`batch ${batch}${revision ? ` revision ${revision}` : ''} was applied from another response (${recordFile}) but state.json was not updated: put back the response it was applied with, run apply, then edit again`);
-      writeJson(previousFile, response);
-      Object.assign(info, { appliedAt: recorded.appliedAt, responseHash, counts: recorded.counts, rejected: recorded.rejected.length, kept: recorded.kept.length, placed: recorded.placed, ...(revision ? { revisions: revision } : {}) });
-      writeJson(stateFile, state);
-      console.log(`batch ${batch}${revision ? ` revision ${revision}` : ''}: ${JSON.stringify(recorded.counts)} (recorded earlier; state.json brought up to date)`);
-      continue;
-    }
     if (response.format !== 'canteen-translation-response/1' || response.job !== state.job || response.batch !== batch || typeof response.generator !== 'string' || !response.generator.trim() || !Array.isArray(response.units)) {
       throw new Error(`batch ${batch}: not a response for this job and batch`);
     }
@@ -269,9 +273,10 @@ async function apply(options) {
         }
       }
     }
-    // Recorded first, with the response it came from and the places it leaves this batch: enough to finish from.
+    // Recorded first, with the response it came from (itself, not only its hash) and the places it leaves this batch:
+    // enough to finish from even if the response file has been changed since.
     const appliedAt = new Date().toISOString();
-    writeJson(recordFile, { appliedAt, job: jobId, responseHash, kbBatches: LANGS.filter(lang => entries[lang].length).map(lang => `${batch}.${lang}`), generator: response.generator,
+    writeJson(recordFile, { appliedAt, job: jobId, responseHash, response, kbBatches: LANGS.filter(lang => entries[lang].length).map(lang => `${batch}.${lang}`), generator: response.generator,
       counts, rejected, kept, placed: [...placed].sort() });
     writeJson(previousFile, response);
     Object.assign(info, { appliedAt, responseHash, counts, rejected: rejected.length, kept: kept.length, placed: [...placed].sort(), ...(revision ? { revisions: revision } : {}) });

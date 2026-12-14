@@ -287,3 +287,28 @@ test('a run stopped after an apply was recorded but before state.json was saved 
   assert.match((await f.job('apply')).stdout, /"applied":\{\}/, 'nothing is left to apply');
   assert.equal((await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations.title.en.text, 'Curry soup');
 });
+
+test('an answer put back to the one applied before a stopped revision does not skip that revision\'s record: it is finished first, then the old answer is applied as a revision of its own (Sol review of 0941100, P2)', async t => {
+  const f = await seeded(t);
+  await f.job('collect', '--job', 'job-z');
+  const state0 = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8'));
+  for (const b of Object.keys(state0.batches)) await respond(f.jobDir, b, unit => ({ en: EN[unit.source], uk: UK[unit.source] }));
+  await f.job('apply');
+  const batch = Object.keys(state0.batches)[0];
+  const stateFile = join(f.jobDir, 'state.json'), file = join(f.jobDir, 'batches', `${batch}.response.json`);
+  const stateR0 = await readFile(stateFile, 'utf8'), answerR0 = await readFile(file, 'utf8');
+  const corrected = JSON.parse(answerR0);
+  corrected.units = corrected.units.map(u => u.en === 'Soup curry' ? { ...u, en: 'Curry soup' } : u);
+  await writeFile(file, JSON.stringify(corrected));
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\}`));
+  const title = async () => (await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations.title.en.text;
+  assert.equal(await title(), 'Curry soup');
+  // Stopped before state.json, then the answer put back to r0: revision 1 is finished from its record first, and r0's
+  // word goes back as revision 2, so the job, the answer and the KB agree again.
+  await writeFile(stateFile, stateR0);
+  await writeFile(file, answerR0);
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\} \\(recorded earlier[\\s\\S]*batch ${batch} revision 2: \\{"written":1\\}`));
+  assert.equal(await title(), 'Soup curry');
+  assert.equal(JSON.parse(await readFile(stateFile, 'utf8')).batches[batch].revisions, 2);
+  assert.match((await f.job('apply')).stdout, /"applied":\{\}/, 'nothing is left to apply');
+});
