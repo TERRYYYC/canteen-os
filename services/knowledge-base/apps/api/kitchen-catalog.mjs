@@ -142,10 +142,19 @@ export class KitchenCatalog {
   humanDish(lineage, field) {
     return this.repo.one('SELECT value,basis FROM kitchen_results WHERE lineage=? AND field=? AND origin=\'human\' AND row_id IS NULL ORDER BY rowid DESC LIMIT 1', lineage, field);
   }
-  dishField(lineage, field, fingerprint) {
+  // The AI judgment that counts for one exact version: the newest made on this fingerprint and these very row ids, in
+  // order (versions can share a fingerprint with swapped ids). Class, composition and eligibility all come from this one
+  // judgment, so they never mix answers from different judgments (08's relay of Sol's review of 3c5c868).
+  aiJudgment(lineage, recipe, fingerprint) {
+    const current = json((recipe.ingredients ?? []).map(item => item.id));
+    return this.repo.all("SELECT batch_id,basis,subject_kind,subject_id,subject_version FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
+      .find(result => json(this.judgedRowIds(result)) === current) ?? null;
+  }
+  dishField(lineage, field, fingerprint, judgment) {
     const human = this.humanDish(lineage, field);
     if (human) return { value: human.value, status: human.value === null ? 'unknown' : 'classified', origin: 'human' };
-    const ai = this.repo.one('SELECT value,basis FROM kitchen_results WHERE lineage=? AND field=? AND origin=\'ai\' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1', lineage, field, fingerprint);
+    const ai = judgment ? this.repo.one('SELECT value,basis FROM kitchen_results WHERE batch_id=? AND lineage=? AND field=? AND origin=\'ai\' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1',
+      judgment.batch_id, lineage, field, fingerprint) : null;
     if (ai) return { value: ai.value, status: ai.value === null ? 'unknown' : 'classified', origin: 'ai', basis: JSON.parse(ai.basis).text };
     const old = this.repo.one('SELECT 1 FROM kitchen_results WHERE lineage=? AND field=? AND row_id IS NULL LIMIT 1', lineage, field);
     return { value: null, status: old ? 'stale' : 'missing', origin: null };
@@ -173,15 +182,11 @@ export class KitchenCatalog {
   // derived here from the version's own roles: only a flesh ingredient used as a main makes it true; flesh used only to
   // season makes it false; a flesh row whose role nobody could decide leaves it unknown. A person's meat label alone,
   // or "contains animal" alone, never makes it true.
-  eligibility(lineage, recipe, fingerprint, composition) {
+  eligibility(lineage, recipe, fingerprint, composition, judgment = this.aiJudgment(lineage, recipe, fingerprint)) {
     // The animal evidence is keyed by row id, which the content fingerprint does not cover: a judgment applies only if
     // every id still names the same content as on the version it was made on, i.e. the same ids in the same order (Sol's
-    // review of d62bdb2, finding 1). Versions can share a fingerprint with different ids, so the newest judgment made on
-    // these very ids is the one that counts; swapped or replaced ids leave a gap until the version is judged again.
-    const current = json((recipe.ingredients ?? []).map(item => item.id));
-    const row = this.repo.all("SELECT basis,subject_kind,subject_id,subject_version FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC", lineage, fingerprint)
-      .find(result => json(this.judgedRowIds(result)) === current);
-    const judged = row ? JSON.parse(row.basis).judgment : undefined;
+    // review of d62bdb2, finding 1). Swapped or replaced ids leave a gap until the version is judged again.
+    const judged = judgment ? JSON.parse(judgment.basis).judgment : undefined;
     if (!judged) {
       const old = this.repo.one("SELECT 1 FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND row_id IS NULL LIMIT 1", lineage);
       return { basisFingerprint: fingerprint, status: old ? 'stale' : 'missing', standalone: null, containsAnimalIngredients: null, meatSlotEligible: null, conflicts: [] };
@@ -211,8 +216,9 @@ export class KitchenCatalog {
   dishView(target, lineages = this.lineagesOf(target)) {
     const recipe = this.effectiveRecipe(target, lineages);
     const fingerprint = dishFingerprint(recipe);
-    const course = this.dishField(target.lineage, 'course', fingerprint), composition = this.dishField(target.lineage, 'composition', fingerprint);
-    return { fingerprint, course, composition, eligibility: this.eligibility(target.lineage, recipe, fingerprint, composition) };
+    const judgment = this.aiJudgment(target.lineage, recipe, fingerprint);
+    const course = this.dishField(target.lineage, 'course', fingerprint, judgment), composition = this.dishField(target.lineage, 'composition', fingerprint, judgment);
+    return { fingerprint, course, composition, eligibility: this.eligibility(target.lineage, recipe, fingerprint, composition, judgment) };
   }
   view(target) {
     const { recipe } = target, lineages = this.lineagesOf(target), dish = this.dishView(target, lineages);
@@ -479,11 +485,13 @@ export class KitchenCatalog {
     }
     const revision = updates.size ? this.writeRevision(target, updates, `kitchen-transfer-${candidateId}`) : null;
     if (revision) target = this.recipeTarget(recipeId, revision.version);
-    // The candidate was judged as it would be saved; the saved version has the same basis, so its judgment moves along.
-    const fingerprint = this.judgmentPrint(target);
-    for (const field of DISH_FIELDS) {
-      const result = this.repo.one("SELECT * FROM kitchen_results WHERE lineage=? AND field=? AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1",
-        `source:${sourceItemId}`, field, fingerprint);
+    // The candidate was judged as it would be saved; the saved version has the same basis and the same row ids, so the
+    // judgment made on those very rows moves along, class and composition together (not another candidate's of the
+    // same source item that happens to share the words).
+    const fingerprint = this.judgmentPrint(target), judgment = this.aiJudgment(`source:${sourceItemId}`, target.recipe, fingerprint);
+    for (const field of judgment ? DISH_FIELDS : []) {
+      const result = this.repo.one("SELECT * FROM kitchen_results WHERE batch_id=? AND lineage=? AND field=? AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1",
+        judgment.batch_id, `source:${sourceItemId}`, field, fingerprint);
       if (!result) continue;
       this.insertResult({ ...ctx, batchId: result.batch_id }, target, null, field, result.value, fingerprint,
         { ...JSON.parse(result.basis), migratedFrom: { candidateId, digest } });

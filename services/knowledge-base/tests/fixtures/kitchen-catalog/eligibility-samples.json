@@ -5,20 +5,20 @@
   "job": "scripts/kitchen-classify.mjs",
   "model": "claude CLI default",
   "runs": 5,
-  "replayedAt": "2026-12-14T05:41:10.065Z",
+  "replayedAt": "2026-12-14T05:49:15.946Z",
   "replayedWithoutModel": true
  },
  "note": "Real 05 output on synthetic recipes. Read GET /knowledge/recipes/:id/revisions/:version/eligibility (exact version) or the eligibility block of GET /knowledge/kitchen/catalog (current versions). Use a judgment only when status is valid; pass ?fingerprint= at adoption to recheck it.",
  "replay": "08 可不经模型重放：POST /recipes 用 replay.created（行 ID、步骤 ID 原样）→ 有 labels 时以 If-Match 当前版本 PUT /recipes/:id/classification → 按顺序以 X-KB-Client: agent POST /kitchen/batches，正文为 { batchVersion: \"1\", generator, items: [item] }，把 item.subject.recipeId 换成新菜谱 ID（version 与记录一致，指纹不变）→ 读 /recipes/:id/revisions/:version/eligibility 与记录比对。派生版本与换 ID 版本先 PUT 对应 document，再按记录的批次重放。",
  "cases": {
   "skin": {
-   "recipeId": "956938a3-af18-44e9-ada3-197d20f86108",
+   "recipeId": "31ebc8f8-e302-4597-b3e7-f6e8be58a44b",
    "title": {
     "zh": "合成样例·麻糍皮（商用蒸制及搅打）"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "956938a3-af18-44e9-ada3-197d20f86108",
+    "recipeId": "31ebc8f8-e302-4597-b3e7-f6e8be58a44b",
     "version": 2,
     "basisFingerprint": "6609160564766488ddf34dbd24b82830375917d6fce78ecaedfe21e43a5b8c74",
     "status": "valid",
@@ -118,7 +118,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "956938a3-af18-44e9-ada3-197d20f86108",
+        "recipeId": "31ebc8f8-e302-4597-b3e7-f6e8be58a44b",
         "version": 1
        },
        "dish": {
@@ -267,13 +267,13 @@
    }
   },
   "cucumber": {
-   "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+   "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
    "title": {
     "zh": "合成样例·凉拌黄瓜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 2,
     "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
     "status": "valid",
@@ -394,7 +394,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+        "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
         "version": 1
        },
        "dish": {
@@ -600,13 +600,13 @@
    }
   },
   "shrimpSide": {
-   "recipeId": "1e04912c-a58c-40c4-88c3-e4335c4381a6",
+   "recipeId": "978ca1fe-66fb-46ff-a3e3-89316c5bef94",
    "title": {
     "zh": "合成样例·虾皮拌菠菜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "1e04912c-a58c-40c4-88c3-e4335c4381a6",
+    "recipeId": "978ca1fe-66fb-46ff-a3e3-89316c5bef94",
     "version": 2,
     "basisFingerprint": "8fda896d72de328b05999d0e2e3dc30923e720a3c399daedd11c978afb7bdf86",
     "status": "valid",
@@ -718,7 +718,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "1e04912c-a58c-40c4-88c3-e4335c4381a6",
+        "recipeId": "978ca1fe-66fb-46ff-a3e3-89316c5bef94",
         "version": 1
        },
        "dish": {
@@ -899,13 +899,13 @@
    }
   },
   "unclearSoup": {
-   "recipeId": "d7c6b2b0-1474-47f8-91dc-7cd1433ea82c",
+   "recipeId": "72d2372e-ede8-44c8-97d1-2c0341082344",
    "title": {
     "zh": "合成样例·清汤萝卜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "d7c6b2b0-1474-47f8-91dc-7cd1433ea82c",
+    "recipeId": "72d2372e-ede8-44c8-97d1-2c0341082344",
     "version": 2,
     "basisFingerprint": "621c846e395bd6e94764e5807d5fe6ca4129d11b5d7c09b8c0fc8042dfac293c",
     "status": "valid",
@@ -1008,7 +1008,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "d7c6b2b0-1474-47f8-91dc-7cd1433ea82c",
+        "recipeId": "72d2372e-ede8-44c8-97d1-2c0341082344",
         "version": 1
        },
        "dish": {
@@ -1162,13 +1162,13 @@
    }
   },
   "jia": {
-   "recipeId": "2e65afc2-8f9b-4db8-98ec-0e911e85ba2f",
+   "recipeId": "83cc45ca-5109-4e57-b8e7-343bba695d75",
    "title": {
     "zh": "合成样例·甲·芥末老虎菜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "2e65afc2-8f9b-4db8-98ec-0e911e85ba2f",
+    "recipeId": "83cc45ca-5109-4e57-b8e7-343bba695d75",
     "version": 2,
     "basisFingerprint": "3a6f41f1b4ebf015fdd2c7bedce44a1211b45234083417e9d320a2d405eda11d",
     "status": "valid",
@@ -1307,7 +1307,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "2e65afc2-8f9b-4db8-98ec-0e911e85ba2f",
+        "recipeId": "83cc45ca-5109-4e57-b8e7-343bba695d75",
         "version": 1
        },
        "dish": {
@@ -1546,13 +1546,13 @@
    }
   },
   "yi": {
-   "recipeId": "7595fca2-cfd4-4557-b18d-5efba837ddf7",
+   "recipeId": "27329ec5-0f31-4601-b0d9-29368a525c26",
    "title": {
     "zh": "合成样例·乙·韭菜土豆丝拌牛肉"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "7595fca2-cfd4-4557-b18d-5efba837ddf7",
+    "recipeId": "27329ec5-0f31-4601-b0d9-29368a525c26",
     "version": 2,
     "basisFingerprint": "6d4b31fda9eca6ed3a0818db26148afe5e2e812eff0ba65c47ff1abeb158025e",
     "status": "valid",
@@ -1670,7 +1670,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "7595fca2-cfd4-4557-b18d-5efba837ddf7",
+        "recipeId": "27329ec5-0f31-4601-b0d9-29368a525c26",
         "version": 1
        },
        "dish": {
@@ -1854,13 +1854,13 @@
    }
   },
   "bing": {
-   "recipeId": "5e5177bd-dad2-4a6f-8dcb-f89bfee8d8cc",
+   "recipeId": "c1f9f371-9aa4-43ff-abb9-c21754fc4d7b",
    "title": {
     "zh": "合成样例·丙·虾皮拌黄瓜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "5e5177bd-dad2-4a6f-8dcb-f89bfee8d8cc",
+    "recipeId": "c1f9f371-9aa4-43ff-abb9-c21754fc4d7b",
     "version": 2,
     "basisFingerprint": "6c0861a5544a0905e477205ffae9025e45fe1957f0bbba4b10958392c570e871",
     "status": "valid",
@@ -1966,7 +1966,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "5e5177bd-dad2-4a6f-8dcb-f89bfee8d8cc",
+        "recipeId": "c1f9f371-9aa4-43ff-abb9-c21754fc4d7b",
         "version": 1
        },
        "dish": {
@@ -2126,7 +2126,7 @@
    "change": "只改「白醋」行的预处理，加入虾皮",
    "derivedVersion": 3,
    "beforeRejudge": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 3,
     "basisFingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
     "status": "stale",
@@ -2152,7 +2152,7 @@
    },
    "judgedVersion": 3,
    "afterRejudge": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 3,
     "basisFingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
     "status": "valid",
@@ -2180,7 +2180,7 @@
     }
    },
    "originalStillValid": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 2,
     "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
     "status": "valid",
@@ -2313,7 +2313,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+        "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
         "version": 3
        },
        "dish": {
@@ -2525,7 +2525,7 @@
    "change": "只改第 2 步，加入肉末",
    "derivedVersion": 4,
    "beforeRejudge": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 4,
     "basisFingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
     "status": "stale",
@@ -2551,7 +2551,7 @@
    },
    "judgedVersion": 4,
    "afterRejudge": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 4,
     "basisFingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
     "status": "valid",
@@ -2579,7 +2579,7 @@
     }
    },
    "originalStillValid": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 2,
     "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
     "status": "valid",
@@ -2709,7 +2709,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+        "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
         "version": 4
        },
        "dish": {
@@ -2918,7 +2918,7 @@
    "change": "单独新增一行猪肉末",
    "derivedVersion": 5,
    "beforeRejudge": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 5,
     "basisFingerprint": "c2a4e2b76d52d061ac83509d1d6de5b7a13bba2583b44c0a8d0fcf4e8877341b",
     "status": "stale",
@@ -2944,7 +2944,7 @@
    },
    "judgedVersion": 6,
    "afterRejudge": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 6,
     "basisFingerprint": "98a5992a88e77d5e002811b42a48a058f29aa8cabf1930757599a0d455c71798",
     "status": "valid",
@@ -2972,7 +2972,7 @@
     }
    },
    "originalStillValid": {
-    "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+    "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
     "version": 2,
     "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
     "status": "valid",
@@ -3114,7 +3114,7 @@
       "item": {
        "subject": {
         "kind": "recipe",
-        "recipeId": "5e8016de-a230-42b1-93c1-28d5e2bece9b",
+        "recipeId": "d6980ff6-03a2-43bd-9130-57bfe8323024",
         "version": 5
        },
        "dish": {
@@ -3425,7 +3425,7 @@
    "assets": []
   },
   "beforeRejudge": {
-   "recipeId": "5e5177bd-dad2-4a6f-8dcb-f89bfee8d8cc",
+   "recipeId": "c1f9f371-9aa4-43ff-abb9-c21754fc4d7b",
    "version": 3,
    "basisFingerprint": "6c0861a5544a0905e477205ffae9025e45fe1957f0bbba4b10958392c570e871",
    "status": "stale",
@@ -3433,15 +3433,14 @@
    "containsAnimalIngredients": null,
    "meatSlotEligible": null,
    "conflicts": [],
-   "course": "side",
+   "course": null,
    "composition": "meat",
    "classification": {
     "fingerprint": "6c0861a5544a0905e477205ffae9025e45fe1957f0bbba4b10958392c570e871",
     "course": {
-     "value": "side",
-     "status": "classified",
-     "origin": "ai",
-     "basis": "「虾皮拌黄瓜」为凉拌小菜，黄瓜为主，少量虾皮提鲜"
+     "value": null,
+     "status": "stale",
+     "origin": null
     },
     "composition": {
      "value": "meat",
@@ -3452,7 +3451,7 @@
   },
   "rejudgedVersion": 3,
   "afterRejudge": {
-   "recipeId": "5e5177bd-dad2-4a6f-8dcb-f89bfee8d8cc",
+   "recipeId": "c1f9f371-9aa4-43ff-abb9-c21754fc4d7b",
    "version": 3,
    "basisFingerprint": "6c0861a5544a0905e477205ffae9025e45fe1957f0bbba4b10958392c570e871",
    "status": "valid",
@@ -3479,7 +3478,7 @@
    }
   },
   "judgedStillValid": {
-   "recipeId": "5e5177bd-dad2-4a6f-8dcb-f89bfee8d8cc",
+   "recipeId": "c1f9f371-9aa4-43ff-abb9-c21754fc4d7b",
    "version": 2,
    "basisFingerprint": "6c0861a5544a0905e477205ffae9025e45fe1957f0bbba4b10958392c570e871",
    "status": "valid",
@@ -3496,7 +3495,7 @@
      "value": "side",
      "status": "classified",
      "origin": "ai",
-     "basis": "菜名「虾皮拌黄瓜」为凉拌小菜，以大量黄瓜为主体，配少许虾皮，属少量荤料配大量素菜"
+     "basis": "「虾皮拌黄瓜」为凉拌小菜，黄瓜为主，少量虾皮提鲜"
     },
     "composition": {
      "value": "meat",
@@ -3517,7 +3516,7 @@
     "item": {
      "subject": {
       "kind": "recipe",
-      "recipeId": "5e5177bd-dad2-4a6f-8dcb-f89bfee8d8cc",
+      "recipeId": "c1f9f371-9aa4-43ff-abb9-c21754fc4d7b",
       "version": 3
      },
      "dish": {
