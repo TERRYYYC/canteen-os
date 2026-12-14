@@ -9,7 +9,7 @@ created: 2026-12-14
 
 依据 [ADR-0013](../adr/0013-kitchen-data-and-weekly-cooking.md) §5、§6 和整合树 `10-kitchen-integration` 的已审说明：`weekly-menu-eligibility.md`（`c760e06`）、`knowledge-base.md`「厨房改版的接入约定」（`394f8d0`）。本文件是 08 的增量合同，整合时再并入[当前工作合同](../current-contract.md)。
 
-**English.** On the plan page the cook picks days, meals and three or four dishes plus a soup. A preview reads 05's dish catalog and fills places only with recipes whose exact version 05 judged eligible: standalone, a vegetable place only for an explicitly animal-free vegetable dish, a meat place only on 05's explicit meat-slot verdict. Rows already planned and locks are judged the same way; nothing is padded or moved to another version. The preview writes nothing. Adopting checks every version and judgment again, fixes each version with the existing materialization call, checks once more and adds all rows to the unsaved draft in one change.
+**English.** On the plan page the cook picks days, meals and three or four dishes plus a soup. A preview reads 05's dish catalog (each item's `eligibility` block) and fills places only with recipes whose exact version 05 judged valid and eligible: standalone, a vegetable place only for an explicitly animal-free vegetable dish, a meat place only on 05's explicit meat-slot verdict. A planned dish fixed at a version the catalog no longer lists is judged at that version, read from 05's exact-version endpoint. Locks are judged the same way; nothing is padded or moved to another version. The preview writes nothing. Adopting reads and checks every version and judgment again, fixes each version with the existing materialization call, checks once more and adds all rows to the unsaved draft in one change.
 
 ## 师傅怎么用
 
@@ -22,27 +22,29 @@ created: 2026-12-14
 
 | 位置 | 只接受 |
 |---|---|
-| 任何自动位置 | 菜谱库对**这一确切版本**的有效判断，且 `standalone` 为真（酱料、馅料、半成品、技法片段不自动占位），版本可固定（有食材行） |
+| 任何自动位置 | 菜谱库对**这一确切版本**的有效判断（`status=valid`，没有 `conflicts`），且 `standalone` 为真（酱料、馅料、半成品、技法片段不自动占位），版本可固定（有食材行） |
 | 汤 | `course=soup` |
 | 不限 | `course` 为 main 或 side |
 | 素菜 | 另需 `composition=vegetable` 且 `containsAnimalIngredients` 明确为否 |
 | 荤菜 | 另需 05 给出的 `meatSlotEligible` 为真，且 `composition=meat`、`containsAnimalIngredients` 为是 |
 
-- 判断缺失、过期、不完整、明确未知或属于另一版本，都不占任何自动位置，按原因列出。只调味的虾皮既不抵荤也不抵素，但能独立成菜的主菜或配菜仍可进不限位。
-- 已排行按它自己固定的版本核对：没有该版判断的照常保留、参与去重，但不计入菜位，提示「保留但不计入」。从不删改已有行。
+- 判断缺失、过期、不完整、人工荤素与依据矛盾（05 的 `conflicts`，05 规定暂停自动推荐）、明确未知或属于另一版本，都不占任何自动位置，按原因列出。只调味的虾皮既不抵荤也不抵素，但能独立成菜的主菜或配菜仍可进不限位。
+- 已排行按它自己固定的版本核对：目录列的正是这一版时用目录里的判断，否则按版本向 05 读这一版的判断（见下节）。没有可用判断的照常保留、参与去重，但不计入菜位，提示「保留但不计入」。从不删改已有行。
+- 判断指纹由 05 的依据指纹与判断值共同组成：同一版本被人改了标签，即使内容没变，也算判断变了（锁定扣住、采用前拦下）。
 - 锁定带版本和判断指纹。菜谱库出现新版、同版判断改了或该餐没有空位时报冲突，并把这道菜扣在本周之外，直到师傅解锁或明确改用新版；锁定的菜已在计划里或已不可用，也列出原因。换一道保留的项不是锁定，对不上时直接丢弃，这道菜按现在的判断重新参与。
 - 先确定要用的版本，再查它的判断；不因新版缺判断就退回旧版。
 
-## 数据来源与暂定字段
+## 数据来源（05 `849f083`，`services/knowledge-base/docs/KITCHEN-CATALOG.md` §5）
 
-读 `GET /knowledge/kitchen/catalog`（05 接口提交 `977f0c4`，限师傅和管理员），每页 100，跟随 `nextCursor` 到底；游标重复或超过 200 页即报错，不按半份资料生成。每项的 `version`、`classification.fingerprint`、`classification.course/composition` 的 `value` 与 `status`（classified、unknown、missing、stale）及 `ingredientCount` 按 05 的真实字段读取。
-
-资格说明的三个字段 `standalone`、`containsAnimalIngredients`、`meatSlotEligible` 暂按同名字段读条目顶层（`true`/`false`/`null`）。05 现有输出没有这三个字段，所以目前一律判为「判断不完整」，不会自动排任何菜。05 交接提交给出确切路径后只改 `weekly-catalog.ts` 的 `candidateOf()`，并用 05 的真实合成输出重跑联合测试。
+- 当前版本：`GET /knowledge/kitchen/catalog`，每页 100，跟随 `nextCursor` 到底；游标重复或超过 200 页即报错，不按半份资料生成。每项读 `version`、`ingredientCount`（为 0 不能固定）、顶层 `course`/`composition`（人工值优先）和 `eligibility` 块：`status`（valid、stale、missing）、`basisFingerprint`、`standalone`、`containsAnimalIngredients`、`meatSlotEligible`、`conflicts`。
+- 确切版本：已排行固定的版本不是目录当前版本时（菜谱已改过或已不在目录里），读 `GET /knowledge/recipes/:id/revisions/:version/eligibility`，同样的字段摊平在顶层。404（05 没有这一版）按「从未判断」处理；其他失败停止读取，与目录一致。生成预览和采用前复查都按当前草稿读；预览后草稿新加的这类行，在核对阶段先读完再允许采用（提示「正在读取已排菜那一版的判断」）。
+- 只认 `status=valid`：stale、missing 按原样列出；块缺失或字段不全为「判断不完整」（05 旧接口 `977f0c4` 没有这个块，此时什么都不排）；`conflicts` 非空为「人工荤素与用料依据矛盾，暂停自动排」。不从菜名或食材名猜。
+- 两处都限师傅和管理员；采购账号读不到，一周建议会显示无权读取。
 
 ## 采用与写入边界
 
 - 预览不写入：生成、换一版、换一道、锁定、按编号重排、取消只发读请求，包括逐版的只读核验 `GET /knowledge-materializations/recipes/:id/versions/:version`（与固定共用同一套准备、比对和写前复查，返回 `state`=fixed、repair 或 new 以及 `dishRef`、`snapshotHash`，从不写入）。收藏候选不出现，也不转存。
-- 采用前重读目录并整周重算：与预览有任何差别（某道菜不见了、有新版本、判断变了、位置或缺口变了，已排行在内），或草稿修订变了，就不固定、不回填，提示变化并按最新情况重排。
+- 采用前重读目录和已排旧版的判断，整周重算：与预览有任何差别（某道菜不见了、有新版本、判断变了、位置或缺口变了，已排行在内），或草稿修订变了，就不固定、不回填，提示变化并按最新情况重排。整周比对已覆盖 05 建议的 `?fingerprint=` 预检，并能发现依据未变、标签被改的情况。
 - 逐个经 Worker：已固定过的版本也走固定入口，由 Worker 按首次依赖核实后以 `unchanged` 重放；新版本此时固定。返回的 `dishRef` 或 `snapshotHash` 与预览核对的不同（例如预览后标准食材改了名），就不回填，这一版重新核对后再采用。与「加一道菜」共用一条固定通道，互相等待。一道被拒时草稿不动，只把这一版记为不能固定，「换掉这些菜」只重抽这几处。
 - 结果未知时保留原请求和幂等键，再点用原请求核对；Worker 的拒绝就是结论，计划页不再用「目录里已有这道菜」把拒绝改判为成功（加一道菜同样）。
 - 全部通过后再核对一次整周和草稿修订，只在点采用时的那个草稿修订上一次追加所有行（荤、素、不限在前，汤在后）。页面在采用中被重新绘制时不落改动，提示「上次采用没有完成」，再点继续，已固定的只做核实不再写。
@@ -50,7 +52,7 @@ created: 2026-12-14
 
 ## 版本选择与同版再次固定
 
-- 「加一道菜」从待整理转存：列表摘要带候选 `digest` 时随转存请求一起发出，候选已换版由知识库拒绝、不转存（05/04 补齐摘要和接收后生效）。回执带 `effectiveRecipeVersion`（05 同事务整理出的可用版）时，选择键和固定请求都用它；旧回执没有这个字段时用来源版 `recipeVersion`；字段不是有效版本时不固定、不追最新。转存或固定丢响应后都用原请求和键重试，菜谱之后再被编辑也仍固定同一版。
+- 「加一道菜」从待整理转存：列表摘要的候选 `digest`（05 `ae789c0` 起提供，采购账号经 Worker 白名单同样拿到）随转存请求一起发出；候选首次保存前已有新版时 05 以 `409 CANDIDATE_SUPERSEDED` 拒绝，不转存、不固定、不加行。回执带 `effectiveRecipeVersion`（05 同事务整理出的可用版）时，选择键和固定请求都用它；旧回执没有这个字段时用来源版 `recipeVersion`；字段不是有效版本时不固定、不追最新。转存或固定丢响应后都用原请求和键重试，菜谱之后再被编辑也仍固定同一版。
 - Worker 候选入口省略版本时取 `effectiveRecipeVersion`，显式指定的版本保持原选，缺字段用来源版，非法值在读取或写入前拒绝。
 - 两条固定入口共用同版规则：这一版已固定过时，按菜品文件记录的首次依赖还原（标准食材按 ID 和修订号回读历史修订，技法按引用中的哈希从同一提交的技法表还原），生成结果与已固定内容逐字节一致才返回原 `dishRef`、原 `snapshotHash`、`unchanged:true`，零写入；核实不了（历史修订读不到或不是对象、已固定菜品不是有效对象、技法引用对不上等）就以 `fixed_snapshot_unverifiable`（409，三语说明）拒绝，不用最新依赖补齐。知识库回答不是对象时一律按资料不完整处理（422），不出现 500。可按原版还原的缺件仍经原有写前复查（归档、用量出处、未知项、师傅规则）。只有菜谱新修订才取改名后的食材。
 
@@ -65,13 +67,16 @@ created: 2026-12-14
 
 - `packages/core/test/weekly-suggestions.test.mjs`：08 内部判断模型的合成样本（`fixtures/weekly-synthetic.json`，仅测分配逻辑，不代替 05 输出）。五顿 20 和 25 道、5 道不同汤；半成品皮、凉拌黄瓜、汤底不明、含虾皮、自相矛盾；调味虾皮与牛肉主料分别走新推荐、已排行、锁定；缺失、过期、不完整、未知、别版判断；已排旧版不计位；锁定遇新版；预览后判断变化；跨年周；编号重放。
 - `packages/web/test/plan-weekly.test.mjs`：生产计划页加可控传输，目录分页全读、逐版只读核验、预览零写入、换一版与锁定、编号重放、取消、采用后保存并重开、核验被拒的版本不出现、采用时明确 409 只换那一道、预览后依赖变化（快照不同）不回填、已固定版本采用时也经 Worker 核实、落地但丢响应同键确认、已排行改判、固定挂起时改份数不追加、锁定遇新版扣住到改用新版、旧版被拒不挡新版、跨年周、锁定项被草稿重复、预览后判断或版本变化拦下采用、05 现有形状零建议、与「加一道菜」互斥、采用中重绘后继续。
-- `packages/web/test/plan-weekly-catalog.test.mjs`：05 的知识库代码与 36 菜合成夹具，经 05 的批次写入菜类，08 跟随 05 的真实游标读完四页，分配结果为零建议、25 处缺口、全部「判断不完整」。
+- `packages/web/test/plan-weekly-catalog.test.mjs`（05 `849f083`）：①05 真实模型产出 `eligibility-samples.json`，按确切版本和目录条目两种形状读入：乙·牛腱主料占荤位、凉拌黄瓜占素位、汤底不明的清汤萝卜仍是汤，甲·调味虾皮与虾皮拌菠菜只进不限位，麻糍皮不能单独成菜；去掉乙后荤位是缺口，甲不补位；黄瓜三个派生版（预处理加虾皮、步骤加肉末、新增肉行）重判前过期不排、重判后含动物不进素位，排在原版 v2 的已排行按 v2 判断仍占素位，锁在 v2 的遇派生版扣住。②05 的知识库代码与 36 菜库：跟随 05 游标读完四页，每个目录条目的判断块与同版确切读取逐字段一致；只给菜类时 30 道「不确定能否单独成菜」、5 道主食甜点其他、1 道菜类未知，零建议；判过 v1 再改出 v2 后，排在 v1 的已排行经 05 的确切版本读取按 v1 计入素位，05 没有的版本按从未判断处理。
+- `packages/web/test/plan-add-knowledge-joint.test.mjs`：生产计划页 → 真实 Worker（dist）→ 05 知识库，师傅和 Mac 获准转存的采购各一遍。05 的收藏流程造来源和候选、05 的批次给候选行用途：转存回执 v1/v2，第一次转存的回答丢失，菜谱被改到 v3，原请求同键重试仍固定 v2，计划保存的是 v2 的 `dishRef`，固定菜品逐行保留切法；收件箱省略版本的候选入口取有效版 v2 并原样返回 `unchanged`。首次保存前候选已有新版：05 返回 409，只发出一次转存，不固定、不加行。改用来源版或不带 `digest` 的变异都会使它失败。
 - `packages/web/test/team-meals-pages-plan-add-knowledge.test.mjs`：转存 v1、整理 v2，固定请求为 v2，丢响应后同键重试仍 v2；非法有效版不固定；摘要随转存发出，转存丢响应同键重放仍固定 v2，候选已变 409 不加行；结果未知后的拒绝不因目录里已有这道菜而改判。
 - `packages/worker/test/recipe-adoption.test.mjs`：生姜改名后两条入口重试原版均 `unchanged`、原哈希、零写入；新修订才取新食材；历史修订读不到或不是对象、已固定菜品为 `null` 时 409；知识库回答不是对象时 422；只读核验对新版本、已固定、改名后、未分类未知项、归档、缺件补写给出与固定一致的结论且零写入，采购无权；候选入口的有效版、显式版本、旧回执和非法值。
 - 隔离副本的浏览器实测记录不进仓库，见本机项目索引。
 
 ## 停点与待定
 
-- 等 05：资格三字段的确切路径和真实合成输出（含半成品皮、凉拌黄瓜、调味虾皮与牛肉主料、只改制法加虾皮、只改步骤加肉末的成对样例），以及回执和候选详情里的 `effectiveRecipeVersion`。届时按 05 的确切提交接线并重跑联合测试。
+- 接线对的是 05 的 `849f083`（含 `ae789c0`、`06a2ce2`），Sol 尚未复核 05；05 的字段或回执若再改，08 按新的确切提交重合并并重跑两份联测。
+- 隔离副本的 6 道真实菜还没有 05 的判断（05 的本机作业要把菜谱原文发给模型，08 的隔离实测不替 Terry 做这件事），所以真实副本只给出缺口；成对样例的结论来自 05 的真实模型产出。
+- 05 新增的 `409 CANDIDATE_SUPERSEDED`、`CANDIDATE_DIGEST_MISMATCH` 在共享的 `admin/kit.ts` 错误表里还没有三语文案：计划页现在显示 05 的中文原话，加本页三语的「没有加入，计划不变」。按索引由主写人在审过的提交上补，08 不改共享表。
 - 目录读取限师傅和管理员；采购账号打开一周建议会看到无权读取的提示。
 - 主食、甜点不进模板；以后若要配主食，另加位置类型。

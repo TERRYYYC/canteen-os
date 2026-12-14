@@ -143,12 +143,14 @@ test("eligibility: both labelled meat with animal ingredients, only the beef mai
   assert.equal(roleOf(locked, beef.key), "meat");
 });
 
-test("eligibility: missing, stale, incomplete, explicitly unknown or another version's judgment never fills a place", () => {
+test("eligibility: missing, stale, incomplete, conflicting, explicitly unknown or another version's judgment never fills a place", () => {
   const base = dish("凉拌黄瓜");
   const cases = [
     [{ ...base, key: "recipe:m", judgment: undefined }, "missing"],
     [{ ...base, key: "recipe:s", judgment: undefined, withheld: "stale" }, "stale"],
     [{ ...base, key: "recipe:i", judgment: undefined, withheld: "incomplete" }, "incomplete"],
+    // 05 pauses automatic placement while a person's label contradicts the evidence.
+    [{ ...base, key: "recipe:c", judgment: undefined, withheld: "conflict" }, "conflict"],
     [{ ...base, key: "recipe:u", judgment: { ...base.judgment, course: null } }, "unknown"],
     [{ ...base, key: "recipe:n", judgment: { ...base.judgment, standalone: null } }, "standalone-unknown"],
     [{ ...base, key: "recipe:v", version: 2 }, "missing"],

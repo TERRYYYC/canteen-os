@@ -1,5 +1,5 @@
 // 08: weekly suggestions on the production plan page. Only the transports are fixtures: the team API (Git plan and
-// catalog) and the knowledge fetch (saved recipes, paged, and the existing materialization endpoint).
+// catalog) and the knowledge fetch (05's catalog, paged, 05's exact-version judgments, and the materialization endpoint).
 // Preview never writes; adoption fixes the exact versions with the existing call, then fills the unsaved draft once.
 import assert from 'node:assert/strict';
 import {readFile,mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -17,15 +17,25 @@ export {createKnowledgeApi} from ${JSON.stringify(join(here,'../src/api/knowledg
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
 const fixture=JSON.parse(await readFile(join(here,'../../core/test/fixtures/weekly-synthetic.json'),'utf8'));
 /**
- * One item of 05's GET /knowledge/kitchen/catalog (977f0c4 shape) for a recipe in 08's internal model. The three
- * eligibility fields sit at the top level under the contract names until 05's handoff gives their path; `incomplete`
- * leaves them out, as 05's interface commit does today.
+ * One item of 05's GET /knowledge/kitchen/catalog (849f083 shape) for a recipe in 08's internal model: course and
+ * composition on top, 05's judgment block under `eligibility` with `r.judgment.fingerprint` as the basis fingerprint.
+ * `r.status` gives 05's stale answer; `incomplete` leaves the block out, as 05's interface commit 977f0c4 did.
  */
 const field=(value,judged)=>judged?{value,status:value===null?'unknown':'classified',origin:'ai'}:{value:null,status:'missing',origin:null};
+const eligibilityOf=(j,status='valid')=>j&&status==='valid'
+ ?{basisFingerprint:j.fingerprint,status,standalone:j.standalone,containsAnimalIngredients:j.containsAnimalIngredients,meatSlotEligible:j.meatSlotEligible,conflicts:j.conflicts??[]}
+ :{basisFingerprint:j?.fingerprint??'0'.repeat(64),status:j?status:'missing',standalone:null,containsAnimalIngredients:null,meatSlotEligible:null,conflicts:[]};
 const catalogItem=(r,{incomplete=false}={})=>({recipeId:r.id,version:r.version,title:r.title,course:r.judgment?.course??null,composition:r.judgment?.composition??null,
  classification:{fingerprint:r.judgment?.fingerprint??'0'.repeat(64),course:field(r.judgment?.course??null,!!r.judgment),composition:field(r.judgment?.composition??null,!!r.judgment)},
- ingredientCount:r.ingredientCount??3,stepCount:2,updatedAt:'2026-12-13T00:00:00.000Z',
- ...(r.judgment&&!incomplete?{standalone:r.judgment.standalone,containsAnimalIngredients:r.judgment.containsAnimalIngredients,meatSlotEligible:r.judgment.meatSlotEligible}:{})});
+ ...(incomplete?{}:{eligibility:eligibilityOf(r.judgment,r.status)}),
+ ingredientCount:r.ingredientCount??3,stepCount:2,updatedAt:'2026-12-13T00:00:00.000Z'});
+/** 05's answer for one exact version, built as 05 builds it from the same view: the listed version, or `r.history[version]`. */
+const answerFor=(r,version)=>{
+ const entry=version===r.version?{judgment:r.judgment,status:r.status}:r.history?.[version];
+ if(!entry)return null;
+ const {eligibility,course,composition,classification}=catalogItem({...r,version,judgment:entry.judgment,status:entry.status});
+ return {recipeId:r.id,version,...eligibility,course,composition,classification};
+};
 
 class Element{
  constructor(tag='',text=''){this.tagName=tag.toUpperCase();this.text=text;this.children=[];this.attrs={};this.listeners={};this.style={};this.value='';this.disabled=false;this.validity={badInput:false};this.parentNode=null;this.classList={add:x=>this.setAttribute('class',`${this.attrs.class??''} ${x}`),remove:x=>this.setAttribute('class',(this.attrs.class??'').split(' ').filter(c=>c!==x).join(' '))};}
@@ -53,7 +63,7 @@ const MEAT05=R('合成荤菜 05');
 let serial=0;
 
 /** A controlled week: plan week-2026-51 (or another id), one fixed knowledge dish on Monday, a paged recipe list. */
-async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2026-12-20'},meals,recipes=fixture.recipes,materialize,check,pageSize=15,incomplete=false}={}){
+async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2026-12-20'},meals,recipes=fixture.recipes,materialize,check,eligibility,pageSize=15,incomplete=false}={}){
  globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:`#/admin/plan/${planId}`};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
@@ -88,6 +98,12 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
     if(check){const response=await check(id,version);if(response)return response;}
     const dishRef=dishRefOf(id,version),known=head.dishes[dishRef];
     return Response.json({ok:true,check:true,state:known?'fixed':'new',dishRef,recipeId:id,recipeVersion:version,snapshotHash:known?known.provenance.snapshotHash:snap(id,version),commit:head.commit});
+   }
+   const exact=/^\/knowledge\/recipes\/([0-9a-f-]{36})\/revisions\/(\d+)\/eligibility$/.exec(u.pathname);
+   if(exact){
+    if(eligibility){const response=await eligibility(exact[1],Number(exact[2]));if(response)return response;}
+    const r=recipes.find(x=>x.id===exact[1]),answer=r&&answerFor(r,Number(exact[2]));
+    return answer?Response.json(answer):Response.json({error:{code:'REVISION_NOT_FOUND',message:'历史版本不存在。'}},{status:404});
    }
    if(u.pathname==='/knowledge/favorites/items')return Response.json({items:[{id:'item-1',candidateSummary:{candidateId:'44444444-4444-4444-8444-444444444444',title:{zh:'候选汤',en:'Candidate soup'},status:'needs_review'}}],nextCursor:null});
    return Response.json({error:{code:'not_found',message:'no'}},{status:404});
@@ -410,7 +426,7 @@ test('a new recipe version after the preview is not taken silently: adoption sto
  }finally{f.cleanup();}
 });
 
-test('05’s catalog without the eligibility fields places nothing: course and composition alone never fill a place',async()=>{
+test('a catalog without 05’s eligibility block (interface commit 977f0c4) places nothing: course and composition alone never fill a place',async()=>{
  const f=await setup({incomplete:true});try{
   const el=await f.mount('en');
   await openWeekly(f,el);await generate(f,el);
@@ -418,7 +434,7 @@ test('05’s catalog without the eligibility fields places nothing: course and c
   assert.equal(all(el,'data-weekly-gap').length,20,'Monday’s planned dish has no judgment of its version either, so all four places stay open');
   const judged=by(el,'data-weekly-excluded','judgment');
   assert.equal(judged.attrs['data-weekly-count'],'40');
-  assert.deepEqual([...new Set(all(judged,'data-weekly-reason').map(x=>x.attrs['data-weekly-reason']))].sort(),['incomplete','missing']);
+  assert.deepEqual([...new Set(all(judged,'data-weekly-reason').map(x=>x.attrs['data-weekly-reason']))],['incomplete'],'without the block, never judged and judged alike are incomplete');
   assert.equal(focus(el,'weekly-adopt').disabled,true);
   assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
  }finally{f.cleanup();}
@@ -552,5 +568,109 @@ test('a version the Worker refused does not shut out a newer version of the same
   soup.version=2;
   await generate(f,el);
   assert.equal(suggested(el).find(item=>item.key===recipeKey(soup.id))?.role,'soup');
+ }finally{f.cleanup();}
+});
+
+// 05's exact-version judgments (849f083): a planned dish fixed at another version than the catalog lists is judged at
+// the version it fixed, read from 05, never from the newer version.
+const vegOf=recipes=>recipes.find(r=>r.judgment?.composition==='vegetable'&&r.judgment.containsAnimalIngredients===false&&r.judgment.standalone===true&&['main','side'].includes(r.judgment.course));
+const judgmentReads=f=>f.kbReads.filter(path=>path.endsWith('/eligibility'));
+const monday=el=>all(el,'data-weekly-slot','2026-12-14|lunch')[0];
+
+test('a dish planned at an older version counts at that version: 05’s judgment of v1 is read while the catalog lists v2, and Monday gets no second meat dish',async()=>{
+ const recipes=structuredClone(fixture.recipes),meat=recipes.find(r=>r.id===MEAT05.id);
+ meat.history={1:{judgment:{...meat.judgment}}};meat.version=2;
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.deepEqual(judgmentReads(f),[`/knowledge/recipes/${MEAT05.id}/revisions/1/eligibility`]);
+  assert.deepEqual(items(monday(el)).filter(item=>item.key===recipeKey(MEAT05.id)).map(item=>[item.source,item.role]),[['existing','meat']]);
+  assert.equal(items(monday(el)).filter(item=>item.role==='meat').length,1,'the planned v1 holds the meat place');
+  assert.equal(by(monday(el),'data-weekly-uncounted'),undefined);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
+test('an older planned version that 05 judged on other content, or never, stays in the plan and is not counted in a place',async()=>{
+ for(const history of [{1:{judgment:{...MEAT05.judgment},status:'stale'}},undefined]){
+  const recipes=structuredClone(fixture.recipes),meat=recipes.find(r=>r.id===MEAT05.id);
+  meat.version=2;if(history)meat.history=history;
+  const f=await setup({recipes});try{
+   const el=await f.mount('en');
+   await openWeekly(f,el);await generate(f,el);
+   assert.deepEqual(judgmentReads(f),[`/knowledge/recipes/${MEAT05.id}/revisions/1/eligibility`]);
+   assert.deepEqual(items(monday(el)).filter(item=>item.key===recipeKey(MEAT05.id)).map(item=>[item.source,item.role]),[['existing','extra']]);
+   assert.equal(by(monday(el),'data-weekly-uncounted').attrs['data-weekly-uncounted'],'1');
+   assert.equal(items(monday(el)).filter(item=>item.role==='meat'&&item.source==='suggested').length,1,'the meat place goes to a suggestion');
+  }finally{f.cleanup();}
+ }
+});
+
+test('a dish added to the draft at an older version after the preview is judged at that version before adopting is possible',async()=>{
+ const recipes=structuredClone(fixture.recipes),veg=vegOf(recipes);
+ veg.history={1:{judgment:{...veg.judgment}}};veg.version=2;
+ let open;const gate=new Promise(resolve=>{open=resolve;});
+ const f=await setup({recipes,eligibility:async()=>{await gate;return undefined;}});try{
+  f.head.dishes[dishRefOf(veg.id,1)]=f.fixedDish(veg.id,1,veg.title);
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.deepEqual(judgmentReads(f),[]);
+  // The cook adds the fixed v1 from the team catalog to Monday lunch while the preview is open.
+  const date=focus(el,'add-date');date.value='2026-12-14';date.dispatch('input');await f.flush();
+  const dish=focus(el,'add-dish');dish.value=dishRefOf(veg.id,1);dish.dispatch('change');await f.flush();
+  walk(el).find(x=>(x.attrs.class??'').split(' ').includes('tm-add-form')).dispatch('submit');await f.flush();
+  assert.deepEqual(judgmentReads(f),[`/knowledge/recipes/${veg.id}/revisions/1/eligibility`]);
+  assert.equal(by(el,'data-weekly-verifying').attrs['data-weekly-verifying'],'reading');
+  assert.equal(focus(el,'weekly-adopt').disabled,true,'no adopting while a planned version is being read');
+  open();await f.flush();
+  assert.deepEqual(items(monday(el)).filter(item=>item.key===recipeKey(veg.id)).map(item=>[item.source,item.role]),[['existing','vegetable']]);
+  assert.equal(items(monday(el)).filter(item=>item.role==='vegetable').length,1,'no second vegetable dish on Monday');
+  assert.equal(focus(el,'weekly-adopt').disabled,false);
+ }finally{f.cleanup();}
+});
+
+test('at adoption, 05’s judgment of a planned older version is read again: a changed answer stops it before any fix',async()=>{
+ const recipes=structuredClone(fixture.recipes),meat=recipes.find(r=>r.id===MEAT05.id);
+ meat.history={1:{judgment:{...meat.judgment}}};meat.version=2;
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.equal(items(el).find(item=>item.key===recipeKey(MEAT05.id)).role,'meat');
+  // v1 is judged again after the preview: the meat only seasons it.
+  meat.history[1].judgment={...meat.history[1].judgment,meatSlotEligible:false,fingerprint:'d'.repeat(64)};
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.deepEqual(f.kbWrites,[],'nothing is fixed');
+  assert.equal(save(el).disabled,true,'the draft is unchanged');
+  assert.ok(by(el,'data-weekly-change-existing'),'the change names the planned dish');
+  assert.notEqual(items(el).find(item=>item.key===recipeKey(MEAT05.id)).role,'meat');
+ }finally{f.cleanup();}
+});
+
+test('a person’s label that contradicts the ingredients pauses the dish: listed with that reason, never placed',async()=>{
+ const recipes=structuredClone(fixture.recipes),veg=vegOf(recipes);
+ veg.judgment={...veg.judgment,conflicts:['composition']};
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  assert.ok(!items(el).some(item=>item.key===recipeKey(veg.id)));
+  const listed=all(el,'data-weekly-reason','conflict');
+  assert.equal(listed.length,1);
+  assert.match(listed[0].textContent,/contradicts the ingredients; automatic placement is paused/);
+ }finally{f.cleanup();}
+});
+
+test('the same version relabelled after it was locked holds the lock: a person’s new label is a new judgment even on the same content',async()=>{
+ const recipes=structuredClone(fixture.recipes);
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  const meat=suggested(el).find(item=>item.role==='meat');
+  by(el,'data-weekly-lock',meat.key).click();await f.flush();
+  // Same content, so 05's basis fingerprint stays; a person labels the dish mixed, which takes away the meat slot.
+  const recipe=f.recipes.find(r=>recipeKey(r.id)===meat.key);recipe.judgment={...recipe.judgment,composition:'mixed',meatSlotEligible:false};
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.deepEqual(f.kbWrites,[]);
+  assert.ok(by(el,'data-weekly-conflict','lock-judgment'));
+  assert.ok(!items(el).some(item=>item.key===meat.key),'held out of the week until the cook decides');
  }finally{f.cleanup();}
 });

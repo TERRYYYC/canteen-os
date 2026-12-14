@@ -2,15 +2,16 @@
  * Weekly suggestions on the plan page (08, ADR-0013 §5-§6). Loaded only when the cook opens it.
  *
  * The preview reads 05's catalog of saved recipes with their dish classes and the plan being edited, and writes
- * nothing. Eligibility follows docs/modules/weekly-menu-eligibility.md: the exact version first, then that version's
- * judgment. Every version the preview places is checked read-only by the Worker, so only versions that can be fixed are
+ * nothing. Eligibility follows docs/modules/weekly-menu-eligibility.md: the exact version first, then 05's judgment of
+ * that version, from the catalog or, for a planned dish fixed at an older version, from 05's exact-version read. Every
+ * version the preview places is checked read-only by the Worker, so only versions that can be fixed are
  * shown, each with the snapshot it would be fixed with. Adopting goes ahead only on the draft revision it started from,
  * when the week computed again from fresh data is the week shown, and when every version is fixed (or verified as
  * fixed) by the Worker with exactly the checked snapshot; then all rows go into the unsaved draft in one change.
  * Saving and publishing stay where they were. Inbox candidates are never offered.
  */
 import './plan-weekly.css';
-import {suggestWeeklyMenu,weeklyAdoption,weekChanges,plannedDish,validateWeeklyTemplate,
+import {suggestWeeklyMenu,weeklyAdoption,weekChanges,plannedDish,recipeKey,validateWeeklyTemplate,
   type AnyMenuPlan,type MealType,type WeeklyCandidate,type WeeklyChangeReason,type WeeklyConflict,type WeeklyExclusion,type WeeklyItem,
   type WeeklyPin,type WeeklyPlanRow,type WeeklyResult,type WeeklyRole} from '@canteenos/core';
 import type {TeamCatalog} from '../../api/team-meals';
@@ -20,7 +21,7 @@ import {h} from '../../dom';
 import {pick,type Lang} from '../../i18n';
 import {displayDate} from '../../display-date';
 import {action,text} from '../team-ui';
-import {readKitchenCatalog} from './weekly-catalog';
+import {readKitchenCatalog,readVersionJudgment,type VersionJudgment} from './weekly-catalog';
 
 /** What fixing one exact version would do: already fixed (verified), restorable parts missing, or never fixed. */
 export interface FixBasis {state:'fixed'|'repair'|'new';dishRef:string;snapshotHash:string}
@@ -63,6 +64,8 @@ export interface WeeklyState {
   seed:string;
   seedInput:string;
   pool?:WeeklyCandidate[];
+  /** 05's judgments of planned dishes at versions the catalog does not list now, by `key@version`. */
+  versions:Map<string,VersionJudgment>;
   loading:boolean;
   error?:unknown;
   result?:WeeklyResult;
@@ -75,7 +78,8 @@ export interface WeeklyState {
   checks:Map<string,FixBasis>;
   /** Versions the Worker refused to fix, by `key@version`, with its answer. Other versions of the dish stay usable. */
   unfixable:Map<string,unknown>;
-  verifying?:{done:number;total:number};
+  /** Reading planned versions' judgments (`reading`), or checking placed versions. */
+  verifying?:{done:number;total:number;reading?:boolean};
   /** A check whose answer did not arrive: adopting waits for a successful check. */
   checkError?:unknown;
   adopting?:{done:number;total:number};
@@ -99,7 +103,7 @@ export function newSeed():string {
 export function createWeeklyState(days:readonly string[]):WeeklyState {
   const weekdays=days.filter(day=>{const d=new Date(`${day}T12:00:00Z`).getUTCDay();return d>=1&&d<=5;});
   return {days:weekdays.length?weekdays:[...days],meals:['lunch'],dishes:3,meat:1,vegetable:1,seed:newSeed(),seedInput:'',loading:false,
-    locks:[],keep:[],exclude:[],checks:new Map(),unfixable:new Map()};
+    locks:[],keep:[],exclude:[],checks:new Map(),unfixable:new Map(),versions:new Map()};
 }
 
 const fingerprint=(draft:AnyMenuPlan|null)=>JSON.stringify(draft?.meals.map(meal=>[meal.date,meal.mealType,meal.dishRef])??null);
@@ -111,24 +115,42 @@ const pinsOf=(result:WeeklyResult|undefined)=>result?result.slots.flatMap(slot=>
 const placed=(result:WeeklyResult|undefined)=>result?result.slots.flatMap(slot=>slot.items.filter(item=>item.source!=='existing'&&item.candidate)):[];
 const uncertain=(error:unknown)=>error instanceof KnowledgeError&&(error.uncertain||error.code==='session_changed');
 
-/** The plan's rows, each judged only at the version it fixed. */
-function planRows(draft:AnyMenuPlan,catalog:TeamCatalog|null,pool:readonly WeeklyCandidate[]):WeeklyPlanRow[] {
+const RECIPE=recipeKey('');
+const plannedOf=(meal:{dishRef:string},catalog:TeamCatalog|null)=>
+  plannedDish(meal.dishRef,catalog?.dishes[meal.dishRef]?.provenance as {source?:string;recipeId?:string;recipeVersion?:number}|undefined);
+const judgedIn=(read:VersionJudgment|undefined)=>read&&'judgment' in read?read.judgment:undefined;
+/**
+ * The plan's rows, each judged only at the version it fixed: 05's catalog judgment when the catalog lists that version,
+ * otherwise 05's answer for that exact version. A row without one stays and is not counted in a place.
+ */
+function planRows(draft:AnyMenuPlan,catalog:TeamCatalog|null,pool:readonly WeeklyCandidate[],versions:ReadonlyMap<string,VersionJudgment>):WeeklyPlanRow[] {
   const byKey=new Map(pool.map(candidate=>[candidate.key,candidate]));
   return draft.meals.map((meal,index)=>{
-    const provenance=catalog?.dishes[meal.dishRef]?.provenance as {source?:string;recipeId?:string;recipeVersion?:number}|undefined;
-    const {key,version}=plannedDish(meal.dishRef,provenance),judgment=byKey.get(key)?.judgment;
+    const {key,version}=plannedOf(meal,catalog),listed=byKey.get(key);
+    const judgment=version===undefined?undefined:listed?.version===version?listed.judgment:judgedIn(versions.get(idOf(key,version)));
     return {date:meal.date,mealType:meal.mealType,dishRef:meal.dishRef,key,index,...(version!==undefined?{version}:{}),
       ...(judgment&&version!==undefined&&judgment.version===version?{judgment}:{})};
   });
 }
+/** Planned saved recipes fixed at a version the catalog does not list now (the recipe moved on or left the catalog). */
+function versionsWanted(draft:AnyMenuPlan|null,catalog:TeamCatalog|null,pool:readonly WeeklyCandidate[]):{id:string;recipeId:string;version:number}[] {
+  const listed=new Map(pool.map(candidate=>[candidate.key,candidate.version])),wanted=new Map<string,{id:string;recipeId:string;version:number}>();
+  for(const meal of draft?.meals??[]){
+    const {key,version}=plannedOf(meal,catalog);
+    if(version===undefined||!key.startsWith(RECIPE)||listed.get(key)===version)continue;
+    const id=idOf(key,version);
+    if(!wanted.has(id))wanted.set(id,{id,recipeId:key.slice(RECIPE.length),version});
+  }
+  return [...wanted.values()];
+}
 
 /** The week for these recipes and pins on the current draft. A version the Worker refused counts as not fixable. */
-function resultFor(host:WeeklyHost,state:WeeklyState,pool:readonly WeeklyCandidate[]|undefined,keep:readonly WeeklyPin[]):WeeklyResult|undefined {
+function resultFor(host:WeeklyHost,state:WeeklyState,pool:readonly WeeklyCandidate[]|undefined,keep:readonly WeeklyPin[],versions:ReadonlyMap<string,VersionJudgment>=state.versions):WeeklyResult|undefined {
   const draft=host.draft();
   if(!draft||!pool||validateWeeklyTemplate(templateOf(state))||!state.days.length||!state.meals.length)return undefined;
   const candidates=pool.map(candidate=>state.unfixable.has(idOf(candidate.key,candidate.version))?{...candidate,fixable:false}:candidate);
   const slots=state.days.flatMap(date=>state.meals.map(mealType=>({date,mealType})));
-  return suggestWeeklyMenu({slots,template:templateOf(state),candidates,plan:planRows(draft,host.catalog(),pool),
+  return suggestWeeklyMenu({slots,template:templateOf(state),candidates,plan:planRows(draft,host.catalog(),pool,versions),
     locks:state.locks.filter(lock=>state.days.includes(lock.date)&&state.meals.includes(lock.mealType)),keep,exclude:state.exclude,seed:state.seed});
 }
 function compute(host:WeeklyHost,state:WeeklyState):void {
@@ -139,14 +161,28 @@ function compute(host:WeeklyHost,state:WeeklyState):void {
 function refresh(host:WeeklyHost,state:WeeklyState):void {compute(host,state);void verify(host,state);}
 
 /**
- * Checks each placed version once, one at a time. A refused version leaves the week (only that version) and the places
- * shown stay where they were; the newly drawn ones are checked in the next round. One run at a time picks up changes.
+ * Reads the judgment of every planned version the draft gained since the last read, then checks each placed version
+ * once, one at a time. A refused version leaves the week (only that version) and the places shown stay where they were;
+ * the newly drawn ones are checked in the next round. One run at a time picks up changes.
  */
 async function verify(host:WeeklyHost,state:WeeklyState):Promise<void> {
   if(state.verifying)return;
   state.checkError=undefined;
   try{
     for(let round=0;round<100;round++){
+      const unread=state.pool?versionsWanted(host.draft(),host.catalog(),state.pool).filter(want=>!state.versions.has(want.id)):[];
+      if(unread.length){
+        state.verifying={done:0,total:unread.length,reading:true};host.repaint();
+        for(const want of unread){
+          const finish=host.begin();let failed=false;
+          try{state.versions.set(want.id,await readVersionJudgment(host.request,want.recipeId,want.version));}
+          catch(error){failed=true;state.checkError=error;return;}
+          finally{finish(failed);}
+          if(!host.live())return;
+          state.verifying.done++;host.repaint();
+        }
+        compute(host,state);
+      }
       const pending=placed(state.result).filter(item=>!state.checks.has(idOf(item.key,item.candidate!.version)));
       if(!pending.length)return;
       state.verifying={done:0,total:pending.length};host.repaint();
@@ -168,16 +204,21 @@ async function verify(host:WeeklyHost,state:WeeklyState):Promise<void> {
   }finally{state.verifying=undefined;host.repaint();}
 }
 
-async function readPool(host:WeeklyHost):Promise<WeeklyCandidate[]> {
+/** 05's catalog, then 05's judgment of each version the draft fixed that the catalog does not list now. */
+async function readPool(host:WeeklyHost):Promise<{pool:WeeklyCandidate[];versions:Map<string,VersionJudgment>}> {
   const finish=host.begin();let failed=false;
-  try{return await readKitchenCatalog(host.request);}
+  try{
+    const pool=await readKitchenCatalog(host.request),versions=new Map<string,VersionJudgment>();
+    for(const want of versionsWanted(host.draft(),host.catalog(),pool))versions.set(want.id,await readVersionJudgment(host.request,want.recipeId,want.version));
+    return {pool,versions};
+  }
   catch(error){failed=true;throw error;}
   finally{finish(failed);}
 }
 async function generate(host:WeeklyHost,state:WeeklyState,seed:string):Promise<void> {
   state.loading=true;state.error=undefined;host.repaint();
-  try{state.pool=await readPool(host);}
-  catch(error){state.error=error;state.pool=undefined;state.result=undefined;}
+  try{const read=await readPool(host);state.pool=read.pool;state.versions=read.versions;}
+  catch(error){state.error=error;state.pool=undefined;state.versions=new Map();state.result=undefined;}
   finally{state.loading=false;}
   if(!host.live())return;
   // Fresh recipes, fresh checks: what the Worker says now decides.
@@ -198,15 +239,15 @@ async function adopt(host:WeeklyHost,state:WeeklyState):Promise<void> {
   // The week adopted is the week shown: the same draft revision, and the same week computed again from fresh data,
   // rows already planned included. Anything else redraws for the cook to look at and adopts nothing.
   const stillHolds=async()=>{
-    let fresh:WeeklyCandidate[];
+    let fresh:{pool:WeeklyCandidate[];versions:Map<string,VersionJudgment>};
     try{fresh=await readPool(host);}catch(error){state.error=error;return false;}
     if(!host.live()){state.interrupted=true;return false;}
     const now=host.draftRevision();
-    if(now.contextId!==at.contextId||now.generation!==at.generation){state.pool=fresh;state.keep=pinsOf(state.result);refresh(host,state);state.stale=true;return false;}
-    const keep=pinsOf(result),again=resultFor(host,state,fresh,keep);
-    const changes=again?weekChanges(result,again,fresh):[];
+    if(now.contextId!==at.contextId||now.generation!==at.generation){state.pool=fresh.pool;state.versions=fresh.versions;state.keep=pinsOf(state.result);refresh(host,state);state.stale=true;return false;}
+    const keep=pinsOf(result),again=resultFor(host,state,fresh.pool,keep,fresh.versions);
+    const changes=again?weekChanges(result,again,fresh.pool):[];
     if(again&&!changes.length)return true;
-    state.pool=fresh;state.keep=keep;state.result=again;state.basis=fingerprint(host.draft());void verify(host,state);
+    state.pool=fresh.pool;state.versions=fresh.versions;state.keep=keep;state.result=again;state.basis=fingerprint(host.draft());void verify(host,state);
     state.changed=changes.map(change=>({key:change.key,title:titleOf(change.key),reason:change.reason,existing:change.existing}));
     return false;
   };
@@ -278,6 +319,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     'not-standalone':L('不能单独成菜（如酱料、馅料、半成品）','not a dish on its own (a sauce, filling or semi-finished part)','не окрема страва (соус, начинка чи напівфабрикат)'),
     unsuitable:L('是主食、甜点或其他','a staple, dessert or other','основний гарнір, десерт чи інше'),
     unfixable:L('这一版不能排进菜单','this version cannot go on a menu','цю версію не можна додати в меню'),
+    conflict:L('人工荤素标注与用料依据矛盾，暂停自动排','a person’s meat or vegetable label contradicts the ingredients; automatic placement is paused','позначка «м’ясна / овочева» суперечить складникам; автоматичне додавання призупинено'),
     gone:L('不在菜谱库里','no longer in the library','немає в бібліотеці'),
     excluded:L('已换掉','turned down','відхилено')})[reason];
   // A changed setting is a new draw with the same code: earlier swaps no longer hold.
@@ -352,7 +394,9 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
         `${result.counts.suggested+result.counts.kept+result.counts.locked} suggested · ${result.counts.existing} already planned · ${result.gaps.length} missing`,
         `Запропоновано: ${result.counts.suggested+result.counts.kept+result.counts.locked} · уже в плані: ${result.counts.existing} · бракує: ${result.gaps.length}`),
       ' · ',h('span',{'data-weekly-seed':result.seed},`${L('方案编号','Plan code','Код варіанта')} ${result.seed}`)));
-    if(state.verifying)output.push(h('p',{role:'status','data-weekly-verifying':''},L(`正在核对能否排进菜单 ${state.verifying.done}/${state.verifying.total}……`,`Checking that the dishes can go on a menu… ${state.verifying.done}/${state.verifying.total}`,`Перевіряємо, чи можна додати страви в меню… ${state.verifying.done}/${state.verifying.total}`)));
+    if(state.verifying)output.push(h('p',{role:'status','data-weekly-verifying':state.verifying.reading?'reading':''},state.verifying.reading
+      ?L(`正在读取已排菜那一版的判断 ${state.verifying.done}/${state.verifying.total}……`,`Reading the judgment of each planned version… ${state.verifying.done}/${state.verifying.total}`,`Читаємо оцінку кожної запланованої версії… ${state.verifying.done}/${state.verifying.total}`)
+      :L(`正在核对能否排进菜单 ${state.verifying.done}/${state.verifying.total}……`,`Checking that the dishes can go on a menu… ${state.verifying.done}/${state.verifying.total}`,`Перевіряємо, чи можна додати страви в меню… ${state.verifying.done}/${state.verifying.total}`)));
     if(state.checkError)output.push(h('div',{class:'tm-error',role:'alert','data-weekly-check-error':''},
       h('p',{},L('有菜没核对完，暂不能采用。','Some dishes could not be checked, so the week cannot be adopted yet.','Не всі страви вдалося перевірити, тож додати тиждень поки не можна.')),
       action(L('再核对','Check again','Перевірити ще раз'),()=>{if(host.live()&&!busy)void verify(host,state);})));
@@ -361,9 +405,9 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       h('h4',{},where(slot)),
       h('ul',{},...slot.items.map(item=>row(slot,item)),...slot.gaps.map(role=>h('li',{class:'tm-weekly-gap','data-weekly-gap':role},
         h('span',{class:'tm-weekly-role'},roleName(role)),gapText(role)))),
-      slot.unverifiedExisting?h('small',{class:'tm-plan-note'},L(`本餐有 ${slot.unverifiedExisting} 道已排菜没有这一版的判断，保留但不计入菜位。`,
-        `${slot.unverifiedExisting} planned ${slot.unverifiedExisting===1?'dish has':'dishes have'} no judgment of the version planned; kept, but not counted in a place.`,
-        `Тут страв без оцінки запланованої версії: ${slot.unverifiedExisting}; залишаються, але місце не займають.`)):null))));
+      slot.unverifiedExisting?h('small',{class:'tm-plan-note','data-weekly-uncounted':String(slot.unverifiedExisting)},L(`本餐有 ${slot.unverifiedExisting} 道已排菜没有所排那一版的可用判断，保留但不计入菜位。`,
+        `${slot.unverifiedExisting} planned ${slot.unverifiedExisting===1?'dish has':'dishes have'} no usable judgment of the version planned; kept, but not counted in a place.`,
+        `Тут страв без придатної оцінки запланованої версії: ${slot.unverifiedExisting}; залишаються, але місце не займають.`)):null))));
     const reroll=action(L('换一版','Another version','Інший варіант'),()=>{if(!host.live()||busy)return;state.keep=[];state.seed=newSeed();state.failures=undefined;state.changed=undefined;state.stale=false;refresh(host,state);host.repaint();});
     reroll.setAttribute('data-focus','weekly-reroll');reroll.disabled=busy;
     const rows=weeklyAdoption(result),total=rows.length;
@@ -428,7 +472,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     for(const conflict of result.conflicts)list.push(conflictBlock(conflict));
     // Saved recipes that take no automatic place, grouped by why; each keeps its own reason.
     const groups:[string,WeeklyExclusion[],string][]=[
-      ['judgment',['missing','stale','incomplete','unknown','standalone-unknown'],L('道已存菜谱还没有可用的判断，没有参与排菜：','saved recipes have no usable judgment yet and were not used:','збережених рецептів ще без придатної оцінки; не використано:')],
+      ['judgment',['missing','stale','incomplete','conflict','unknown','standalone-unknown'],L('道已存菜谱还没有可用的判断，没有参与排菜：','saved recipes have no usable judgment yet and were not used:','збережених рецептів ще без придатної оцінки; не використано:')],
       ['not-standalone',['not-standalone'],L('道不能单独成菜，不自动排：','are not dishes on their own and are never placed automatically:','не є окремими стравами й не додаються автоматично:')],
       ['unsuitable',['unsuitable'],L('道是主食、甜点或其他，不排进三菜一汤：','are staples, desserts or other, not used for these menus:','основні гарніри, десерти чи інше; у ці меню не входять:')],
       ['unfixable',['unfixable'],L('道这一版不能排进菜单：','cannot go on a menu in this version:','у цій версії не можуть бути в меню:')],

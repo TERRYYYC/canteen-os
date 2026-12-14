@@ -28,7 +28,10 @@ export type DishComposition = (typeof DISH_COMPOSITIONS)[number];
 export interface DishJudgment {
   /** The recipe version this judgment was made for. */
   version: number;
-  /** 05's basis fingerprint, kept with a preview so a changed judgment is noticed before adopting. */
+  /**
+   * Identifies this judgment: 05's basis fingerprint with the judged values, so the same version judged differently
+   * (a person's relabel included) is noticed before adopting and holds a lock.
+   */
   fingerprint: string;
   course: DishCourse | null;
   composition: DishComposition | null;
@@ -38,8 +41,11 @@ export interface DishJudgment {
   /** 05's verdict that meat is a main ingredient of this version, not only a seasoning. */
   meatSlotEligible: boolean | null;
 }
-/** Why a reader found no usable judgment: never judged, judged for older content, or judged without the eligibility fields. */
-export type WeeklyWithheld = "missing" | "stale" | "incomplete";
+/**
+ * Why a reader found no usable judgment: never judged, judged for older content, judged without the eligibility
+ * fields, or a person's label contradicting the evidence (05 pauses automatic placement until it is resolved).
+ */
+export type WeeklyWithheld = "missing" | "stale" | "incomplete" | "conflict";
 /** Why a saved recipe takes no automatic place. */
 export type WeeklyExclusion = WeeklyWithheld | "unknown" | "standalone-unknown" | "not-standalone" | "unsuitable" | "unfixable";
 
