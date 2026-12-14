@@ -2,6 +2,7 @@
 import './plan.css';
 import { weekStartOfPlanId, datedPlanIdOfDate, type MealType, type AnyMenuPlan } from '@canteenos/core';
 import { getTeamMealsApi, type TeamMealsApi, type TeamCatalog } from '../../api/team-meals';
+import { createCatalogNames } from '../catalog-names';
 import { ApiError, type Source } from '../../api/types';
 import { createAttempt, getKnowledgeApi, KnowledgeError, withMachine, type Attempt, type I18n, type MachineLangs, type Materialization, type createKnowledgeApi } from '../../api/knowledge';
 import { apiMessage, contractErrorText } from '../../admin/kit';
@@ -110,6 +111,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     else el.append(body,h('div',{class:'tm-head'},h('a',{href:adminHref()},tr('back')),heading,h('a',{href:adminHref('plan',id,'import')},tr('import'))));
     if(api.mode==='unconfigured'){body.append(h('div',{class:'tm-status',role:'status'},tr('unconfigured')));ctx.setReloadCoverage?.('read-only');return;}
     let catalog:TeamCatalog|null=null,loadError:unknown=null,remote:Source<AnyMenuPlan>|null|undefined;
+    // ADR-0013 §3: frozen KB dishes show their same-version English/Ukrainian names; nothing saved changes.
+    const catalogNames=createCatalogNames(api,()=>repaint?.());
     let compareError:unknown=null,comparing=false,contextId=0;
     let initialized=false,boundKey:string|undefined,requestedKey:string|undefined;
     let previewLoading=false,previewError:unknown=null,choicesLoading=false;
@@ -154,6 +157,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       else if(isLive()&&typeof history!=='undefined')history.replaceState(history.state,'',adminHref('plan',id));
     }
     function paint() {
+      catalogNames.load(catalog);
       if(!isLive())return;
       const s=owner.session.getState();contextId=s.contextId;
       if(s.identity?.id!==id){reminder.remove();replace(body,h('p',{role:'status'},tr('loading')),...(loadError?[h('p',{role:'alert'},apiMessage(loadError,lang)),action(tr('retry'),()=>void reloadCatalog())]:[]));return;}
@@ -330,7 +334,11 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     }
     function catalogLabel(dish:TeamCatalog['dishes'][string]):string {
       const version=dish.provenance?.source==='knowledge'?` · KB v${dish.provenance.recipeVersion} · ${dish.provenance.recipeId.slice(0,8)}`:'';
-      return `${pick(dish.name,lang)}${version}${dish.status&&dish.status!=='active'?` · ${recordValue(dish.status,lang)}`:''}`;
+      return `${pick(dishNameOf(dish),lang)}${version}${dish.status&&dish.status!=='active'?` · ${recordValue(dish.status,lang)}`:''}`;
+    }
+    function dishNameOf(dish:TeamCatalog['dishes'][string]):I18n{
+      const ref=Object.entries(catalog?.dishes??{}).find(([,value])=>value===dish)?.[0];
+      return (ref?catalogNames.name(ref,dish):undefined)??dish.name;
     }
     function dishSelect(value:string,key:string):HTMLSelectElement {
       const select=h('select',{'data-focus':key});select.append(h('option',{value:''},tr('choose')));
@@ -353,7 +361,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         return match?`${match} · ${label}`:label;
       };
       const groups:ReturnType<typeof addChoices>=[
-        [L('可排菜品 · 已固定版本','Ready for menus','Готові для меню'),Object.entries(dishes).map(([dishId,dish])=>[dishId,searchLabel(dish.name,catalogLabel(dish))])],
+        [L('可排菜品 · 已固定版本','Ready for menus','Готові для меню'),Object.entries(dishes).map(([dishId,dish])=>[dishId,searchLabel(catalogNames.name(dishId,dish)??dish.name,catalogLabel(dish))])],
         [L('已存菜谱 · 添加时固定版本','Saved recipes · not on a menu yet','Збережені рецепти · ще не в меню'),(live?.recipes??[]).filter(choice=>!fixed.has(choice.value)||choice.value===view.addDish).map(choice=>[choice.value,searchLabel(choice.title,`${name(choice.title)} · KB v${choice.version} · ${choice.id.slice(0,8)}`)])],
         [ctx.refreshLocalPublication ? L('待整理 · 添加时存入菜谱库','To organize · saved when added','До опрацювання · збережемо при додаванні') : L('收藏草稿 · 添加时存为菜谱','Inbox · not saved as a recipe yet','Вхідні · ще не збережено як рецепт'),(live?.candidates??[]).map(choice=>[choice.value,searchLabel(choice.title,name(choice.title))])],
       ];
@@ -393,7 +401,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         }
         paint();
       });
-      const dishName=catalog?.dishes[meal.dishRef]?.name,name=pick(dishName,lang)||meal.dishRef;
+      const dishName=catalogNames.name(meal.dishRef,catalog?.dishes[meal.dishRef]),name=pick(dishName,lang)||meal.dishRef;
       // Only the other language's own text; no fallback chain stands in for it.
       const otherText=(lang==='zh'?dishName?.uk:dishName?.zh)?.trim()||'';
       const turn=hints?.turns.get(index);
