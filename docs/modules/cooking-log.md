@@ -83,7 +83,7 @@ created: 2026-12-14
 请求体（多出的键、缺的键都拒绝）：
 
 ```json
-{ "date": "2026-12-14", "mealType": "lunch", "dishRef": "kb-009eb0435f324720a1aeba796bf496eb-v1",
+{ "date": "2026-12-14", "mealType": "lunch", "dishRef": "kb-00000000000040008000000000000001-v1",
   "status": "done", "planRevision": "<40 位提交>", "planBlobSha": "<40 位指纹>" }
 ```
 
