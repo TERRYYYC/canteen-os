@@ -390,6 +390,44 @@ test('a weekday is read against the list’s own dates: a row two lunches share,
   assert.equal(tuesday.preview('礼拜二萝卜参考三公斤').ready,true);
 });
 
+test('a weekday the list has more than once asks which of them, unless the cook says every one: nothing of it is split or guessed',()=>{
+  // 2026-12-14 and 2026-12-21 are both Mondays. The first dish is both lunches, so each of its rows stands for two Mondays.
+  const mondays=world({meals:[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'2026-12-14','lunch'],[R1,'2026-12-21','lunch']]});
+  const both=[{date:'2026-12-14',mealType:'lunch',dish:'古法羊腩煲',covered:false},{date:'2026-12-21',mealType:'lunch',dish:'古法羊腩煲',covered:false}];
+  const first=mondays.preview('周一的萝卜参考三公斤'),radish=first.changes[0];
+  assert.deepEqual([first.ready,radish.status,radish.reasons,radish.quantity,radish.uses],[false,'needs-input',['ambiguous-day'],{value:3,unit:'kg'},both]);
+  assert.equal(mondays.preview('清除周一的萝卜本次参考量').changes[0].reasons.join(),'ambiguous-day','a clear is held the same way');
+  // A row used on one of the two Mondays only is that row whole: whichever Monday was meant, it is the same row.
+  const curry=mondays.preview('周一的咖喱粉参考三公斤');
+  assert.deepEqual([curry.ready,curry.changes[0].quantity,curry.changes[0].uses],[true,{value:3,unit:'kg'},undefined]);
+  // The date said settles the day. The row still stands for both Mondays, so one date is held as narrower, not saved.
+  for(const text of ['十二月十四日的萝卜参考三公斤','12月14日周一的萝卜参考三公斤']){
+    const p=mondays.preview(text);
+    assert.deepEqual([p.ready,p.changes[0].reasons,p.changes[0].uses.map(u=>u.covered)],[false,['row-scope-wider'],[true,false]],text);
+  }
+  // "Every Monday" names them all, and is not read as a per-serving quantity.
+  for(const text of ['每个周一的萝卜参考三公斤','每一个周一的萝卜参考三公斤','每周一萝卜参考三公斤','每个星期一萝卜参考三公斤','每周一，萝卜参考三公斤']){
+    const p=mondays.preview(text);
+    assert.deepEqual([p.ready,p.changes[0].uses,p.notes.length],[true,undefined,0],text);
+  }
+  assert.deepEqual(see(mondays)('每份净料三公斤'),{ready:false,changes:[],notes:['recipe-quantity']});
+  assert.deepEqual(see(mondays)('每人萝卜三公斤'),{ready:false,changes:[],notes:['recipe-quantity']});
+  // A meal said with the unsettled weekday waits for the date too; a weekday the list does not have is still a mismatch.
+  assert.deepEqual(mondays.preview('周一午餐的萝卜参考三公斤').changes[0].reasons,['ambiguous-day']);
+  assert.deepEqual(mondays.preview('周一，萝卜参考三公斤').changes[0].reasons,['ambiguous-day'],'the weekday carries on to the clause after it');
+  assert.deepEqual(mondays.preview('周一，午餐萝卜参考三公斤').changes[0].reasons,['ambiguous-day']);
+  assert.deepEqual(mondays.preview('周一周二的萝卜参考三公斤').changes[0].reasons,['scope-mismatch','ambiguous-day']);
+  // A name the list does not have, said of an unsettled Monday, is unknown first and waits for the day as well.
+  assert.deepEqual(mondays.preview('周一的牛肉参考三公斤').changes[0].reasons,['unknown-ingredient','ambiguous-day']);
+  assert.deepEqual(mondays.preview('周一的蒜参考三公斤').changes[0].reasons.slice(0,1),['ambiguous-row']);
+  // The name a stranger is asked about is the whole of what was said, with no particle left in front of it.
+  assert.deepEqual([mondays.preview('周一的牛肉参考三公斤').changes[0].label,mondays.preview('每个周一的牛肉参考三公斤').changes[0].label,
+    mondays.preview('周一 的牛肉参考三公斤').changes[0].label,mondays.preview('古法羊腩煲的牛肉参考三公斤').changes[0].label],['牛肉','牛肉','牛肉','古法羊腩煲的牛肉']);
+  assert.equal(world().preview('十二月十四日午餐的牛肉参考三公斤').changes[0].label,'牛肉');
+  assert.equal(world().preview('这次牛肉参考三公斤').changes[0].label,'牛肉');
+  assert.equal(world().preview('这次午餐古法羊腩煲的羊腩，这次参考三公斤').ready,true,'the drill sentence still finds its row');
+});
+
 test('a purchase instruction, an amount with no row, a negative and two amounts never become a reference',()=>{
   const w=world(),ready=[LAMB,'ready',[],{value:3,unit:'kg'},undefined];
   // "买三公斤羊腩" tells the buyer what to buy; it does not set what this list refers to.

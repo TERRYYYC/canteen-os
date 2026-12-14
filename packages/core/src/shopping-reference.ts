@@ -59,17 +59,17 @@ export interface ReferenceTemplate {
 }
 export type ReferenceReasonCode =
   | 'ambiguous-row' | 'unknown-ingredient' | 'missing-target' | 'missing-unit' | 'unit-unconfirmed'
-  | 'scope-mismatch' | 'row-scope-wider' | 'duplicate-target'
+  | 'scope-mismatch' | 'ambiguous-day' | 'row-scope-wider' | 'duplicate-target'
   | 'invalid-quantity' | 'vague-amount' | 'ambiguous-amount'
   | 'keep' | 'cancel' | 'unchanged' | 'recipe-quantity' | 'original-recipe' | 'purchase-status';
 /** Reasons in the order a preview always lists them. */
 const REASON_ORDER: ReferenceReasonCode[] = [
-  'ambiguous-row', 'unknown-ingredient', 'scope-mismatch', 'row-scope-wider', 'missing-target',
+  'ambiguous-row', 'unknown-ingredient', 'scope-mismatch', 'ambiguous-day', 'row-scope-wider', 'missing-target',
   'missing-unit', 'unit-unconfirmed', 'ambiguous-amount', 'invalid-quantity', 'vague-amount', 'duplicate-target',
 ];
 const NEEDS_INPUT: ReadonlySet<ReferenceReasonCode> = new Set([
   'ambiguous-row', 'unknown-ingredient', 'missing-target', 'missing-unit', 'unit-unconfirmed', 'ambiguous-amount',
-  'scope-mismatch', 'row-scope-wider', 'duplicate-target',
+  'scope-mismatch', 'ambiguous-day', 'row-scope-wider', 'duplicate-target',
 ]);
 const REJECTED: ReadonlySet<ReferenceReasonCode> = new Set(['invalid-quantity', 'vague-amount']);
 export type ReferenceChangeStatus = 'ready' | 'needs-input' | 'rejected';
@@ -467,9 +467,15 @@ const RELATIVE_DAY = /今天|明天|后天|大后天|昨天|前天|周[一二三
 /** A weekday of this or another week (下周二, 这周一, 本周末): it needs today's date like any relative day. */
 const WEEK_SHIFT = /(?:下|上|本|这)(?:周|星期|礼拜)[一二三四五六日天末]?/gu;
 /** A plain weekday (周一, 星期三, 礼拜天). It is placed on this list's own dates, which needs no clock. */
-const WEEKDAY = /(?<![上下本这])(?:周|星期|礼拜)([一二三四五六日天])/gu;
+const WEEKDAY = /(?<![上下本这每])(?:周|星期|礼拜)([一二三四五六日天])/gu;
+/**
+ * Every one of a weekday the list has (每个周一, 每一个星期一, 每周一). It names them all, so a list with two Mondays
+ * is not asked which one; and it is not a per-serving quantity, whatever "每" it starts with.
+ */
+const EVERY_WEEKDAY = /每(?:一个|个|一)?(?:周|星期|礼拜)([一二三四五六日天])/gu;
 const WEEKDAYS = '日一二三四五六';
 const weekdayOf = (date: string): number => new Date(`${date}T00:00:00Z`).getUTCDay();
+const weekdayWord = (word: string): number => (word === '天' ? 0 : WEEKDAYS.indexOf(word));
 /** 午餐肉 is an ingredient, not a meal. */
 const SPOKEN_MEALS: [RegExp, MealType][] = [[/午餐(?!肉)|午饭|中饭|中午/gu, 'lunch'], [/晚餐|晚饭|晚上/gu, 'dinner'], [/早餐|早饭|早上/gu, 'breakfast']];
 const THIS_LIST = /这次|这一?次|本单|这单|这个单|这批|本次/gu;
@@ -556,6 +562,11 @@ interface Scope {
   /** The clause says a scope of its own, whether or not it can be placed: it is not about the whole list. */
   spoken: boolean;
   dates: Set<string>; meals: Set<MealType>;
+  /**
+   * The dates of a plain weekday the list has more than once, when no date was said: "周一" of a list with two Mondays
+   * does not say which. They are in `dates` too, so a row used on one of them only is still that row whole.
+   */
+  unsettled: ReadonlySet<string>;
   covers: (date: string, meal: MealType) => boolean;
 }
 /** Every date and every meal named together must be the list's own slots: a meal the list has on no named day is off it. */
@@ -566,25 +577,31 @@ function offList(dates: Set<string>, meals: Set<MealType>, selection: ShoppingSe
   const days = dates.size ? [...dates] : [...new Set(selection.map(slot => slot.date))];
   return days.some(date => [...meals].some(meal => !selection.some(slot => slot.date === date && slot.mealType === meal)));
 }
-function scopeOf(dates: Set<string>, meals: Set<MealType>, selection: ShoppingSelection[], mismatch = false): Scope {
+const NO_DATES: ReadonlySet<string> = new Set();
+function scopeOf(dates: Set<string>, meals: Set<MealType>, selection: ShoppingSelection[], mismatch = false, unsettled: ReadonlySet<string> = NO_DATES): Scope {
   return {
     stated: dates.size > 0 || meals.size > 0,
     mismatch: mismatch || ((dates.size > 0 || meals.size > 0) && offList(dates, meals, selection)),
     spoken: dates.size > 0 || meals.size > 0 || mismatch,
-    dates, meals,
+    dates, meals, unsettled,
     covers: (date, meal) => (!dates.size || dates.has(date)) && (!meals.size || meals.has(meal)),
   };
 }
 /** One scope laid over another: date and meal are the overlay's where it states them, the base's otherwise. */
 function combine(base: Scope, overlay: Scope, selection: ShoppingSelection[]): Scope {
-  return scopeOf(overlay.dates.size ? overlay.dates : base.dates, overlay.meals.size ? overlay.meals : base.meals, selection, base.mismatch || overlay.mismatch);
+  const dates = overlay.dates.size ? overlay.dates : base.dates;
+  // A weekday left unsettled on either side stays unsettled while its dates are still the ones named.
+  const unsettled = new Set([...dates].filter(date => base.unsettled.has(date) || overlay.unsettled.has(date)));
+  return scopeOf(dates, overlay.meals.size ? overlay.meals : base.meals, selection, base.mismatch || overlay.mismatch, unsettled);
 }
 /**
  * The dates and meals a clause names, resolved against the list's own slots. A plain weekday is every date of
- * that weekday in the list. A day that needs today's date is marked, never guessed.
+ * that weekday in the list; where that is more than one date and no date was said, it is left for the cook to settle.
+ * A day that needs today's date is marked, never guessed.
  */
 function readScope(text: string, selection: ShoppingSelection[]): Scope {
-  const dates = new Set<string>(), meals = new Set<MealType>();
+  // What the words name outright: a date, or every one of a weekday.
+  const said = new Set<string>(), meals = new Set<MealType>();
   let rest = text, mismatch = false;
   for (const [pattern, read] of SPOKEN_DATES) {
     for (const match of [...rest.matchAll(pattern)]) {
@@ -592,35 +609,51 @@ function readScope(text: string, selection: ShoppingSelection[]): Scope {
       const hits = selection.filter(slot => (spoken.month === undefined || Number(slot.date.slice(5, 7)) === spoken.month)
         && Number(slot.date.slice(8, 10)) === spoken.day);
       if (!hits.length) mismatch = true;
-      for (const slot of hits) dates.add(slot.date);
+      for (const slot of hits) said.add(slot.date);
       rest = rest.replace(match[0], ' ');
     }
   }
-  for (const match of [...rest.matchAll(WEEKDAY)]) {
-    const weekday = match[1] === '天' ? 0 : WEEKDAYS.indexOf(match[1]!);
-    const hits = selection.filter(slot => weekdayOf(slot.date) === weekday);
+  for (const match of [...rest.matchAll(EVERY_WEEKDAY)]) {
+    const hits = selection.filter(slot => weekdayOf(slot.date) === weekdayWord(match[1]!));
     if (!hits.length) mismatch = true;
-    for (const slot of hits) dates.add(slot.date);
+    for (const slot of hits) said.add(slot.date);
+    rest = rest.replace(match[0], ' ');
+  }
+  const dates = new Set(said), unsettled = new Set<string>();
+  for (const match of [...rest.matchAll(WEEKDAY)]) {
+    const hits = selection.filter(slot => weekdayOf(slot.date) === weekdayWord(match[1]!));
+    if (!hits.length) mismatch = true;
+    if (said.size) {
+      // "12月14日周一": the weekday only agrees with the date already named and brings no other date.
+      for (const slot of hits) if (said.has(slot.date)) dates.add(slot.date);
+    } else if (hits.length > 1) {
+      // A list with two Mondays: "周一" is the cook's to settle, by the date or by "每个周一".
+      for (const slot of hits) { unsettled.add(slot.date); dates.add(slot.date); }
+    } else if (hits.length) dates.add(hits[0]!.date);
     rest = rest.replace(match[0], ' ');
   }
   if (RELATIVE_DAY.test(rest)) mismatch = true;
   // `match`, not `test`: these patterns are global, and `test` would resume from where the last clause stopped.
   for (const [pattern, meal] of SPOKEN_MEALS) if (rest.match(pattern)) meals.add(meal);
-  return scopeOf(dates, meals, selection, mismatch);
+  return scopeOf(dates, meals, selection, mismatch, unsettled);
 }
 /** The clause with its row number, dates, weekdays, meals and "this list" words removed: only an amount is left to read. */
+/** Stands where a date, a weekday, a meal or "this list" was taken out of a clause, so the particle after it can go with it. */
+const BLANKED = '\u0000';
 function blankScope(text: string): string {
   let rest = text.replace(ROW_NUMBER, ' ');
-  for (const [pattern] of SPOKEN_DATES) rest = rest.replace(pattern, ' ');
+  for (const [pattern] of SPOKEN_DATES) rest = rest.replace(pattern, BLANKED);
   // A day of another week, a plain weekday, or "tomorrow" cannot be read as an amount: the digit inside 下周二 or 周二 is part of the day.
-  rest = rest.replace(WEEK_SHIFT, ' ').replace(WEEKDAY, ' ').replace(new RegExp(RELATIVE_DAY.source, 'gu'), ' ');
-  for (const [pattern] of SPOKEN_MEALS) rest = rest.replace(pattern, ' ');
-  return rest.replace(THIS_LIST, ' ');
+  rest = rest.replace(EVERY_WEEKDAY, BLANKED).replace(WEEK_SHIFT, BLANKED).replace(WEEKDAY, BLANKED).replace(new RegExp(RELATIVE_DAY.source, 'gu'), BLANKED);
+  for (const [pattern] of SPOKEN_MEALS) rest = rest.replace(pattern, BLANKED);
+  return rest.replace(THIS_LIST, BLANKED);
 }
 /** What is left of a clause once its amount and the words of a request are gone: a name, or nothing. */
 function leftoverName(scan: string, span: [number, number] | undefined): string {
   let name = (span ? scan.slice(0, span[0]) + scan.slice(span[1]) : scan)
-    .replace(REQUEST_WORDS, '').replace(OTHER_ASKS, '').replace(/[\s,，。；;:：、!！?？]/gu, '');
+    // "周一的牛肉": the 的 belongs to the day that was taken out, not to the name the cook said.
+    .replace(new RegExp(`${BLANKED}\\s*的`, 'gu'), '')
+    .replace(REQUEST_WORDS, '').replace(OTHER_ASKS, '').replace(/[\s,，。；;:：、!！?？\u0000]/gu, '');
   for (let match = EDGE_WORD.exec(name); match; match = EDGE_WORD.exec(name)) {
     name = match.index === 0 ? name.slice(1) : name.slice(0, -1);
   }
@@ -666,12 +699,17 @@ function judge(row: ReferenceTemplateRow, request: RowRequest, options: {
   let wider: ReferenceChangeUse[] | undefined;
   if (scope?.mismatch) reasons.push('scope-mismatch');
   if (scope?.stated && uses.length) {
+    // A weekday the list has more than once, said without a date, settles nothing for a row that stands on two of its
+    // dates: which Monday was meant is the cook's to say. A row used on one of those dates only is that row whole.
+    const across = new Set(uses.map(use => use.date).filter(date => scope.unsettled.has(date)));
+    const askDay = across.size > 1;
+    if (askDay) reasons.push('ambiguous-day');
     // A reference is one number for the whole row, so the spoken scope must cover everywhere the row is used,
     // whether the row is being set or cleared: clearing "lunch only" would also take away what dinner stands for.
-    const covers = (use: ReferenceUse) => scope.covers(use.date, use.mealType);
+    const covers = (use: ReferenceUse) => scope.covers(use.date, use.mealType) && !(askDay && scope.unsettled.has(use.date));
     const covered = uses.filter(covers).length;
-    if (!covered) reasons.push('scope-mismatch');
-    else if (covered < uses.length) reasons.push('row-scope-wider');
+    if (!askDay && !covered) reasons.push('scope-mismatch');
+    else if (!askDay && covered < uses.length) reasons.push('row-scope-wider');
     // The row is opened up so the cook sees every meal it stands for before confirming the whole row.
     if (covered < uses.length) wider = uses.map(use => ({ ...use, covered: covers(use) }))
       .sort((a, b) => a.date.localeCompare(b.date, 'en') || MEAL_RANK[a.mealType] - MEAL_RANK[b.mealType] || a.dish.localeCompare(b.dish, 'en'));
@@ -724,9 +762,10 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
     return chosen ? { hits: [chosen], name: hit.name } : hit;
   };
   /** What is asked of no row at all is a change waiting for an answer, never only a note: the preview cannot be confirmed past it. */
-  const unnamed = (label: string, amount: QuantityParse, clear: boolean, quote: string): void => {
+  const unnamed = (label: string, amount: QuantityParse, clear: boolean, quote: string, scope?: Scope): void => {
     const read = clear ? { reasons: [] as ReferenceReasonCode[] } : readAmount(amount);
-    const reasons = orderReasons([label ? 'unknown-ingredient' : 'missing-target', ...read.reasons]);
+    const reasons = orderReasons([label ? 'unknown-ingredient' : 'missing-target', ...read.reasons,
+      ...(scope?.unsettled.size ? ['ambiguous-day' as const] : [])]);
     changes.push({
       ingredientRef: '', operation: clear ? 'clear' : 'set', origin: 'dictation', status: statusOf(reasons), reasons,
       before: null, row: 0, dish: '', label,
@@ -771,7 +810,8 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
         : target ? combine(target.scope, opening ?? target.scope, selection)
         : (opening ?? whole);
       if (own.spoken) opening = scope;
-      if (RECIPE_LANE.test(part)) { notes.push({ code: 'recipe-quantity', quote }); continue; }
+      // "每个周一" names a day; it is not "每个" of a per-serving quantity.
+      if (RECIPE_LANE.test(part.replace(EVERY_WEEKDAY, ' '))) { notes.push({ code: 'recipe-quantity', quote }); continue; }
       if (ORIGINAL_LANE.test(part)) { notes.push({ code: 'original-recipe', quote }); continue; }
       // "买三公斤羊腩" is a purchase instruction, however definite its amount: it never sets what this list refers to.
       if (PURCHASE.test(part) && !part.match(REQUEST_WORDS)) {
@@ -810,7 +850,7 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       if (!chosen) {
         const asked = named ? (number ? `第 ${number[1]} 行` : leftover) : stranger;
         stranger = undefined;
-        unnamed(asked ?? '', amount, clear, quote); continue;
+        unnamed(asked ?? '', amount, clear, quote, scope); continue;
       }
       if (chosen.hits.length > 1) {
         const read = clear ? { reasons: [] as ReferenceReasonCode[] } : readAmount(amount);
