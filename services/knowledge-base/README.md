@@ -13,7 +13,7 @@ created: 2026-10-19
 
 菜谱格式 3（ADR-0012，canteen-os#182）把每行的原方和食堂用量分开记，食堂用量和标准食材换算值写明出处，「没说清」的地方带上步骤或食材行，见 [API 合同](docs/API-CONTRACT.md#菜谱格式-3原方和食堂用量分开记没说清带位置adr-0012canteen-os182)。旧修订原样保留。
 
-迁入基线是知识库 `0.1.2`、数据库 schema `6`。这次提供可克隆源码和操作入口，未升级正在运行的服务或迁移用户数据。[来源与迁入边界](SOURCE-IMPORT.md) · [主仓当前合同](../../docs/current-contract.md) · [知识库模块](../../docs/modules/knowledge-base.md)
+迁入基线是知识库 `0.1.2`、数据库 schema `6`；厨房改版的食材用途、标准食材与菜类加了迁移 `007`，见[厨房目录](docs/KITCHEN-CATALOG.md)。这次提供可克隆源码和操作入口，未升级正在运行的服务或迁移用户数据。[来源与迁入边界](SOURCE-IMPORT.md) · [主仓当前合同](../../docs/current-contract.md) · [知识库模块](../../docs/modules/knowledge-base.md)
 
 Mac 上处理整个收藏夹的命令、运行环境和回执见[本机收藏导入](../../docs/field-test/mac-local/README.md#把抖音吃的导入收件箱)。
 
@@ -40,7 +40,7 @@ env -u KB_DB_PATH KB_DATA_DIR="$KB_SANDBOX_DIR" \
   npm start
 ```
 
-打开 <http://127.0.0.1:4390>，API 健康检查为 <http://127.0.0.1:4390/api/v1/health>。首启自动运行 `db/001` 至 `006`；重启后保留该目录可继续读回数据。这个实例不会自动获得现有收藏、菜谱或视频；不要把空库当成现有知识库的同步副本。
+打开 <http://127.0.0.1:4390>，API 健康检查为 <http://127.0.0.1:4390/api/v1/health>。首启自动运行 `db/001` 至 `007`；重启后保留该目录可继续读回数据。这个实例不会自动获得现有收藏、菜谱或视频；不要把空库当成现有知识库的同步副本。
 
 该服务只允许回环绑定。`X-KB-Client` 和 Host/Origin 校验是跨站请求保护，不是用户身份认证。公开部署必须另外提供访问保护；CanteenOS 的角色与来源权限由主仓 Worker 网关承担。
 

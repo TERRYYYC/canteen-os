@@ -43,7 +43,7 @@ test('all knowledge routes require Bearer; source and image bytes stay chef-priv
     for (const role of [null, 'buyer', 'chef', 'admin']) {
       const f = fixture();
       const response = await send(f, method, path, { ...request, role });
-      const privateRecipe = template.startsWith('/knowledge/recipes');
+      const privateRecipe = template.startsWith('/knowledge/recipes') || template.startsWith('/knowledge/kitchen');
       const expected = role === null ? 401 : role === 'buyer' && (method !== 'GET' || path.startsWith('/knowledge/favorites') || privateRecipe || template === '/knowledge/assets/:id/content') ? 403 : method === 'POST' ? 201 : 200;
       assert.equal(response.status, expected, `${role} ${method} ${path}: ${await response.text()}`);
       assert.equal(f.seen.length, expected < 400 ? 1 : 0);
