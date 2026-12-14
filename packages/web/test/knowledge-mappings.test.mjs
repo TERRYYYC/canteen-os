@@ -95,6 +95,8 @@ test('the mapping page shows what each proposal would merge, keeps conflicts out
   assert.match(h.all('[data-testid="adoption-receipt"]')[0].textContent, /已采纳 1 组：新建标准食材 1 个，绑定 2 行/);
   assert.equal(world.reads, 2, 'the preview is read again after adopting');
   assert.deepEqual(groupsShown(h).map(g => g.getAttribute('data-key')), [scallion.key]);
+  typeInto(h, '按标准名、写法或菜名筛选', '不存在的写法');
+  assert.ok(h.all('p').some(p => p.textContent === '没有符合筛选的建议。'), 'an empty filter result says so');
 });
 
 test('nothing is sent without a pick and an operator; a changed preview is read again; an unconfirmed adoption retries the same request', async () => {

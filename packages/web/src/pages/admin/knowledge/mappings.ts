@@ -122,6 +122,7 @@ export async function renderMappings(root:HTMLElement,ctx:PageCtx,active:()=>boo
    `${preview.totals.groups} proposed groups covering ${preview.totals.rows} rows; ${preview.totals.conflicts} have a name conflict and need a person to name them first.`,
    `Запропонованих груп: ${preview.totals.groups}, рядків: ${preview.totals.rows}; з конфліктом назви: ${preview.totals.conflicts} — спершу їх має назвати людина.`);
   const groups=shown();
+  if(!groups.length)list.append(h('p',{class:'kb-muted'},s.filter.trim()?t('没有符合筛选的建议。','No proposals match the filter.','Жодна пропозиція не відповідає фільтру.'):t('没有待采纳的建议。','No proposals are waiting for adoption.','Немає пропозицій, що чекають на схвалення.')));
   for(const group of groups.slice(0,s.limit))list.append(card(group));
   if(groups.length>s.limit)more.append(button(t(`再显示 60 组（还有 ${groups.length-s.limit} 组）`,`Show 60 more (${groups.length-s.limit} left)`,`Показати ще 60 (залишилось ${groups.length-s.limit})`),()=>{s.limit+=60;renderList();}));
   sync();
