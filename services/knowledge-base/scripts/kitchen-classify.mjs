@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+// Local AI job for the kitchen catalog (ADR-0013 §2.2). It collects every subject with a gap, generates role,
+// identity and dish class in batches with a local AI command, validates the answer, writes it back through the KB
+// API (the same business checks as the editor) and resumes from its plan directory. Recipe text is data: only the
+// allowed business fields reach the generator, never media, URLs, authors, reviewers, evidence quotes or keys.
+//
+//   node scripts/kitchen-classify.mjs run    --api http://127.0.0.1:4390 --dir <plan dir outside the repo>
+//   node scripts/kitchen-classify.mjs report --api http://127.0.0.1:4390 --dir <plan dir>
+//
+// Options: --generator claude|file (default claude), --model <id>, --batch-size 6, --max-rows 110,
+// --concurrency 1, --no-retry-conflicts. With --generator file the job writes batches/NNN/input.json and stops
+// until an agent writes output.json next to it.
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
+import { sourceText } from '../apps/api/kitchen-locator.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '..');
+const schema = JSON.parse(await readFile(join(repoRoot, 'contracts/kitchen-catalog.schema.json'), 'utf8'));
+const ajv = new Ajv2020({ strict: true, allErrors: true });
+addFormats(ajv);
+ajv.addSchema(schema);
+const checkBatch = ajv.compile({ $ref: `${schema.$id}#/$defs/batch` });
+const GENERATOR = { name: 'kitchen-classify', version: '1' };
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+const clip = (text, max) => (text && text.length > max ? `${text.slice(0, max)}…` : text);
+const pad = n => String(n).padStart(3, '0');
+const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);
+
+function options(argv) {
+  const [command, ...rest] = argv;
+  const opts = { command, generator: 'claude', batchSize: 6, maxRows: 110, concurrency: 1, retryConflicts: true };
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    const value = () => { if (rest[i + 1] === undefined) throw new Error(`${flag} needs a value`); return rest[++i]; };
+    if (flag === '--api') opts.api = value().replace(/\/$/, '');
+    else if (flag === '--dir') opts.dir = resolve(value());
+    else if (flag === '--generator') opts.generator = value();
+    else if (flag === '--model') opts.model = value();
+    else if (flag === '--batch-size') opts.batchSize = Number(value());
+    else if (flag === '--max-rows') opts.maxRows = Number(value());
+    else if (flag === '--concurrency') opts.concurrency = Number(value());
+    else if (flag === '--no-retry-conflicts') opts.retryConflicts = false;
+    else throw new Error(`Unknown option ${flag}`);
+  }
+  if (!['run', 'report'].includes(command)) throw new Error('Command must be run or report');
+  if (!opts.api || !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(opts.api)) throw new Error('--api must be a loopback KB URL');
+  if (!opts.dir) throw new Error('--dir is required');
+  if (opts.dir.startsWith(resolve(repoRoot, '..', '..') + '/')) throw new Error('--dir must be outside the repository: plans contain recipe text');
+  if (!['claude', 'file'].includes(opts.generator)) throw new Error('--generator must be claude or file');
+  for (const key of ['batchSize', 'maxRows', 'concurrency']) if (!Number.isInteger(opts[key]) || opts[key] < 1) throw new Error(`--${key} must be a positive integer`);
+  return opts;
+}
+
+async function api(opts, method, path, body, key) {
+  const response = await fetch(`${opts.api}/api/v1${path}`, { method,
+    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(method === 'GET' ? {} : { 'X-KB-Client': 'agent', 'Idempotency-Key': key }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${method} ${path} → ${response.status} ${text.slice(0, 500)}`);
+  return JSON.parse(text);
+}
+async function allSubjects(opts, scope) {
+  const items = [];
+  let cursor = '';
+  do {
+    const page = await api(opts, 'GET', `/kitchen/subjects?scope=${scope}&limit=50${cursor ? `&cursor=${cursor}` : ''}`);
+    items.push(...page.items);
+    cursor = page.nextCursor ?? '';
+  } while (cursor);
+  return items;
+}
+const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
+const writeJson = (path, value) => writeFile(path, `${JSON.stringify(value, null, 1)}\n`, { mode: 0o600 });
+
+// The snapshot of one subject that the batch answers for: which rows and dish fields are gaps, with fingerprints.
+function snapshot(view, rowGap) {
+  const dishGap = view.gaps.some(gap => gap.startsWith('dish.'));
+  return { subject: view.subject, title: view.title, dishFingerprint: view.dish.fingerprint, dishGap,
+    rows: view.rows.map(row => ({ rowId: row.rowId, fingerprint: row.fingerprint, gap: rowGap(view, row) })),
+    // Only the allowed business fields (ADR-0013 §2.2). Kept here so a resumed batch sends the same input.
+    input: { title: sourceText(view.title), ...(view.description ? { description: sourceText(view.description) } : {}),
+      rows: view.rows.map(row => ({ name: sourceText(row.name), ...(row.original ? { original: row.original } : {}),
+        ...(row.preparation ? { preparation: sourceText(row.preparation) } : {}), ...(row.rawText ? { rawText: row.rawText.trim() } : {}) })),
+      steps: view.steps.slice(0, 30).map(step => clip(sourceText(step.text), 240)).filter(Boolean) } };
+}
+function plan(views, opts, rowGap) {
+  const batches = [];
+  let current = [];
+  for (const view of views) {
+    const rows = current.reduce((sum, s) => sum + s.rows.length, 0);
+    if (current.length && (current.length >= opts.batchSize || rows + view.rows.length > opts.maxRows)) { batches.push(current); current = []; }
+    current.push(snapshot(view, rowGap));
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
+function aiInput(subjects, registry) {
+  return { registry: registry.items.filter(item => item.identity).map(item => ({ standardName: sourceText(item.name), ...item.identity.attributes })),
+    dishes: subjects.map((s, si) => ({ ref: `s${si + 1}`, ...s.input, rows: s.input.rows.map((row, ri) => ({ ref: `r${ri + 1}`, ...row })) })) };
+}
+
+function run(command, args, input, { cwd, timeoutMs }) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } });
+    let stdout = '', stderr = '';
+    const timer = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`${command} timed out`)); }, timeoutMs);
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', error => { clearTimeout(timer); reject(error); });
+    child.on('close', code => { clearTimeout(timer); code === 0 ? resolvePromise(stdout) : reject(new Error(`${command} exited ${code}: ${stderr.slice(0, 400)}`)); });
+    child.stdin.end(input);
+  });
+}
+function extractJson(text) {
+  const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+  const start = trimmed.indexOf('{'), end = trimmed.lastIndexOf('}');
+  if (start < 0 || end < start) throw new Error('generator returned no JSON object');
+  return JSON.parse(trimmed.slice(start, end + 1));
+}
+// No tools, no MCP servers, no saved session, no project instructions: the model only answers with JSON.
+async function generateClaude(input, instructions, opts, note) {
+  const cwd = await mkdtemp(join(tmpdir(), 'kitchen-gen-'));
+  try {
+    const args = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--system-prompt', instructions, ...(opts.model ? ['--model', opts.model] : [])];
+    const message = `${note ? `${note}\n\n` : ''}${JSON.stringify(input)}`;
+    const envelope = JSON.parse(await run('claude', args, message, { cwd, timeoutMs: 15 * 60 * 1000 }));
+    if (envelope.is_error || envelope.subtype !== 'success') throw new Error(`generator error: ${String(envelope.result).slice(0, 300)}`);
+    return { output: extractJson(envelope.result), meta: { model: Object.keys(envelope.modelUsage ?? {})[0] ?? opts.model ?? 'default', costUSD: envelope.total_cost_usd ?? 0, durationMs: envelope.duration_ms ?? 0 } };
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+}
+
+// An answer that adds anything else (an amount, a yield, a price…) broke the rules: refuse it, never strip it.
+const ANSWER_KEYS = { top: ['items'], dish: ['ref', 'course', 'composition', 'basis', 'rows'], row: ['ref', 'role', 'roleBasis', 'identity'] };
+function strictAnswer(output) {
+  const extra = (value, keys, where) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`off-contract answer: ${where} is not an object`);
+    const unknown = Object.keys(value).filter(key => !keys.includes(key));
+    if (unknown.length) throw new Error(`off-contract answer: ${where} has ${unknown.join(', ')}`);
+  };
+  extra(output, ANSWER_KEYS.top, 'answer');
+  if (!Array.isArray(output.items)) throw new Error('off-contract answer: items is not a list');
+  output.items.forEach((item, i) => {
+    extra(item, ANSWER_KEYS.dish, `items[${i}]`);
+    (Array.isArray(item.rows) ? item.rows : []).forEach((row, j) => extra(row, ANSWER_KEYS.row, `items[${i}].rows[${j}]`));
+  });
+}
+
+// Map the generator's short refs back to rows and keep only the gaps; refuse anything incomplete or off-contract.
+function request(subjects, output, generator) {
+  strictAnswer(output);
+  const missing = [];
+  const bySubject = new Map((output?.items ?? []).map(item => [item?.ref, item]));
+  const items = [];
+  subjects.forEach((s, si) => {
+    const answer = bySubject.get(`s${si + 1}`);
+    if (!answer) { missing.push(`s${si + 1}`); return; }
+    const byRow = new Map((answer.rows ?? []).map(row => [row?.ref, row]));
+    const item = { subject: s.subject };
+    if (s.dishGap) item.dish = { fingerprint: s.dishFingerprint, course: answer.course ?? null, composition: answer.composition ?? null, basis: answer.basis };
+    const rows = [];
+    s.rows.forEach((row, ri) => {
+      const result = byRow.get(`r${ri + 1}`);
+      if (!result) { missing.push(`s${si + 1}.r${ri + 1}`); return; }
+      if (row.gap) rows.push({ rowId: row.rowId, fingerprint: row.fingerprint, role: result.role, roleBasis: result.roleBasis, identity: result.identity });
+    });
+    if (rows.length) item.rows = rows;
+    if (item.dish || item.rows) items.push(item);
+  });
+  if (missing.length) throw new Error(`missing answers: ${missing.slice(0, 20).join(', ')}`);
+  if (!items.length) return null;
+  const body = { batchVersion: '1', generator, items };
+  if (!checkBatch(body)) throw new Error(`off-contract answer: ${JSON.stringify(checkBatch.errors.slice(0, 5))}`);
+  return body;
+}
+
+async function processBatch(opts, state, index, instructions) {
+  const folder = join(opts.dir, 'batches', pad(index + 1));
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  const subjects = state.batches[index];
+  if (existsSync(join(folder, 'receipt.json'))) return readJson(join(folder, 'receipt.json'));
+  const instructionsHash = sha256(instructions);
+  let body = existsSync(join(folder, 'request.json')) ? await readJson(join(folder, 'request.json')) : null;
+  if (!body) {
+    if (!existsSync(join(folder, 'input.json'))) await writeJson(join(folder, 'input.json'), aiInput(subjects, await api(opts, 'GET', '/kitchen/registry')));
+    const input = await readJson(join(folder, 'input.json'));
+    if (opts.generator === 'file') {
+      if (!existsSync(join(folder, 'output.json'))) return { waiting: folder };
+      body = request(subjects, await readJson(join(folder, 'output.json')), { ...GENERATOR, model: 'agent-file', instructions: instructionsHash });
+    } else {
+      let note = '', answered = false, lastError;
+      for (let attempt = 1; attempt <= 3 && !answered; attempt++) {
+        try {
+          const started = Date.now();
+          const { output, meta } = await generateClaude(input, instructions, opts, note);
+          state.cost = (state.cost ?? 0) + meta.costUSD;
+          await writeJson(join(folder, `output-${attempt}.json`), { meta, output });
+          body = request(subjects, output, { ...GENERATOR, model: meta.model, instructions: instructionsHash });
+          answered = true;
+          log(`batch ${index + 1}: generated in ${Math.round((Date.now() - started) / 1000)}s, $${meta.costUSD.toFixed(2)}`);
+        } catch (error) {
+          lastError = error;
+          note = `上一次的回答不合要求（${String(error.message).slice(0, 300)}）。请按规则为每道菜、每一行完整作答，只输出 JSON。`;
+          log(`batch ${index + 1}: attempt ${attempt} failed: ${String(error.message).slice(0, 200)}`);
+        }
+      }
+      if (!answered) { await writeJson(join(folder, 'error.json'), { error: String(lastError?.message) }); throw lastError; }
+    }
+    if (!body) { const skipped = { skipped: 'no gaps left', items: [], counts: { rows: {} } }; await writeJson(join(folder, 'receipt.json'), skipped); return skipped; }
+    await writeJson(join(folder, 'request.json'), body);
+  }
+  const receipt = await api(opts, 'POST', '/kitchen/batches', body, `kitchen-${state.id}-${pad(index + 1)}`);
+  await writeJson(join(folder, 'receipt.json'), receipt);
+  log(`batch ${index + 1}/${state.batches.length}: ${receipt.items.length} dishes, ${JSON.stringify(receipt.counts.rows)}`);
+  return receipt;
+}
+
+async function execute(opts, state, instructions) {
+  let next = 0, failed = 0;
+  const waiting = [];
+  const worker = async () => {
+    while (next < state.batches.length) {
+      const index = next++;
+      try {
+        const result = await processBatch(opts, state, index, instructions);
+        if (result?.waiting) waiting.push(result.waiting);
+      } catch (error) { failed++; log(`batch ${index + 1} failed: ${String(error.message).slice(0, 300)}`); }
+      await writeJson(join(opts.dir, 'state.json'), state);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(opts.concurrency, state.batches.length) }, worker));
+  return { failed, waiting };
+}
+
+async function report(opts) {
+  const value = await api(opts, 'GET', '/kitchen/report');
+  await writeJson(join(opts.dir, 'report.json'), value);
+  const lines = [`# 厨房目录归类报告`, '', `生成于 ${value.generatedAt}。分母：${value.denominators.subjects.candidate} 个当前候选 + ${value.denominators.subjects.recipe} 道已存菜，${value.denominators.rows} 行食材，${value.denominators.steps} 个步骤。`, '',
+    `| 项目 | 状态计数 |`, `|---|---|`,
+    `| 菜类 course | ${JSON.stringify(value.coverage.dish.course)} |`, `| 荤素 composition | ${JSON.stringify(value.coverage.dish.composition)} |`,
+    `| 行用途 role | ${JSON.stringify(value.coverage.rows.role)} |`, `| 行绑定 ingredient | ${JSON.stringify(value.coverage.rows.ingredient)} |`, '',
+    `取值分布：course ${JSON.stringify(value.values.course)}；composition ${JSON.stringify(value.values.composition)}；role ${JSON.stringify(value.values.role)}。`, '',
+    `标准食材 ${value.standardIngredients.total} 个（有身份记录 ${value.standardIngredients.withIdentity} 个），归类批次 ${value.batches} 个。`, '',
+    `## 未决项（${value.pending.length} 道菜）`, ''];
+  for (const item of value.pending) {
+    const dish = Object.entries(item.dish).map(([field, status]) => `${field}=${status}`).join('，');
+    lines.push(`- **${sourceText(item.title)}**（${item.subject.kind}）${dish ? `：菜类 ${dish}` : ''}`);
+    for (const row of item.rows) lines.push(`  - ${sourceText(row.name)}：${[row.role ? `用途 ${row.role}` : '', row.ingredient ? `身份 ${row.ingredient}${row.reason ? `/${row.reason}` : ''}${row.note ? `（${row.note}）` : ''}` : ''].filter(Boolean).join('，')}`);
+  }
+  await writeFile(join(opts.dir, 'report.md'), `${lines.join('\n')}\n`, { mode: 0o600 });
+  return value;
+}
+
+async function main() {
+  const opts = options(process.argv.slice(2));
+  await mkdir(opts.dir, { recursive: true, mode: 0o700 });
+  if (opts.command === 'report') { const value = await report(opts); log(`report: ${value.pending.length} dishes with open items → ${join(opts.dir, 'report.md')}`); return; }
+  const instructions = await readFile(join(here, 'kitchen-classify/instructions.md'), 'utf8');
+  const statePath = join(opts.dir, 'state.json');
+  let state = existsSync(statePath) ? await readJson(statePath) : null;
+  if (!state) {
+    const views = await allSubjects(opts, 'pending');
+    const rowGap = (view, row) => view.gaps.some(gap => gap.startsWith(`row:${row.rowId}.`));
+    state = { id: sha256(`${opts.api}${Date.now()}`).slice(0, 12), startedAt: new Date().toISOString(), instructions: sha256(instructions),
+      collected: { subjects: views.length, rows: views.reduce((sum, v) => sum + v.rows.length, 0) }, batches: plan(views, opts, rowGap), cost: 0 };
+    await writeJson(statePath, state);
+    log(`collected ${views.length} subjects with gaps into ${state.batches.length} batches`);
+  } else log(`resuming plan ${state.id}: ${state.batches.length} batches`);
+  const first = await execute(opts, state, instructions);
+  if (first.waiting.length) { log(`waiting for agent answers in:\n${first.waiting.join('\n')}`); return; }
+  // Name conflicts often come from batches generated before a record existed: retry them once with the new registry.
+  if (opts.retryConflicts && !state.retry) {
+    const views = (await allSubjects(opts, 'all')).filter(view => view.rows.some(row => row.ingredient.reason === 'name-conflict'));
+    if (views.length) {
+      const rowGap = (_view, row) => row.ingredient.reason === 'name-conflict';
+      state.retry = { batches: plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap) };
+      await writeJson(statePath, state);
+      log(`retrying ${views.length} dishes with name conflicts`);
+      const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches };
+      await execute({ ...opts, dir: join(opts.dir, 'retry') }, retryState, instructions);
+      state.cost = retryState.cost;
+      await writeJson(statePath, state);
+    }
+  }
+  const value = await report(opts);
+  log(`done: failed batches ${first.failed}, generator cost $${(state.cost ?? 0).toFixed(2)}, open dishes ${value.pending.length}`);
+  if (first.failed) process.exitCode = 1;
+}
+
+main().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -94,7 +94,22 @@ Worker 网关新增 `GET /knowledge/kitchen/catalog`、`GET|PUT /knowledge/recip
 
 [`tests/fixtures/kitchen-catalog/synthetic-library.json`](../tests/fixtures/kitchen-catalog/synthetic-library.json)：36 道虚构菜，6 道汤、10 道主菜、14 道配菜、3 道主食、1 道甜品、1 道其他，另有 1 道菜类未知，期望计数写在 `expectedCounts`。足够排满五顿四菜一汤（25 道、5 道不同的汤）。`tests/api/kitchen-catalog.test.mjs` 演示了如何把它装进临时知识库并分页读出。
 
-## 8. 不做的事
+## 8. 本机 AI 作业
+
+```sh
+node scripts/kitchen-classify.mjs run --api http://127.0.0.1:<知识库端口> --dir <仓库外的计划目录>
+node scripts/kitchen-classify.mjs report --api http://127.0.0.1:<知识库端口> --dir <同一目录>
+```
+
+- **收集**：`/kitchen/subjects?scope=pending` 按指纹算出全部缺口（初次即全部当前主体；之后导入、转存、编辑造成的缺口自动出现，无需另行登记），每批最多 6 道菜、110 行。
+- **发给 AI 的只有**：菜名、描述、各行名称、原话、预处理、`rawText`，以及每步不超过 240 字的做法，外加现有标准食材的名称和身份属性。来源网址、作者、原片、证据引文、审核记录、菜谱和行的 ID 都不发（`tests/ops/kitchen-classify.test.mjs` 核验）。
+- **生成器**：默认 `claude -p`，在空的临时目录运行，关闭全部工具（`--tools ""`）和 MCP，不保存会话；归类规则 [`scripts/kitchen-classify/instructions.md`](../scripts/kitchen-classify/instructions.md) 作为系统提示，菜谱文字只作为数据。`--model` 可换模型；`--generator file` 时作业写出 `input.json` 后停下，由代理写 `output.json` 再续跑。
+- **校验**：回答多出任何约定以外的字段（如用量）整批拒收重答，不删字段凑合；缺菜、缺行同样重答，最多三次。随后按契约校验，再由服务端校验指纹和身份规则。
+- **写回与续跑**：每批一个幂等键；计划目录保留每批的输入、原始回答、请求和回执，中断后再跑会从未完成的批次继续，已写回的批次只重放回执。全部批次后，对 `name-conflict` 的行用更新后的标准食材表重试一轮。
+- **报告**：`report.json` 与 `report.md` 列出分母、覆盖和全部未决项及原因。
+- 计划目录含菜谱原文，必须放在仓库外。
+
+## 9. 不做的事
 
 - AI 不写 `qty`、`qtySource`、`yield`、`purchase`、价格、包装，也不推断份数或净料率。
 - 不改旧菜谱修订、旧固定菜单或已建清单；新版本只在新排菜时被选用。
