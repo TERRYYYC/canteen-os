@@ -109,9 +109,13 @@ async function inventory_(options, scope, subjects) {
     const params = [['scope', scope], ...subjects.revisions.slice(i, i + size).map(r => ['revision', r]), ...subjects.ingredients.slice(i, i + size).map(r => ['ingredient', r])];
     pages.push(await kb(options, `/translations/inventory?${new URLSearchParams(params)}`));
   }
-  const items = new Map();
-  for (const page of pages) for (const item of page.items) items.set(`${item.subject.kind}\u0000${item.subject.id}\u0000${item.subject.version}`, item);
-  return { items: [...items.values()], objectCount: items.size };
+  const items = new Map(), missing = new Map();
+  for (const page of pages) {
+    for (const item of page.items) items.set(`${item.subject.kind}\u0000${item.subject.id}\u0000${item.subject.version}`, item);
+    for (const gap of page.missing ?? []) missing.set(`${gap.kind}\u0000${gap.id}\u0000${gap.version}`, gap);
+  }
+  // Named revisions the KB does not have are reported; everything readable is still collected (ADR-0013 §6).
+  return { items: [...items.values()], objectCount: items.size, missing: [...missing.values()] };
 }
 
 /** One translation unit per distinct (field, source, context); it lists every place that still needs it. */
@@ -155,9 +159,13 @@ async function collect(options) {
     state.named = { revisions: subjects.revisions, ingredients: subjects.ingredients };
     state.missingSnapshots = subjects.missing;
   }
+  state.missingRevisions = inventoryResult.missing;
   let next = Object.keys(state.batches).length + 1;
-  for (let start = 0; start < fresh.length; start += size) {
-    const batch = String(next++).padStart(4, '0'), chosen = fresh.slice(start, start + size);
+  // Standard ingredient names get batches of their own: withdrawing one never takes a recipe row's words with it, or
+  // the reverse, even when both say 生姜.
+  const groups = [fresh.filter(unit => unit.target !== 'record'), fresh.filter(unit => unit.target === 'record')];
+  for (const group of groups) for (let start = 0; start < group.length; start += size) {
+    const batch = String(next++).padStart(4, '0'), chosen = group.slice(start, start + size);
     writeJson(join(dir, 'batches', `${batch}.request.json`), { format: 'canteen-translation-request/1', job: state.job, batch, targets: LANGS, rules: RULES,
       // `need` lists the languages still missing for this text; a translator may answer only those.
       units: chosen.map(({ id, field, target, source, context, places }) => ({ id, field, ...(target ? { target } : {}), source, ...(context ? { context } : {}),
@@ -169,7 +177,8 @@ async function collect(options) {
   writeJson(stateFile, state);
   console.log(JSON.stringify({ job: state.job, objects: inventoryResult.objectCount, missingUnits: units.length, newUnits: fresh.length, batches: Object.keys(state.batches).length,
     ...(subjects.revisions.length || subjects.ingredients.length ? { historical: { revisions: subjects.revisions.length, ingredients: subjects.ingredients.length } } : {}),
-    ...(subjects.missing.length ? { missingSnapshots: subjects.missing.length } : {}) }));
+    ...(subjects.missing.length ? { missingSnapshots: subjects.missing.length } : {}),
+    ...(inventoryResult.missing.length ? { missingRevisions: inventoryResult.missing.length } : {}) }));
 }
 
 function translate(options) {
@@ -270,14 +279,15 @@ async function report(options) {
     .sort((a, b) => a.group.localeCompare(b.group) || a.field.localeCompare(b.field) || a.lang.localeCompare(b.lang));
   const state = existsSync(join(dir, 'state.json')) ? readJson(join(dir, 'state.json')) : null;
   const result = { generatedAt: new Date().toISOString(), job: state?.job ?? null, objects, objectCount: inventory.objectCount, table, missing,
-    missingSnapshots: state?.missingSnapshots ?? [],
+    missingSnapshots: state?.missingSnapshots ?? [], missingRevisions: inventory.missing,
     batches: state ? Object.entries(state.batches).map(([batch, b]) => ({ batch, units: b.units.length, applied: Boolean(b.appliedAt), counts: b.counts ?? null, rejected: b.rejected ?? 0 })) : [] };
   writeJson(join(dir, 'coverage.json'), result);
   const lines = [`# 英乌译文覆盖报告`, '', `作业 ${result.job ?? '—'} · ${result.generatedAt} · 对象 ${inventory.objectCount}（候选 ${objects.candidate}，菜谱 ${objects.recipe}，标准食材 ${objects.ingredient}）`, '',
     '| 分组 | 字段 | 语言 | 总数 | 原有译文 | 机器译文 | 缺译 | 无需翻译 |', '|---|---|---|---:|---:|---:|---:|---:|',
     ...table.map(r => `| ${r.group} | ${r.field} | ${r.lang} | ${r.total} | ${r.document} | ${r.machine} | ${r.missing} | ${r.not_needed} |`), '',
     `缺译 ${missing.length} 处。`, ...missing.slice(0, 200).map(m => `- ${m.kind} ${m.subject.slice(0, 8)} ${m.title ?? ''} · ${m.field} · ${m.lang} · ${m.source}`),
-    ...(result.missingSnapshots.length ? ['', `读不到的快照 ${result.missingSnapshots.length} 处（按原样报告，不用当前文件补）：`, ...result.missingSnapshots.map(m => `- ${m.list ?? '固定菜品'} · ${m.revision.slice(0, 12)} · ${m.path}`)] : [])];
+    ...(result.missingSnapshots.length ? ['', `读不到的快照 ${result.missingSnapshots.length} 处（按原样报告，不用当前文件补）：`, ...result.missingSnapshots.map(m => `- ${m.list ?? '固定菜品'} · ${m.revision.slice(0, 12)} · ${m.path}`)] : []),
+    ...(result.missingRevisions.length ? ['', `知识库里没有的修订 ${result.missingRevisions.length} 个（其余对象照常盘点）：`, ...result.missingRevisions.map(m => `- ${m.kind === 'ingredient' ? '标准食材' : '菜谱'} ${m.id} 第 ${m.version} 版`)] : [])];
   writeFileSync(join(dir, 'coverage.md'), `${lines.join('\n')}\n`, { mode: 0o600 });
   console.log(JSON.stringify({ objects: inventory.objectCount, missing: missing.length, report: join(dir, 'coverage.md') }));
 }

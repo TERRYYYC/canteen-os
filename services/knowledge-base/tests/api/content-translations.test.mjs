@@ -272,7 +272,7 @@ test('a standard ingredient revision carries its own name translation; a renamed
   assert.deepEqual(current.map(i => i.subject.version), ['2'], 'the registry lists the current version only');
   const pinned = (await request(app, 'GET', `/translations/inventory?scope=all&ingredient=${ginger}@1`)).json().items.filter(i => i.subject.id === ginger);
   assert.deepEqual(pinned.map(i => [i.subject.version, i.subject.pinned ?? false, i.fields[0].status.en, i.fields[0].status.uk]), [['2', false, 'missing', 'missing'], ['1', true, 'machine', 'machine']]);
-  assert.equal((await request(app, 'GET', `/translations/inventory?ingredient=${ginger}@9`)).statusCode, 404);
+  assert.deepEqual((await request(app, 'GET', `/translations/inventory?ingredient=${ginger}@9`)).json().missing, [{ kind: 'ingredient', id: ginger, version: '9' }]);
 
   // English and Ukrainian are separate batches: withdrawing one leaves the other.
   assert.equal((await request(app, 'POST', '/translations/batches/job-test/g1.en/disable', { reason: '工程测试：只撤英文' })).statusCode, 200);
@@ -310,4 +310,64 @@ test('search follows what the page shows: a person\'s value hides the machine wo
   assert.equal(await library('СУП-КАРІ ДОМАШНІЙ'), 1, 'a person\'s Ukrainian matches in capitals');
   assert.equal(await library('CHICKEN LEG QUARTER'), 1, 'row names keep their borrowed translation');
   assert.equal(await library('MARINADE'), 0, 'library search covers titles and ingredient names only');
+});
+
+test('rawText (the recorded source line) is never inventoried, attached, written or found by a team search', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const withLine = structuredClone(noodles);
+  withLine.ingredients[0].rawText = '老葱两根（视频原话）';
+  const created = await request(app, 'POST', '/recipes', withLine, { 'idempotency-key': 'raw-line' });
+  assert.equal(created.statusCode, 201, created.body);
+  const item = (await request(app, 'GET', '/translations/inventory')).json().items.find(i => i.subject.id === created.json().id);
+  assert.equal(item.fields.some(f => f.field === 'rawText'), false);
+  assert.doesNotMatch(JSON.stringify(item), /视频原话/);
+  const name = item.fields.find(f => f.field === 'name');
+  const refused = await write(app, 'raw-write', { job: job('r1'), entries: [{ subject: item.subject, target: name.target, field: 'rawText', lang: 'en', sourceHash: name.sourceHash, text: 'Two old spring onions (as said in the video)' }] });
+  assert.equal(refused.statusCode, 400);
+});
+
+test('a standard name is translated per exact version: a later version without its own translation does not borrow', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const ginger = (await request(app, 'POST', '/ingredients', { name: { zh: '生姜' } }, { 'idempotency-key': 'g-exact' })).json().id;
+  const field = (await request(app, 'GET', '/translations/inventory')).json().items.find(i => i.subject.id === ginger).fields[0];
+  await write(app, 'g-exact-en', { job: job('x1.en'), entries: [{ subject: { kind: 'ingredient', id: ginger, version: '1' }, target: field.target, field: 'name', lang: 'en', sourceHash: field.sourceHash, text: 'Ginger' }] });
+  // Version 2 changes only the aliases: the same name, but its own translation is still missing.
+  const v2 = await request(app, 'PUT', `/ingredients/${ginger}`, { name: { zh: '生姜' }, aliases: ['姜'] }, { 'idempotency-key': 'g-exact-2', 'if-match': '"v1"' });
+  assert.equal(v2.statusCode, 200, v2.body);
+  assert.equal((await request(app, 'GET', `/ingredients/${ginger}?translations=1`)).json().translations, undefined, 'v2 falls back to the recorded name');
+  assert.equal((await request(app, 'GET', `/ingredients/${ginger}/revisions/1?translations=1`)).json().translations.record.name.en.text, 'Ginger');
+  const now = (await request(app, 'GET', '/translations/inventory')).json().items.find(i => i.subject.id === ginger);
+  assert.deepEqual([now.subject.version, now.fields[0].status.en], ['2', 'missing']);
+});
+
+test('a named revision the KB does not have is reported, and every readable subject is still listed', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const created = (await request(app, 'POST', '/recipes', noodles, { 'idempotency-key': 'gap-1' })).json();
+  const ginger = (await request(app, 'POST', '/ingredients', { name: { zh: '生姜' } }, { 'idempotency-key': 'gap-2' })).json().id;
+  const lost = '88888888-8888-4888-8888-888888888888';
+  const response = await request(app, 'GET', `/translations/inventory?revision=${created.id}@1&revision=${created.id}@7&revision=${lost}@1&ingredient=${ginger}@4`);
+  assert.equal(response.statusCode, 200, response.body);
+  const body = response.json();
+  assert.ok(body.items.some(i => i.subject.id === created.id && i.subject.version === '1'));
+  assert.ok(body.items.some(i => i.subject.id === ginger && i.subject.version === '1'));
+  assert.deepEqual(body.missing, [{ kind: 'recipe', id: created.id, version: '7' }, { kind: 'recipe', id: lost, version: '1' }, { kind: 'ingredient', id: ginger, version: '4' }]);
+});
+
+test('the visible search scope matches only what a restricted team view shows', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  await candidate(app);
+  const search = async (q, scope) => (await request(app, 'GET', `/favorites/items?state=needs_review&q=${encodeURIComponent(q)}&scope=${scope}`)).json().items.length;
+  // The candidate's evidence quotes and source fields are not recipe text; row names and amount words are.
+  assert.equal(await search('原片配方基准', 'visible'), 1, 'amount words are visible');
+  assert.equal(await search('手枪腿', 'visible'), 1);
+  assert.equal(await search('作者', 'visible'), 0, 'source fields stay out');
+  assert.equal(await search('作者', 'source'), 1);
 });

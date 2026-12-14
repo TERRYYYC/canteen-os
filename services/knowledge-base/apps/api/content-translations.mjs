@@ -18,9 +18,12 @@ const VERSION = /^[1-9][0-9]{0,8}$/;
 const MAX_ENTRIES = 500;
 const HAN = /\p{Script=Han}/u;
 /** Locator fields without a language slot in the document: only a machine translation can show them in en/uk. */
-const PLAIN = new Set(['original', 'rawText', 'kitchenPrep.size']);
+const PLAIN = new Set(['original', 'kitchenPrep.size']);
+// The fields 06 translates: every locator field a page shows. rawText (the recorded source line) is source evidence a
+// restricted role never sees, so it is never sent to a translator, attached, written or searched (ADR-0013 §6).
 const FIELD_TARGET = { title: 'dish', description: 'dish', name: ['ingredient', 'record'], preparation: 'ingredient', original: 'ingredient',
-  rawText: 'ingredient', 'kitchenPrep.note': 'ingredient', 'kitchenPrep.size': 'ingredient', text: 'step' };
+  'kitchenPrep.note': 'ingredient', 'kitchenPrep.size': 'ingredient', text: 'step' };
+export const TRANSLATED_FIELDS = Object.keys(FIELD_TARGET);
 const targetOk = (field, kind) => Array.isArray(FIELD_TARGET[field]) ? FIELD_TARGET[field].includes(kind) : FIELD_TARGET[field] === kind;
 const key = (targetKind, targetId, field) => `${targetKind}\u0000${targetId}\u0000${field}`;
 const rowKey = (row, lang) => `${key(row.target_kind, row.target_id, row.field)}\u0000${lang}\u0000${row.source_hash}`;
@@ -39,7 +42,7 @@ function valueOf(document, target, field) {
  * (the row's own name) that helps a translator choose words for its other fields.
  */
 export function fieldsOf(kind, document) {
-  const located = kind === 'ingredient' ? ingredientFields(document) : translatableFields(document ?? {});
+  const located = (kind === 'ingredient' ? ingredientFields(document) : translatableFields(document ?? {})).filter(item => Object.hasOwn(FIELD_TARGET, item.field));
   return located.map(item => {
     const targetId = item.target.rowId ?? item.target.stepId ?? '';
     const value = kind === 'ingredient' ? document?.name : valueOf(document, item.target, item.field);
@@ -59,9 +62,13 @@ export class ContentTranslations {
   one(sql, ...values) { return this.db.prepare(sql).get(...values); }
   all(sql, ...values) { return this.db.prepare(sql).all(...values); }
 
-  /** Subjects a document may borrow from, nearest first. */
+  /**
+   * Subjects a document may borrow from, nearest first. A standard name is translated per exact revision (the
+   * agreement's canonicalIngredientId + canonicalIngredientVersion): a revision without its own translation falls back
+   * to the recorded name, never to an earlier version's words.
+   */
   lineage(subject) {
-    if (subject.kind === 'candidate') return [{ kind: 'candidate', id: subject.id, version: subject.version, rank: 0 }];
+    if (subject.kind === 'candidate' || subject.kind === 'ingredient') return [{ kind: subject.kind, id: subject.id, version: String(subject.version), rank: 0 }];
     const subjects = [];
     for (let version = subject.version; version >= 1; version--) subjects.push({ kind: subject.kind, id: subject.id, version: String(version), rank: subject.version - version });
     if (subject.kind === 'recipe') {
@@ -161,7 +168,7 @@ export class ContentTranslations {
    * ingredient registry. Historical recipe or ingredient revisions are listed only when named (they come from frozen
    * menus and saved lists), so a deleted row or a renamed ingredient still gets its old translation task.
    */
-  subjects({ revisions = [], ingredients = [] } = {}) {
+  subjects({ revisions = [], ingredients = [] } = {}, missing = []) {
     const subjects = [];
     for (const row of this.all(`SELECT fc.id,fc.digest,fc.document FROM favorite_candidates fc
       WHERE fc.status='needs_review'
@@ -181,7 +188,7 @@ export class ContentTranslations {
     for (const value of named) {
       const [id, version] = value.split('@');
       const row = this.one('SELECT document FROM recipe_revisions WHERE recipe_id=? AND version=?', id, Number(version));
-      if (!row) fail(404, 'REVISION_NOT_FOUND', '历史版本不存在。');
+      if (!row) { missing.push({ kind: 'recipe', id, version }); continue; }
       const document = JSON.parse(row.document).recipe;
       subjects.push({ kind: 'recipe', id, version: Number(version), document, format: format(document), pinned: true });
     }
@@ -194,7 +201,7 @@ export class ContentTranslations {
     for (const value of namedIngredients) {
       const [id, version] = value.split('@');
       const document = this.ingredientRevision(id, Number(version));
-      if (!document) fail(404, 'INGREDIENT_REVISION_NOT_FOUND', '标准食材历史版本不存在。');
+      if (!document) { missing.push({ kind: 'ingredient', id, version }); continue; }
       subjects.push({ kind: 'ingredient', id, version: Number(version), document, format: 'standard', pinned: true });
     }
     return subjects;
@@ -214,8 +221,9 @@ export class ContentTranslations {
         return { id: match[1], version: Number(match[2]) };
       });
     };
-    const items = [];
-    for (const subject of this.subjects({ revisions: parse('revision', '固定菜谱版本'), ingredients: parse('ingredient', '标准食材版本') })) {
+    // A named revision the KB does not have (a frozen file can outlive it) is reported; every readable subject is listed.
+    const items = [], missing = [];
+    for (const subject of this.subjects({ revisions: parse('revision', '固定菜谱版本'), ingredients: parse('ingredient', '标准食材版本') }, missing)) {
       const index = this.index(this.lineage(subject), null, current(subject.document));
       const fields = [];
       for (const field of fieldsOf(subject.kind, subject.document)) {
@@ -231,7 +239,7 @@ export class ContentTranslations {
       const title = subject.kind === 'ingredient' ? document?.name : document?.title;
       if (scope === 'all' || fields.length) items.push({ subject: { ...ref, version: String(ref.version), title: title ?? {} }, fields });
     }
-    return { items, objectCount: items.length };
+    return { items, objectCount: items.length, ...(missing.length ? { missing } : {}) };
   }
 
   document(subject) {

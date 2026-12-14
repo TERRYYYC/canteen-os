@@ -150,3 +150,23 @@ test('a standard ingredient name and a recipe row with the same words are separa
   const row = (await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations.ingredients[ROW].name;
   assert.deepEqual([row.en, row.uk.text], [undefined, UK['咖喱粉']], 'only the row lost its English');
 });
+
+test('with the default batch size a standard name still gets a batch of its own; a missing revision is reported and collection goes on', async t => {
+  const f = await seeded(t);
+  const made = await f.app.inject({ method: 'POST', url: '/api/v1/ingredients', headers: { host: '127.0.0.1:4390', 'x-kb-client': 'agent', 'idempotency-key': 'std-curry-2' }, payload: { name: { zh: '咖喱粉' } } });
+  assert.equal(made.statusCode, 201, made.body);
+  const subjects = join(f.jobDir, 'subjects.json');
+  const lost = '99999999-9999-4999-8999-999999999999';
+  await writeFile(subjects, JSON.stringify({ ok: true, recipes: [`${lost}@2`], ingredients: [`${made.json().id}@5`], missing: [] }));
+  const collected = JSON.parse((await f.job('collect', '--job', 'job-default', '--subjects', subjects)).stdout);
+  assert.equal(collected.missingRevisions, 2);
+  assert.ok(collected.missingUnits >= 5, 'every readable object is still collected');
+  const state = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8'));
+  const units = JSON.parse(await readFile(join(f.jobDir, 'units.json'), 'utf8')).units;
+  const record = units.find(u => u.target === 'record'), row = units.find(u => !u.target && u.source === '咖喱粉');
+  const batchOf = unit => Object.keys(state.batches).find(b => state.batches[b].units.includes(unit.id));
+  assert.notEqual(batchOf(record), batchOf(row));
+  assert.deepEqual(state.batches[batchOf(record)].units, [record.id], 'standard names are not mixed with recipe rows');
+  await f.job('report');
+  assert.match(await readFile(join(f.jobDir, 'coverage.md'), 'utf8'), /知识库里没有的修订 2 个[\s\S]*99999999-9999-4999-8999-999999999999 第 2 版/);
+});

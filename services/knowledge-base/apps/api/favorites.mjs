@@ -363,7 +363,7 @@ export class FavoritesRepository {
     if (typeof state !== 'string' || state.length > 40) fail(400,'INVALID_QUERY','状态不正确。');
     if (query.q !== undefined && (typeof query.q !== 'string' || query.q.length > 200 || /[\u0000-\u001f\u007f]/.test(query.q))) fail(400,'INVALID_QUERY','菜名查询不正确。');
     const q = query.q?.trim() ?? '';
-    if (query.scope !== undefined && (!['source','recipe'].includes(query.scope) || !q)) fail(400,'INVALID_QUERY','请指定搜索范围和搜索词。');
+    if (query.scope !== undefined && (!['source','recipe','visible'].includes(query.scope) || !q)) fail(400,'INVALID_QUERY','请指定搜索范围和搜索词。');
     const limit = query.limit === undefined ? 50 : Number(query.limit);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || String(limit) !== String(query.limit ?? limit)) fail(400,'INVALID_LIMIT','每页数量必须为 1 到 100。');
     const where = [], args = [];
@@ -378,8 +378,17 @@ export class FavoritesRepository {
       const fields = ['zh','en','uk'].map(lang => `json_extract(c.document,'$.recipe.title.${lang}')`);
       if (query.scope === 'source') fields.push('i.card_alt','i.display_text','i.author','i.content_id');
       const matches = fields.map(field => `instr(kb_fold(${field}),?)>0`);
+      // 'visible' is the recipe text a restricted team view shows (ADR-0013 §6): title, description, row names,
+      // preparations, amount words, kitchen notes and sizes, steps; never rawText, unknowns or source evidence.
+      if (query.scope === 'visible') matches.push(`EXISTS (
+        SELECT 1 FROM json_tree(c.document,'$.recipe') AS term
+        WHERE term.type='text' AND (${["'$.recipe.title.%'", "'$.recipe.description.%'", "'$.recipe.ingredients[%].name.%'", "'$.recipe.ingredients[%].preparation.%'",
+          "'$.recipe.ingredients[%].amount.raw'", "'$.recipe.ingredients[%].originalAmount'", "'$.recipe.ingredients[%].kitchenPrep.note.%'",
+          "'$.recipe.ingredients[%].kitchenPrep.size'", "'$.recipe.steps[%].text.%'"].map(pattern => `term.fullkey LIKE ${pattern}`).join(' OR ')})
+          AND instr(kb_fold(term.value),?)>0
+      )`);
       // Only the latest candidate's recipe text. Never search reviewer fields, evidence URLs or older versions.
-      if (query.scope) matches.push(`EXISTS (
+      else if (query.scope) matches.push(`EXISTS (
         SELECT 1 FROM json_tree(c.document,'$.recipe') AS term
         WHERE term.type='text'
           ${query.scope === 'recipe' ? "AND term.fullkey NOT LIKE '$.recipe.unknowns[%'" : ''}
@@ -392,7 +401,7 @@ export class FavoritesRepository {
       const translated = `EXISTS (SELECT 1 FROM content_translations ct JOIN content_translation_batches cb
         ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
         WHERE ct.subject_kind='candidate' AND ct.subject_id=c.id AND ct.subject_version=c.digest
-          ${query.scope ? '' : "AND ct.field='title'"} AND instr(kb_fold(ct.text), ?) > 0
+          ${query.scope ? "AND ct.field<>'rawText'" : "AND ct.field='title'"} AND instr(kb_fold(ct.text), ?) > 0
           AND NOT EXISTS (SELECT 1 FROM content_translations b JOIN content_translation_batches bb
             ON bb.job_id=b.job_id AND bb.batch_id=b.batch_id AND bb.disabled_at IS NULL
             WHERE b.subject_kind='candidate' AND b.subject_id=ct.subject_id AND b.subject_version=ct.subject_version
