@@ -242,3 +242,18 @@ test('with the real knowledge base: translations written, changed and withdrawn 
     assert.ok((await inject('GET', `/api/v1/recipes/${id}/revisions/1?translations=1`)).json().translations.title.en.text);
   } finally { await app.close(); await rm(dataDir, { recursive: true, force: true }); }
 });
+
+test('the team view names no person in a value source, and a team save gives each untouched source its original back', () => {
+  const measured = { kind: 'measured', by: 'PRIVATE_PERSON_NAME', date: '2026-12-01' };
+  const revision = { id: RECIPE, version: 2, createdAt: 'x', recipe: { title: { zh: '菜' }, recipeFormatVersion: '3', baseServings: 1,
+    ingredients: [{ id: ROWS[0], name: { zh: '姜' }, originalAmount: '姜 50 g', qty: { value: '10', unit: 'g' }, qtySource: measured },
+      { id: ROWS[1], name: { zh: '盐' }, originalAmount: '少许', qty: { value: '2', unit: 'g' }, qtySource: { kind: 'rule', ruleId: 'test-salt' } }],
+    steps: [], sources: [], assets: [] } };
+  const view = teamView('GET /knowledge/recipes/:id', revision, true);
+  assert.deepEqual(view.recipe.ingredients.map(row => row.qtySource), [{ kind: 'measured', by: 'chef', date: '2026-12-01' }, { kind: 'rule', ruleId: 'test-salt' }]);
+  assert.doesNotMatch(JSON.stringify(view), /PRIVATE_PERSON_NAME/);
+  // The editor sends back what it was shown; a changed source is the team member's own and is kept as sent.
+  const body = { ...structuredClone(view.recipe), ingredients: [{ ...view.recipe.ingredients[0] }, { ...view.recipe.ingredients[1], qtySource: { kind: 'measured', by: 'chef', date: '2026-12-14' } }] };
+  const restored = JSON.parse(restorePrivateFields({ params: { id: RECIPE }, body }, revision, 2));
+  assert.deepEqual(restored.ingredients.map(row => row.qtySource), [measured, { kind: 'measured', by: 'chef', date: '2026-12-14' }]);
+});

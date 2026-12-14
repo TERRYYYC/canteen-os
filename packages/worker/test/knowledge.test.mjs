@@ -354,6 +354,8 @@ test('Mac team can find and save recipe drafts without opening private favorites
   assert.equal(f.seen.length,0);
   const result=await send(f,'GET','/knowledge/favorites/items?state=needs_review&q=白菜&scope=recipe',buyer);
   assert.equal(result.status,200);
+  // ADR-0013 §6: a restricted team search covers only the fields the team view shows (never rawText).
+  assert.equal(new URL(f.seen.at(-1).url).searchParams.get('scope'),'visible');
   assert.deepEqual(await result.json(),{items:[{candidateSummary:summary}],nextCursor:'next'});
   assert.equal((await send(f,'GET',path,buyer)).status,200);
   const detail=await (await send(f,'GET',path,buyer)).json();

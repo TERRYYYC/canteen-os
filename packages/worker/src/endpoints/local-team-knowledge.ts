@@ -1,4 +1,5 @@
 import { favoriteDouyinUrl, recipeDouyinUrl } from "@canteenos/core";
+import { publicSource } from "../knowledge-materialization.js";
 import type { Ctx } from "../context.js";
 import { fail } from "../http.js";
 
@@ -57,10 +58,15 @@ const ROW_KEYS = ["id", "name", "ingredientId", "role", "amount", "preparation",
 const AMOUNT_KEYS = ["kind", "value", "unit", "raw"];
 const KITCHEN_KEYS = ["techniqueId", "timing", "size", "note", "leadTime"];
 const STEP_KEYS = ["id", "text", "techniqueId"];
+// A value source names the person who measured or set a value; the team sees 'chef', as published menus do.
+function teamSource(value: unknown): unknown {
+  try { return publicSource(value); } catch { throw fail("upstream_error"); }
+}
 function row(value: unknown): Fields {
   const kept = pick(value, ...ROW_KEYS);
   if (kept.amount !== undefined) kept.amount = pick(kept.amount, ...AMOUNT_KEYS);
   if (kept.kitchenPrep !== undefined) kept.kitchenPrep = pick(kept.kitchenPrep, ...KITCHEN_KEYS);
+  if (kept.qtySource !== undefined) kept.qtySource = teamSource(kept.qtySource);
   return kept;
 }
 function recipe(value: unknown) {
@@ -168,12 +174,19 @@ export function restorePrivateFields(ctx: Ctx, value: unknown, version: number):
     // Match removeStep in the full editor. Preserve the asset and any video clip.
     return stepId !== undefined && !steps.has(stepId) ? { ...asset, role:"reference" } : value;
   });
-  // rawText was never shown to the team editor: each kept row gets its saved words back, a new row has none.
+  // The team editor never saw rawText or the real name in a value source. Each kept row gets its saved words back
+  // (a new row has none); a value source the team left as shown gets its saved original back.
   const savedRows = new Map((Array.isArray(saved.ingredients) ? saved.ingredients : []).map(item => [fields(item).id, fields(item)]));
+  const sameSource = (shown: unknown, original: unknown) => {
+    try { return original !== undefined && JSON.stringify(shown) === JSON.stringify(publicSource(original)); } catch { return false; }
+  };
   const ingredients = Array.isArray(body.ingredients) ? body.ingredients.map(item => {
     const { rawText: _ignored, ...rest } = fields(item);
-    const words = savedRows.get(rest.id)?.rawText;
-    return typeof words === "string" ? { ...rest, rawText: words } : rest;
+    const before = savedRows.get(rest.id);
+    const words = before?.rawText;
+    const kept: Fields = typeof words === "string" ? { ...rest, rawText: words } : rest;
+    if (before && rest.qtySource !== undefined && sameSource(rest.qtySource, before.qtySource)) kept.qtySource = before.qtySource;
+    return kept;
   }) : body.ingredients;
   const restored = { ...body, ...(ingredients === undefined ? {} : { ingredients }), sources:saved.sources, assets };
   if (saved.unknowns === undefined) return JSON.stringify(restored);

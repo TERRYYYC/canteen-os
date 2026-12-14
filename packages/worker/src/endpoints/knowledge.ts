@@ -49,9 +49,11 @@ const TRANSLATED_READS = new Set([
   "GET /knowledge/favorites/items", "GET /knowledge/favorites/candidates/:id",
   "GET /knowledge/ingredients/:id", "GET /knowledge/ingredients/:id/revisions/:version",
 ]);
-function targetQuery(ctx: Ctx): string {
+function targetQuery(ctx: Ctx, team: boolean): string {
   const query = new URLSearchParams(ctx.url.searchParams);
   if (TRANSLATED_READS.has(ctx.endpoint)) query.set("translations", "1");
+  // A restricted team member's recipe search covers only the fields its view shows (ADR-0013 §6), never rawText.
+  if (team && ctx.endpoint === "GET /knowledge/favorites/items" && query.get("scope") === "recipe") query.set("scope", "visible");
   return query.size ? `?${query.toString()}` : "";
 }
 
@@ -104,7 +106,7 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
       // __fetch belongs exclusively to the modeled GitHub API, never this service.
       const send = ctx.env.__knowledgeFetch ?? fetch;
       const base = configured.replace(/\/$/, "") + path;
-      const url = base + targetQuery(ctx);
+      const url = base + targetQuery(ctx, Boolean(teamRecipe));
       let body: BodyInit = new Uint8Array(ctx.rawBody ?? []).buffer;
       if (teamRecipe && ctx.endpoint === "PUT /knowledge/recipes/:id") {
         const match = headers.get("If-Match");
