@@ -301,3 +301,29 @@ test('chef: Add on a saved version that another page fixed and then archived rep
  assert.equal(rows(el).length,0,'nothing added');
  assert.match(notes(el).textContent,/archived/);
 });
+
+for(const role of ['chef','buyer']){
+ test(`${role}: a dish fixed from a recipe that is archived now is neither added from the dishes ready for menus nor swapped into a row; an unarchived one is`,async t=>{
+  const k=await knowledgeBase(t);
+  const r=zh=>({id:randomUUID(),name:{zh},amount:{kind:'unknown'}});
+  const make=zh=>k.call('POST','/recipes',{title:{zh},ingredients:[r('土豆'),r('盐')],steps:[{id:randomUUID(),text:{zh:'切丝炒熟。'}}]},{'x-kb-client':'web'});
+  const kept=await make('工程夹具·炒土豆丝'),gone=await make('工程夹具·醋溜土豆丝');
+  const f=await planPage(t,role,k);
+  // Both versions were fixed earlier; then one recipe was archived.
+  for(const d of [kept,gone])assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${d.id}`,{recipeVersion:d.version})).status,200);
+  await k.call('POST',`/recipes/${gone.id}/archive`,{},{'x-kb-client':'web','if-match':`"v${gone.version}"`});
+  const el=await f.mount();
+  const keptRef=dishRefOf(kept.id,kept.version),goneRef=dishRefOf(gone.id,gone.version);
+  input(el,'add-date','2026-12-14');
+  input(el,'add-dish',goneRef,'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,0,'the archived one is not added');
+  assert.match(notes(el).textContent,/archived/);
+  assert.ok(f.reads.includes(`/knowledge/recipes/${gone.id}/revisions/${gone.version}/adoption`),'its archive state was read through the Worker with this role');
+  input(el,'add-dish',keptRef,'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,1,'the unarchived one is added');
+  input(el,'dish-0',goneRef,'change');await f.flush();
+  assert.equal(focus(el,'dish-0').value,keptRef,'the archived one is not swapped in');
+  save(el).click();await f.flush();
+  assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals.map(meal=>meal.dishRef),[keptRef]);
+ });
+}

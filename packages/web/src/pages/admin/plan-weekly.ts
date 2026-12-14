@@ -299,18 +299,26 @@ async function adopt(host:WeeklyHost,state:WeeklyState):Promise<void> {
   state.adopting={done:0,total:rows.length};state.failures=undefined;state.changed=undefined;state.stale=false;state.interrupted=false;state.catalogFailed=false;host.repaint();
   // The week adopted is the week shown: the same draft revision, and the same week computed again from fresh data,
   // rows already planned included. Anything else redraws for the cook to look at and adopts nothing.
+  // The draft is still the revision the cook pressed adopt on; asked again after every wait, never before one only.
+  const sameDraft=(fresh?:{pool:WeeklyCandidate[];versions:Map<string,VersionJudgment>})=>{
+    const now=host.draftRevision();
+    if(now.contextId===at.contextId&&now.generation===at.generation)return true;
+    if(fresh){state.pool=fresh.pool;state.versions=fresh.versions;}
+    state.keep=pinsOf(state.result);refresh(host,state);state.stale=true;return false;
+  };
   const stillHolds=async()=>{
     let fresh:{pool:WeeklyCandidate[];versions:Map<string,VersionJudgment>};
     try{fresh=await readPool(host);}catch(error){state.error=error;return false;}
     if(!host.live()){state.interrupted=true;return false;}
-    const now=host.draftRevision();
-    if(now.contextId!==at.contextId||now.generation!==at.generation){state.pool=fresh.pool;state.versions=fresh.versions;state.keep=pinsOf(state.result);refresh(host,state);state.stale=true;return false;}
+    if(!sameDraft(fresh))return false;
     const keep=pinsOf(result);
     let again=resultFor(host,state,fresh.pool,keep,fresh.versions);
     // The planned dishes that fill places are verified again now, not taken from the preview's checks.
     const planned=await recheckPlanned(host,state,again);
     if(!host.live()){state.interrupted=true;return false;}
     if(planned.error){state.checkError=planned.error;return false;}
+    // The last wait before writing is over: the draft and its context are checked once more.
+    if(!sameDraft(fresh))return false;
     if(planned.blocked.length)again=resultFor(host,state,fresh.pool,keep,fresh.versions);
     const changes=again?weekChanges(result,again,fresh.pool):[];
     if(again&&!changes.length)return true;
@@ -325,6 +333,8 @@ async function adopt(host:WeeklyHost,state:WeeklyState):Promise<void> {
     // One at a time: each version goes through the Worker, fixed or verified, with its own key.
     for(const row of rows){
       const want=expected.get(idOf(row.key,row.version))!;
+      // An edit of the draft meanwhile stops the adoption before the next write; the edit stands.
+      if(!sameDraft())return;
       try{
         const got=await host.fix(row.recipeId,row.version,want.snapshotHash);
         // The version goes on the menu exactly as the preview checked it, or not at all; an archived recipe never.

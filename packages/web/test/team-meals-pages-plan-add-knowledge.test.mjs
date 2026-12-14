@@ -44,7 +44,7 @@ const QUANTITY={zh:'份数按每份记的菜，每个用量都要写明出处：
 const UNCLASSIFIED={zh:'这一版有还没分类的「视频里没说清」条目，分完类再排进菜单',en:'This version has unsorted unclear items; sort them before putting it on a menu',uk:'У цій версії є несортовані неясні пункти; відсортуйте їх перед додаванням у меню'};
 let serial=0;
 
-async function setup({knowledge=true,kbRead,review,materialize,teamRead}={}){
+async function setup({knowledge=true,kbRead,review,materialize,teamRead,archived=new Set()}={}){
  globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:'#/admin/plan/week-a'};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
@@ -63,6 +63,9 @@ async function setup({knowledge=true,kbRead,review,materialize,teamRead}={}){
  const kb=page.createKnowledgeApi({base:'https://plan-add-fixture.invalid',token:()=>'explicit-local-fixture',session:()=>1,fetch:async(url,init={})=>{const u=new URL(url),method=init.method??'GET';
   if(method==='GET'){
    if(kbRead){const response=await kbRead(u);if(response)return response;}
+   // Archive state of one version (both roles may read it).
+   const adoption=/^\/knowledge\/recipes\/([0-9a-f-]{36})\/revisions\/(\d+)\/adoption$/.exec(u.pathname);
+   if(adoption)return Response.json({recipeId:adoption[1],recipeVersion:Number(adoption[2]),current:{version:Number(adoption[2]),archived:archived.has(adoption[1])},kitchenApproval:null});
    if(u.pathname==='/knowledge/recipes')return Response.json({items:recipes,nextCursor:null});
    if(u.pathname==='/knowledge/favorites/items'&&u.searchParams.get('state')==='needs_review')return Response.json({items:inbox,nextCursor:null});
    return Response.json({error:{code:'not_found',message:'no'}},{status:404});
@@ -81,7 +84,7 @@ async function setup({knowledge=true,kbRead,review,materialize,teamRead}={}){
  const render=page.createPlanRenderer(api,knowledge?()=>kb:undefined),coverage=page.createPageReloadCoverage();
  const flush=async()=>{for(let i=0;i<20;i++)await tick();};
  const mount=async(id='week-a',lang='en',local=false)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang,planId:id,route:'admin',rest:id,refreshLocalPublication:local?async()=>{}:undefined,setReloadCoverage:coverage.beginRender('admin',`plan/${id}`)},id);await flush();return el;};
- return{page,render,writes,kbWrites,head,mount,flush,fix,cleanup(){api.dispose();document.body.replaceChildren();}};
+ return{page,render,writes,kbWrites,head,mount,flush,fix,archived,cleanup(){api.dispose();document.body.replaceChildren();}};
 }
 const groups=el=>focus(el,'add-dish').children.filter(n=>n.tagName==='OPTGROUP').map(g=>[g.attrs.label,g.children.map(o=>o.attrs.value)]);
 
@@ -449,5 +452,80 @@ test('a candidate superseded before its first save: the refusal stands, the list
   assert.ok(groups(el).some(([,values])=>values.includes(`candidate:${NEWER}`)),'the list was read again');
   assert.equal(focus(el,'add-dish').value,`candidate:${NEWER}`,'the newer candidate is selected in place');
   assert.match(notes(el).textContent,/newer version/);
+ }finally{f.cleanup();}
+});
+
+// Sol's fourth review of fc62120: a dish fixed from the knowledge base is added or swapped in only while its recipe is
+// not archived now (394f8d0: 同版再次固定); rows already holding it stay as they are.
+test('a fixed dish whose recipe is archived now cannot be added from the dishes ready for menus; a plain dish still can',async()=>{
+ const f=await setup({archived:new Set([FIXED])});try{
+  const el=await f.mount();
+  input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,3,'not added');
+  assert.match(notes(el).textContent,/archived/);
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,4,'a dish from the menu repository goes in as before');
+ }finally{f.cleanup();}
+});
+
+test('a fixed dish whose recipe is archived now cannot be swapped into a row; the row keeps its dish',async()=>{
+ const f=await setup({archived:new Set([FIXED])});try{
+  const el=await f.mount();
+  input(el,'dish-0',dishRefOf(FIXED,1),'change');await f.flush();
+  assert.equal(focus(el,'dish-0').value,'soup','the row keeps its dish');
+  assert.match(walk(el).find(x=>x.attrs['data-meal-index']==='0').textContent,/archived/);
+  save(el).click();await f.flush();
+  assert.equal(f.writes.length,0,'nothing to save: the plan did not change');
+ }finally{f.cleanup();}
+});
+
+test('a fix that worked while the catalog could not be read is not added later once the recipe was archived meanwhile; it is fixed only once',async()=>{
+ let catalogDown=false;
+ const f=await setup({teamRead:u=>catalogDown&&u.pathname==='/catalog'&&!u.searchParams.get('revision')?Response.json({error:{code:'upstream_error',message:'down'}},{status:502}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');
+  catalogDown=true;press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'fixed');assert.equal(rows(el).length,3,'not added while the catalog cannot be read');
+  // Meanwhile the recipe is archived; the catalog reads again.
+  f.archived.add(SAVED);catalogDown=false;
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'not fixed again');
+  assert.equal(rows(el).length,3,'not added: the recipe is archived now');
+  assert.match(notes(el).textContent,/archived/);
+ }finally{f.cleanup();}
+});
+
+test('the refusal names a newer candidate that is itself replaced by the time the list is read: the one listed now for the same source is selected',async()=>{
+ const V2='77777777-7777-4777-8777-777777777777',V3='88888888-8888-4888-8888-888888888888';let superseded=false;
+ const f=await setup({
+  review:()=>{superseded=true;return Response.json({error:{code:'CANDIDATE_SUPERSEDED',message:'这条做法已有新版本，请重新选择后再保存。',details:{currentCandidateId:V2,currentDigest:'d'.repeat(64)}}},{status:409});},
+  kbRead:u=>superseded&&u.pathname==='/knowledge/favorites/items'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:V3,title:{en:'Tomato and egg soup (v3)'},status:'needs_review',digest:'e'.repeat(64)}}],nextCursor:null}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'only the refused save');
+  assert.equal(focus(el,'add-dish').value,`candidate:${V3}`,'the candidate listed now for that source');
+ }finally{f.cleanup();}
+});
+
+test('where the knowledge base exists but cannot be read now, a fixed dish waits until its archive state can be read; a plain dish goes in',async()=>{
+ let down=true;
+ const f=await setup({kbRead:u=>down&&u.pathname.endsWith('/adoption')?Response.json({error:{code:'upstream_error',message:'down'}},{status:502}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,3,'not added while its archive state cannot be read');
+  assert.match(notes(el).textContent,/The dish was not added; the plan is unchanged/);
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,4);
+  down=false;input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,5,'read again, not archived: added');
+ }finally{f.cleanup();}
+});
+
+test('a Worker without a knowledge base has no archive state to give: a dish fixed earlier goes in as before',async()=>{
+ const f=await setup({kbRead:u=>u.pathname.endsWith('/adoption')?Response.json({ok:false,errors:[{path:'',code:'not_configured',message:'worker 还没配 KNOWLEDGE_BASE_URL'}]},{status:503}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,4);
  }finally{f.cleanup();}
 });

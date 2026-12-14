@@ -12,7 +12,8 @@ const here=dirname(fileURLToPath(import.meta.url)),require=createRequire(import.
 const dir=await mkdtemp(join(tmpdir(),'plan-weekly-'));after(()=>rm(dir,{recursive:true,force:true}));
 const entry=join(here,'../src/pages/admin/plan.ts'),bundle=await esbuild.build({stdin:{contents:(await readFile(entry,'utf8'))+`
 export {createTeamMealsApi} from ${JSON.stringify(join(here,'../src/api/team-meals.ts'))};
-export {createKnowledgeApi} from ${JSON.stringify(join(here,'../src/api/knowledge.ts'))};`,
+export {createKnowledgeApi} from ${JSON.stringify(join(here,'../src/api/knowledge.ts'))};
+export {inspectReloadSafety,createPageReloadCoverage} from ${JSON.stringify(join(here,'../src/view-models/reload-safety.ts'))};`,
  resolveDir:dirname(entry),loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
 const fixture=JSON.parse(await readFile(join(here,'../../core/test/fixtures/weekly-synthetic.json'),'utf8'));
@@ -106,6 +107,10 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
     const dishRef=dishRefOf(id,version),known=head.dishes[dishRef],archived=!!recipes.find(x=>x.id===id)?.archived;
     return Response.json({ok:true,check:true,state:known?'fixed':'new',dishRef,recipeId:id,recipeVersion:version,snapshotHash:known?known.provenance.snapshotHash:snap(id,version),commit:head.commit,archived});
    }
+   // Archive state of one version, as both roles may read it: a dish is added or swapped in only while not archived.
+   const adoption=/^\/knowledge\/recipes\/([0-9a-f-]{36})\/revisions\/(\d+)\/adoption$/.exec(u.pathname);
+   if(adoption){const r=recipes.find(x=>x.id===adoption[1]),v=Number(adoption[2]);
+    return Response.json({recipeId:adoption[1],recipeVersion:v,current:{version:r?.version??v,archived:!!r?.archived},kitchenApproval:null});}
    const exact=/^\/knowledge\/recipes\/([0-9a-f-]{36})\/revisions\/(\d+)\/eligibility$/.exec(u.pathname);
    if(exact){
     if(eligibility){const response=await eligibility(exact[1],Number(exact[2]));if(response)return response;}
@@ -127,13 +132,15 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
   render=page.createPlanRenderer(api,()=>kb);
  };
  instance();
- const mount=async(lang='en')=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang,planId,route:'admin',rest:planId,setReloadCoverage(){}},planId);await flush();return el;};
+ let coverage=page.createPageReloadCoverage();
+ const mount=async(lang='en')=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang,planId,route:'admin',rest:planId,setReloadCoverage:coverage.beginRender('admin',`plan/${planId}`)},planId);await flush();return el;};
  // Until the panel has finished checking and adopting (each check and fix is its own request).
  const busy=()=>walk(document.body).some(x=>x.attrs['data-weekly-verifying']!==undefined||x.attrs['aria-busy']==='true');
  const flush=async()=>{for(let i=0;i<12;i++)await tick();for(let i=0;i<2000&&busy();i++)await tick();for(let i=0;i<6;i++)await tick();};
  return {head,teamWrites,kbWrites,kbReads,mount,flush,saved:()=>saved,snap,setDeps(value){deps=value;},fixedDish,
   // Reopening is a fresh page load: a new module instance, API and renderer over the same saved state.
-  async reopen(){api.dispose();document.body.replaceChildren();page=await import(`${pathToFileURL(file)}?case=${++serial}`);instance();},
+  async reopen(){api.dispose();document.body.replaceChildren();page=await import(`${pathToFileURL(file)}?case=${++serial}`);coverage=page.createPageReloadCoverage();instance();},
+  get page(){return page;},
   recipes,cleanup(){api.dispose();document.body.replaceChildren();delete globalThis.crypto.getRandomValues;}};
 }
 async function openWeekly(f,el){focus(el,'weekly-open').click();await f.flush();assert.ok(panel(el),'the weekly panel opens');}
@@ -856,5 +863,48 @@ test('an archived recipe on the plan replays its fixed history but does not coun
   await openWeekly(f,el);await generate(f,el);
   assert.deepEqual(items(monday(el)).filter(item=>item.key===recipeKey(MEAT05.id)).map(item=>[item.source,item.role]),[['existing','extra']]);
   assert.match(by(monday(el),'data-weekly-unverified').textContent,/archived/);
+ }finally{f.cleanup();}
+});
+
+// Sol's fourth review of fc62120: the draft revision is checked after the last wait before writing; a weekly request
+// left unknown is settled by the Worker's confirmed fix of the same version.
+test('an edit of the draft while the planned dishes are checked again (servings, or another dish) sends no fix at all and keeps the edit',async()=>{
+ for(const edit of ['servings','dish']){
+  let open,calls=0;const gate=new Promise(resolve=>{open=resolve;});
+  const f=await setup({check:async(id,version)=>{if(id===MEAT05.id&&version===1&&++calls===2)await gate;return undefined;}});try{
+   const el=await f.mount('en');
+   await openWeekly(f,el);await generate(f,el);
+   focus(el,'weekly-adopt').click();await f.flush();
+   // The first re-check of Monday's planned dish is held; the cook edits the draft meanwhile.
+   if(edit==='servings'){const input=focus(el,'servings-0');input.value='3';input.dispatch('input');}
+   else{const select=focus(el,'dish-0');select.value='tomato-egg-stir-fry';select.dispatch('change');}
+   await f.flush();
+   open();await f.flush();
+   assert.deepEqual(f.kbWrites,[],`${edit}: no fix was sent`);
+   assert.ok(by(el,'data-weekly-stale'),`${edit}: the draft moved on`);
+   assert.equal(walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,1,`${edit}: nothing appended`);
+   if(edit==='servings')assert.equal(focus(el,'servings-0').value,'3','the edit is kept');
+   else assert.equal(focus(el,'dish-0').value,'tomato-egg-stir-fry','the edit is kept');
+  }finally{f.cleanup();}
+ }
+});
+
+test('a weekly request left unconfirmed is settled once the Worker fixed the same version with the snapshot shown now: only that snapshot is written and the saved plan leaves nothing unknown',async()=>{
+ let drop=true;
+ const f=await setup({recipes:structuredClone([SOUP]),meals:[],materialize:async write=>{if(drop&&write.body.expectedSnapshotHash!==undefined){drop=false;throw new TypeError('Failed to fetch');}return undefined;}});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.equal(f.page.inspectReloadSafety().reason,'unknown','the first request (snapshot A) is unconfirmed');
+  // A standard ingredient changes; the cook draws the week again: the version now shows snapshot B.
+  f.setDeps('1');
+  await generate(f,el);
+  focus(el,'weekly-adopt').click();await f.flush();
+  assert.equal(panel(el),undefined,'snapshot B adopted');
+  const sent=f.kbWrites.filter(w=>w.path.endsWith(SOUP.id));
+  assert.equal(new Set(sent.map(w=>w.key)).size,2,'A and B each kept their own key');
+  assert.equal(f.head.dishes[dishRefOf(SOUP.id,SOUP.version)].provenance.snapshotHash,sent.at(-1).body.expectedSnapshotHash,'only B is written');
+  save(el).click();await f.flush();
+  assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','no unknown operation is left behind');
  }finally{f.cleanup();}
 });
