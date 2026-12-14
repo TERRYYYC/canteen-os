@@ -225,3 +225,59 @@ test('a late answer fills only the real gaps: a place another job filled after c
   const later = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));
   assert.deepEqual([later.kept.length, later.batches.find(b => b.batch === batch).kept], [1, 1]);
 });
+
+test('a place another batch of the same job already wrote is not this batch\'s: it is not placed, it is kept visibly, and no later correction reaches it (Sol review of 49fa91c, P2)', async t => {
+  const f = await seeded(t);
+  await f.job('collect', '--job', 'job-x');
+  const title = JSON.parse(await readFile(join(f.jobDir, 'units.json'), 'utf8')).units.find(u => u.field === 'title'), place = title.places[0];
+  // Another batch of the same job writes the same Ukrainian title first (an earlier run under this job ID, say).
+  const early = await f.app.inject({ method: 'POST', url: '/api/v1/translations', headers: { host: '127.0.0.1:4390', 'x-kb-client': 'agent', 'idempotency-key': 'job-x-early' },
+    payload: { job: { id: 'job-x', batch: '0099.uk', generator: 'test translator v1' }, entries: [{ subject: place.subject, target: place.target, field: 'title', lang: 'uk', sourceHash: place.sourceHash, text: UK['汤咖喱'] }] } });
+  assert.deepEqual(early.json().counts, { written: 1 });
+  const state0 = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8'));
+  const batch = Object.keys(state0.batches).find(b => state0.batches[b].units.includes(title.id));
+  for (const b of Object.keys(state0.batches)) await respond(f.jobDir, b, unit => ({ en: EN[unit.source], uk: UK[unit.source] }));
+  assert.match((await f.job('apply')).stdout, /"unchanged":1/);
+  const placed = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8')).batches[batch].placed.map(k => JSON.parse(k));
+  assert.deepEqual(placed.filter(k => k[5] === 'title' && k[6] === 'uk'), [], 'the Ukrainian title is batch 0099\'s, not this batch\'s');
+  assert.equal(placed.filter(k => k[5] === 'title' && k[6] === 'en').length, 1);
+  const record = JSON.parse(await readFile(join(f.jobDir, 'batches', `${batch}.applied.json`), 'utf8'));
+  assert.deepEqual(record.kept.map(k => [k.status, k.entry.field, k.entry.lang, k.by]), [['unchanged', 'title', 'uk', { job: 'job-x', batch: '0099.uk' }]]);
+  // Batch 0099 is withdrawn, so the Ukrainian title is missing again; a correction of this batch does not fill it.
+  assert.equal((await f.call('POST', '/translations/batches/job-x/0099.uk/disable', { reason: '工程测试：撤回另一批' })).statusCode, 200);
+  const file = join(f.jobDir, 'batches', `${batch}.response.json`), corrected = JSON.parse(await readFile(file, 'utf8'));
+  corrected.units = corrected.units.map(u => u.id === title.id ? { ...u, uk: 'Карі суп' } : u);
+  await writeFile(file, JSON.stringify(corrected));
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{\\}`));
+  assert.equal((await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations.title.uk, undefined);
+});
+
+test('a run stopped after an apply was recorded but before state.json was saved finishes from its record, never with empty counts (Sol review of 49fa91c, P2)', async t => {
+  const f = await seeded(t);
+  await f.job('collect', '--job', 'job-y');
+  const state0 = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8'));
+  for (const b of Object.keys(state0.batches)) await respond(f.jobDir, b, unit => ({ en: EN[unit.source], uk: UK[unit.source] }));
+  await f.job('apply');
+  const batch = Object.keys(state0.batches)[0];
+  const stateFile = join(f.jobDir, 'state.json'), file = join(f.jobDir, 'batches', `${batch}.response.json`), answered = join(f.jobDir, 'batches', `${batch}.applied-response.json`);
+  const stateBefore = await readFile(stateFile, 'utf8'), answeredBefore = await readFile(answered, 'utf8');
+  const corrected = JSON.parse(await readFile(file, 'utf8'));
+  corrected.units = corrected.units.map(u => u.en === 'Soup curry' ? { ...u, en: 'Curry soup' } : u);
+  await writeFile(file, JSON.stringify(corrected));
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\}`));
+  const recordFile = join(f.jobDir, 'batches', `${batch}.r1.applied.json`), record = await readFile(recordFile, 'utf8');
+  // Stopped after the revision's record and saved answer but before state.json: the next run finishes from the record.
+  await writeFile(stateFile, stateBefore);
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\} \\(recorded earlier`));
+  assert.equal(await readFile(recordFile, 'utf8'), record, 'the record is not overwritten');
+  const finished = JSON.parse(await readFile(stateFile, 'utf8')).batches[batch];
+  assert.deepEqual([finished.revisions, finished.counts, finished.responseHash], [1, { written: 1 }, JSON.parse(record).responseHash]);
+  // Stopped one step earlier, before the saved answer as well: the same, and the saved answer catches up.
+  await writeFile(stateFile, stateBefore);
+  await writeFile(answered, answeredBefore);
+  assert.match((await f.job('apply')).stdout, /recorded earlier/);
+  assert.equal(await readFile(recordFile, 'utf8'), record);
+  assert.deepEqual(JSON.parse(await readFile(answered, 'utf8')), corrected);
+  assert.match((await f.job('apply')).stdout, /"applied":\{\}/, 'nothing is left to apply');
+  assert.equal((await f.call('GET', `/favorites/candidates/${f.candidateId}?translations=1`)).json().translations.title.en.text, 'Curry soup');
+});

@@ -485,8 +485,8 @@ test('a late gap fill keeps what another batch already shows and still fills the
   assert.equal((await request(app, 'PUT', `/recipes/${recipeId}`, signed, { 'idempotency-key': 'late-v3', 'if-match': '"v2"' })).statusCode, 200);
   const t3 = { ...t2, subject: { ...t2.subject, version: '3' } };
   assert.deepEqual((await write(app, 'a-uk-v3', { job: jobA('0005.uk'), entries: [at(t3, 'uk', 'Суп-карі')] })).json().counts, { protected: 1 });
-  assert.deepEqual((await write(app, 'a-uk-same', { job: jobA('0006.uk'), entries: [at(t1, 'uk', 'Суп-карі')] })).json().counts, { unchanged: 1 });
-  assert.deepEqual((await write(app, 'a-uk-other', { job: jobA('0006.uk'), entries: [at(t1, 'uk', 'Карі суп')] })).json().counts, { conflict: 1 });
+  assert.deepEqual((await write(app, 'a-uk-same', { job: jobA('0006.uk'), entries: [at(t1, 'uk', 'Суп-карі')] })).json().results, [{ index: 0, status: 'unchanged', by: { job: 'job-a', batch: '0001.uk' } }]);
+  assert.deepEqual((await write(app, 'a-uk-other', { job: jobA('0006.uk'), entries: [at(t1, 'uk', 'Карі суп')] })).json().results, [{ index: 0, status: 'conflict', by: { job: 'job-a', batch: '0001.uk' } }]);
 });
 
 /** Direct rows of one field and language, in write order: [version, job, text]. Read beside the running app. */

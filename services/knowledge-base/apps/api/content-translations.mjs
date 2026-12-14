@@ -335,14 +335,19 @@ export class ContentTranslations {
         else if (field.present.includes(entry.lang)) status = 'protected';
         else {
           reasons = checkTranslation({ field: entry.field, source: field.source, text: entry.text, lang: entry.lang });
-          // Only an active row of this job counts as its earlier answer; a withdrawn batch can be answered again.
-          const prior = this.one(`SELECT ct.text FROM content_translations ct JOIN content_translation_batches cb
+          // Only an active row of this job counts as its earlier answer; a withdrawn batch can be answered again. `by`
+          // tells which batch of the job holds it (this batch's own row first), so the job never counts another
+          // batch's place as this batch's.
+          const prior = this.one(`SELECT ct.text,ct.job_id,ct.batch_id FROM content_translations ct JOIN content_translation_batches cb
             ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
             WHERE ct.subject_kind=? AND ct.subject_id=? AND ct.subject_version=? AND ct.target_kind=? AND ct.target_id=?
-            AND ct.field=? AND ct.lang=? AND ct.source_hash=? AND ct.job_id=?`, entry.subject.kind, entry.subject.id, entry.subject.version, entry.target.kind, entry.target.id,
-            entry.field, entry.lang, entry.sourceHash, job.id);
+            AND ct.field=? AND ct.lang=? AND ct.source_hash=? AND ct.job_id=? ORDER BY ct.batch_id=? DESC, ct.created_at DESC, ct.id DESC`,
+            entry.subject.kind, entry.subject.id, entry.subject.version, entry.target.kind, entry.target.id, entry.field, entry.lang, entry.sourceHash, job.id, job.batch);
           if (reasons.length) status = 'rejected';
-          else if (prior) status = prior.text === entry.text.trim() ? 'unchanged' : 'conflict';
+          else if (prior) {
+            status = prior.text === entry.text.trim() ? 'unchanged' : 'conflict';
+            by = { job: prior.job_id, batch: prior.batch_id };
+          }
           else {
             // What a reader sees at this place now, apart from this batch's own rows: still a gap, or kept.
             if (!shown.has(subjectKey)) {

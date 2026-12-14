@@ -215,6 +215,19 @@ async function apply(options) {
     const revision = info.appliedAt ? (info.revisions ?? 0) + 1 : 0;
     const jobId = revision ? `${state.job}.r${revision}` : state.job;
     const placed = new Set(info.placed ?? []);
+    const recordFile = join(dir, 'batches', revision ? `${batch}.r${revision}.applied.json` : `${batch}.applied.json`);
+    // A run stopped after this apply was recorded but before state.json was saved: the record holds what the KB
+    // answered, so this run finishes from it and never sends or counts again (an empty count would overwrite it). A
+    // record of another response means the response was edited after the stop: refuse rather than guess.
+    const recorded = existsSync(recordFile) ? readJson(recordFile) : null;
+    if (recorded?.responseHash !== undefined) {
+      if (recorded.responseHash !== responseHash) throw new Error(`batch ${batch}${revision ? ` revision ${revision}` : ''} was applied from another response (${recordFile}) but state.json was not updated: put back the response it was applied with, run apply, then edit again`);
+      writeJson(previousFile, response);
+      Object.assign(info, { appliedAt: recorded.appliedAt, responseHash, counts: recorded.counts, rejected: recorded.rejected.length, kept: recorded.kept.length, placed: recorded.placed, ...(revision ? { revisions: revision } : {}) });
+      writeJson(stateFile, state);
+      console.log(`batch ${batch}${revision ? ` revision ${revision}` : ''}: ${JSON.stringify(recorded.counts)} (recorded earlier; state.json brought up to date)`);
+      continue;
+    }
     if (response.format !== 'canteen-translation-response/1' || response.job !== state.job || response.batch !== batch || typeof response.generator !== 'string' || !response.generator.trim() || !Array.isArray(response.units)) {
       throw new Error(`batch ${batch}: not a response for this job and batch`);
     }
@@ -246,18 +259,22 @@ async function apply(options) {
           headers: { 'Idempotency-Key': `${jobId}:${kbBatch}:${part}:${sha(chunk).slice(0, 16)}` } });
         for (const [status, n] of Object.entries(result.counts)) counts[status] = (counts[status] ?? 0) + n;
         for (const r of result.results) {
-          if (r.status === 'written' || r.status === 'unchanged') placed.add(placeKey(chunk[r.index], lang));
+          // This batch's place: a row it wrote now, or its own earlier row with the same text (never another batch's).
+          const mine = r.by?.job === jobId && r.by?.batch === kbBatch;
+          if (r.status === 'written' || (r.status === 'unchanged' && mine)) placed.add(placeKey(chunk[r.index], lang));
           if (r.status === 'rejected') rejected.push({ id: 'kb', entry: chunk[r.index], reasons: r.reasons });
-          // Left as it was: another batch shows text there (filled), a later revision of this batch does (superseded),
-          // or the original batch never wrote the place (not_in_batch). Never this batch's place.
-          if (['filled', 'superseded', 'not_in_batch'].includes(r.status)) kept.push({ status: r.status, entry: chunk[r.index], ...(r.by ? { by: r.by } : {}) });
+          // Left as it was: another batch shows text there (filled), holds this job's same or other text (unchanged,
+          // conflict), a later revision of this batch does (superseded), or the original batch never wrote it (not_in_batch).
+          if (['filled', 'superseded', 'not_in_batch', 'conflict'].includes(r.status) || (r.status === 'unchanged' && !mine)) kept.push({ status: r.status, entry: chunk[r.index], ...(r.by ? { by: r.by } : {}) });
         }
       }
     }
-    writeJson(join(dir, 'batches', revision ? `${batch}.r${revision}.applied.json` : `${batch}.applied.json`), { appliedAt: new Date().toISOString(), job: jobId,
-      kbBatches: LANGS.filter(lang => entries[lang].length).map(lang => `${batch}.${lang}`), generator: response.generator, counts, rejected, kept });
+    // Recorded first, with the response it came from and the places it leaves this batch: enough to finish from.
+    const appliedAt = new Date().toISOString();
+    writeJson(recordFile, { appliedAt, job: jobId, responseHash, kbBatches: LANGS.filter(lang => entries[lang].length).map(lang => `${batch}.${lang}`), generator: response.generator,
+      counts, rejected, kept, placed: [...placed].sort() });
     writeJson(previousFile, response);
-    Object.assign(info, { appliedAt: new Date().toISOString(), responseHash, counts, rejected: rejected.length, kept: kept.length, placed: [...placed].sort(), ...(revision ? { revisions: revision } : {}) });
+    Object.assign(info, { appliedAt, responseHash, counts, rejected: rejected.length, kept: kept.length, placed: [...placed].sort(), ...(revision ? { revisions: revision } : {}) });
     writeJson(stateFile, state);
     for (const [status, n] of Object.entries(counts)) totals[status] = (totals[status] ?? 0) + n;
     console.log(`batch ${batch}${revision ? ` revision ${revision}` : ''}: ${JSON.stringify(counts)}${rejected.length ? `, ${rejected.length} rejected (re-run collect to ask again)` : ''}${kept.length ? `, ${kept.length} left as they were (see ${batch}${revision ? `.r${revision}` : ''}.applied.json)` : ''}`);
@@ -294,7 +311,9 @@ async function report(options) {
     // A batch's kept count comes from the same records as the list, so a later revision does not hide it.
     batches: state ? Object.entries(state.batches).map(([batch, b]) => ({ batch, units: b.units.length, applied: Boolean(b.appliedAt), counts: b.counts ?? null, rejected: b.rejected ?? 0,
       kept: kept.filter(item => item.batch === batch).length })) : [] };
-  const why = ({ status, by }) => status === 'not_in_batch' ? '原批没有写过这个位置' : `${status === 'superseded' ? '已有更新的修订' : '由'} ${by?.job ?? '—'}/${by?.batch ?? '—'}${status === 'superseded' ? '' : ' 显示'}`;
+  const at = by => `${by?.job ?? '—'}/${by?.batch ?? '—'}`;
+  const why = ({ status, by }) => ({ not_in_batch: '原批没有写过这个位置', superseded: `已有更新的修订 ${at(by)}`, unchanged: `同一作业的 ${at(by)} 已有同样译文`,
+    conflict: `同一作业的 ${at(by)} 已有不同译文` })[status] ?? `由 ${at(by)} 显示`;
   writeJson(join(dir, 'coverage.json'), result);
   const lines = [`# 英乌译文覆盖报告`, '', `作业 ${result.job ?? '—'} · ${result.generatedAt} · 对象 ${inventory.objectCount}（候选 ${objects.candidate}，菜谱 ${objects.recipe}，标准食材 ${objects.ingredient}）`, '',
     '| 分组 | 字段 | 语言 | 总数 | 原有译文 | 机器译文 | 缺译 | 无需翻译 |', '|---|---|---|---:|---:|---:|---:|---:|',
