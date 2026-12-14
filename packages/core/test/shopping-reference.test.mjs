@@ -328,6 +328,14 @@ test('numbers, row numbers and the read-me columns resolve deterministically; an
   const saved=core.applyReferenceChanges(w.list,two.changes,'req-0003',RECEIPT);
   const same=w.preview('羊腩参考三公斤',w.reopen(saved),saved);
   assert.deepEqual(same.changes,[]);assert.deepEqual(same.notes.map(n=>n.code),['unchanged']);
+  // As the service hands a saved list back, the amount's keys are in the schema's order, not the parser's. The same
+  // value is still the same value: a preview that offers it would be refused at the confirm as nothing to save.
+  const stored=structuredClone(saved);
+  Object.assign(stored.items.find(item=>item.ingredientRef===w.row(LAMB).ingredientRef).reference,{quantity:{unit:'kg',value:3}});
+  const again=w.preview('羊腩参考三公斤',w.reopen(stored),stored);
+  assert.deepEqual(again.changes,[]);assert.deepEqual(again.notes.map(n=>n.code),['unchanged']);
+  const typedAgain=w.reopen(stored),filled=w.row(LAMB);Object.assign(typedAgain.items.find(item=>item.ingredientRef===filled.ingredientRef),{operation:'set',quantity:{value:3,unit:'kg'}});
+  assert.deepEqual(w.preview('',typedAgain,stored).changes,[]);assert.deepEqual(w.preview('',typedAgain,stored).notes.map(n=>n.code),['unchanged']);
 });
 
 test('a filled sheet is the typed path with its own origin; a row both typed and spoken asks which one',()=>{

@@ -592,7 +592,9 @@ function judge(row: ReferenceTemplateRow, request: RowRequest, options: {
       .sort((a, b) => a.date.localeCompare(b.date, 'en') || MEAL_RANK[a.mealType] - MEAL_RANK[b.mealType] || a.dish.localeCompare(b.dish, 'en'));
   }
   const ordered = orderReasons(reasons);
-  if (!ordered.length && (request.operation === 'set' ? sameJson(options.stored?.quantity, read.quantity) : !options.stored?.quantity)) return null;
+  // A saved amount comes back from the service with its keys in the schema's order, the heard one in the parser's: the
+  // same amount is the same amount. Offered as a change, it would only be refused at the confirm as nothing to save.
+  if (!ordered.length && (request.operation === 'set' ? canonical(options.stored?.quantity) === canonical(read.quantity) : !options.stored?.quantity)) return null;
   return {
     ingredientRef: row.ingredientRef, ...(row.snapshotRefs ? { snapshotRefs: [...row.snapshotRefs] } : {}),
     operation: request.operation, ...(read.quantity ? { quantity: read.quantity } : {}),

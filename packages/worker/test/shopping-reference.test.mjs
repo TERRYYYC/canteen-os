@@ -528,3 +528,19 @@ test('reference confirm: a preview with a waiting row is refused in part, and no
   assert.equal(part.status,400,JSON.stringify(part.body));assert.equal(part.body.errors[0].code,'invalid_selection');
   assert.equal(w.repo.writeCalls().length,writes,'nothing is written');assert.equal(heads(w),refs,'no ref update');
 });
+
+test('the same amount said or typed again is no change: the preview offers nothing that a confirm would refuse',async()=>{
+  const w=await opened(),{template,preview}=await drill(w);
+  const r=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  // The saved amount comes back from the file with its keys in the file's order; the same words are still the same amount.
+  const {template:again,preview:same}=await drill(w),writes=w.repo.writeCalls().length;
+  assert.deepEqual([same.body.preview.ready,same.body.preview.changes,same.body.preview.notes.map(note=>note.code)],[false,[],['unchanged']]);
+  const typed=structuredClone(again);Object.assign(rowOf(typed,LAMB),{operation:'set',quantity:{value:3,unit:'kg'}});
+  const repeated=await w.post('buyer','/reference/preview',{template:typed});
+  assert.deepEqual([repeated.body.preview.changes,repeated.body.preview.notes.map(note=>note.code)],[[],['unchanged']]);
+  // Another amount is a change as before, and a clear has something to take away.
+  const other=await drill(w,{text:'这次午餐羊腩参考五公斤'}),clear=await drill(w,{text:'清除羊腩本次参考量'});
+  assert.deepEqual([other.preview.body.preview.ready,other.preview.body.preview.changes[0].quantity,clear.preview.body.preview.changes[0].operation],[true,{value:5,unit:'kg'},'clear']);
+  assert.equal(w.repo.writeCalls().length,writes,'previewing wrote nothing');
+});
