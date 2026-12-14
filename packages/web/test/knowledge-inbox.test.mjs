@@ -21,7 +21,8 @@ await writeFile(output,bundle.outputFiles[0].text);
 const itemId='c829d4a8-837c-47d0-b62c-7f10d829bb51',candidateId='e2068014-7d9e-4e74-b24d-32f12554e7c4',captureId='2a132a7d-1835-484e-a270-2617fb124379',recipeId='10000000-0000-4000-8000-000000000001';
 const item={id:itemId,contentId:'7688940752160196770',kind:'video',url:'https://www.douyin.com/video/7688940752160196770',index:1,author:'Source author',cardAlt:'card lead',displayText:'card text',state:'needs_review'};
 const capture={id:captureId,status:'ready',method:'video_analysis',sha256:'a'.repeat(64),capturedAt:'2026-10-03',evidence:{sourceUrl:item.url,text:'Original evidence 00:04 do not lose this text',media:{sha256:'b'.repeat(64),durationMs:210000,byteCount:80000,sourceMethod:'original'},segments:[{kind:'audio',locator:'00:04',text:'400g',startMs:4000,endMs:5000}]}};
-const candidate={id:candidateId,captureId,status:'needs_review',recipe:{title:{zh:'陈皮排骨',en:'Tangerine peel ribs',uk:'Реберця з цедрою'},ingredients:[{id:'row-1',name:{zh:'排骨',en:'Ribs',uk:'Реберця'},amount:{kind:'exact',value:'400',unit:'g',raw:'400克'}},{id:'row-2',name:{zh:'盐',en:'Salt',uk:'Сіль'},amount:{kind:'unknown'}}],steps:[{id:'step-1',text:{zh:'蒸40分钟；盐量未说明。',en:'Steam for 40 minutes; salt amount not stated.',uk:'Готуйте на парі 40 хвилин; кількість солі не вказано.'}}]},fieldEvidence:{title:{locator:'00:04',quote:'陈皮排骨'}},imageCandidates:[],unresolved:Array.from({length:13},(_,n)=>`source question ${n+1}`)};
+const candidateDigest='d'.repeat(64);
+const candidate={id:candidateId,captureId,status:'needs_review',digest:candidateDigest,recipe:{title:{zh:'陈皮排骨',en:'Tangerine peel ribs',uk:'Реберця з цедрою'},ingredients:[{id:'row-1',name:{zh:'排骨',en:'Ribs',uk:'Реберця'},amount:{kind:'exact',value:'400',unit:'g',raw:'400克'}},{id:'row-2',name:{zh:'盐',en:'Salt',uk:'Сіль'},amount:{kind:'unknown'}}],steps:[{id:'step-1',text:{zh:'蒸40分钟；盐量未说明。',en:'Steam for 40 minutes; salt amount not stated.',uk:'Готуйте на парі 40 хвилин; кількість солі не вказано.'}}]},fieldEvidence:{title:{locator:'00:04',quote:'陈皮排骨'}},imageCandidates:[],unresolved:Array.from({length:13},(_,n)=>`source question ${n+1}`)};
 // ADR-0011: the fixed record the inbox sends when a candidate is saved or set aside; no person reviews the source in the app.
 const SYSTEM_REVIEWER='CanteenOS：直接存为菜谱（复核在 app 外，ADR-0011）',SYSTEM_NOTE='app 里没有人审核来源；复核在 app 外进行。';
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
@@ -75,7 +76,8 @@ test('save as recipe sends the fixed out-of-app review record, opens an ordinary
  const next=h.root.querySelector('.kb-inbox-next');assert(next);assert.equal(next.children[0].textContent,'已存为菜谱');
  assert.deepEqual(next.querySelectorAll('a').map(x=>[x.textContent,x.getAttribute('href')]),[['打开菜谱',`#/admin/knowledge/${recipeId}`]]);
  assert.doesNotMatch(next.textContent,/核定/);assert.equal(fixture.calls.filter(x=>/materialization|\/approve$/.test(x.url)).length,0);
- const writes=fixture.calls.filter(x=>x.url.endsWith('/review'));assert.equal(writes.length,1);assert.deepEqual(JSON.parse(writes[0].init.body),{decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE});
+ const writes=fixture.calls.filter(x=>x.url.endsWith('/review'));assert.equal(writes.length,1);// The version the person saw goes with the decision, so a newer or different candidate answers 409 (ADR-0013 §6).
+ assert.deepEqual(JSON.parse(writes[0].init.body),{decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE,digest:candidateDigest});
 });
 test('capture failure and missing original have an explicit entry that opens the initially folded management area',async()=>{
  const h=await setup({captures:[],item:{state:'blocked_auth',lastError:'HTTP 403 at source'}});await h.mount();await h.open();
@@ -98,7 +100,7 @@ test('lost save-as-recipe response holds the exact attempt and local values, the
  h.click('不要这条');await h.flush();assert.equal(fixture.calls.filter(x=>x.url.endsWith('/review')).length,1,'a different decision cannot replace the unconfirmed attempt');
  h.click('确认或重试原请求');await h.flush();
  const writes=fixture.calls.filter(x=>x.url.endsWith('/review'));assert.equal(writes.length,2);assert.equal(writes[0].init.body,writes[1].init.body);
- assert.deepEqual(JSON.parse(writes[1].init.body),{decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE});assert.equal(h.field('作品正文或字幕').value,'unsaved local paste');
+ assert.deepEqual(JSON.parse(writes[1].init.body),{decision:'approve',reviewer:SYSTEM_REVIEWER,note:SYSTEM_NOTE,digest:candidateDigest});assert.equal(h.field('作品正文或字幕').value,'unsaved local paste');
  assert.equal(new Headers(writes[0].init.headers).get('Idempotency-Key'),new Headers(writes[1].init.headers).get('Idempotency-Key'));
  assert.notEqual(h.m.inspectReloadSafety().reason,'unknown');assert(h.root.querySelectorAll('a').some(x=>x.getAttribute('href')===`#/admin/knowledge/${recipeId}`));
 });

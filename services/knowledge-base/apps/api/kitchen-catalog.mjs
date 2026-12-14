@@ -27,6 +27,9 @@ const VAGUE = /^(未明|不明|未知|不详|未说明|未注明|部位未明|�
 const MAX_ALIASES = 50;
 const json = JSON.stringify;
 const page64 = value => Buffer.from(json(value)).toString('base64url');
+// A person's write is their own request: the same content sent again under a new key is a new write (Sol, finding 5).
+// Only write_receipts replays, by request key. AI batches stay content-addressed: the same answers apply once.
+const personBatch = headers => hash({ kind: 'person', actor: headers.actor, key: headers.key });
 
 function cursorOf(value, filter) {
   if (value === undefined) return undefined;
@@ -151,8 +154,12 @@ export class KitchenCatalog {
   // season makes it false; a flesh row whose role nobody could decide leaves it unknown. A person's meat label alone,
   // or "contains animal" alone, never makes it true.
   eligibility(lineage, recipe, fingerprint, composition) {
-    const row = this.repo.one("SELECT basis FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1", lineage, fingerprint);
-    const judged = row ? JSON.parse(row.basis).judgment : undefined;
+    const row = this.repo.one("SELECT basis,subject_kind,subject_id,subject_version FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND fingerprint=? AND row_id IS NULL ORDER BY rowid DESC LIMIT 1", lineage, fingerprint);
+    // The animal evidence is keyed by row id, which the content fingerprint does not cover: it applies only if every id
+    // still names the same content as on the version it was made on, i.e. the same ids in the same order (Sol's review
+    // of d62bdb2, finding 1). Swapped or replaced ids leave a gap until the version is judged again.
+    const ids = row ? this.judgedRowIds(row) : null, current = (recipe.ingredients ?? []).map(item => item.id);
+    const judged = row && ids && ids.length === current.length && ids.every((id, index) => id === current[index]) ? JSON.parse(row.basis).judgment : undefined;
     if (!judged) {
       const old = this.repo.one("SELECT 1 FROM kitchen_results WHERE lineage=? AND field='course' AND origin='ai' AND row_id IS NULL LIMIT 1", lineage);
       return { basisFingerprint: fingerprint, status: old ? 'stale' : 'missing', standalone: null, containsAnimalIngredients: null, meatSlotEligible: null, conflicts: [] };
@@ -171,6 +178,13 @@ export class KitchenCatalog {
     const conflicts = composition.origin === 'human' && ((value === 'vegetable' && contains === true) || (value === 'meat' && contains === false)) ? ['composition'] : [];
     return { basisFingerprint: fingerprint, status: 'valid', standalone: judged.standalone ?? null, containsAnimalIngredients: contains, meatSlotEligible: meatSlot,
       ...(judged.animalBasis ? { animalBasis: judged.animalBasis } : {}), conflicts };
+  }
+  // The row ids, in order, of the exact subject a result was recorded on (a saved revision or an immutable candidate).
+  judgedRowIds(result) {
+    const source = result.subject_kind === 'recipe'
+      ? this.repo.one('SELECT document FROM recipe_revisions WHERE recipe_id=? AND version=?', result.subject_id, result.subject_version)
+      : this.repo.one('SELECT document FROM favorite_candidates WHERE id=?', result.subject_id);
+    return source ? (JSON.parse(source.document).recipe?.ingredients ?? []).map(item => item.id) : null;
   }
   dishView(target, lineages = this.lineagesOf(target)) {
     const recipe = this.effectiveRecipe(target, lineages);
@@ -391,7 +405,9 @@ export class KitchenCatalog {
   writeRevision(target, updates, key, actor = 'agent') {
     const { recipeId, version } = target.subject;
     const recipe = structuredClone(target.recipe);
-    for (const row of recipe.ingredients) Object.assign(row, updates.get(row.id) ?? {});
+    for (const row of recipe.ingredients) for (const [field, value] of Object.entries(updates.get(row.id) ?? {})) {
+      if (value === undefined) delete row[field]; else row[field] = value;
+    }
     // An authorized write by this module is not a person's per-row decision, so the binding hook is not called.
     const saved = this.repo.write({ method: 'PUT', path: `/api/v1/recipes/${recipeId}`, headers: { actor, key, match: `"v${version}"`, version },
       recipe: recipeBody(recipe), id: recipeId, unknownsSent: true }, { inTransaction: true, bindingHook: false });
@@ -462,31 +478,45 @@ export class KitchenCatalog {
     this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, hash({ kind: 'recipe-save', ...receipt }), 'web',
       json({ name: 'person', via: 'recipe-save' }), json(receipt), ctx.now);
   }
-  // Gives a row back to automatic matching (the only other way, besides a new choice, to lift a person's protection).
-  restoreAuto(recipeId, body, headers, path) {
-    if (headers.actor !== 'web') fail(403, 'PERSON_ONLY', '恢复自动匹配只经团队入口操作。');
-    onlyKeys(body, ['rowId', 'note']);
-    const rowId = typeof body.rowId === 'string' ? body.rowId : '';
-    if (!/^[0-9a-f-]{36}$/.test(rowId) || (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 2000))) fail(400, 'INVALID_DECISION', '请指定本菜谱的食材行。');
+  // A person's explicit decision for one row (bc59641), from 详情 → 对应的标准食材. 'unbind' keeps the row on its own line
+  // and out of every merge until a new choice or 'auto'; it is a recorded decision, not just an empty ingredientId, so it
+  // also covers a row that was never bound but has a proposal. 'auto' gives the row back to automatic matching (the only
+  // other way, besides choosing a standard in the editor, to lift a person's protection). Choosing is a normal save.
+  decide(recipeId, body, headers, path) {
+    if (headers.actor !== 'web') fail(403, 'PERSON_ONLY', '食材绑定的人工决定只经团队入口，由师傅或管理员操作。');
+    onlyKeys(body, ['rowId', 'decision', 'note']);
+    const rowId = typeof body.rowId === 'string' ? body.rowId : '', decision = body.decision ?? 'auto';
+    if (!/^[0-9a-f-]{36}$/.test(rowId) || !['auto', 'unbind'].includes(decision) || (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 2000)))
+      fail(400, 'INVALID_DECISION', '请指定本菜谱的食材行，以及「不绑定」(unbind) 或「恢复自动匹配」(auto)。');
     const digest = hash({ path, ifMatch: headers.match, body });
     return transaction(this.db, () => {
       const receipt = this.repo.one('SELECT request_hash,http_status,response FROM write_receipts WHERE actor=? AND request_key=?', headers.actor, headers.key);
       if (receipt) { if (receipt.request_hash !== digest) fail(409, 'IDEMPOTENCY_KEY_REUSED', '请求键已用于不同内容。'); return { status: receipt.http_status, body: JSON.parse(receipt.response), replayed: true }; }
       const current = this.repo.recipeRow(recipeId);
+      if (current.archived_at) fail(409, 'RECIPE_ARCHIVED', '菜谱已归档。');
       if (current.version !== headers.version) fail(409, 'VERSION_CONFLICT', '菜谱已被修改，请重新读取。', { currentVersion: current.version });
       const target = this.recipeTarget(recipeId, current.version), row = target.recipe.ingredients.find(item => item.id === rowId);
       if (!row) fail(422, 'ROW_NOT_IN_RECIPE', '这一行不属于这份菜谱。');
-      const ctx = { batchId: randomUUID(), now: new Date().toISOString(), origin: 'human' };
-      this.insertResult(ctx, target, rowId, 'ingredient', null, rowFingerprint(target.recipe, row), { decision: 'auto', ...(body.note ? { note: body.note } : {}) });
-      // A still-valid binding under an adopted rule applies right away; nothing waits for another model run.
-      let revision = null, ingredientId = null;
-      if (!row.ingredientId) {
-        ingredientId = this.latestRow(rowId, 'ingredient', rowFingerprint(target.recipe, row), this.lineagesOf(target))?.value ?? null;
-        if (ingredientId && this.repo.one('SELECT 1 FROM ingredient_identities WHERE ingredient_id=?', ingredientId))
-          revision = this.writeRevision(target, new Map([[rowId, { ingredientId }]]), `restore-${ctx.batchId}`, 'web');
+      const ctx = { batchId: randomUUID(), now: new Date().toISOString(), origin: 'human' }, note = body.note ? { note: body.note } : {};
+      let view;
+      if (decision === 'unbind') {
+        // Bound: a new revision without the binding, and the decision recorded on it. Never bound: the decision alone.
+        const revision = row.ingredientId ? this.writeRevision(target, new Map([[rowId, { ingredientId: undefined }]]), `unbind-${ctx.batchId}`, 'web') : null;
+        const at = revision ? this.recipeTarget(recipeId, revision.version) : target, saved = at.recipe.ingredients.find(item => item.id === rowId);
+        this.insertResult(ctx, at, rowId, 'ingredient', null, rowFingerprint(at.recipe, saved), { decision: 'unbind', via: 'decision', version: at.subject.version, ...note });
+        view = { recipeId, version: at.subject.version, rowId, decision: 'unbind' };
+      } else {
+        this.insertResult(ctx, target, rowId, 'ingredient', null, rowFingerprint(target.recipe, row), { decision: 'auto', ...note });
+        // A still-valid binding under an adopted rule applies right away; nothing waits for another model run.
+        let revision = null, ingredientId = null;
+        if (!row.ingredientId) {
+          ingredientId = this.latestRow(rowId, 'ingredient', rowFingerprint(target.recipe, row), this.lineagesOf(target))?.value ?? null;
+          if (ingredientId && this.repo.one('SELECT 1 FROM ingredient_identities WHERE ingredient_id=?', ingredientId))
+            revision = this.writeRevision(target, new Map([[rowId, { ingredientId }]]), `restore-${ctx.batchId}`, 'web');
+        }
+        view = { recipeId, version: revision?.version ?? current.version, rowId, decision: 'auto', ...(revision ? { ingredientId } : {}) };
       }
-      const view = { recipeId, version: revision?.version ?? current.version, rowId, decision: 'auto', ...(revision ? { ingredientId } : {}) };
-      this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, digest, 'web', json({ name: 'person', via: 'restore-auto' }), json(view), ctx.now);
+      this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, personBatch(headers), 'web', json({ name: 'person', via: `decision-${decision}` }), json(view), ctx.now);
       this.repo.run('INSERT INTO write_receipts(actor,request_key,request_hash,http_status,response,created_at) VALUES(?,?,?,?,?,?)', headers.actor, headers.key, digest, 200, json(view), ctx.now);
       return { status: 200, body: view, replayed: false };
     });
@@ -507,7 +537,9 @@ export class KitchenCatalog {
         if (!groups.has(basis.key)) groups.set(basis.key, { key: basis.key, attributes: { category: identity.category, base: identity.base.trim(),
           ...Object.fromEntries(['part', 'form', 'variety'].filter(name => identity[name]).map(name => [name, identity[name].trim()])) }, names: new Map(), rows: [], batches: new Set() });
         const group = groups.get(basis.key);
-        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role: row.role ?? 'unspecified', fingerprint: print });
+        // Each row's use in its own dish: the saved role, or for a candidate the role recorded for it (its document never changes).
+        const role = this.rowField(row.id, 'role', print, row.role && row.role !== 'unspecified' ? row.role : null, lineages).value ?? 'unspecified';
+        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role, fingerprint: print });
         group.names.set(identity.standardName.zh.trim(), (group.names.get(identity.standardName.zh.trim()) ?? 0) + 1);
         group.batches.add(this.repo.one('SELECT batch_id FROM kitchen_results WHERE row_id=? AND field=\'ingredient\' AND fingerprint=? ORDER BY rowid DESC LIMIT 1', row.id, print).batch_id);
       }
@@ -550,8 +582,6 @@ export class KitchenCatalog {
     return transaction(this.db, () => {
       const receipt = this.repo.one('SELECT request_hash,http_status,response FROM write_receipts WHERE actor=? AND request_key=?', headers.actor, headers.key);
       if (receipt) { if (receipt.request_hash !== digest) fail(409, 'IDEMPOTENCY_KEY_REUSED', '请求键已用于不同内容。'); return { status: receipt.http_status, body: JSON.parse(receipt.response), replayed: true }; }
-      const prior = this.repo.one('SELECT receipt FROM kitchen_batches WHERE digest=?', digest);
-      if (prior) return { status: 200, body: JSON.parse(prior.receipt), replayed: true };
       // Each previewed group must still be exactly what is proposed now (same rows, same fingerprints, same name).
       const all = new Map(this.proposalGroups().map(group => [group.key, group])), selected = picked.map(group => all.get(group.key));
       const changed = picked.filter((group, index) => selected[index]?.digest !== group.digest).map(group => group.key);
@@ -559,12 +589,16 @@ export class KitchenCatalog {
       const conflicts = selected.filter(group => group.conflict || selected.some(other => other !== group && normalizeName(other.standardName) === normalizeName(group.standardName)));
       if (conflicts.length) fail(409, 'NAME_CONFLICT', '有建议的标准名与其他标准食材重复，不能直接采纳。', { keys: conflicts.map(group => group.key) });
       const ctx = { batchId: randomUUID(), now: new Date().toISOString(), origin: 'ai', names: this.nameIndex() };
+      // A row name becomes an alias only if no current proposal wants it as a standard name and no other proposed
+      // identity has a row of that name: never one name as a standard name and an alias, nor an alias of two records.
+      const proposed = [...all.values()], standardNames = new Set(proposed.map(group => normalizeName(group.standardName))), seenIn = new Map();
+      for (const group of proposed) for (const normal of new Set(group.rows.map(row => normalizeName(sourceText(row.name))).filter(Boolean))) seenIn.set(normal, (seenIn.get(normal) ?? 0) + 1);
       const created = [], applied = [], skipped = [], revisions = new Map();
       for (const group of selected) {
         const aliases = [];
         for (const row of group.rows) {
           const name = sourceText(row.name), normal = normalizeName(name);
-          if (normal && normal !== normalizeName(group.standardName) && !aliases.some(a => normalizeName(a) === normal) && !ctx.names.has(normal) && aliases.length < MAX_ALIASES) aliases.push(name.trim());
+          if (normal && !standardNames.has(normal) && seenIn.get(normal) === 1 && !aliases.some(a => normalizeName(a) === normal) && !ctx.names.has(normal) && aliases.length < MAX_ALIASES) aliases.push(name.trim());
         }
         const record = this.ingredients.createRecord(ingredientBody({ name: { zh: group.standardName }, aliases, trackStock: false }), ctx.now);
         this.repo.run('INSERT INTO ingredient_identities(ingredient_id,identity_key,attributes,batch_id,basis,created_at) VALUES(?,?,?,?,?,?)', record.id, group.key, json(group.attributes), ctx.batchId,
@@ -587,7 +621,7 @@ export class KitchenCatalog {
         written.push(this.writeRevision(target, new Map(rows.map(([rowId, ingredientId]) => [rowId, { ingredientId }])), `adopt-${ctx.batchId}-${recipeId}`, 'web'));
       }
       const result = { adoptionId: ctx.batchId, operator: body.operator.trim(), groups: picked, createdAt: ctx.now, created, applied, skipped, revisions: written };
-      this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, digest, 'web', json({ name: 'adoption', operator: body.operator.trim() }), json(result), ctx.now);
+      this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, personBatch(headers), 'web', json({ name: 'adoption', operator: body.operator.trim() }), json(result), ctx.now);
       this.repo.run('INSERT INTO write_receipts(actor,request_key,request_hash,http_status,response,created_at) VALUES(?,?,?,?,?,?)', headers.actor, headers.key, digest, 201, json(result), ctx.now);
       return { status: 201, body: result, replayed: false };
     });
@@ -615,8 +649,24 @@ export class KitchenCatalog {
       return { recipeId, version, ...eligibility, course: view.course, composition: view.composition, classification: view.classification };
     }, false);
   }
+  // Each row's binding as people see it (bc59641): bound (by a person, an adopted rule, or an earlier choice), proposed
+  // (waiting for a chef or admin to adopt it), unbound by a person, or none (not judged yet, or nothing usable to propose).
+  bindingOf(target, row, lineages) {
+    const field = this.rowField(row.id, 'ingredient', rowFingerprint(target.recipe, row), row.ingredientId ?? null, lineages);
+    if (row.ingredientId) {
+      const record = this.repo.one('SELECT name FROM ingredients WHERE id=?', row.ingredientId);
+      return { state: 'bound', by: field.status === 'human' ? 'person' : field.status === 'classified' ? 'rule' : 'existing', ingredientId: row.ingredientId,
+        ...(record ? { standardName: sourceText(JSON.parse(record.name)) } : {}) };
+    }
+    if (field.status === 'human') return { state: 'unbound', by: 'person' };
+    if (field.status === 'proposed') return { state: 'proposed', standardName: field.proposal.standardName, key: field.proposal.key };
+    return { state: 'none', ...(field.status === 'missing' ? {} : { reason: field.status === 'unknown' ? field.reason : field.status }) };
+  }
   classification(recipeId) {
-    return transaction(this.db, () => this.classificationOf(recipeId, this.repo.recipeRow(recipeId).version), false);
+    return transaction(this.db, () => {
+      const version = this.repo.recipeRow(recipeId).version, target = this.recipeTarget(recipeId, version), lineages = this.lineagesOf(target);
+      return { ...this.classificationOf(recipeId, version), rows: (target.recipe.ingredients ?? []).map(row => ({ rowId: row.id, name: row.name, binding: this.bindingOf(target, row, lineages) })) };
+    }, false);
   }
   catalog(query) {
     onlyKeys(query, ['cursor', 'limit']);
@@ -643,13 +693,11 @@ export class KitchenCatalog {
       const row = this.repo.recipeRow(recipeId);
       if (row.archived_at) fail(409, 'RECIPE_ARCHIVED', '菜谱已归档。');
       if (row.version !== headers.version) fail(409, 'VERSION_CONFLICT', '菜谱已被修改，请重新读取后再定菜类。', { currentVersion: row.version });
-      const prior = this.repo.one('SELECT receipt FROM kitchen_batches WHERE digest=?', digest);
-      if (prior) return { status: 200, body: JSON.parse(prior.receipt), replayed: true };
       const target = this.recipeTarget(recipeId, row.version), ctx = { batchId: randomUUID(), now: new Date().toISOString(), origin: 'human' };
       const fingerprint = this.judgmentPrint(target);
       for (const field of DISH_FIELDS) if (Object.hasOwn(body, field)) this.insertResult(ctx, target, null, field, body[field], fingerprint, { ...(body.note ? { note: body.note } : {}) });
       const view = this.classificationOf(recipeId, row.version);
-      this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, digest, headers.actor, json({ name: 'person' }), json(view), ctx.now);
+      this.repo.run('INSERT INTO kitchen_batches(id,digest,actor,generator,receipt,created_at) VALUES(?,?,?,?,?,?)', ctx.batchId, personBatch(headers), headers.actor, json({ name: 'person' }), json(view), ctx.now);
       this.repo.run('INSERT INTO write_receipts(actor,request_key,request_hash,http_status,response,created_at) VALUES(?,?,?,?,?,?)', headers.actor, headers.key, digest, 200, json(view), ctx.now);
       return { status: 200, body: view, replayed: false };
     });
@@ -664,9 +712,16 @@ export class KitchenCatalog {
       const coverage = { dish: { course: tally(), composition: tally() }, rows: { role: tally(), ingredient: tally() } };
       const values = { course: tally(), composition: tally(), role: tally() };
       const pending = [];
+      // Candidates and saved recipes are counted apart, each row in the four binding states people see (bc59641).
+      const byKind = Object.fromEntries(['candidate', 'recipe'].map(kind => [kind, { dishes: 0, rows: 0, binding: { bound: 0, proposed: 0, unbound: 0, none: 0 }, role: tally() }]));
+      const bindingState = field => field.status === 'human' ? (field.value ? 'bound' : 'unbound') : field.status === 'proposed' ? 'proposed'
+        : ['classified', 'kept', 'recorded'].includes(field.status) && field.value ? 'bound' : 'none';
       let rows = 0, steps = 0;
       for (const view of views) {
         rows += view.rows.length; steps += view.steps.length;
+        const kind = byKind[view.subject.kind];
+        kind.dishes++; kind.rows += view.rows.length;
+        for (const row of view.rows) { kind.binding[bindingState(row.ingredient)]++; bump(kind.role, row.role.status); }
         const open = { subject: view.subject, title: view.title, dish: {}, rows: [] };
         for (const field of DISH_FIELDS) {
           const state = view.dish[field];
@@ -690,7 +745,7 @@ export class KitchenCatalog {
       const groups = this.proposalGroups();
       return { generatedAt: new Date().toISOString(),
         denominators: { subjects: { candidate: views.filter(v => v.subject.kind === 'candidate').length, recipe: views.filter(v => v.subject.kind === 'recipe').length }, rows, steps },
-        coverage, values, standardIngredients: { total: count('SELECT count(*) n FROM ingredients'), withIdentity: count('SELECT count(*) n FROM ingredient_identities') },
+        coverage, byKind, values, standardIngredients: { total: count('SELECT count(*) n FROM ingredients'), withIdentity: count('SELECT count(*) n FROM ingredient_identities') },
         // Classification, proposals and adopted bindings are counted apart (bc59641).
         proposals: { groups: groups.length, rows: groups.reduce((n, group) => n + group.rows.length, 0), conflicts: groups.filter(group => group.conflict).length },
         adoptedRules: count('SELECT count(*) n FROM ingredient_identities'),

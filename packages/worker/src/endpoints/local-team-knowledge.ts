@@ -95,6 +95,14 @@ function remainingNotes(notes: unknown[], ingredients: Set<unknown>, steps: Set<
   return result;
 }
 
+// A recipe the Mac purchase account creates starts without standard-ingredient bindings: binding is a chef or admin's
+// choice or an adopted rule (ADR-0013 §6, bc59641; Sol's review of d62bdb2, finding 3). Everything else goes through.
+export function withoutBindings(ctx: Ctx): string {
+  const body = fields(ctx.body);
+  const ingredients = Array.isArray(body.ingredients) ? body.ingredients.map(value => { const { ingredientId: _ignored, ...row } = fields(value); return row; }) : body.ingredients;
+  return JSON.stringify(ingredients === undefined ? body : { ...body, ingredients });
+}
+
 // The editor cannot round-trip fields that it never saw. Reattach those fields
 // from its immutable baseline so that retries recreate the identical write, even
 // if a more recent edit has already advanced the current revision.

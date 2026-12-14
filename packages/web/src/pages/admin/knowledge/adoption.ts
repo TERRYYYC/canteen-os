@@ -11,8 +11,10 @@ import {originalLine,sourceFields,standardLabel,standardOptions,suggestion,nameU
 type IngredientChoice=StandardIngredient&{id:string;version:number};
 type TechniqueChoice=StandardTechnique&{id:string;version:number};
 type StandardEditor={kind:'ingredients'|'techniques';id?:string;etag?:string;value:StandardIngredient|StandardTechnique;raw:Record<string,string>;dirty:boolean};
-type Operation={kind:'freeze'|'ingredients'|'techniques';attempt:Attempt;ticket:AuxiliaryOperation;busy:boolean;unknown:boolean};
-interface State {version:number;epoch:number;loading:boolean;adoption?:Adoption;original?:RecipeDetail;error?:unknown;ingredients:IngredientChoice[];techniques:TechniqueChoice[];catalogLoaded:boolean;catalogValid:boolean;catalogLoading:boolean;editor?:StandardEditor;operation?:Operation;result?:Materialization;sync?:()=>void}
+type Operation={kind:'freeze'|'ingredients'|'techniques'|'decision';attempt:Attempt;ticket:AuxiliaryOperation;busy:boolean;unknown:boolean};
+/** bc59641: one of four states per saved row; a person's 不绑定 is a recorded decision, distinct from never bound. */
+export type RowBinding={state:'bound'|'proposed'|'unbound'|'none';by?:'person'|'rule'|'existing';ingredientId?:string;standardName?:string;reason?:string};
+interface State {version:number;epoch:number;loading:boolean;adoption?:Adoption;original?:RecipeDetail;error?:unknown;ingredients:IngredientChoice[];techniques:TechniqueChoice[];catalogLoaded:boolean;catalogValid:boolean;catalogLoading:boolean;editor?:StandardEditor;operation?:Operation;result?:Materialization;sync?:()=>void;bindings?:Map<string,RowBinding>;bindingsVersion?:number;bindingsLoading?:boolean;decide?:(rowId:string,decision:'unbind'|'auto')=>void}
 const states=new WeakMap<Draft,State>();
 // While a number is blank, keep its unit on the editable row only, including during a refill.
 const pendingUnits=new WeakMap<Ingredient,{qty?:string;lead?:LeadTime['unit']}>();
@@ -48,6 +50,18 @@ export function workflowPanel(draft:Draft,ctx:PageCtx,current:()=>boolean,paint:
    s.ingredients=ingredients;s.techniques=techniques;s.catalogLoaded=true;s.catalogValid=true;
   }catch(error){if(current()){s.error=error;s.catalogLoaded=true;s.catalogValid=false;}}finally{s.catalogLoading=false;repaint();}
  }
+  // Each saved row's binding state, read once per saved version (bc59641). Without it the rows fall back to the draft.
+  async function bindings(){
+   if(!draft.detail||s.bindingsLoading)return;const {id,version}=draft.detail;s.bindingsLoading=true;
+   try{const {data}=await api.request<{rows?:{rowId:string;binding:RowBinding}[]}>(`/recipes/${id}/classification`);if(!current()||draft.detail?.version!==version)return;s.bindings=new Map((data.rows||[]).map(row=>[row.rowId,row.binding]));}
+   catch{if(current())s.bindings=undefined;}finally{s.bindingsVersion=version;s.bindingsLoading=false;repaint();}
+  }
+  // 明确不绑定 / 恢复自动匹配 from 详情 → 对应的标准食材: recorded at once on the saved version, so other edits go first.
+  s.decide=(rowId,decision)=>{
+   if(!draft.detail)return;
+   if(dirty(draft)){draft.error=t('先保存或放弃本页其他修改，再记录这项决定。','Save or discard the other edits on this page first, then record this decision.','Спершу збережіть або відкиньте інші зміни на сторінці, потім зафіксуйте рішення.');repaint();return;}
+   void write('decision',createAttempt(`/recipes/${draft.detail.id}/ingredient-decisions`,'POST',{rowId,decision},draft.etag));
+  };
  async function write(kind:Operation['kind'],attempt?:Attempt){
   if(!current()||draft.busy||draft.unknown||s.operation?.busy||draft.detail?.archivedAt)return;
   // A freeze fixes the saved version, so unsaved edits hold back a new one; an unconfirmed one replays as it was sent.
@@ -56,6 +70,7 @@ export function workflowPanel(draft:Draft,ctx:PageCtx,current:()=>boolean,paint:
   try{const reply=await api.send<unknown>(operation.attempt);if(operation.kind==='freeze'){const data=reply.data as Materialization;if(data.recipeId!==draft.detail?.id||data.recipeVersion!==draft.detail.version||typeof data.dishRef!=='string'||!/^kb[a-z0-9-]+$/.test(data.dishRef))throw new KnowledgeError('Fixed result does not match the requested Recipe',0,'invalid_source');}draft.registration.settleOperation(operation.ticket,'completed');if(!current())return;
    s.operation=undefined;
    if(operation.kind==='freeze'){const data=reply.data as Materialization;s.result=data;}
+   else if(operation.kind==='decision'){s.bindingsVersion=undefined;await draft.refresh?.();}
    else{s.editor=undefined;await catalog(true);}
   }catch(error){if(!current()){draft.registration.settleOperation(operation.ticket,'failed');return;}s.error=error;
    if(error instanceof KnowledgeError&&error.uncertain){s.operation=operation;operation.unknown=true;draft.registration.markUnknown(operation.ticket);}
@@ -73,6 +88,7 @@ export function workflowPanel(draft:Draft,ctx:PageCtx,current:()=>boolean,paint:
  panel.setAttribute('data-testid','recipe-adoption');
  if(!draft.detail){s.sync=undefined;panel.append(h('p',{},t('先保存菜谱，再排进菜单。未知用量可以保留。','Save the recipe first, then put it on a menu. Unknown amounts can stay unknown.','Спочатку збережіть рецепт, потім додайте його в меню. Невідомі кількості можна залишити.')));return panel;}
  if(s.version!==draft.detail.version&&!s.loading)void metadata();
+ if(s.bindingsVersion!==draft.detail.version&&!s.bindingsLoading)void bindings();
  if(!s.catalogLoaded&&!s.catalogLoading)void catalog();
  const saved=draft.detail;
  const origin=language?h('details',{class:'kb-origin'},h('summary',{},t('原方与版本','Original and revisions','Оригінал і версії'))):panel;
@@ -134,8 +150,15 @@ export function kitchenFields(draft:Draft,ctx:PageCtx,changed:(repaint?:boolean)
  if(row){
   const selected=pendingUnits.get(row)??{};
   if(language)pendingUnits.set(row,selected);
-  const items=s?.ingredients||[],suggested=row.ingredientId?undefined:suggestion(row,items);
-  fields.append(field(t('对应的标准食材','Standard ingredient','Стандартний інгредієнт'),select(row.ingredientId||'',standardOptions(row,items,ctx.lang,t),id=>{delete selected.qty;if(id)row.ingredientId=id;else delete row.ingredientId;update(true);})));
+  // A person's 不绑定 stands until a new choice or 恢复自动匹配: no 按名字建议 for that row (bc59641).
+  const saved=s?.bindings?.get(row.id),decided=!row.ingredientId&&saved?.state==='unbound';
+  const items=s?.ingredients||[],suggested=row.ingredientId||decided?undefined:suggestion(row,items);
+  // Choosing a standard is an edit saved with the recipe; 明确不绑定 and 恢复自动匹配 are decisions recorded at once (bc59641).
+  const onSaved=!!s?.decide&&!!draft.detail?.recipe.ingredients?.some(item=>item.id===row.id);
+  const options:[string,string][]=decided?[['',t('人工明确不绑定：单独一行，不参与合并','Not linked by a person: its own line, never merged','Без прив’язки за рішенням людини: окремий рядок, не об’єднується')],...items.map(item=>[item.id,standardLabel(item,ctx.lang,t)]as[string,string])]:standardOptions(row,items,ctx.lang,t);
+  if(onSaved&&saved?.state!=='unbound')options.push(['__unbind__',t('明确不绑定：单独一行，不参与合并（立即记录）','Explicitly not linked: its own line, never merged (recorded now)','Явно без прив’язки: окремий рядок, не об’єднується (фіксується одразу)')]);
+  if(onSaved&&(saved?.state==='unbound'||(saved?.state==='bound'&&saved.by==='person')))options.push(['__auto__',t('恢复自动匹配（立即记录）','Back to automatic matching (recorded now)','Повернути автоматичне зіставлення (фіксується одразу)')]);
+  fields.append(field(t('对应的标准食材','Standard ingredient','Стандартний інгредієнт'),select(row.ingredientId||'',options,id=>{if(id==='__unbind__'||id==='__auto__'){s?.decide?.(row.id,id==='__unbind__'?'unbind':'auto');return;}delete selected.qty;if(id)row.ingredientId=id;else delete row.ingredientId;update(true);})));
   if(suggested)fields.append(h('p',{class:'kb-muted','data-testid':'standard-suggestion'},t(`按名字建议：${title(suggested.name,ctx.lang)}，还没选`,`Suggested by name: ${title(suggested.name,ctx.lang)}, not chosen yet`,`Пропозиція за назвою: ${title(suggested.name,ctx.lang)}, ще не вибрано`),nameUnsure(row)?t(' · 名称待核，先看原话',' · Name unclear; check the original wording first',' · Назва неточна; спершу перевірте оригінал'):''));
   // ADR-0012 §4: net amount per serving, in the bound standard's base unit.
   const base=items.find(item=>item.id===row.ingredientId)?.baseUnit;let unit:string=row.qty?.unit??selected.qty??base??'';
@@ -162,4 +185,20 @@ export function kitchenFields(draft:Draft,ctx:PageCtx,changed:(repaint?:boolean)
     }))),
    field(t('厨房切配尺寸（未知留空）','Kitchen cut size (blank unknown)','Розмір нарізання (невідоме порожнє)'),input(row.kitchenPrep?.size||'',size=>{if(size.trim())prep().size=size;else if(row.kitchenPrep)delete row.kitchenPrep.size;prune();})),multilingual(t('厨房准备补充说明','Kitchen preparation notes','Примітки кухонної підготовки'),row.kitchenPrep?.note,note=>{if(Object.keys(note).length)prep().note=note;else if(row.kitchenPrep)delete row.kitchenPrep.note;prune();},true,language));}
  if(step)fields.append(technique(step.techniqueId,id=>{if(id)step.techniqueId=id;else delete step.techniqueId;update();}));return fields;
+}
+
+/** bc59641: the collapsed row shows whether it is bound and to what; a person's 不绑定 differs from never bound. */
+export function bindingBadge(draft:Draft,row:Ingredient,ctx:PageCtx):HTMLElement{
+ const s=states.get(draft),t=words(ctx.lang),saved=s?.bindings?.get(row.id),before=draft.detail?.recipe.ingredients?.find(item=>item.id===row.id);
+ const name=(id:string)=>{const item=s?.ingredients.find(choice=>choice.id===id);return item?title(item.name,ctx.lang):saved?.ingredientId===id&&saved.standardName?saved.standardName:t('标准食材','standard ingredient','стандартний інгредієнт');};
+ const unsaved=!!before&&(before.ingredientId??'')!==(row.ingredientId??'');
+ let state:RowBinding['state'],text:string;
+ if(row.ingredientId){state='bound';text=t(`已绑定：${name(row.ingredientId)}`,`Linked: ${name(row.ingredientId)}`,`Прив’язано: ${name(row.ingredientId)}`);}
+ else if(!unsaved&&saved?.state==='unbound'){state='unbound';text=t('人工不绑定','Not linked (by a person)','Без прив’язки (рішення людини)');}
+ else if(!unsaved&&saved?.state==='proposed'){state='proposed';text=t(`建议：${saved.standardName}，待采纳`,`Suggested: ${saved.standardName}, awaiting adoption`,`Пропозиція: ${saved.standardName}, чекає на схвалення`);}
+ else{state='none';text=t('未绑定','Not linked','Без прив’язки');}
+ if(unsaved)text+=t('（未保存）',' (unsaved)',' (не збережено)');
+ const by=!unsaved&&state==='bound'&&saved?.state==='bound'?saved.by:undefined;
+ const how=by==='person'?t('人工选择','chosen by a person','вибрала людина'):by==='rule'?t('已采纳的映射','an adopted mapping','схвалене зіставлення'):by==='existing'?t('原有绑定','an earlier link','попередня прив’язка'):undefined;
+ return h('span',{class:`kb-binding kb-binding-${state}`,'data-testid':'row-binding','data-state':state,...(how?{title:how}:{})},text);
 }

@@ -534,3 +534,17 @@ test('Mac buyers see an explicitly attached web or video work, with the same uni
     assert.deepEqual(await result.json(),{id,version:2,recipe,...(expected?{douyinUrl:expected}:{})});
   }
 });
+
+test('a recipe the Mac purchase account creates starts without standard-ingredient bindings (Sol, d62bdb2 finding 3)',async()=>{
+  const forged='22222222-2222-4222-8222-222222222222',row1='00000000-0000-4000-8000-0000000000d1',row2='00000000-0000-4000-8000-0000000000d2';
+  const f=fixture(async()=>asJson({id,version:1,recipe:{}},201,{'ETag':'"v1"'}),{LOCAL_REPOSITORY:{}});
+  const body={title:{zh:'采购新增·葱油拌面'},recipeFormatVersion:'3',ingredients:[{id:row1,name:{zh:'葱'},ingredientId:forged},{id:row2,name:{zh:'面条'}}],steps:[],sources:[],assets:[]};
+  const result=await send(f,'POST','/knowledge/recipes',{role:'buyer',headers:{'Idempotency-Key':'buyer-create'},body});
+  assert.equal(result.status,201,await result.text());
+  const sent=await f.seen.at(-1).json();
+  assert.deepEqual(sent.ingredients.map(row=>[row.id,row.name.zh,row.ingredientId]),[[row1,'葱',undefined],[row2,'面条',undefined]],'binding is a chef or admin choice or an adopted rule');
+  assert.equal(sent.title.zh,'采购新增·葱油拌面','everything else goes through as written');
+  const chef=fixture(async()=>asJson({id,version:1,recipe:{}},201,{'ETag':'"v1"'}),{LOCAL_REPOSITORY:{}});
+  await send(chef,'POST','/knowledge/recipes',{role:'chef',headers:{'Idempotency-Key':'chef-create'},body});
+  assert.equal((await chef.seen.at(-1).json()).ingredients[0].ingredientId,forged,'a chef may choose a binding when creating');
+});

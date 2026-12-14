@@ -125,7 +125,7 @@ export async function buildApp(input = {}) {
     });
     app.post('/api/v1/recipes/:id/ingredient-decisions', async (request, reply) => {
       const id = uuid(request.params.id);
-      const result = kitchen.restoreAuto(id, request.body, writeHeaders(request, true), `/api/v1/recipes/${id}/ingredient-decisions`);
+      const result = kitchen.decide(id, request.body, writeHeaders(request, true), `/api/v1/recipes/${id}/ingredient-decisions`);
       return reply.code(result.status).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
     });
     app.get('/api/v1/recipes/:id/revisions/:version/eligibility', async request => kitchen.versionEligibility(uuid(request.params.id), revisionVersion(request.params.version), request.query));

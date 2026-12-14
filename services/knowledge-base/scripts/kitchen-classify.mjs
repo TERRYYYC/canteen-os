@@ -13,7 +13,7 @@
 // bound, and calls the model only with --yes (nothing is billed by imports or by a run without it).
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -31,7 +31,6 @@ ajv.addSchema(schema);
 const checkBatch = ajv.compile({ $ref: `${schema.$id}#/$defs/batch` });
 const GENERATOR = { name: 'kitchen-classify', version: '1' };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const clip = (text, max) => (text && text.length > max ? `${text.slice(0, max)}…` : text);
 const pad = n => String(n).padStart(3, '0');
 const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);
 
@@ -81,27 +80,37 @@ async function allSubjects(opts, scope) {
 }
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
 const writeJson = (path, value) => writeFile(path, `${JSON.stringify(value, null, 1)}\n`, { mode: 0o600 });
+const clearError = folder => rm(join(folder, 'error.json'), { force: true });
+// What the model is sent, and what never leaves this machine: shown before a run starts and in every report.
+const SENT = '菜名、描述、各行名称/原话/预处理/rawText/食堂用量/厨房备注/切法、完整做法（整道菜过长时不发做法、不判整菜）；标准目录的标准名、身份属性（类别、基名、部位、形态、品种）与别名';
+// A dish judgment rests on every step (Sol's review of d62bdb2, finding 2): steps go in full, never cut. A dish whose
+// input is larger than this is not judged at all rather than judged on part of it; batches stay under a size budget.
+const MAX_DISH_CHARS = 40000, MAX_BATCH_CHARS = 80000;
+const NOT_SENT = '来源网址、作者、原片、证据引文、审核记录、菜谱与行的 ID';
 
 // The snapshot of one subject that the batch answers for: which rows and dish fields are gaps, with fingerprints.
 function snapshot(view, rowGap, hint = () => null) {
-  const dishGap = view.gaps.some(gap => gap.startsWith('dish.'));
-  return { subject: view.subject, title: view.title, dishFingerprint: view.dish.fingerprint, dishGap,
-    rows: view.rows.map(row => ({ rowId: row.rowId, fingerprint: row.fingerprint, gap: rowGap(view, row) })),
-    // Only the allowed business fields (ADR-0013 §2.2). Kept here so a resumed batch sends the same input.
-    input: { title: sourceText(view.title), ...(view.description ? { description: sourceText(view.description) } : {}),
+  // Only the allowed business fields (ADR-0013 §2.2). Kept in the plan so a resumed batch sends the same input.
+  const input = { title: sourceText(view.title), ...(view.description ? { description: sourceText(view.description) } : {}),
       rows: view.rows.map(row => ({ name: sourceText(row.name), ...(row.original ? { original: row.original } : {}),
         ...(row.preparation ? { preparation: sourceText(row.preparation) } : {}), ...(row.rawText ? { rawText: row.rawText.trim() } : {}),
         ...(row.qty ? { canteenAmount: `${row.qty.value ?? ''} ${row.qty.unit}`.trim() } : {}), ...(row.kitchenPrep?.note ? { kitchenNote: sourceText(row.kitchenPrep.note) } : {}),
         ...(row.kitchenPrep?.size ? { cut: row.kitchenPrep.size } : {}), ...(hint(view, row) ? { conflict: hint(view, row) } : {}) })),
-      steps: view.steps.slice(0, 30).map(step => clip(sourceText(step.text), 240)).filter(Boolean) } };
+      steps: view.steps.map(step => sourceText(step.text)).filter(Boolean) };
+  const tooLong = JSON.stringify(input).length > MAX_DISH_CHARS;
+  if (tooLong) { delete input.steps; delete input.description; }
+  return { subject: view.subject, title: view.title, dishFingerprint: view.dish.fingerprint, dishGap: !tooLong && view.gaps.some(gap => gap.startsWith('dish.')),
+    ...(tooLong ? { tooLong: true } : {}), size: JSON.stringify(input).length,
+    rows: view.rows.map(row => ({ rowId: row.rowId, fingerprint: row.fingerprint, gap: rowGap(view, row) })), input };
 }
 function plan(views, opts, rowGap, hint) {
   const batches = [];
   let current = [];
   for (const view of views) {
-    const rows = current.reduce((sum, s) => sum + s.rows.length, 0);
-    if (current.length && (current.length >= opts.batchSize || rows + view.rows.length > opts.maxRows)) { batches.push(current); current = []; }
-    current.push(snapshot(view, rowGap, hint));
+    const next = snapshot(view, rowGap, hint);
+    const rows = current.reduce((sum, s) => sum + s.rows.length, 0), chars = current.reduce((sum, s) => sum + (s.size ?? 0), 0);
+    if (current.length && (current.length >= opts.batchSize || rows + view.rows.length > opts.maxRows || chars + next.size > MAX_BATCH_CHARS)) { batches.push(current); current = []; }
+    current.push(next);
   }
   if (current.length) batches.push(current);
   return batches;
@@ -228,6 +237,7 @@ async function processBatch(opts, state, index, instructions) {
   }
   const receipt = await api(opts, 'POST', '/kitchen/batches', body, `kitchen-${state.id}-${pad(index + 1)}`);
   await writeJson(join(folder, 'receipt.json'), receipt);
+  await clearError(folder);
   log(`batch ${index + 1}/${state.batches.length}: ${receipt.items.length} dishes, ${JSON.stringify(receipt.counts.rows)}`);
   return receipt;
 }
@@ -241,7 +251,11 @@ async function execute(opts, state, instructions) {
       try {
         const result = await processBatch(opts, state, index, instructions);
         if (result?.waiting) waiting.push(result.waiting);
-      } catch (error) { failed++; log(`batch ${index + 1} failed: ${String(error.message).slice(0, 300)}`); }
+      } catch (error) {
+        // Every failure leaves a mark in its folder (bad answer, refused write, model error); the next run retries it.
+        failed++; log(`batch ${index + 1} failed: ${String(error.message).slice(0, 300)}`);
+        await writeJson(join(opts.dir, 'batches', pad(index + 1), 'error.json'), { error: String(error.message).slice(0, 2000), at: new Date().toISOString() }).catch(() => {});
+      }
       await writeJson(join(opts.dir, 'state.json'), state);
     }
   };
@@ -249,15 +263,26 @@ async function execute(opts, state, instructions) {
   return { failed, waiting };
 }
 
-async function report(opts) {
-  const value = await api(opts, 'GET', '/kitchen/report');
+async function report(opts, run) {
+  const value = await api(opts, 'GET', '/kitchen/report'), registry = (await api(opts, 'GET', '/kitchen/registry')).items;
+  if (run) value.run = run;
   await writeJson(join(opts.dir, 'report.json'), value);
+  const kinds = [['candidate', '当前候选'], ['recipe', '已存菜谱']].filter(([kind]) => value.byKind?.[kind]);
+  const passLine = (label, batches) => {
+    const tally = batches.reduce((out, b) => ({ ...out, [b.state]: (out[b.state] ?? 0) + 1 }), {});
+    return [`- ${label}：${batches.length} 批，${JSON.stringify(tally)}`, ...batches.filter(b => b.state === 'failed').map(b => `  - 第 ${b.batch} 批失败：${b.error}`)];
+  };
   const lines = [`# 厨房目录归类报告`, '', `生成于 ${value.generatedAt}。分母：${value.denominators.subjects.candidate} 个当前候选 + ${value.denominators.subjects.recipe} 道已存菜，${value.denominators.rows} 行食材，${value.denominators.steps} 个步骤。`, '',
     `| 项目 | 状态计数 |`, `|---|---|`,
     `| 菜类 course | ${JSON.stringify(value.coverage.dish.course)} |`, `| 荤素 composition | ${JSON.stringify(value.coverage.dish.composition)} |`,
     `| 行用途 role | ${JSON.stringify(value.coverage.rows.role)} |`, `| 行绑定 ingredient | ${JSON.stringify(value.coverage.rows.ingredient)} |`, '',
     `取值分布：course ${JSON.stringify(value.values.course)}；composition ${JSON.stringify(value.values.composition)}；role ${JSON.stringify(value.values.role)}。`, '',
     `菜判断（同版依据）：${JSON.stringify(value.judgments)}。`, '',
+    `| 分开计数 | 道菜 | 行 | 已绑定 | 已有建议 | 人工不绑定 | 尚无判断/待定 |`, `|---|---|---|---|---|---|---|`,
+    ...kinds.map(([kind, label]) => { const k = value.byKind[kind]; return `| ${label} | ${k.dishes} | ${k.rows} | ${k.binding.bound} | ${k.binding.proposed} | ${k.binding.unbound} | ${k.binding.none} |`; }), '',
+    `实际发给模型：${SENT}。本次标准目录 ${registry.length} 条，别名 ${registry.reduce((n, item) => n + item.aliases.length, 0)} 个。不发送：${NOT_SENT}。`, '',
+    ...(run ? ['## 本轮作业状态', '', ...passLine(`首轮（计划 ${run.plan}）`, run.first), ...(run.retry ? passLine('名称冲突重试', run.retry) : ['- 名称冲突重试：尚未规划']),
+      ...(run.tooLong?.length ? [`- 过长未整道送出（菜判断保持待定）：${run.tooLong.join('、')}`] : []), `- 模型费用：$${run.costUSD}`, ''] : []),
     `标准食材映射：建议 ${value.proposals.groups} 组 / ${value.proposals.rows} 行（其中名称冲突 ${value.proposals.conflicts} 组），待师傅或管理员整批采纳；已采纳规则 ${value.adoptedRules} 条，标准食材 ${value.standardIngredients.total} 个；人工逐行决定 ${value.humanDecisions} 条。归类批次 ${value.batches} 个。`, '',
     `## 未决项（${value.pending.length} 道菜）`, ''];
   for (const item of value.pending) {
@@ -284,12 +309,13 @@ async function main() {
     await writeJson(statePath, state);
     log(`collected ${views.length} subjects with gaps into ${state.batches.length} batches`);
   } else log(`resuming plan ${state.id}: ${state.batches.length} batches`);
+  const tooLong = state.batches.flat().filter(s => s.tooLong).map(s => sourceText(s.title));
+  if (tooLong.length) log(`${tooLong.length} dishes are too large to send whole; their dish judgment stays open: ${tooLong.join('、')}`);
   if (opts.generator === 'claude') {
     const open = state.batches.filter((_, index) => !existsSync(join(opts.dir, 'batches', pad(index + 1), 'receipt.json')));
     const dishes = open.reduce((sum, batch) => sum + batch.length, 0), registry = (await api(opts, 'GET', '/kitchen/registry')).items;
     const scope = { dishes, rows: open.reduce((sum, batch) => sum + batch.reduce((n, s) => n + s.rows.length, 0), 0), batches: open.length,
-      sent: '菜名、描述、各行名称/原话/预处理/rawText/食堂用量/厨房备注/切法、每步不超过 240 字的做法；标准目录的标准名、身份属性与别名',
-      notSent: '来源网址、作者、原片、证据引文、审核记录、菜谱与行的 ID',
+      sent: SENT, notSent: NOT_SENT,
       registry: { records: registry.length, aliases: registry.reduce((n, item) => n + item.aliases.length, 0) },
       // Measured on the 88-dish acceptance copy: 7.65 USD, about 0.09 per dish; retries can add up to half again.
       costUSD: { estimate: Number((dishes * 0.09).toFixed(2)), bound: Number((dishes * 0.09 * 1.5).toFixed(2)) } };
@@ -297,28 +323,48 @@ async function main() {
     if (!opts.yes) { log('no model was called; rerun with --yes to start this plan'); process.exitCode = 2; return; }
   }
   const first = await execute(opts, state, instructions);
-  if (first.waiting.length) { log(`waiting for agent answers in:\n${first.waiting.join('\n')}`); return; }
+  if (first.waiting.length) { log(`waiting for agent answers in:\n${first.waiting.join('\n')}`); await report(opts, status(opts, state)); return; }
   // Name conflicts often come from batches generated before a record existed: retry them once with the new registry.
-  if (opts.retryConflicts && !state.retry) {
-    const views = (await allSubjects(opts, 'all')).filter(view => view.rows.some(row => row.ingredient.reason === 'name-conflict'));
-    if (views.length) {
+  // The retry is planned once, after every first-pass batch went through, and later runs resume it like any batch:
+  // its waiting, interruptions and failures belong to this run's state (Sol, finding 5; bc59641).
+  let second = { failed: 0, waiting: [] };
+  if (opts.retryConflicts && !first.failed) {
+    if (!state.retry) {
+      const views = (await allSubjects(opts, 'all')).filter(view => view.rows.some(row => row.ingredient.reason === 'name-conflict'));
       const rowGap = (_view, row) => row.ingredient.reason === 'name-conflict';
       const names = new Map((await api(opts, 'GET', '/kitchen/registry')).items.map(item => [item.id, sourceText(item.name)]));
       const hint = (_view, row) => row.ingredient.reason !== 'name-conflict' ? null
         : `上次提议的标准名${row.ingredient.proposed ? `「${row.ingredient.proposed}」` : ''}与${row.ingredient.conflictWith?.length ? `现有标准食材「${row.ingredient.conflictWith.map(id => names.get(id)).join('、')}」的名称或别名`
           : row.ingredient.conflictWith ? '同批另一种身份的标准名' : '现有标准食材的名称或别名'}重复`;
-      state.retry = { batches: plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap, hint) };
+      state.retry = { batches: views.length ? plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap, hint) : [] };
       await writeJson(statePath, state);
-      log(`retrying ${views.length} dishes with name conflicts`);
+      if (views.length) log(`retrying ${views.length} dishes with name conflicts`);
+    } else if (state.retry.batches.length) log(`resuming the name-conflict retry: ${state.retry.batches.length} batches`);
+    if (state.retry.batches.length) {
       const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches };
-      await execute({ ...opts, dir: join(opts.dir, 'retry') }, retryState, instructions);
+      second = await execute({ ...opts, dir: join(opts.dir, 'retry') }, retryState, instructions);
       state.cost = retryState.cost;
       await writeJson(statePath, state);
+      if (second.waiting.length) { log(`waiting for agent answers in:\n${second.waiting.join('\n')}`); await report(opts, status(opts, state)); return; }
     }
-  }
-  const value = await report(opts);
-  log(`done: failed batches ${first.failed}, generator cost $${(state.cost ?? 0).toFixed(2)}, open dishes ${value.pending.length}`);
-  if (first.failed) process.exitCode = 1;
+  } else if (opts.retryConflicts) log('the name-conflict retry waits until the failed batches above go through');
+  const value = await report(opts, status(opts, state));
+  const failed = first.failed + second.failed;
+  log(`done: failed batches ${failed}${second.failed ? ` (name-conflict retry ${second.failed})` : ''}, generator cost $${(state.cost ?? 0).toFixed(2)}, open dishes ${value.pending.length}`);
+  if (failed) process.exitCode = 1;
+}
+
+/** Where every batch of this run stands, both passes: done, waiting for an answer, failed (with why), or not started. */
+function status(opts, state) {
+  const pass = (dir, batches) => batches.map((_, index) => {
+    const folder = join(dir, 'batches', pad(index + 1)), batch = pad(index + 1);
+    if (existsSync(join(folder, 'receipt.json'))) return { batch, state: 'done' };
+    if (existsSync(join(folder, 'error.json'))) return { batch, state: 'failed', error: JSON.parse(readFileSync(join(folder, 'error.json'), 'utf8')).error };
+    if (existsSync(join(folder, 'input.json'))) return { batch, state: opts.generator === 'file' ? 'waiting' : 'started' };
+    return { batch, state: 'not-started' };
+  });
+  return { plan: state.id, first: pass(opts.dir, state.batches), retry: state.retry ? pass(join(opts.dir, 'retry'), state.retry.batches) : null, costUSD: Number((state.cost ?? 0).toFixed(2)),
+    tooLong: state.batches.flat().filter(s => s.tooLong).map(s => sourceText(s.title)) };
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
