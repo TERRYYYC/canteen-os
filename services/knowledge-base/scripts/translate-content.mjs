@@ -204,23 +204,27 @@ async function apply(options) {
   const totals = {};
   for (const [batch, info] of Object.entries(state.batches)) {
     const responseFile = join(dir, 'batches', `${batch}.response.json`);
-    if (!existsSync(responseFile)) continue;
     const previousFile = join(dir, 'batches', `${batch}.applied-response.json`);
     // First finish an apply recorded but not yet in state.json (a run stopped in between), whatever the response file
-    // says now: the record holds what the KB answered and the response it came from, so nothing is sent or counted
-    // again and the record is never overwritten. Only then is the response compared with what was applied.
+    // says now and even with no response file at all: the record holds what the KB answered and the response it came
+    // from, so nothing is sent or counted again and the record is never overwritten. Only then is the response
+    // compared with what was applied.
     for (;;) {
       const next = info.appliedAt ? (info.revisions ?? 0) + 1 : 0;
       const pendingFile = join(dir, 'batches', next ? `${batch}.r${next}.applied.json` : `${batch}.applied.json`);
       const pending = existsSync(pendingFile) ? readJson(pendingFile) : null;
       if (pending?.responseHash === undefined) break;
-      const appliedFrom = pending.response ?? (existsSync(previousFile) && sha(readJson(previousFile)) === pending.responseHash ? readJson(previousFile) : null);
-      if (!appliedFrom || sha(appliedFrom) !== pending.responseHash) throw new Error(`batch ${batch}${next ? ` revision ${next}` : ''} was applied (${pendingFile}) but the response it came from is gone: restore it as ${previousFile} and run apply again`);
+      // The response it came from: carried in the record, or (a record from before that) whichever response file still
+      // has its hash, the saved one or the current one.
+      const appliedFrom = [pending.response, existsSync(previousFile) ? readJson(previousFile) : null, existsSync(responseFile) ? readJson(responseFile) : null]
+        .find(candidate => candidate && sha(candidate) === pending.responseHash);
+      if (!appliedFrom) throw new Error(`batch ${batch}${next ? ` revision ${next}` : ''} was applied (${pendingFile}) but the response it came from is gone: restore it as ${responseFile} and run apply again`);
       writeJson(previousFile, appliedFrom);
       Object.assign(info, { appliedAt: pending.appliedAt, responseHash: pending.responseHash, counts: pending.counts, rejected: pending.rejected.length, kept: pending.kept.length, placed: pending.placed, ...(next ? { revisions: next } : {}) });
       writeJson(stateFile, state);
       console.log(`batch ${batch}${next ? ` revision ${next}` : ''}: ${JSON.stringify(pending.counts)} (recorded earlier; state.json brought up to date)`);
     }
+    if (!existsSync(responseFile)) continue;
     const response = readJson(responseFile), responseHash = sha(response);
     if (info.appliedAt && info.responseHash === responseHash) continue;
     // A response that differs from the one applied is a correction: only its changed texts are written, as a revision

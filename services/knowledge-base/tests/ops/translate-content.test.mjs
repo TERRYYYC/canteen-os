@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile, rename } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
@@ -311,4 +311,37 @@ test('an answer put back to the one applied before a stopped revision does not s
   assert.equal(await title(), 'Soup curry');
   assert.equal(JSON.parse(await readFile(stateFile, 'utf8')).batches[batch].revisions, 2);
   assert.match((await f.job('apply')).stdout, /"applied":\{\}/, 'nothing is left to apply');
+});
+
+test('a stopped revision is finished even with the answer file moved away, and a record without the answer in it finds that answer in either answer file (Sol review of 14a304f, P2)', async t => {
+  const f = await seeded(t);
+  await f.job('collect', '--job', 'job-w');
+  const state0 = JSON.parse(await readFile(join(f.jobDir, 'state.json'), 'utf8'));
+  for (const b of Object.keys(state0.batches)) await respond(f.jobDir, b, unit => ({ en: EN[unit.source], uk: UK[unit.source] }));
+  await f.job('apply');
+  const batch = Object.keys(state0.batches)[0];
+  const stateFile = join(f.jobDir, 'state.json'), file = join(f.jobDir, 'batches', `${batch}.response.json`), answered = join(f.jobDir, 'batches', `${batch}.applied-response.json`);
+  const stateR0 = await readFile(stateFile, 'utf8'), answeredR0 = await readFile(answered, 'utf8');
+  const corrected = JSON.parse(await readFile(file, 'utf8'));
+  corrected.units = corrected.units.map(u => u.en === 'Soup curry' ? { ...u, en: 'Curry soup' } : u);
+  await writeFile(file, JSON.stringify(corrected));
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\}`));
+  const recordFile = join(f.jobDir, 'batches', `${batch}.r1.applied.json`), record = await readFile(recordFile, 'utf8');
+  const revisions = async () => JSON.parse(await readFile(stateFile, 'utf8')).batches[batch].revisions;
+  // Stopped before state.json, and the answer file then moved away: revision 1 is still finished from its record.
+  await writeFile(stateFile, stateR0);
+  await rename(file, `${file}.away`);
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\} \\(recorded earlier`));
+  assert.equal(await revisions(), 1);
+  await rename(`${file}.away`, file);
+  assert.match((await f.job('apply')).stdout, /"applied":\{\}/, 'the answer put back is the one applied');
+  // A record from before records carried the answer (91afb86), stopped before the saved answer was updated: the answer
+  // file still matches the record's hash, so the answer is found there.
+  const { response: _answer, ...older } = JSON.parse(record);
+  await writeFile(recordFile, JSON.stringify(older));
+  await writeFile(stateFile, stateR0);
+  await writeFile(answered, answeredR0);
+  assert.match((await f.job('apply')).stdout, new RegExp(`batch ${batch} revision 1: \\{"written":1\\} \\(recorded earlier`));
+  assert.deepEqual(JSON.parse(await readFile(answered, 'utf8')), corrected);
+  assert.equal(await revisions(), 1);
 });
