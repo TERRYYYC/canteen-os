@@ -37,6 +37,11 @@ test('words that only look negative or uncertain are not forced to carry a marke
   assert.deepEqual(check('不到0.5克', 'менше ніж 0,5 г', 'uk'), []);
   assert.deepEqual(check('不到0.5克', '0.5 g'), ['negation_missing']);
   assert.deepEqual(check('身份待确认', 'Identity to be verified', 'en', 'name'), []);
+  assert.deepEqual(check('一点点', 'трішки', 'uk'), []);
+  assert.deepEqual(check('一点点', 'a little bit'), []);
+  assert.deepEqual(check('大小差不多', 'About the same size', 'en', 'preparation'), []);
+  // "until" is not a negation: dropping 未定量 is still caught when the only near-miss word is "until".
+  assert.deepEqual(check('炖至软烂，水量未定量', 'Stew until tender', 'en', 'text'), ['negation_missing', 'uncertainty_missing']);
   assert.deepEqual(check('身份待确认', 'Identity', 'en', 'name'), ['uncertainty_missing']);
   // A Ukrainian word that starts like a negation is not one: ніжки (legs), чистий (clean).
   assert.deepEqual(check('鸡腿腌制后煎香，汤料未定量', 'Замаринувати ніжки й обсмажити', 'uk', 'text'), ['negation_missing', 'uncertainty_missing']);

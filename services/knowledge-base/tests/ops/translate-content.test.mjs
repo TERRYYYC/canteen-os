@@ -60,8 +60,11 @@ test('the job collects only business text, rejects a wrong translation, asks for
 
   const again = JSON.parse((await f.job('collect')).stdout);
   assert.deepEqual([again.missingUnits, again.newUnits, again.batches], [1, 1, 3]);
-  await respond(f.jobDir, '0003', unit => ({ en: EN[unit.source] }));
-  assert.match((await f.job('apply')).stdout, /"written":1/);
+  const retry = await respond(f.jobDir, '0003', unit => ({ en: EN[unit.source] }));
+  assert.deepEqual(retry.units.map(u => u.need), [['en']], 'only the rejected language is asked again');
+  const retried = (await f.job('apply')).stdout;
+  assert.match(retried, /"written":1/);
+  assert.doesNotMatch(retried, /rejected/, 'the language already written is not checked again');
   const reported = JSON.parse((await f.job('report')).stdout);
   assert.equal(reported.missing, 0);
   const coverage = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));

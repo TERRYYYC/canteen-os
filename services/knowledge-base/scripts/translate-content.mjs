@@ -108,7 +108,9 @@ async function collect(options) {
   for (let start = 0; start < fresh.length; start += size) {
     const batch = String(next++).padStart(4, '0'), chosen = fresh.slice(start, start + size);
     writeJson(join(dir, 'batches', `${batch}.request.json`), { format: 'canteen-translation-request/1', job: state.job, batch, targets: LANGS, rules: RULES,
-      units: chosen.map(({ id, field, source, context }) => ({ id, field, source, ...(context ? { context } : {}) })) });
+      // `need` lists the languages still missing for this text; a translator may answer only those.
+      units: chosen.map(({ id, field, source, context, places }) => ({ id, field, source, ...(context ? { context } : {}),
+        need: LANGS.filter(lang => places.some(place => place.missing.includes(lang))) })) });
     state.batches[batch] = { units: chosen.map(unit => unit.id), requestedAt: new Date().toISOString() };
   }
   writeJson(stateFile, state);
@@ -144,7 +146,7 @@ async function apply(options) {
     for (const answer of response.units) {
       const unit = units.get(answer?.id);
       if (!unit || !asked.has(unit.id)) { rejected.push({ id: answer?.id, reasons: ['not_requested'] }); continue; }
-      for (const lang of LANGS) {
+      for (const lang of LANGS.filter(lang => unit.places.some(place => place.missing.includes(lang)))) {
         const text = typeof answer[lang] === 'string' ? answer[lang].trim() : '';
         const reasons = checkTranslation({ field: unit.field, source: unit.source, text, lang });
         if (reasons.length) { rejected.push({ id: unit.id, lang, source: unit.source, text, reasons }); continue; }

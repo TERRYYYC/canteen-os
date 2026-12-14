@@ -158,6 +158,7 @@ const T = {
   "pub.chg.dishDraft": { uk: "Чернетка страви · {id}", zh: "草稿菜 · {id}", en: "Draft dish · {id}" },
   "pub.chg.rollback": { uk: "Повернення до {sha}", zh: "回退到 {sha}", en: "Rollback to {sha}" },
   "pub.chg.manual": { uk: "Ручна зміна", zh: "手工改动", en: "Manual change" },
+  "pub.chg.translations": { zh: "写入固定菜谱的英乌译文（不改菜谱本身）", en: "Translations of fixed recipes (recipes unchanged)", uk: "Переклади закріплених рецептів (самі рецепти без змін)" },
   "pub.chg.files": { uk: "файлів: {n}", zh: "{n} 个文件", en: "{n} files" },
   "pub.role.chef": { uk: "шеф", zh: "师傅", en: "chef" },
   "pub.role.buyer": { uk: "закупівельник", zh: "采购", en: "buyer" },
@@ -619,6 +620,7 @@ const ENDPOINT_RE = /^(?:POST|PUT|PATCH|DELETE)\s+\/(plan|ingredient|dish|rollba
 const CONVENTIONAL_RE = /^[a-z]+(?:\([^)]*\))?!?:\s*/;
 
 function changeTitle(c: ChangeItem, lang: Lang): string {
+  if (c.endpoint === "POST /translation-packs") return tt(lang, "pub.chg.translations");
   const m = c.endpoint ? ENDPOINT_RE.exec(c.endpoint) : null;
   const kind = m?.[1];
   const id = m?.[2] ?? "";
