@@ -427,6 +427,36 @@ test('applying refuses rows that moved, merged or split, bad quantities and a se
   assert.throws(()=>core.applyReferenceChanges(v1,[w.request('set',{value:1,unit:'kg'})],key,RECEIPT),{code:'row-changed'});
 });
 
+test("Sol's second review, item 3: a name the list does not have ends the row named before it, a negative amount is never positive, and a weekday is judged by the slots the list has",()=>{
+  const w=world();
+  // The amount is asked of 牛肉, which the list does not have, and of row 99, which is not there: never of the lamb named before.
+  const first=w.preview('羊腩，牛肉，参考三公斤'),second=w.preview('羊腩。第99行。参考三公斤');
+  for(const preview of [first,second]){
+    assert.equal(preview.ready,false);assert.equal(preview.changes.some(change=>change.status==='ready'),false,'nothing of it can be saved');
+    assert.equal(preview.changes.some(change=>change.label===LAMB),false,'the lamb is not the row asked');
+  }
+  assert.deepEqual([first.changes[0].label,first.changes[0].reasons],['牛肉',['unknown-ingredient']]);
+  assert.deepEqual([second.changes[0].label,second.changes[0].reasons],['第 99 行',['unknown-ingredient']]);
+  // A bare amount still follows the row named before it.
+  assert.deepEqual([w.preview('羊腩，参考三公斤').ready,w.preview('羊腩，参考三公斤').changes[0].quantity],[true,{value:3,unit:'kg'}]);
+  // "负 3 公斤" is negative with a space in it too: it is not read as three kilograms.
+  for(const text of ['羊腩参考 负 3 公斤','羊腩参考 -3 公斤','羊腩参考−3公斤']){
+    const preview=w.preview(text);
+    assert.equal(preview.ready,false,text);
+    assert.equal(preview.changes.some(change=>change.status==='ready'&&change.quantity?.value===3&&change.quantity.unit==='kg'),false,`${text} is not a positive amount`);
+  }
+});
+
+test("Sol's second review, item 3: a weekday said without a meal is judged by the slots the list has",()=>{
+  // Monday lunch of the lamb dish and a Tuesday dinner of another dish: "周一的萝卜" is the Monday lunch the list has,
+  // and no Monday dinner is invented to stop it. (Said of a row that stands on both days, it is still held as narrower.)
+  const weekday=world({meals:[[R1,'2026-12-14','lunch'],[R2,'2026-12-15','dinner']]});
+  const radish=weekday.preview('周一的萝卜参考三公斤');
+  assert.deepEqual([radish.ready,radish.changes[0].label,radish.changes[0].status,radish.changes[0].quantity],[true,'萝卜','ready',{value:3,unit:'kg'}]);
+  // A meal that was named is still held to the list: there is no Monday dinner.
+  assert.deepEqual([weekday.preview('周一晚餐的萝卜参考三公斤').ready,weekday.preview('周一晚餐的萝卜参考三公斤').changes[0].reasons],[false,['scope-mismatch']]);
+});
+
 test('a retried request replays; the same key with another value or another row is refused',()=>{
   const w=world(),set=w.request('set',{value:3,unit:'kg'}),clear=w.request('clear'),key='req-000001';
   const radish={ingredientRef:w.row('萝卜').ingredientRef,snapshotRefs:w.row('萝卜').snapshotRefs,operation:'set',quantity:{value:1,unit:'kg'}};

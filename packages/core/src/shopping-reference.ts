@@ -362,7 +362,8 @@ function parseQuantity(text: string): QuantityParse {
   const several: QuantityParse = { kind: 'invalid', why: 'multiple' };
   for (const match of text.matchAll(NUMBER)) {
     const start = match.index ?? 0;
-    if (start > 0 && /[-−负]/u.test(text[start - 1] ?? '')) return { kind: 'invalid', why: 'number' };
+    // A minus sign before the number, with or without a breath between them: 负 3 公斤 is not three kilograms.
+    if (start > 0 && /[-−负]\s*$/u.test(text.slice(0, start))) return { kind: 'invalid', why: 'number' };
     const whole = match[1] ?? '', numberEnd = start + whole.length;
     // 两 is both "two" and 50 g: 十两 is ten units of weight, not the digits 1 and 2.
     const digits = whole.length > 1 && whole.endsWith('两') ? whole.slice(0, -1) : whole;
@@ -482,9 +483,11 @@ interface Scope {
 }
 /** Every date and every meal named together must be the list's own slots: a meal the list has on no named day is off it. */
 function offList(dates: Set<string>, meals: Set<MealType>, selection: ShoppingSelection[]): boolean {
+  // A day named without a meal covers the slots the list has on that day. Only a meal that was named has to be one of them,
+  // so a list of Monday lunch and Tuesday dinner is not asked for a Monday dinner nobody mentioned.
+  if (!meals.size) return false;
   const days = dates.size ? [...dates] : [...new Set(selection.map(slot => slot.date))];
-  const times = meals.size ? [...meals] : [...new Set(selection.map(slot => slot.mealType))];
-  return days.some(date => times.some(meal => !selection.some(slot => slot.date === date && slot.mealType === meal)));
+  return days.some(date => [...meals].some(meal => !selection.some(slot => slot.date === date && slot.mealType === meal)));
 }
 function scopeOf(dates: Set<string>, meals: Set<MealType>, selection: ShoppingSelection[], mismatch = false): Scope {
   return {
@@ -655,8 +658,9 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       quote,
     });
   };
-  // The row a bare amount is for, with the scope that row was named under.
-  let target: { hit: Hit; scope: Scope } | undefined;
+  // The row a bare amount is for, with the scope that row was named under; and a name the list does not have,
+  // which the bare amount right after it is asked of instead.
+  let target: { hit: Hit; scope: Scope } | undefined, stranger: string | undefined;
 
   for (const raw of (transcript ?? '').normalize('NFKC').split(/(?<=[。！？;!?])/u)) {
     const sentence = raw.trim();
@@ -672,6 +676,7 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       // "第4行" names a row outright; anything else is read by its names.
       const found: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label } : undefined) : findRows(part, rows);
       const hit = found && pickedRow(found);
+      if (hit) stranger = undefined;
       const amount = parseQuantity(scan);
       const wantsAmount = amount.kind !== 'none';
       const clear = CLEAR.test(part) && !wantsAmount;
@@ -710,14 +715,20 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
         continue;
       }
       if (!wantsAmount && !clear) {
-        // A name on its own only sets the target for what follows.
+        // A name on its own only sets the target for what follows. A name the list does not have ends that target
+        // instead of leaving the row named before it open: the amount after it is asked of this name, never of that row.
         if (hit) target = { hit, scope };
+        else if (named) { target = undefined; stranger = number ? `第 ${number[1]} 行` : leftover; }
         continue;
       }
       // A clause that names something the list does not have is about that, never about the row named before it.
       const chosen = hit ?? (named ? undefined : target?.hit);
       if (hit) target = { hit, scope };
-      if (!chosen) { unnamed(number ? `第 ${number[1]} 行` : leftover, amount, clear, quote); continue; }
+      if (!chosen) {
+        const asked = named ? (number ? `第 ${number[1]} 行` : leftover) : stranger;
+        stranger = undefined;
+        unnamed(asked ?? '', amount, clear, quote); continue;
+      }
       if (chosen.hits.length > 1) {
         const read = clear ? { reasons: [] as ReferenceReasonCode[] } : readAmount(amount);
         changes.push({
