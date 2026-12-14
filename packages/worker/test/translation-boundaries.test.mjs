@@ -257,3 +257,45 @@ test('the team view names no person in a value source, and a team save gives eac
   const restored = JSON.parse(restorePrivateFields({ params: { id: RECIPE }, body }, revision, 2));
   assert.deepEqual(restored.ingredients.map(row => row.qtySource), [measured, { kind: 'measured', by: 'chef', date: '2026-12-14' }]);
 });
+
+test('a value source sent back in another key order is still the one the team member was shown (Sol review 3)', () => {
+  const measured = { kind: 'measured', by: 'PRIVATE_PERSON_NAME', date: '2026-12-01' };
+  const revision = { id: RECIPE, version: 2, createdAt: 'x', recipe: { title: { zh: '菜' }, recipeFormatVersion: '3', baseServings: 1,
+    ingredients: [{ id: ROWS[0], name: { zh: '姜' }, originalAmount: '姜 50 g', qty: { value: '10', unit: 'g' }, qtySource: measured }], steps: [], sources: [], assets: [] } };
+  const body = { title: { zh: '菜（改了标题）' }, recipeFormatVersion: '3', baseServings: 1, steps: [],
+    ingredients: [{ id: ROWS[0], name: { zh: '姜' }, originalAmount: '姜 50 g', qty: { value: '10', unit: 'g' }, qtySource: { date: '2026-12-01', by: 'chef', kind: 'measured' } }] };
+  assert.deepEqual(JSON.parse(restorePrivateFields({ params: { id: RECIPE }, body }, revision, 2)).ingredients[0].qtySource, measured);
+});
+
+test('with the real knowledge base: a buyer save keeps the original name of a value source, read back from the new revision', { skip: !companion }, async () => {
+  const { buildApp } = await import(pathToFileURL(join(companion, 'apps/api/app.mjs')));
+  const dataDir = await mkdtemp(join(tmpdir(), 'worker-source-')), app = await buildApp({ dataDir });
+  try {
+    const NAME = 'PRIVATE_PERSON_NAME';
+    const created = await app.inject({ method: 'POST', url: '/api/v1/recipes', headers: { host: '127.0.0.1:4390', 'x-kb-client': 'agent', 'idempotency-key': 'source-1' },
+      payload: { title: { zh: '工程验例·称量出处' }, recipeFormatVersion: '3', baseServings: 1,
+        ingredients: [{ id: ROWS[0], name: { zh: '姜' }, originalAmount: '姜 50 g', originalQty: { value: '50', unit: 'g' }, qty: { value: '10', unit: 'g' }, qtySource: { kind: 'measured', by: NAME, date: '2026-12-01' } }],
+        steps: [{ id: STEPS[0], text: { zh: '切片' } }] } });
+    assert.equal(created.statusCode, 201, created.body);
+    const id = created.json().id;
+    const { env } = makeEnv(new FakeRepo(), { KNOWLEDGE_BASE_URL: 'http://127.0.0.1:4390', LOCAL_REPOSITORY: {}, __knowledgeFetch: async (input, init = {}) => {
+      const url = new URL(String(input));
+      const result = await app.inject({ method: init.method ?? 'GET', url: url.pathname + url.search, headers: { host: '127.0.0.1:4390', ...Object.fromEntries(new Headers(init.headers ?? {})) },
+        ...(init.body ? { payload: Buffer.from(init.body instanceof ArrayBuffer ? new Uint8Array(init.body) : init.body) } : {}) });
+      return new Response(result.body, { status: result.statusCode, headers: { 'Content-Type': result.headers['content-type'], ...(result.headers.etag ? { ETag: result.headers.etag } : {}) } });
+    } });
+    const shown = await call(worker, env, 'GET', `/knowledge/recipes/${id}`, { headers: bearer('buyer') });
+    assert.equal(shown.status, 200, shown.text);
+    assert.deepEqual(shown.body.recipe.ingredients[0].qtySource, { kind: 'measured', by: 'chef', date: '2026-12-01' });
+    // The editor sends the source back with its keys in another order, and changes only the title.
+    const body = structuredClone(shown.body.recipe);
+    body.title = { zh: '工程验例·称量出处（采购改了标题）' };
+    body.ingredients[0].qtySource = { date: '2026-12-01', by: 'chef', kind: 'measured' };
+    const saved = await call(worker, env, 'PUT', `/knowledge/recipes/${id}`, { headers: { ...bearer('buyer'), 'If-Match': '"v1"', 'Idempotency-Key': 'buyer-save-1' }, body });
+    assert.equal(saved.status, 200, saved.text);
+    assert.doesNotMatch(saved.text, new RegExp(NAME));
+    const stored = (await app.inject({ method: 'GET', url: `/api/v1/recipes/${id}/revisions/2`, headers: { host: '127.0.0.1:4390' } })).json();
+    assert.equal(stored.recipe.title.zh, '工程验例·称量出处（采购改了标题）');
+    assert.deepEqual(stored.recipe.ingredients[0].qtySource, { kind: 'measured', by: NAME, date: '2026-12-01' });
+  } finally { await app.close(); await rm(dataDir, { recursive: true, force: true }); }
+});

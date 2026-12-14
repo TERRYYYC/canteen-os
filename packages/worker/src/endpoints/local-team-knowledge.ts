@@ -1,5 +1,6 @@
 import { favoriteDouyinUrl, recipeDouyinUrl } from "@canteenos/core";
 import { publicSource } from "../knowledge-materialization.js";
+import { stableSerialize } from "../serialize.js";
 import type { Ctx } from "../context.js";
 import { fail } from "../http.js";
 
@@ -177,8 +178,9 @@ export function restorePrivateFields(ctx: Ctx, value: unknown, version: number):
   // The team editor never saw rawText or the real name in a value source. Each kept row gets its saved words back
   // (a new row has none); a value source the team left as shown gets its saved original back.
   const savedRows = new Map((Array.isArray(saved.ingredients) ? saved.ingredients : []).map(item => [fields(item).id, fields(item)]));
+  // Compared by value: the same fields in another key order are still the source the team member was shown.
   const sameSource = (shown: unknown, original: unknown) => {
-    try { return original !== undefined && JSON.stringify(shown) === JSON.stringify(publicSource(original)); } catch { return false; }
+    try { return original !== undefined && stableSerialize(shown) === stableSerialize(publicSource(original)); } catch { return false; }
   };
   const ingredients = Array.isArray(body.ingredients) ? body.ingredients.map(item => {
     const { rawText: _ignored, ...rest } = fields(item);
