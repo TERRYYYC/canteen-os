@@ -11,6 +11,8 @@ const R1='11111111-1111-4111-8111-111111111111',R2='22222222-2222-4222-8222-2222
 const hex=id=>id.replaceAll('-','');
 const REV='a1b2c3d4e5f60718293a4b5c6d7e8f90abcdef12';
 const BLOB='b1b2b3b4b5b6b7b8b9b0c1c2c3c4c5c6c7c8c9b0';
+/** What one confirm carries besides its rows: the digest of the preview it was cut from and the blob it was cut against. */
+const RECEIPT={previewDigest:'1'.repeat(64),expectedBlobSha:BLOB};
 const LIST='shop-2026-12-14-fixture-lunch',PLAN='menu-week-fixture';
 const LAMB='羊腩（备注为带筋整块）',GARLIC='蒜（备注为青蒜）';
 /** [zh name, original amount or undefined], in list order; the lamb row is the fourth, as in the drill. */
@@ -130,7 +132,7 @@ test('the two drill sentences set and clear only the named row; every other row 
   assert.deepEqual(Object.keys(set),['format','listId','shoppingListVersion','expectedBlobSha','basis','ready','changes','notes']);
   const short=w.preview('这次午餐羊腩参考三公斤');
   assert.equal(short.ready,true);assert.deepEqual(short.changes[0].quantity,{value:3,unit:'kg'});assert.equal(short.notes.length,0);
-  const saved=core.applyReferenceChanges(w.list,short.changes,'req-0001');
+  const saved=core.applyReferenceChanges(w.list,short.changes,'req-0001',RECEIPT);
   const stored={revision:1,requestId:'req-0001',quantity:{value:3,unit:'kg'}};
   assert.deepEqual(saved.items.find(i=>i.ingredientRef===lamb.ingredientRef).reference,stored);
   // Only that one item differs: decisions, snapshots and every other row are the same, and the input list is not mutated.
@@ -140,7 +142,7 @@ test('the two drill sentences set and clear only the named row; every other row 
   const cleared=w.preview('清除羊腩本次参考量',w.reopen(saved),saved);
   assert.equal(cleared.ready,true);assert.equal(cleared.changes[0].operation,'clear');assert.deepEqual(cleared.changes[0].before,stored);
   assert.equal(w.preview('清掉刚才羊腩的本次参考量',w.reopen(saved),saved).ready,true);
-  const after=core.applyReferenceChanges(saved,cleared.changes,'req-0002');
+  const after=core.applyReferenceChanges(saved,cleared.changes,'req-0002',RECEIPT);
   assert.deepEqual(after.items.find(i=>i.ingredientRef===lamb.ingredientRef).reference,{revision:2,requestId:'req-0002'});
   assert.deepEqual(after.items.filter(i=>i.ingredientRef!==lamb.ingredientRef),saved.items.filter(i=>i.ingredientRef!==lamb.ingredientRef));
   // Clearing a blank row is not offered as a change.
@@ -204,7 +206,7 @@ test('scope must match the list; a row wider than the spoken scope asks before i
   const taken=wide.preview('这次午餐羊腩参考三公斤',whole);
   assert.deepEqual([taken.ready,taken.changes.length,taken.changes[0].origin,taken.changes[0].quantity,taken.changes[0].uses],[true,1,'manual',{value:3,unit:'kg'},undefined]);
   // Clearing is held to the same rule: "lunch only" must not take away what dinner stands for.
-  const stored=core.applyReferenceChanges(wide.list,[{ingredientRef:lambRow.ingredientRef,snapshotRefs:lambRow.snapshotRefs,operation:'set',quantity:{value:3,unit:'kg'}}],'req-whole-row-1');
+  const stored=core.applyReferenceChanges(wide.list,[{ingredientRef:lambRow.ingredientRef,snapshotRefs:lambRow.snapshotRefs,operation:'set',quantity:{value:3,unit:'kg'}}],'req-whole-row-1',RECEIPT);
   const clearLunch=wide.preview('清除午餐羊腩本次参考量',wide.template,stored);
   assert.deepEqual([clearLunch.ready,clearLunch.changes[0].operation,clearLunch.changes[0].reasons,clearLunch.changes[0].uses],[false,'clear',['row-scope-wider'],[at('lunch',true),at('dinner',false)]]);
   const wholeClear=structuredClone(wide.template);Object.assign(wholeClear.items.find(item=>item.label===LAMB),{operation:'clear',quantity:null});
@@ -233,7 +235,7 @@ test('numbers, row numbers and the read-me columns resolve deterministically; an
   assert.equal(w.preview('鸡粉来三勺').ready,false,'a bare spoon is not a registered unit');
   const two=w.preview('羊腩参考三公斤，萝卜600克');
   assert.equal(two.ready,true);assert.deepEqual(two.changes.map(c=>c.quantity),[{value:3,unit:'kg'},{value:600,unit:'g'}]);
-  const saved=core.applyReferenceChanges(w.list,two.changes,'req-0003');
+  const saved=core.applyReferenceChanges(w.list,two.changes,'req-0003',RECEIPT);
   const same=w.preview('羊腩参考三公斤',w.reopen(saved),saved);
   assert.deepEqual(same.changes,[]);assert.deepEqual(same.notes.map(n=>n.code),['unchanged']);
 });
@@ -287,7 +289,7 @@ test('ready means every requested change saves; the binding covers the whole ver
 
 test('a reference belongs to its full basis: decisions keep it, a basis change does not carry it silently',()=>{
   const w=world(),lamb=w.row(LAMB);
-  const saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0001');
+  const saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0001',RECEIPT);
   const stored=saved.items.find(i=>i.ingredientRef===lamb.ingredientRef).reference;
   assert.deepEqual(core.applyShoppingDecision(saved,lamb.ingredientRef,'buy',true).items.find(i=>i.ingredientRef===lamb.ingredientRef).reference,stored);
   const moved=core.reconcileShoppingList(saved,w.inputs,{...w.basis,sourceRevision:'b'.repeat(40)},w.inputs);
@@ -302,35 +304,66 @@ test('a reference belongs to its full basis: decisions keep it, a basis change d
 
 test('applying refuses rows that moved, merged or split, bad quantities and a second write to one row',()=>{
   const w=world(),lamb=w.row(LAMB),radish=w.row('萝卜'),key='req-000001';
-  assert.throws(()=>core.applyReferenceChanges(w.list,[{ingredientRef:'kbri-gone',operation:'set',quantity:{value:1,unit:'kg'}}],key),{code:'row-missing'});
-  assert.throws(()=>core.applyReferenceChanges(w.list,[{...w.request('set',{value:1,unit:'kg'}),snapshotRefs:[...lamb.snapshotRefs,radish.snapshotRefs[0]]}],key),{code:'row-changed'});
-  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:0,unit:'kg'})],key),{code:'invalid-quantity'});
-  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'to-taste'})],key),{code:'invalid-quantity'});
-  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',undefined)],key),{code:'invalid-quantity'});
-  assert.throws(()=>core.applyReferenceChanges(w.list,[{...w.request('clear'),quantity:{value:1,unit:'kg'}}],key),{code:'invalid-quantity'});
-  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'kg'}),w.request('set',{value:2,unit:'kg'})],key),{code:'duplicate-row'});
-  assert.throws(()=>core.applyReferenceChanges(w.list,[],key),{code:'empty-changes'});
-  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'kg'})],'short'),{code:'invalid-request'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[{ingredientRef:'kbri-gone',operation:'set',quantity:{value:1,unit:'kg'}}],key,RECEIPT),{code:'row-missing'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[{...w.request('set',{value:1,unit:'kg'}),snapshotRefs:[...lamb.snapshotRefs,radish.snapshotRefs[0]]}],key,RECEIPT),{code:'row-changed'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:0,unit:'kg'})],key,RECEIPT),{code:'invalid-quantity'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'to-taste'})],key,RECEIPT),{code:'invalid-quantity'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',undefined)],key,RECEIPT),{code:'invalid-quantity'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[{...w.request('clear'),quantity:{value:1,unit:'kg'}}],key,RECEIPT),{code:'invalid-quantity'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'kg'}),w.request('set',{value:2,unit:'kg'})],key,RECEIPT),{code:'duplicate-row'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[],key,RECEIPT),{code:'empty-changes'});
+  assert.throws(()=>core.applyReferenceChanges(w.list,[w.request('set',{value:1,unit:'kg'})],'short',RECEIPT),{code:'invalid-request'});
   assert.equal(w.list.items.some(i=>i.reference),false);
   // A version 1 list has no snapshots: its row identity is the ingredient key alone.
   const v1={...w.list,shoppingListVersion:'1',items:w.list.items.map(({snapshotRefs,...rest})=>rest)};
-  const kept=core.applyReferenceChanges(v1,[{ingredientRef:lamb.ingredientRef,operation:'set',quantity:{value:1,unit:'kg'}}],key);
+  const kept=core.applyReferenceChanges(v1,[{ingredientRef:lamb.ingredientRef,operation:'set',quantity:{value:1,unit:'kg'}}],key,RECEIPT);
   assert.deepEqual(kept.items.find(i=>i.ingredientRef===lamb.ingredientRef),{ingredientRef:lamb.ingredientRef,decision:'check',reference:{revision:1,requestId:key,quantity:{value:1,unit:'kg'}}});
-  assert.throws(()=>core.applyReferenceChanges(v1,[w.request('set',{value:1,unit:'kg'})],key),{code:'row-changed'});
+  assert.throws(()=>core.applyReferenceChanges(v1,[w.request('set',{value:1,unit:'kg'})],key,RECEIPT),{code:'row-changed'});
 });
 
 test('a retried request replays; the same key with another value or another row is refused',()=>{
   const w=world(),set=w.request('set',{value:3,unit:'kg'}),clear=w.request('clear'),key='req-000001';
   const radish={ingredientRef:w.row('萝卜').ingredientRef,snapshotRefs:w.row('萝卜').snapshotRefs,operation:'set',quantity:{value:1,unit:'kg'}};
-  const kind=(list,changes,id=key)=>core.classifyReferenceRequest(list,changes,id);
+  const kind=(list,changes,id=key,binding=RECEIPT)=>core.classifyReferenceRequest(list,changes,id,binding);
   assert.equal(kind(w.list,[set]),'fresh');
-  const saved=core.applyReferenceChanges(w.list,[set],key);
+  const saved=core.applyReferenceChanges(w.list,[set],key,RECEIPT);
   assert.equal(kind(saved,[set]),'replay');
   assert.equal(kind(saved,[{...set,quantity:{value:4,unit:'kg'}}]),'mismatch');
   assert.equal(kind(saved,[radish]),'mismatch','a key belongs to exactly the rows of its own request');
   assert.equal(kind(saved,[set,radish]),'mismatch');
   assert.equal(kind(saved,[radish],'req-000002'),'fresh');
-  const cleared=core.applyReferenceChanges(saved,[clear],key);
-  assert.equal(kind(cleared,[clear]),'replay');
-  assert.equal(kind(cleared,[set]),'mismatch');
+  const clearing={...RECEIPT,previewDigest:'2'.repeat(64)},cleared=core.applyReferenceChanges(saved,[clear],'req-000002',clearing);
+  assert.equal(kind(cleared,[clear],'req-000002',clearing),'replay');
+  assert.equal(kind(cleared,[set]),'replay','the set keeps its own receipt after the row was cleared under another key');
+  assert.equal(kind(cleared,[clear],key),'mismatch','the same key with another operation');
+});
+
+test('a receipt is kept with the list, not on the row: it outlives a later edit of its row, its clearing and a basis change',()=>{
+  const w=world(),set=value=>w.request('set',{value,unit:'kg'}),clear=w.request('clear');
+  const first={previewDigest:'1'.repeat(64),expectedBlobSha:BLOB},second={previewDigest:'2'.repeat(64),expectedBlobSha:'f'.repeat(40)};
+  const kind=(list,changes,key,binding)=>core.classifyReferenceRequest(list,changes,key,binding);
+  const saved=core.applyReferenceChanges(w.list,[set(3.25)],'req-first-0001',first);
+  assert.deepEqual(saved.referenceReceipts,[{requestId:'req-first-0001',...first,changes:[set(3.25)]}],'the receipt and the change land in the same list');
+  const edited=core.applyReferenceChanges(saved,[set(4.25)],'req-second-002',second);
+  assert.equal(edited.items.find(i=>i.reference).reference.requestId,'req-second-002','the row names the request that wrote it last');
+  assert.equal(kind(edited,[set(3.25)],'req-first-0001',first),'replay','the first answer was lost and comes back after the row was edited again');
+  assert.equal(kind(edited,[set(3.25)],'req-first-0001',{...first,previewDigest:'3'.repeat(64)}),'mismatch','the same key with another digest');
+  assert.equal(kind(edited,[set(3.25)],'req-first-0001',{...first,expectedBlobSha:'e'.repeat(40)}),'mismatch','the same key under another blob');
+  const cleared=core.applyReferenceChanges(edited,[clear],'req-third-0003',second);
+  for(const [changes,key,binding] of [[set(3.25),'req-first-0001',first],[set(4.25),'req-second-002',second]])assert.equal(kind(cleared,[changes],key,binding),'replay');
+  const moved=core.reconcileShoppingList(cleared,w.inputs,{...w.basis,sourceRevision:'c'.repeat(40)},w.inputs).list;
+  assert.equal(moved.items.some(i=>i.reference),false,'the values do not stand behind a new basis');
+  assert.deepEqual(moved.referenceReceipts,cleared.referenceReceipts,'the receipts stay with the list');
+  assert.equal(kind(moved,[set(3.25)],'req-first-0001',first),'replay');
+  // A row that still names a key the list has no receipt for cannot show what that request saved: refused, never applied twice.
+  const {referenceReceipts,...legacy}=edited;
+  assert.equal(kind(legacy,[set(4.25)],'req-second-002',second),'mismatch');
+  // A confirm always carries the digest and the blob its preview was cut from.
+  assert.throws(()=>core.applyReferenceChanges(w.list,[set(3)],'req-0000004'),{code:'invalid-request'});
+  // The list keeps a bounded number of receipts, the oldest first, one per key: of 121, the first 21 are gone.
+  let list=saved;
+  for(let index=0;index<120;index++)list=core.applyReferenceChanges(list,[set(1+index/1000)],`req-many-${String(index).padStart(4,'0')}`,second);
+  assert.equal(list.referenceReceipts.length,100);
+  assert.deepEqual([list.referenceReceipts[0].requestId,list.referenceReceipts.at(-1).requestId],['req-many-0020','req-many-0119']);
+  assert.equal(new Set(list.referenceReceipts.map(receipt=>receipt.requestId)).size,100);
 });

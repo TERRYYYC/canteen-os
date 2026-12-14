@@ -23,7 +23,7 @@ const rowNamed=zh=>{
   assert.ok(row,`row ${zh}`);return row;
 };
 const setOn=(list,ref,quantity,requestId='req-seeded-1')=>{const item=list.items.find(i=>i.ingredientRef===ref);
- return core.applyReferenceChanges(list,[{ingredientRef:ref,...(item.snapshotRefs?{snapshotRefs:item.snapshotRefs}:{}),operation:'set',quantity}],requestId);};
+ return core.applyReferenceChanges(list,[{ingredientRef:ref,...(item.snapshotRefs?{snapshotRefs:item.snapshotRefs}:{}),operation:'set',quantity}],requestId,{previewDigest:'0'.repeat(64),expectedBlobSha:'0'.repeat(40)});};
 const decide=(list,decisions)=>decisions.reduce((value,[ref,decision,bought])=>core.applyShoppingDecision(value,ref,decision,bought),list);
 
 /** Serves the three reference routes with the real core functions against the harness's saved list. */
@@ -42,10 +42,11 @@ function referenceService({catalog=()=>inputs(A)}={}){
    return json({ok:true,commit:saved.commit,preview,previewDigest:sha(core.referencePreviewBinding(preview))});
   }
   // Judged as the Worker judges it: a request the saved list already knows is answered as a replay before any lock is looked at.
-  if(core.classifyReferenceRequest(list,body.changes,body.requestId)==='replay')return json({ok:true,commit:saved.commit,blobSha:saved.blobSha,unchanged:true,replayed:true,warnings:[]});
+  const binding={previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha};
+  if(core.classifyReferenceRequest(list,body.changes,body.requestId,binding)==='replay')return json({ok:true,commit:saved.commit,blobSha:saved.blobSha,unchanged:true,replayed:true,warnings:[]});
   if(new Headers(init.headers).get('If-Match')!==saved.blobSha)return failure(409,'conflict');
   if(sha(core.referenceConfirmBinding(list,body.changes,body.expectedBlobSha))!==body.previewDigest)return failure(400,'invalid_selection');
-  const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(list,body.changes,body.requestId),commit,blobSha:`reference-${seq}`};
+  const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(list,body.changes,body.requestId,binding),commit,blobSha:`reference-${seq}`};
   sources.set(id,next);history.set(`${id}:${commit}`,next);
   return json({ok:true,commit,blobSha:next.blobSha,unchanged:false,replayed:false,warnings:[]});
  };
@@ -55,7 +56,7 @@ function referenceService({catalog=()=>inputs(A)}={}){
   /** The next confirm is saved, but its answer never arrives. */
   loseConfirm(){let once=true;behavior=r=>r==='/reference'&&once?(once=false,({sources,history,id,json})=>{
    const saved=sources.get(id),{body}=served.at(-1);
-   const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(saved.content,body.changes,body.requestId),commit,blobSha:`reference-${seq}`};
+   const commit=(++seq).toString(16).padStart(40,'0'),next={content:core.applyReferenceChanges(saved.content,body.changes,body.requestId,{previewDigest:body.previewDigest,expectedBlobSha:body.expectedBlobSha}),commit,blobSha:`reference-${seq}`};
    sources.set(id,next);history.set(`${id}:${commit}`,next);throw new TypeError('lost response');
   }):null;}};
 }

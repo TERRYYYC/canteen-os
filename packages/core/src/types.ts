@@ -502,13 +502,31 @@ export interface ShoppingPrevious { basis: ShoppingBasis; decision: ShoppingDeci
 /**
  * This list's own reference quantity for one row (ADR-0013 §4), saved beside the purchase decisions.
  * Keyed by the full basis: a basis change or a split/merged row does not carry it over.
- * No quantity means the row was cleared; the revision keeps counting. The requestId is the receipt of the
- * confirm that wrote it, so a retry of that request is recognised and nothing is written twice.
+ * No quantity means the row was cleared; the revision keeps counting. The requestId names the confirm that wrote
+ * it last. A retry of a confirmed request is answered from the list's referenceReceipts, and nothing is written twice.
  */
 export interface ShoppingReference {
   revision: number;
   requestId: string;
   quantity?: Quantity;
+}
+/** One row of a reference receipt: exactly what the confirm sent for that row, in the four fields a confirm carries. */
+export interface ShoppingReferenceReceiptRow {
+  ingredientRef: Id;
+  snapshotRefs?: Id[];
+  operation: "set" | "clear";
+  quantity?: Quantity;
+}
+/**
+ * What one confirmed reference request carried, kept with the list rather than on its rows. A row keeps only
+ * the last request that wrote it, so a retry whose answer was lost could not be answered once the row had been
+ * edited again, cleared or moved to another basis. The same key repeats only what is recorded here.
+ */
+export interface ShoppingReferenceReceipt {
+  requestId: string;
+  previewDigest: string;
+  expectedBlobSha: string;
+  changes: ShoppingReferenceReceiptRow[];
 }
 export interface ShoppingItem {
   ingredientRef: Id;
@@ -524,4 +542,6 @@ export interface ShoppingList {
   id: Id;
   basis: ShoppingBasis;
   items: ShoppingItem[];
+  /** The most recent confirmed reference requests, oldest first. Only the reference confirm writes it. */
+  referenceReceipts?: ShoppingReferenceReceipt[];
 }

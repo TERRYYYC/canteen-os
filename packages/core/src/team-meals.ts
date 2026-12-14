@@ -203,6 +203,9 @@ export function reconcileShoppingList(previous: ShoppingList, previousInputs: Te
   const result: ReconciledShoppingList = {
     list:createShoppingList(previous.id,nextBasis,nextInputs,previous.shoppingListVersion),added:[],removed:[],reviewRequired:[],retained:[],referencesCleared:[],
   };
+  // A value is keyed by the basis and does not stand behind the new one. The receipts are the list's and stay,
+  // so a retry of a confirmed request is still answered after the change.
+  if (previous.referenceReceipts?.length) result.list.referenceReceipts=clone(previous.referenceReceipts);
   // A reference is keyed by the full basis (ADR-0013 §4): the same basis keeps it, a new source revision or
   // a regrouped row does not. Either way it is reported, so the page can say what was dropped.
   const sameBasis=sameScope && previous.basis.sourceRevision===nextBasis.sourceRevision;

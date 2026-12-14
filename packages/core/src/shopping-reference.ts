@@ -8,7 +8,7 @@
  */
 import type {
   I18nString, Id, MealType, Quantity, ShoppingBasis, ShoppingItem, ShoppingList,
-  ShoppingReference, ShoppingSelection, Unit,
+  ShoppingReference, ShoppingReferenceReceipt, ShoppingReferenceReceiptRow, ShoppingSelection, Unit,
 } from './types.js';
 import { TeamMealsError, normalizeSelection } from './team-meals.js';
 import type { IngredientSource, TeamMealsProjection } from './team-meals.js';
@@ -132,6 +132,10 @@ export interface ReferenceChangeInput {
   quantity?: Quantity;
 }
 export type ReferenceRequestKind = 'fresh' | 'replay' | 'mismatch';
+/** What a confirm carries beside its rows: the digest of the preview it repeats and the blob its sheet was cut from. */
+export interface ReferenceConfirmBinding { previewDigest: string; expectedBlobSha: string }
+/** How many requests the list keeps receipts of. A retry answers from its receipt long after a lost answer; this is room for that, not a history. */
+export const REFERENCE_RECEIPTS_KEPT = 100;
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const own = <T>(map: Record<string, T>, key: string): T | undefined => Object.hasOwn(map, key) ? map[key] : undefined;
@@ -732,8 +736,11 @@ const isReferenceQuantity = (quantity: unknown): quantity is DefiniteQuantity =>
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && REFERENCE_UNITS.some(candidate => candidate === unit);
 };
 
-/** Check a confirm's rows against the saved list and find each one. Shared by apply and replay checks. */
-function locate(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string): { item: ShoppingItem; change: ReferenceChangeInput }[] {
+/**
+ * Check a confirm's rows against the saved list and find each one. The rows of a new request are checked here;
+ * a retry is answered from its receipt instead, whatever has since become of its rows.
+ */
+export function locateReferenceChanges(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string): { item: ShoppingItem; change: ReferenceChangeInput }[] {
   if (typeof requestId !== 'string' || !REFERENCE_REQUEST_ID.test(requestId)) {
     throw new TeamMealsError('invalid-request', '请求 ID 要 8 到 128 位，只能用字母、数字、点、下划线、冒号和短横线');
   }
@@ -758,36 +765,62 @@ function locate(list: ShoppingList, changes: ReferenceChangeInput[], requestId: 
   });
 }
 
+/**
+ * The binding every confirm carries. Both parts must be there, or a receipt could not be matched to what it
+ * recorded; their shape is the route's to check before the rows ever reach here.
+ */
+function readBinding(binding: ReferenceConfirmBinding): ReferenceConfirmBinding {
+  const { previewDigest, expectedBlobSha } = binding ?? {};
+  if (typeof previewDigest !== 'string' || !previewDigest || typeof expectedBlobSha !== 'string' || !expectedBlobSha) {
+    throw new TeamMealsError('invalid-request', '确认要带预览摘要和切表时的 blob');
+  }
+  return { previewDigest, expectedBlobSha };
+}
+
+/** A confirm's rows as its receipt records them: the four fields, snapshots sorted, the amount as value and unit. */
+const receiptOf = (requestId: string, binding: ReferenceConfirmBinding, changes: ReferenceChangeInput[]): ShoppingReferenceReceipt => ({
+  requestId, previewDigest: binding.previewDigest, expectedBlobSha: binding.expectedBlobSha,
+  changes: changes.map(change => ({
+    ingredientRef: change.ingredientRef, ...(change.snapshotRefs ? { snapshotRefs: sortedRefs(change.snapshotRefs) } : {}),
+    operation: change.operation, ...(change.quantity ? { quantity: { value: change.quantity.value, unit: change.quantity.unit } } : {}),
+  })),
+});
+
 /** The list as it would be after one confirmed request. The input list is not modified. */
-export function applyReferenceChanges(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string): ShoppingList {
+export function applyReferenceChanges(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string, binding: ReferenceConfirmBinding): ShoppingList {
+  const recorded = readBinding(binding);
   const result = clone(list);
-  for (const { item, change } of locate(list, changes, requestId)) {
+  const located = locateReferenceChanges(list, changes, requestId);
+  for (const { item, change } of located) {
     const target = result.items.find(candidate => candidate.ingredientRef === item.ingredientRef)!;
     target.reference = {
       revision: (target.reference?.revision ?? 0) + 1, requestId,
       ...(change.operation === 'set' ? { quantity: { value: change.quantity!.value, unit: change.quantity!.unit } } : {}),
     };
   }
+  // The receipt lands in the same write as the rows it names, and it belongs to the list rather than to a row: a row
+  // keeps only the request that wrote it last, while a retry of any recorded request must still be answered.
+  result.referenceReceipts = [
+    ...(list.referenceReceipts ?? []).filter(receipt => receipt.requestId !== requestId),
+    receiptOf(requestId, recorded, located.map(entry => entry.change)),
+  ].slice(-REFERENCE_RECEIPTS_KEPT);
   return result;
 }
 
 /**
- * Whether a request carrying `requestId` is new, is a retry of a request already saved with exactly
- * these rows, or reuses a key for different content (which must be refused, not applied twice).
+ * Whether a request carrying `requestId` is new, is a retry of a request already saved with exactly this
+ * content, or reuses a key for something else (which must be refused, not applied twice). The receipt is read
+ * before anything is judged about the saved list, so a retry is answered after its rows were edited again,
+ * cleared or moved to another basis, and a key reused with another digest, blob or rows is refused.
  */
-export function classifyReferenceRequest(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string): ReferenceRequestKind {
-  const located = locate(list, changes, requestId);
-  const rows = new Set(located.map(entry => entry.item));
-  // A key belongs to the rows of its own request and to no other row.
-  if (list.items.some(item => item.reference?.requestId === requestId && !rows.has(item))) return 'mismatch';
-  const mine = located.filter(entry => entry.item.reference?.requestId === requestId);
-  if (!mine.length) return 'fresh';
-  if (mine.length !== located.length) return 'mismatch';
-  for (const { item, change } of located) {
-    const saved = item.reference!;
-    if (change.operation === 'set') {
-      if (!saved.quantity || saved.quantity.value !== change.quantity!.value || saved.quantity.unit !== change.quantity!.unit) return 'mismatch';
-    } else if (saved.quantity) return 'mismatch';
+export function classifyReferenceRequest(list: ShoppingList, changes: ReferenceChangeInput[], requestId: string, binding: ReferenceConfirmBinding): ReferenceRequestKind {
+  if (typeof requestId !== 'string' || !REFERENCE_REQUEST_ID.test(requestId)) {
+    throw new TeamMealsError('invalid-request', '请求 ID 要 8 到 128 位，只能用字母、数字、点、下划线、冒号和短横线');
   }
-  return 'replay';
+  if (!Array.isArray(changes) || !changes.length) throw new TeamMealsError('empty-changes', '没有要保存的行');
+  const receipt = list.referenceReceipts?.find(entry => entry.requestId === requestId);
+  if (receipt) return canonical(receipt) === canonical(receiptOf(requestId, readBinding(binding), changes)) ? 'replay' : 'mismatch';
+  // A row still naming the key, with no receipt to show what that request saved: refused, never applied a second time.
+  if (list.items.some(item => item.reference?.requestId === requestId)) return 'mismatch';
+  return 'fresh';
 }

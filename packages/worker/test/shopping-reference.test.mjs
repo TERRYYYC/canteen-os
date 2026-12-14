@@ -186,7 +186,10 @@ test('confirm writes exactly the previewed rows under the same lock and reports 
   const expected=w.list.items.map(item=>item.ingredientRef===lamb.ingredientRef
     ?{...item,reference:{revision:1,requestId:REQUEST,quantity:{value:3,unit:'kg'}}}:item);
   assert.deepEqual(saved.items,expected,'only the named row gains a reference; basis, snapshots and decisions are the same');
-  assert.equal(w.repo.fileText(PATH),stableSerialize({...w.list,items:expected}),'untouched rows keep their exact bytes');
+  // The saved file is the list with that one row and, beside it, the receipt of the request that wrote it.
+  assert.equal(w.repo.fileText(PATH),stableSerialize({...w.list,items:expected,referenceReceipts:[
+    {requestId:REQUEST,previewDigest:preview.body.previewDigest,expectedBlobSha:template.expectedBlobSha,changes:confirmBody(template,preview.body).changes}]}),
+    'untouched rows keep their exact bytes');
   for(const [path,text] of Object.entries(w.files))assert.equal(w.repo.fileText(path),text,'no knowledge source changes');
   // The row is back in the next template only as a stored value; the fill columns stay blank.
   const again=(await w.get('buyer','/reference-template')).body.template;
@@ -364,6 +367,57 @@ test('the whole-list endpoint never creates, forges or drops a reference',async(
     assert.equal(r.body.errors[0].path,`/items/${after.items.findIndex(item=>item.ingredientRef===lamb.ingredientRef)}/reference`);
     assert.equal(w.repo.writeCalls().length,writes);assert.deepEqual(w.stored(),after);
   }
+});
+
+test('a receipt outlives a later edit of its row, its clearing and a basis change; only what it recorded replays',async()=>{
+  const w=await opened();
+  /** Preview, confirm under `key`, and keep exactly what was sent. */
+  const save=async(text,key)=>{
+    const {template,preview}=await drill(w,{text}),body=confirmBody(template,preview.body,key),headers=locked(template.expectedBlobSha);
+    const res=await w.post('buyer','/reference',body,headers);
+    assert.equal(res.status,200,JSON.stringify(res.body));return {body,headers,res};
+  };
+  const send=sent=>w.post('buyer','/reference',sent.body,sent.headers);
+  const keys=['req-lamb-three-01','req-lamb-four-002','req-lamb-clear-03'];
+  const three=await save('羊腩参考三公斤',keys[0]),four=await save('羊腩参考四公斤',keys[1]);
+  const lambRef=three.body.changes[0].ingredientRef;
+  assert.deepEqual(w.stored().items.find(item=>item.ingredientRef===lambRef).reference,{revision:2,requestId:keys[1],quantity:{value:4,unit:'kg'}});
+  const writes=heads(w);
+  const lost=await send(three);
+  assert.deepEqual([lost.status,lost.body.replayed,lost.body.unchanged],[200,true,true],'the first answer was lost; it comes back after the row was edited again');
+  const clear=await save('清除羊腩本次参考量',keys[2]);
+  for(const sent of [three,four]){const again=await send(sent);assert.deepEqual([again.status,again.body.replayed],[200,true],JSON.stringify(again.body));}
+  // A new basis: the value goes, the receipt stays with the list.
+  const revision=w.repo.commit({...w.files,[PATH]:w.repo.fileText(PATH),'data/notes/later.txt':'later head'});
+  const moved=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':clear.res.body.blobSha},
+    body:{...w.stored(),items:w.stored().items.map(({reference,...item})=>item),basis:{sourceRevision:revision,selection:SELECTION}}});
+  assert.equal(moved.status,200,JSON.stringify(moved.body));
+  assert.deepEqual([w.stored().items.some(item=>'reference' in item),w.stored().referenceReceipts.map(receipt=>receipt.requestId)],[false,keys]);
+  for(const sent of [three,four,clear]){const again=await send(sent);assert.deepEqual([again.status,again.body.replayed],[200,true],'after the basis change');}
+  assert.equal(heads(w),writes+2,'only the clearing and the basis change were written');
+  // The key may repeat only what it recorded. Another digest or another blob is the key's own conflict, judged before the lock.
+  const now=moved.body.blobSha;
+  const otherDigest=await w.post('buyer','/reference',{...three.body,previewDigest:'0'.repeat(64),expectedBlobSha:now},locked(now));
+  assert.deepEqual([otherDigest.status,otherDigest.body.errors[0].code],[409,'request_mismatch']);
+  const otherBlob=await w.post('buyer','/reference',{...three.body,expectedBlobSha:now},locked(now));
+  assert.deepEqual([otherBlob.status,otherBlob.body.errors[0].code],[409,'request_mismatch']);
+  assert.equal(heads(w),writes+2,'the refused keys wrote nothing');
+  // The whole-list route never takes receipts from the document: one that leaves them out keeps what is saved, another's is refused.
+  const {referenceReceipts,...bare}=w.stored();
+  const decision=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':now},body:{...bare,items:bare.items.map((item,index)=>index?item:{...item,decision:'available'})}});
+  assert.equal(decision.status,200,JSON.stringify(decision.body));
+  assert.deepEqual(w.stored().referenceReceipts.map(receipt=>receipt.requestId),keys,'a document without the receipts keeps them');
+  const forged=await call(worker,w.env,'POST',BASE,{headers:{...bearer('buyer'),'If-Match':decision.body.blobSha},body:{...w.stored(),referenceReceipts:[]}});
+  assert.deepEqual([forged.status,forged.body.errors[0].code,forged.body.errors[0].path],[400,'invalid_selection','/referenceReceipts']);
+  assert.deepEqual(w.stored().referenceReceipts.map(receipt=>receipt.requestId),keys);
+  const again=await send(three);
+  assert.deepEqual([again.status,again.body.replayed],[200,true],'the decision did not touch the receipt');
+  // A list that does not exist yet has no receipt to carry.
+  const repo=new FakeRepo(),kitchenFiles=kitchen(repo),{env}=makeEnv(repo);
+  const created=await call(worker,env,'POST',BASE,{headers:{...bearer('buyer'),'If-None-Match':'*'},
+    body:{...core.createShoppingList(LIST,kitchenFiles.basis,kitchenFiles.inputs,'2'),referenceReceipts:w.stored().referenceReceipts}});
+  assert.deepEqual([created.status,created.body.errors[0].code,created.body.errors[0].path],[400,'invalid_selection','/referenceReceipts']);
+  assert.equal(repo.writeCalls().length,0);
 });
 
 test('a basis change does not carry references: the old value is named, and the reviewed list saves without it',async()=>{

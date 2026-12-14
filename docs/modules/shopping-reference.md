@@ -18,12 +18,19 @@ created: 2026-12-14
 | 字段 | 含义 |
 |---|---|
 | `revision` | 这一行参考量的第几次写入，从 1 起每次加一 |
-| `requestId` | 写下它的那次确认的幂等键，同时是回执；`^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$` |
+| `requestId` | 最后写下它的那次确认的幂等键；`^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$`。重试是否答已保存，看清单一级的 `referenceReceipts`，不看这一格 |
 | `quantity?` | 确定数值，单位限于 `g kg ml l pcs pack tbsp tsp pinch`；不带表示这一行已清除 |
 
 身份是 `listId + 完整基准（sourceRevision 与 selection）+ ingredientRef + snapshotRefs（v2）`。换基准或行被拆并后不沿用；同基准下改购买判断保留。v1 清单没有这个字段时照旧重开，v1 的行身份是 `ingredientRef` 单独一个。没有参考量的清单不带这个字段，读写和改动前一样。
 
-`reconcileShoppingList` 在基准变化时丢掉保留行上的参考量，并在 `referencesCleared` 里逐行报告（`ingredientRef`、`snapshotRefs?`、`quantity`）；输入不被修改。
+`reconcileShoppingList` 在基准变化时丢掉保留行上的参考量，并在 `referencesCleared` 里逐行报告（`ingredientRef`、`snapshotRefs`、`quantity`）；输入不被修改。
+
+`ShoppingList.referenceReceipts?`，定义在 `#/$defs/ShoppingReferenceReceipt`，类型 `ShoppingReferenceReceipt`：最近若干次确认各自原样带了什么，旧的在前，最多 100 条。每条是 `requestId`、`previewDigest`、`expectedBlobSha` 和 `changes`（每行只有确认带的四个字段，成员快照排好序）。
+
+- 行上只留最后写下它的那次请求，所以回执属于清单，不属于行。同一行再编辑、清除或换基准之后，重试之前那次请求仍按这里记录的内容回答。
+- 只由参考量确认写入，和它各行的改动同一次提交落盘。换基准时值不沿用，回执跟着清单走。
+- 整份清单保存接口不从文档里收回执：文档不带就保留已存的，带了但和已存的不同是 `400 invalid_selection`，路径 `/referenceReceipts`；新建清单不能带。
+- 没有确认过参考量的清单不带这个字段，读写和改动前一样。
 
 ## 模板（`shopping-reference-draft/1`）
 
@@ -104,20 +111,21 @@ created: 2026-12-14
 1. 形状：未知字段、版本、`expectedBlobSha`、`requestId`、`previewDigest`、基准、行 → `400 invalid_selection`（带路径）。
 2. 锁和键：`If-Match` 必须等于 `expectedBlobSha`；`If-None-Match` 拒绝。
 3. 读保存的清单；找不到 → `404 not_found`。
-4. 版本和完整基准不同 → `409 stale_template`。
-5. **请求键先于锁**：这一行已经带着同一个 `requestId` 且内容相同 → 直接答 `replayed`，不再看锁，不写第二次；同一个键配了别的值、别的操作或别的行 → `409 request_mismatch`。
-6. 保存的 blob 不等于 `expectedBlobSha` → `409 conflict`（别人先保存了）。
-7. 摘要：用保存的清单和这些行重建绑定文本（按整份就绪、逐行都是 `ready`），不等于 `previewDigest` → `400`「确认的行和预览不一致」。有待补行的预览只确认它就绪的行，也落在这里。
-8. 某一行保存后和现在完全一样 → `400`「这一行没有要保存的变化」。
-9. 应用、校验整份清单、`commitSingleFile` 条件写。并发撞上时重读一次：如果此时它自己已经落盘，答 `replayed`；否则 `409 conflict`。
+4. **请求键先于一切对清单的判断**：清单的 `referenceReceipts` 里有同一个 `requestId`，且预览摘要、`expectedBlobSha` 和各行都和记录的逐项相同 → 直接答 `replayed`，不再看基准、锁和这一行现在的样子，不写第二次。这一步在换基准和判断当前 blob 之前，所以同一行再编辑、清除或换基准之后重试，答的仍是已保存。
+5. 同一个键配了别的摘要、别的 blob、别的值、别的操作或别的行 → `409 request_mismatch`。行上还留着这个键、清单里却没有它的回执（旧数据或已被挤出的记录）→ 同样拒绝，不当成新请求。
+6. 新请求：版本和完整基准不同 → `409 stale_template`；行不在清单里、成员快照不一致、数量不合法或同一行提交两次 → `400`（带路径）。
+7. 保存的 blob 不等于 `expectedBlobSha` → `409 conflict`（别人先保存了）。
+8. 摘要：用保存的清单和这些行重建绑定文本（按整份就绪、逐行都是 `ready`），不等于 `previewDigest` → `400`「确认的行和预览不一致」。有待补行的预览只确认它就绪的行，也落在这里。
+9. 某一行保存后和现在完全一样 → `400`「这一行没有要保存的变化」。
+10. 应用、校验整份清单、`commitSingleFile` 条件写。各行和这次的回执在同一次提交里落盘。并发撞上时重读一次：如果此时它自己已经落盘，答 `replayed`；否则 `409 conflict`。
 
 写入是单个文件的一把锁，和购买判断、整份清单保存共用。提交说明 `data(shopping-list): 更新本次参考量 <编号>`，审计日志记角色和端点，不记请求体。
 
 ## 整份清单保存接口（`POST /shopping-list/:id`）对参考量的规矩
 
-- 新建清单：任何一行带 `reference` 都拒绝，`400 invalid_selection`，路径 `/items/<i>/reference`。
-- 同基准：省略 `reference` 表示保留已存的；带了但和已存的不同 → 拒绝。所以改购买判断不会冲掉参考量，也没法借这个接口写参考量。
-- 换基准：带过来的参考量如果正是新旧清单唯一的差别 → `409 reference_stale`，逐行给路径，提示重新口述或填写；页面的做法是先丢掉再保存，并点名这些行。
+- 新建清单：任何一行带 `reference` 都拒绝，`400 invalid_selection`，路径 `/items/<i>/reference`；带 `referenceReceipts` 同样拒绝，路径 `/referenceReceipts`。
+- 同基准：省略 `reference` 表示保留已存的；带了但和已存的不同 → 拒绝。所以改购买判断不会冲掉参考量，也没法借这个接口写参考量。`referenceReceipts` 是同一条规矩。
+- 换基准：带过来的参考量如果正是新旧清单唯一的差别 → `409 reference_stale`，逐行给路径，提示重新口述或填写；页面的做法是先丢掉再保存，并点名这些行。保存下来的清单带着原来的回执。
 
 ## 采购页
 
@@ -136,8 +144,8 @@ created: 2026-12-14
 
 | 层 | 测试 | 覆盖 |
 |---|---|---|
-| core | `packages/core/test/shopping-reference.test.mjs`（12） | 模板与 CSV、两句演练、七种分流、范围、跨餐合并行展开来源与整行确认（设定和清除）、绑定、换基准不带走、条件应用、重放与同键异值 |
-| Worker | `packages/worker/test/shopping-reference.test.mjs`（13） | 三条路由、确认前零写入、重放先于锁、并发冲突、拆并行、跨餐合并行从资料版本读出来源并拦下、整份入口的拒绝与保留、v1、权限 |
+| core | `packages/core/test/shopping-reference.test.mjs`（13） | 模板与 CSV、两句演练、七种分流、范围、跨餐合并行展开来源与整行确认（设定和清除）、绑定、换基准不带走、条件应用、回执跟着清单走（同一行再编辑、清除、换基准之后重试；同键换摘要或 blob 拒绝；条数上限） |
+| Worker | `packages/worker/test/shopping-reference.test.mjs`（15） | 三条路由、确认前零写入、重放先于锁、并发冲突、拆并行、跨餐合并行从资料版本读出来源并拦下、整份入口的拒绝与保留、回执：同一行再编辑、清除、换基准之后重试，同键换摘要或 blob 拒绝，整份保存接口不收回执、新建不能带、v1、权限 |
 | 页面 | `packages/web/test/team-meals-pages-reference.test.mjs`（13） | 回显、口述到确认、手填、换算建议、同名、跨餐合并行展开来源与按整行采用/清除、清除、取消、过期与冲突、未保存时禁用、丢失应答重试、三语、四列、换基准点名、复制不夹带 |
 | Skill | `skills/spoken-shopping-reference/scripts/reference.test.mjs`（10） | 真实 Worker 经真实 HTTP 加命令行：导出、主帖原话、四字段确认、重放、撤销、跨餐合并行与 `--whole-row`、分流、CSV 与 JSON 手填、过期锁、改过的预览、同键异值、钥匙不外露 |
 

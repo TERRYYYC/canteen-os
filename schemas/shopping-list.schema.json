@@ -22,6 +22,14 @@
       "items": {
         "$ref": "#/$defs/ShoppingItem"
       }
+    },
+    "referenceReceipts": {
+      "type": "array",
+      "maxItems": 100,
+      "description": "最近若干次参考量确认的回执，旧的在前，最多 100 条。只由参考量确认写入，和它各行的改动同一次提交落盘；换基准后参考量的值不沿用，回执跟着清单走。整份清单保存接口不从文档里收它，只保留已存的",
+      "items": {
+        "$ref": "#/$defs/ShoppingReferenceReceipt"
+      }
     }
   },
   "required": [
@@ -32,6 +40,69 @@
   ],
   "additionalProperties": false,
   "$defs": {
+    "ShoppingReferenceReceiptRow": {
+      "type": "object",
+      "description": "回执里的一行：那次确认为这一行原样发了什么，只有确认带的四个字段",
+      "properties": {
+        "ingredientRef": {
+          "$ref": "common.schema.json#/$defs/Id"
+        },
+        "snapshotRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Id"
+          },
+          "minItems": 1
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "set",
+            "clear"
+          ]
+        },
+        "quantity": {
+          "$ref": "common.schema.json#/$defs/Quantity"
+        }
+      },
+      "required": [
+        "ingredientRef",
+        "operation"
+      ],
+      "additionalProperties": false
+    },
+    "ShoppingReferenceReceipt": {
+      "type": "object",
+      "description": "一次参考量确认原样带了什么：幂等键、预览摘要、切表时的 blob 和各行。同一键重试时这些逐项相同才答已保存、不再写第二次；换了摘要、blob 或行都拒绝。行上只留最后写下它的那次请求，回执属于清单，所以同一行再编辑、清除或换基准之后，重试仍能答上来",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$"
+        },
+        "previewDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "expectedBlobSha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/ShoppingReferenceReceiptRow"
+          }
+        }
+      },
+      "required": [
+        "requestId",
+        "previewDigest",
+        "expectedBlobSha",
+        "changes"
+      ],
+      "additionalProperties": false
+    },
     "ShoppingSelection": {
       "type": "object",
       "properties": {
@@ -130,7 +201,7 @@
           "requestId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$",
-            "description": "确认提交的幂等键：同一键重试沿用原结果，同键异值拒绝"
+            "description": "最后写下这一行的那次确认的幂等键。重试是否答已保存，看清单一级的 referenceReceipts 里记下的原请求内容"
           },
           "quantity": {
             "$ref": "common.schema.json#/$defs/Quantity"

@@ -11,11 +11,11 @@
  */
 import {
   REFERENCE_DRAFT_FORMAT, REFERENCE_REQUEST_ID, applyReferenceChanges, classifyReferenceRequest,
-  exportReferenceTemplate, normalizeSelection, previewReferenceChanges, projectTeamMeals, referenceConfirmBinding,
+  exportReferenceTemplate, locateReferenceChanges, normalizeSelection, previewReferenceChanges, projectTeamMeals, referenceConfirmBinding,
   referencePreviewBinding, referenceUses, TeamMealsError,
 } from '@canteenos/core';
 import type {
-  Quantity, ReferenceChangeInput, ReferenceRequestKind, ReferenceTemplate, ShoppingBasis, ShoppingList, TeamMealInputs,
+  Quantity, ReferenceChangeInput, ReferenceConfirmBinding, ReferenceRequestKind, ReferenceTemplate, ShoppingBasis, ShoppingList, TeamMealInputs,
 } from '@canteenos/core';
 import type { Ctx } from '../context.js';
 import { githubClient } from '../context.js';
@@ -188,8 +188,10 @@ export async function handleShoppingReferencePreview(ctx: Ctx): Promise<unknown>
 
 /**
  * Confirm one preview. Order of checks, each before anything is written: shape, lock and key, the saved list,
- * the request key (a retry answers from what is saved and is never blocked by its own stale lock), the preview
- * digest, then the rows themselves. The same checks run again inside the commit against the same head.
+ * the request key (a retry answers from the receipt saved with the list and is never blocked by what has since
+ * become of its rows, its basis or its own stale lock; a key reused for something else is refused here too),
+ * the basis, the rows, the preview digest, then the rows' values. The same checks run again inside the commit
+ * against the same head.
  */
 export async function handleShoppingReferenceConfirm(ctx: Ctx): Promise<unknown> {
   const id = assertId(ctx.params.id ?? '');
@@ -205,6 +207,7 @@ export async function handleShoppingReferenceConfirm(ctx: Ctx): Promise<unknown>
   if (typeof body.previewDigest !== 'string' || !SHA256.test(body.previewDigest)) throw malformed('/previewDigest', 'previewDigest');
   const basis = readBasis(body.basis, '/basis');
   const changes = readChanges(body.changes);
+  const binding: ReferenceConfirmBinding = { previewDigest: body.previewDigest, expectedBlobSha };
 
   // The list's own lock: one saved blob, and the same one the sheet was cut from.
   const precondition = writePrecondition(ctx.request.headers);
@@ -216,13 +219,16 @@ export async function handleShoppingReferenceConfirm(ctx: Ctx): Promise<unknown>
   const gh = githubClient(ctx), path = entityPath('shopping-list', id);
   const { load, read } = readerFor(gh, id, path);
   const assess = async (loaded: Loaded): Promise<'replay' | Uint8Array> => {
-    if (shoppingListVersion !== loaded.list.shoppingListVersion || !sameValue(normalizedBasis(basis), loaded.list.basis)) throw conflictWords('stale_template');
-    // The key is judged before the lock: a retry of a request that did land answers from what is saved,
-    // even though its own lock is the blob from before that write.
+    // The key is read first, before the basis and the lock. A retry answers from the receipt that landed with its own
+    // write, so it is still answered after the row was edited again, cleared or moved to another basis, and after its
+    // own lock has gone stale. Only what the receipt recorded counts: another digest, blob or rows is the key's conflict.
     let kind: ReferenceRequestKind;
-    try { kind = classifyReferenceRequest(loaded.raw, changes, requestId); } catch (error) { translate(error); }
+    try { kind = classifyReferenceRequest(loaded.raw, changes, requestId, binding); } catch (error) { translate(error); }
     if (kind === 'mismatch') throw conflictWords('request_mismatch');
     if (kind === 'replay') return 'replay';
+    if (shoppingListVersion !== loaded.list.shoppingListVersion || !sameValue(normalizedBasis(basis), loaded.list.basis)) throw conflictWords('stale_template');
+    // A new request's rows must stand as they are in the list saved now.
+    try { locateReferenceChanges(loaded.raw, changes, requestId); } catch (error) { translate(error); }
     if (loaded.blobSha !== expectedBlobSha) throw fail('conflict');
     // The digest is the preview's ready rows rebuilt from what is saved: a confirm edited after the preview fails here.
     if (await sha256Hex(referenceConfirmBinding(loaded.raw, changes, expectedBlobSha)) !== body.previewDigest) {
@@ -234,7 +240,7 @@ export async function handleShoppingReferenceConfirm(ctx: Ctx): Promise<unknown>
         : !!saved?.quantity && !!change.quantity && saved.quantity.value === change.quantity.value && saved.quantity.unit === change.quantity.unit;
       if (same) throw refusal('invalid_selection', [{ path: `/changes/${index}`, words: WORDS.nothing_to_save }]);
     }
-    const next = applyReferenceChanges(loaded.raw, changes, requestId);
+    const next = applyReferenceChanges(loaded.raw, changes, requestId, binding);
     const validation = validateEntity('shopping-list', next);
     if (!validation.valid) throw fail('invalid_source', { path: path });
     return new TextEncoder().encode(stableSerialize(next));
