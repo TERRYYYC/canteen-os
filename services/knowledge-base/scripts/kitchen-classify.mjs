@@ -8,13 +8,15 @@
 //   node scripts/kitchen-classify.mjs report --api http://127.0.0.1:4390 --dir <plan dir>
 //
 // Options: --generator claude|file (default claude), --model <id>, --batch-size 6, --max-rows 110,
-// --concurrency 1, --no-retry-conflicts, --yes. With --generator file the job writes batches/NNN/input.json and stops
-// until an agent writes output.json next to it. With claude it first states the scope, the fields sent and a cost
-// bound, and calls the model only with --yes (nothing is billed by imports or by a run without it).
+// --concurrency 1, --no-retry-conflicts, --yes, --cost-log <file>. With --generator file the job writes
+// batches/NNN/input.json and stops until an agent writes output.json next to it. With claude it first states the scope,
+// the fields sent and a cost bound, and calls the model only with --yes (nothing is billed by imports or by a run without
+// it). Each finished call's cost goes into state.json, and with --cost-log also onto one line of that file, the moment the
+// call returns; a cost the CLI does not report is null (unknown), never 0.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +56,7 @@ function options(argv) {
     else if (flag === '--concurrency') opts.concurrency = Number(value());
     else if (flag === '--no-retry-conflicts') opts.retryConflicts = false;
     else if (flag === '--yes') opts.yes = true;
+    else if (flag === '--cost-log') opts.costLog = resolve(value());
     else throw new Error(`Unknown option ${flag}`);
   }
   if (!['run', 'report'].includes(command)) throw new Error('Command must be run or report');
@@ -184,14 +187,23 @@ function extractJson(text) {
   return JSON.parse(trimmed.slice(start, end + 1));
 }
 // No tools, no MCP servers, no saved session, no project instructions: the model only answers with JSON.
-async function generateClaude(input, instructions, opts, note) {
+// What one call cost is recorded the moment it returns, before its answer is read, so a run interrupted later keeps it; a
+// cost the CLI does not report is unknown (null), never 0 (Astra, thread_mxmm4ezkthgccybt#0001797236354725-000763-05319f7b).
+async function generateClaude(input, instructions, opts, note, record) {
   const cwd = await mkdtemp(join(tmpdir(), 'kitchen-gen-'));
   try {
     const args = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--system-prompt', instructions, ...(opts.model ? ['--model', opts.model] : [])];
     const message = `${note ? `${note}\n\n` : ''}${JSON.stringify(input)}`;
-    const envelope = JSON.parse(await run('claude', args, message, { cwd, timeoutMs: 15 * 60 * 1000 }));
+    let envelope;
+    try { envelope = JSON.parse(await run('claude', args, message, { cwd, timeoutMs: 15 * 60 * 1000 })); } catch (error) {
+      // The call ran but said nothing readable about its cost (a failure, a timeout, an unreadable reply): unknown.
+      if (error.code !== 'ENOENT') await record({ model: opts.model ?? 'default', costUSD: null, error: String(error.message).slice(0, 200) });
+      throw error;
+    }
+    const meta = { model: Object.keys(envelope.modelUsage ?? {})[0] ?? opts.model ?? 'default', costUSD: typeof envelope.total_cost_usd === 'number' ? envelope.total_cost_usd : null, durationMs: envelope.duration_ms ?? null };
+    await record(meta);
     if (envelope.is_error || envelope.subtype !== 'success') throw new Error(`generator error: ${String(envelope.result).slice(0, 300)}`);
-    return { output: extractJson(envelope.result), meta: { model: Object.keys(envelope.modelUsage ?? {})[0] ?? opts.model ?? 'default', costUSD: envelope.total_cost_usd ?? 0, durationMs: envelope.duration_ms ?? 0 } };
+    return { output: extractJson(envelope.result), meta };
   } finally { await rm(cwd, { recursive: true, force: true }); }
 }
 
@@ -261,14 +273,19 @@ async function processBatch(opts, state, index, instructions) {
     } else {
       let note = '', answered = false, lastError;
       for (let attempt = 1; attempt <= 3 && !answered; attempt++) {
+        const record = async meta => {
+          if (meta.costUSD === null) state.costUnknownCalls = (state.costUnknownCalls ?? 0) + 1; else state.cost = (state.cost ?? 0) + meta.costUSD;
+          await writeJson(join(opts.dir, 'state.json'), state);
+          if (opts.costLog) await appendFile(opts.costLog, `${JSON.stringify({ at: new Date().toISOString(), plan: state.id, batch: index + 1, attempt, model: meta.model, costUSD: meta.costUSD,
+            ...(meta.error ? { error: meta.error } : {}) })}\n`, { mode: 0o600 });
+        };
         try {
           const started = Date.now();
-          const { output, meta } = await generateClaude(input, instructions, opts, note);
-          state.cost = (state.cost ?? 0) + meta.costUSD;
+          const { output, meta } = await generateClaude(input, instructions, opts, note, record);
           await writeJson(join(folder, `output-${attempt}.json`), { meta, output });
           body = request(subjects, output, { ...GENERATOR, model: meta.model, instructions: instructionsHash });
           answered = true;
-          log(`batch ${index + 1}: generated in ${Math.round((Date.now() - started) / 1000)}s, $${meta.costUSD.toFixed(2)}`);
+          log(`batch ${index + 1}: generated in ${Math.round((Date.now() - started) / 1000)}s, ${meta.costUSD === null ? 'cost unknown' : `$${meta.costUSD.toFixed(2)}`}`);
         } catch (error) {
           lastError = error;
           note = `上一次的回答不合要求（${String(error.message).slice(0, 300)}）。请按规则为每道菜、每一行完整作答，只输出 JSON。`;
@@ -329,7 +346,7 @@ async function report(opts, run) {
     ...(run ? ['## 本轮作业状态', '', ...passLine(`首轮（计划 ${run.plan}）`, run.first), ...(run.retry ? passLine('名称冲突重试', run.retry) : ['- 名称冲突重试：尚未规划']),
       ...(run.tooLong?.length ? [`- 过长未送出（整道待人工）：${run.tooLong.join('、')}`] : []),
       ...(run.retryTooLong?.length ? [`- 名称冲突重试加上提示后过长，未送出（整道待人工）：${run.retryTooLong.join('、')}`] : []),
-      `- 模型费用：$${run.costUSD}`, ''] : []),
+      `- 模型费用：$${run.costUSD}${run.costUnknownCalls ? `，另有 ${run.costUnknownCalls} 次调用费用未知` : ''}`, ''] : []),
     `标准食材映射：建议 ${value.proposals.groups} 组 / ${value.proposals.rows} 行（其中名称冲突 ${value.proposals.conflicts} 组），待师傅或管理员整批采纳；已采纳规则 ${value.adoptedRules} 条，标准食材 ${value.standardIngredients.total} 个；人工逐行决定 ${value.humanDecisions} 条。归类批次 ${value.batches} 个。`, '',
     `## 未决项（${value.pending.length} 道菜）`, ''];
   for (const item of value.pending) {
@@ -353,7 +370,7 @@ async function main() {
     const rowGap = (view, row) => view.gaps.some(gap => gap.startsWith(`row:${row.rowId}.`));
     const planned = plan(views, opts, rowGap);
     state = { id: sha256(`${opts.api}${Date.now()}`).slice(0, 12), planVersion: PLAN_VERSION, startedAt: new Date().toISOString(), instructions: sha256(instructions),
-      collected: { subjects: views.length, rows: views.reduce((sum, v) => sum + v.rows.length, 0) }, batches: planned.batches, tooLong: planned.tooLong, cost: 0 };
+      collected: { subjects: views.length, rows: views.reduce((sum, v) => sum + v.rows.length, 0) }, batches: planned.batches, tooLong: planned.tooLong, cost: 0, costUnknownCalls: 0 };
     await writeJson(statePath, state);
     log(`collected ${views.length} subjects with gaps into ${state.batches.length} batches`);
   } else {
@@ -397,13 +414,14 @@ async function main() {
       const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches };
       second = await execute({ ...opts, dir: join(opts.dir, 'retry') }, retryState, instructions);
       state.cost = retryState.cost;
+      state.costUnknownCalls = retryState.costUnknownCalls;
       await writeJson(statePath, state);
       if (second.waiting.length) { log(`waiting for agent answers in:\n${second.waiting.join('\n')}`); await report(opts, status(opts, state)); return; }
     }
   } else if (opts.retryConflicts) log('the name-conflict retry waits until the failed batches above go through');
   const value = await report(opts, status(opts, state));
   const failed = first.failed + second.failed;
-  log(`done: failed batches ${failed}${second.failed ? ` (name-conflict retry ${second.failed})` : ''}, generator cost $${(state.cost ?? 0).toFixed(2)}, open dishes ${value.pending.length}`);
+  log(`done: failed batches ${failed}${second.failed ? ` (name-conflict retry ${second.failed})` : ''}, generator cost $${(state.cost ?? 0).toFixed(2)}${state.costUnknownCalls ? ` plus ${state.costUnknownCalls} calls of unknown cost` : ''}, open dishes ${value.pending.length}`);
   if (failed) process.exitCode = 1;
 }
 
@@ -417,7 +435,7 @@ function status(opts, state) {
     return { batch, state: 'not-started' };
   });
   return { plan: state.id, first: pass(opts.dir, state.batches), retry: state.retry ? pass(join(opts.dir, 'retry'), state.retry.batches) : null, costUSD: Number((state.cost ?? 0).toFixed(2)),
-    tooLong: (state.tooLong ?? []).map(s => sourceText(s.title)), retryTooLong: (state.retry?.tooLong ?? []).map(s => sourceText(s.title)) };
+    costUnknownCalls: state.costUnknownCalls ?? 0, tooLong: (state.tooLong ?? []).map(s => sourceText(s.title)), retryTooLong: (state.retry?.tooLong ?? []).map(s => sourceText(s.title)) };
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
