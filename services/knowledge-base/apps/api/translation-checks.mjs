@@ -45,26 +45,55 @@ const UNCERTAIN = {
 // ---- Ratios -----------------------------------------------------------------------------------------------------
 
 // A ratio a:b(:c…) of complete, signed numbers: never part of a longer number on either side. The Chinese writes
-// : ∶ ： or 比; a translation writes : or "to" / "до".
+// : ∶ ： or 比 with Arabic digits (a ratio the translation must keep), or 比 with Chinese numerals (一比一, which may be
+// written 1:1 or in words, so it only allows a translation's 1:1). A translation writes a ratio with ":", or with
+// "to" / "до" when no word follows: "1 to 3 cups" or "from 1 to 3" is a range, never the ratio 1:3. Both ways count
+// in both directions: a ratio of the Chinese that is missing, and a colon ratio the Chinese never gives ("1:3 or 1:9"),
+// are refused.
 const RATIO_NUMBER = { zh: '[-−]?\\d+(?:\\.\\d+)?', en: '[-−]?\\d+(?:\\.\\d+)?', uk: '[-−]?\\d+(?:[.,]\\d+)?' };
 const RATIO_SEP = { zh: '\\s*(?::|比)\\s*', en: '\\s*(?::|to(?![\\p{L}]))\\s*', uk: '\\s*(?::|до(?![\\p{L}]))\\s*' };
 const RATIO_CHAIN = Object.fromEntries(Object.keys(RATIO_NUMBER).map(lang => [lang,
   new RegExp(`(?<![\\d.,])${RATIO_NUMBER[lang]}(?:${RATIO_SEP[lang]}${RATIO_NUMBER[lang]})+(?![\\d]|[.,]\\d)`, 'gu')]));
 const ratioTerm = (term, lang) => Number((lang === 'uk' ? term.replace(',', '.') : term).replace('−', '-'));
-/** Every ratio a text writes, as its terms: [{ terms: [1, 3], label: '1:3' }]. */
+// Before a "to" pair, these make it a range; after it, these words still read as a ratio (1 to 3 by weight).
+const RANGE_BEFORE = { en: /(?:\bfrom|\bbetween)\s*$/iu, uk: new RegExp(`${B}(?:від|з|із|між)\\s*$`, 'iu') };
+const RATIO_WORD_AFTER = { en: /^\s*(?:ratio|proportion|by\b|in\s+(?:weight|volume)\b)/iu, uk: /^\s*(?:співвідношен|пропорц|за\s+(?:вагою|об)|по\s+(?:вазі|об))/iu };
+/** Every ratio a text writes, as its terms: [{ terms: [1, 3], label: '1:3', colon: true }]. */
 function ratiosIn(text, lang) {
-  return [...text.matchAll(RATIO_CHAIN[lang])].map(match => {
+  const out = [];
+  for (const match of text.matchAll(RATIO_CHAIN[lang])) {
     const parts = match[0].split(new RegExp(RATIO_SEP[lang], 'u'));
-    return { terms: parts.map(part => ratioTerm(part, lang)), label: parts.map(part => part.replace('−', '-')).join(':') };
-  });
+    const colon = !/\p{L}/u.test(match[0]);
+    if (!colon && lang !== 'zh') {
+      // A "to" / "до" pair is a ratio only when no word follows it (other than ratio words) and nothing makes it a range.
+      const before = text.slice(0, match.index), after = text.slice(match.index + match[0].length);
+      if (RANGE_BEFORE[lang].test(before) || (/^\s*\p{L}/u.test(after) && !RATIO_WORD_AFTER[lang].test(after))) continue;
+    }
+    out.push({ terms: parts.map(part => ratioTerm(part, lang)), label: parts.map(part => part.replace('−', '-')).join(':'), colon });
+  }
+  return out;
 }
-/** Each ratio of the Chinese must appear in the translation with the same terms, once for every time it is written. */
+/** 一比一, 三比七: ratios the Chinese writes with Chinese numerals. */
+function zhNumeralRatios(text) {
+  const out = [];
+  for (const match of text.matchAll(/[零〇一二两三四五六七八九十百千万]+(?:比[零〇一二两三四五六七八九十百千万]+)+/gu)) {
+    const terms = match[0].split('比').map(zhInteger);
+    if (terms.every(Number.isFinite)) out.push({ terms, label: terms.join(':') });
+  }
+  return out;
+}
+const sameRatio = (a, b) => a.terms.length === b.terms.length && a.terms.every((t, k) => near(t, b.terms[k]));
+/** Each ratio of the Chinese once for every time it is written; no colon ratio the Chinese does not give. */
 function ratioIssues(source, text, lang) {
+  const plain = sourceText(source), required = ratiosIn(plain, 'zh'), allowed = [...required, ...zhNumeralRatios(plain)];
   const written = ratiosIn(translationAscii(text), lang), used = new Set(), issues = [];
-  for (const want of ratiosIn(sourceText(source), 'zh')) {
-    const at = written.findIndex((got, i) => !used.has(i) && got.terms.length === want.terms.length && got.terms.every((t, k) => near(t, want.terms[k])));
+  for (const want of required) {
+    const at = written.findIndex((got, i) => !used.has(i) && sameRatio(got, want));
     if (at >= 0) used.add(at); else issues.push(`ratio_missing:${want.label}`);
   }
+  written.forEach((got, i) => {
+    if (!used.has(i) && got.colon && !allowed.some(want => sameRatio(got, want))) issues.push(`ratio_unverified:${got.label}`);
+  });
   return issues;
 }
 
