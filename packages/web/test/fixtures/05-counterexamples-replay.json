@@ -1,0 +1,6124 @@
+{
+ "recordVersion": "1",
+ "head": "17c1ae5407b2a9a63347dd1764677db364d547a8",
+ "task": "0001797212595322-000455-049aa147",
+ "startedAt": "2026-12-14T08:27:23.226Z",
+ "asks": {
+  "08 #000724": "thread_mxmm4jyvx7ldlqbu#0001797230544741-000724-664fafad（三条反例，要求可重放）",
+  "Sol #000705": "thread_mxmm4ezkthgccybt#0001797229241026-000705-27d4fd0f（05 第五轮，用途三项）",
+  "Sol #000693": "thread_mxmm4ezkthgccybt#0001797228637830-000693-2026f0be（05 第四轮，只改步骤后的旧 AI 主料）",
+  "Sol 08 七轮 #000719": "thread_mxmm4jyvx7ldlqbu#0001797229901206-000719-40911460（第 31 步/长步骤、迟到旧回答、原版分槽）",
+  "Astra #000712": "thread_mxmm4ezkthgccybt#0001797229502961-000712-0182f470（swap.withRule 与无迟到对照）"
+ },
+ "method": "合成数据：每例一个临时 SQLite，经 05 buildApp().inject 读写；回答为合成，generator 标明作业版本（「2」读完整做法，「1」为截断做法的旧作业）。不调用模型，不碰日常库。",
+ "replay": [
+  "每例用一个新库，按 ops 顺序执行。{{名}} 是以 as: 名 建出的对象由库分配的 ID；{{名.digest}}、{{名.capture}} 是候选的摘要和采集记录，{{名.url}} 是来源链接。行 ID、步骤 ID、指纹原样。",
+  "create：POST /recipes（x-kb-client: web）。label：以当前版本 If-Match PUT /recipes/:id/classification。edit：以当前版本 If-Match PUT /recipes/:id，body 是编辑后的完整文档。",
+  "collect：作业的采集点，不写入；expect 是当时 GET /kitchen/subjects?scope=all 中该主体的版本、整菜指纹与各行指纹，可用来核对库算出的指纹。",
+  "batch：POST /kitchen/batches（x-kb-client: agent），body 原样，generator.version 即作业版本；late=true 表示按旧采集做出的回答在之后才到；expect 是回执中该项。",
+  "source：POST /favorites/import/apply（agent），再按 content_id 在 GET /favorites/items 找到条目。candidate：POST /favorites/items/:item/captures，再 POST /favorites/items/:item/candidates（agent）。approve：POST /favorites/candidates/:id/review（web）。",
+  "adoptAll：GET /kitchen/proposals 后以全部组 POST /kitchen/adoptions；names 依次对应新建的标准食材。asOldJob（requiresDatabase）：直接改临时库，把该批次的 generator 记为版本 1；碰不到库可跳过整例。",
+  "read：eligibility = GET /recipes/:id/revisions/:version/eligibility；roles = 该主体在 GET /kitchen/subjects?scope=all 中的各行用途与 gaps；recipe = GET /recipes/:id 的版本与各行用途、标准食材；catalog = GET /kitchen/catalog 中该菜。final=true 的三项是终版。",
+  "比较前把响应中的 ID 换回 {{名}}，去掉以 At 结尾的时间字段。"
+ ],
+ "cases": {
+  "lateRowAfterStepEdit": {
+   "title": "采集后只改一步（鲜虾由主料改为只提鲜），带整菜的旧回答迟到，再按新版重判",
+   "asks": [
+    "08 #000724 第 1 条",
+    "Sol #000705 第 1 条"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。迟到回答对菜位没有影响。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       },
+       {
+        "id": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "8418f40c-afd2-42a7-b6a1-1cca07338502",
+        "text": {
+         "zh": "鲜虾作主料，与黄瓜同炒。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "note": "作业采集 v1",
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "90bcb98abdc06735b9fecda090d2fc2ffd0a7bb479ad4fefb645f6306abe49f1",
+      "rows": [
+       {
+        "rowId": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "edit",
+     "recipe": "dish",
+     "note": "采集后只改步骤：鲜虾只提鲜",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       },
+       {
+        "id": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "8418f40c-afd2-42a7-b6a1-1cca07338502",
+        "text": {
+         "zh": "黄瓜作主料，鲜虾只提鲜。"
+        }
+       }
+      ],
+      "tags": [],
+      "sources": [],
+      "assets": []
+     },
+     "expect": {
+      "from": 1,
+      "version": 2
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "2",
+     "late": true,
+     "note": "按 v1 做出的回答迟到（鲜虾主料）",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "90bcb98abdc06735b9fecda090d2fc2ffd0a7bb479ad4fefb645f6306abe49f1",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "meat",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾作主料"
+        },
+        "rows": [
+         {
+          "rowId": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+        "role": "stale",
+        "binding": "stale"
+       },
+       {
+        "rowId": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+        "role": "stale",
+        "binding": "stale"
+       }
+      ],
+      "dish": {
+       "course": "stale",
+       "composition": "stale"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "roles",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "rows": [
+       {
+        "rowId": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+        "role": {
+         "value": null,
+         "status": "missing",
+         "origin": null
+        }
+       },
+       {
+        "rowId": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+        "role": {
+         "value": null,
+         "status": "missing",
+         "origin": null
+        }
+       }
+      ],
+      "gaps": [
+       "dish.course",
+       "dish.judgment",
+       "row:e3a07579-3517-45c1-929b-4b0d1ad59b3e.role",
+       "row:e3a07579-3517-45c1-929b-4b0d1ad59b3e.ingredient",
+       "row:2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e.role",
+       "row:2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e.ingredient"
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "3b092f4889a9339a54543bff2306fc243e6ddc1c7fa0131af0df305f9a0e2931",
+      "status": "missing",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3b092f4889a9339a54543bff2306fc243e6ddc1c7fa0131af0df305f9a0e2931",
+       "course": {
+        "value": null,
+        "status": "missing",
+        "origin": null
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v2",
+     "subject": {
+      "recipe": "dish"
+     },
+     "note": "作业重新采集",
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dishFingerprint": "3b092f4889a9339a54543bff2306fc243e6ddc1c7fa0131af0df305f9a0e2931",
+      "rows": [
+       {
+        "rowId": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v2",
+     "generator": "2",
+     "note": "按新版重判（鲜虾调料）",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 2
+        },
+        "dish": {
+         "fingerprint": "3b092f4889a9339a54543bff2306fc243e6ddc1c7fa0131af0df305f9a0e2931",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾只提鲜"
+        },
+        "rows": [
+         {
+          "rowId": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 3,
+      "rows": [
+       {
+        "id": "e3a07579-3517-45c1-929b-4b0d1ad59b3e",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "2fc5b0e8-80b3-47b4-a068-c3251ed7bc6e",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 3,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "basisFingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "鲜虾只提鲜",
+      "conflicts": [],
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "鲜虾只提鲜",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    }
+   ],
+   "final": {
+    "version": 3,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "main",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "lateRowsOnlyAfterStepEdit": {
+   "title": "同上，迟到的旧回答只有行",
+   "asks": [
+    "08 #000724 第 1 条",
+    "Sol #000705 第 1 条"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。迟到回答对菜位没有影响。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       },
+       {
+        "id": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "f2f75f74-e31c-419c-9227-8918a25051f3",
+        "text": {
+         "zh": "鲜虾作主料，与黄瓜同炒。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "note": "作业采集 v1",
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "90bcb98abdc06735b9fecda090d2fc2ffd0a7bb479ad4fefb645f6306abe49f1",
+      "rows": [
+       {
+        "rowId": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "edit",
+     "recipe": "dish",
+     "note": "采集后只改步骤：鲜虾只提鲜",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       },
+       {
+        "id": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "f2f75f74-e31c-419c-9227-8918a25051f3",
+        "text": {
+         "zh": "黄瓜作主料，鲜虾只提鲜。"
+        }
+       }
+      ],
+      "tags": [],
+      "sources": [],
+      "assets": []
+     },
+     "expect": {
+      "from": 1,
+      "version": 2
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "2",
+     "late": true,
+     "note": "按 v1 做出的回答迟到（鲜虾主料）",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "rows": [
+         {
+          "rowId": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+        "role": "stale",
+        "binding": "stale"
+       },
+       {
+        "rowId": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+        "role": "stale",
+        "binding": "stale"
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "roles",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "rows": [
+       {
+        "rowId": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+        "role": {
+         "value": null,
+         "status": "missing",
+         "origin": null
+        }
+       },
+       {
+        "rowId": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+        "role": {
+         "value": null,
+         "status": "missing",
+         "origin": null
+        }
+       }
+      ],
+      "gaps": [
+       "dish.course",
+       "dish.judgment",
+       "row:faba0ad9-dd4a-49ab-8860-b07166fec994.role",
+       "row:faba0ad9-dd4a-49ab-8860-b07166fec994.ingredient",
+       "row:833b11fe-6cd0-4121-9c57-33ff28d8d280.role",
+       "row:833b11fe-6cd0-4121-9c57-33ff28d8d280.ingredient"
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "3b092f4889a9339a54543bff2306fc243e6ddc1c7fa0131af0df305f9a0e2931",
+      "status": "missing",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3b092f4889a9339a54543bff2306fc243e6ddc1c7fa0131af0df305f9a0e2931",
+       "course": {
+        "value": null,
+        "status": "missing",
+        "origin": null
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v2",
+     "subject": {
+      "recipe": "dish"
+     },
+     "note": "作业重新采集",
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dishFingerprint": "3b092f4889a9339a54543bff2306fc243e6ddc1c7fa0131af0df305f9a0e2931",
+      "rows": [
+       {
+        "rowId": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v2",
+     "generator": "2",
+     "note": "按新版重判（鲜虾调料）",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 2
+        },
+        "dish": {
+         "fingerprint": "3b092f4889a9339a54543bff2306fc243e6ddc1c7fa0131af0df305f9a0e2931",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾只提鲜"
+        },
+        "rows": [
+         {
+          "rowId": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 3,
+      "rows": [
+       {
+        "id": "faba0ad9-dd4a-49ab-8860-b07166fec994",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "833b11fe-6cd0-4121-9c57-33ff28d8d280",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 3,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "basisFingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "鲜虾只提鲜",
+      "conflicts": [],
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "鲜虾只提鲜",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    }
+   ],
+   "final": {
+    "version": 3,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "main",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "stepEditAfterFullAnswer": {
+   "title": "先有完整回答（鲜虾主料），人再只改一步为只提鲜，然后重判",
+   "asks": [
+    "Sol #000693 第 2 条",
+    "Sol 08 七轮 #000719 原版分槽"
+   ],
+   "meals": "原版仍 valid、可占荤位（按它自己的判断）；改步骤后的终版不占荤位。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       },
+       {
+        "id": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "8555d926-f33f-437c-b67a-ba2d6c1dbd95",
+        "text": {
+         "zh": "鲜虾作主料，与黄瓜同炒。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "90bcb98abdc06735b9fecda090d2fc2ffd0a7bb479ad4fefb645f6306abe49f1",
+      "rows": [
+       {
+        "rowId": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "2",
+     "note": "完整回答：鲜虾主料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "90bcb98abdc06735b9fecda090d2fc2ffd0a7bb479ad4fefb645f6306abe49f1",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "meat",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾作主料"
+        },
+        "rows": [
+         {
+          "rowId": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "expect": {
+      "version": 2,
+      "rows": [
+       {
+        "id": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "role": "main",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "mark": "original",
+     "note": "原版",
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "4f4d4c906f333062d722595959ab66569275e68e17e6b0bbb7dd64e2c93348a1",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": true,
+      "animalBasis": "鲜虾作主料",
+      "conflicts": [],
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "4f4d4c906f333062d722595959ab66569275e68e17e6b0bbb7dd64e2c93348a1",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "edit",
+     "recipe": "dish",
+     "note": "人只改一步：鲜虾只提鲜",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "role": "main"
+       },
+       {
+        "id": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "role": "main"
+       }
+      ],
+      "steps": [
+       {
+        "id": "8555d926-f33f-437c-b67a-ba2d6c1dbd95",
+        "text": {
+         "zh": "黄瓜作主料，鲜虾只提鲜。"
+        }
+       }
+      ],
+      "tags": [],
+      "sources": [],
+      "assets": []
+     },
+     "expect": {
+      "from": 2,
+      "version": 3
+     }
+    },
+    {
+     "op": "read",
+     "what": "roles",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "rows": [
+       {
+        "rowId": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "role": {
+         "value": "main",
+         "status": "stale",
+         "origin": "ai"
+        }
+       },
+       {
+        "rowId": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "role": {
+         "value": "main",
+         "status": "stale",
+         "origin": "ai"
+        }
+       }
+      ],
+      "gaps": [
+       "dish.course",
+       "dish.judgment",
+       "row:5448f2c8-d8ff-4409-8229-d535bccba8bd.role",
+       "row:5448f2c8-d8ff-4409-8229-d535bccba8bd.ingredient",
+       "row:5cd604d1-fa29-4e58-b5ac-a59ef0549156.role",
+       "row:5cd604d1-fa29-4e58-b5ac-a59ef0549156.ingredient"
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 3,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "basisFingerprint": "924e4b1b21b20db5b4539a3a34bd1aef08c6b7a864023934a7842efb0bd7c5f9",
+      "status": "stale",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "924e4b1b21b20db5b4539a3a34bd1aef08c6b7a864023934a7842efb0bd7c5f9",
+       "course": {
+        "value": null,
+        "status": "stale",
+        "origin": null
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v3",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "dishFingerprint": "924e4b1b21b20db5b4539a3a34bd1aef08c6b7a864023934a7842efb0bd7c5f9",
+      "rows": [
+       {
+        "rowId": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v3",
+     "generator": "2",
+     "note": "按新版重判：鲜虾调料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 3
+        },
+        "dish": {
+         "fingerprint": "924e4b1b21b20db5b4539a3a34bd1aef08c6b7a864023934a7842efb0bd7c5f9",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾只提鲜"
+        },
+        "rows": [
+         {
+          "rowId": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "role": "kept",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 4
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 4,
+      "rows": [
+       {
+        "id": "5448f2c8-d8ff-4409-8229-d535bccba8bd",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "5cd604d1-fa29-4e58-b5ac-a59ef0549156",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 4,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 4,
+      "basisFingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "鲜虾只提鲜",
+      "conflicts": [],
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 4,
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "ad210bf194e7af1edad6a6fc25f8910006ea3937a46f9fba16c9331bbac6249d",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "鲜虾只提鲜",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "note": "原版仍按自己的判断",
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "4f4d4c906f333062d722595959ab66569275e68e17e6b0bbb7dd64e2c93348a1",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": true,
+      "animalBasis": "鲜虾作主料",
+      "conflicts": [],
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "4f4d4c906f333062d722595959ab66569275e68e17e6b0bbb7dd64e2c93348a1",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    }
+   ],
+   "final": {
+    "version": 4,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "main",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "cutInputStep31": {
+   "title": "第 31 步才说鲜虾只提鲜，旧作业截断",
+   "asks": [
+    "08 #000724 第 2 条",
+    "Sol #000705 第 3 条",
+    "Sol 08 七轮 #000719 第 31 步与长步骤"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "a1fec863-6797-44dc-a5da-e23ee0bb5915",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       },
+       {
+        "id": "40cd1db1-5127-41c2-bc86-700d067bd93f",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "5c96fd42-20b2-47b9-8269-a547298ae6d6",
+        "text": {
+         "zh": "第1步，翻炒。"
+        }
+       },
+       {
+        "id": "dc7bc3d4-7bec-460a-8159-79f74cc28dbd",
+        "text": {
+         "zh": "第2步，翻炒。"
+        }
+       },
+       {
+        "id": "a96be8f9-fc1a-40db-8248-e49062a533d0",
+        "text": {
+         "zh": "第3步，翻炒。"
+        }
+       },
+       {
+        "id": "146462b1-d077-487f-b98e-080586c3da3b",
+        "text": {
+         "zh": "第4步，翻炒。"
+        }
+       },
+       {
+        "id": "d3cb7a6b-65bc-4c45-b95f-938b8ee71ca5",
+        "text": {
+         "zh": "第5步，翻炒。"
+        }
+       },
+       {
+        "id": "c4bdb939-409c-4106-ba62-ce74366747e0",
+        "text": {
+         "zh": "第6步，翻炒。"
+        }
+       },
+       {
+        "id": "502d20a5-dc74-43eb-b084-21ab66627871",
+        "text": {
+         "zh": "第7步，翻炒。"
+        }
+       },
+       {
+        "id": "9b5e0733-69a3-4020-bab2-783cd63d2212",
+        "text": {
+         "zh": "第8步，翻炒。"
+        }
+       },
+       {
+        "id": "37c2677a-46f8-4378-89ef-9217d7a8c302",
+        "text": {
+         "zh": "第9步，翻炒。"
+        }
+       },
+       {
+        "id": "85571e7f-174b-4870-979d-50f1f2d0fe58",
+        "text": {
+         "zh": "第10步，翻炒。"
+        }
+       },
+       {
+        "id": "301832df-b7ac-46de-b207-e2738cff8fe7",
+        "text": {
+         "zh": "第11步，翻炒。"
+        }
+       },
+       {
+        "id": "53190bc6-451d-443e-ae23-89b3b30ecd62",
+        "text": {
+         "zh": "第12步，翻炒。"
+        }
+       },
+       {
+        "id": "0b69fdb8-a5b5-4fc6-b1dd-33e8475d3a16",
+        "text": {
+         "zh": "第13步，翻炒。"
+        }
+       },
+       {
+        "id": "ef74e033-7818-4ba7-ab4e-662665cf0db0",
+        "text": {
+         "zh": "第14步，翻炒。"
+        }
+       },
+       {
+        "id": "7b1c2a26-c60e-4e39-9409-d612bb0c09c7",
+        "text": {
+         "zh": "第15步，翻炒。"
+        }
+       },
+       {
+        "id": "90c638c5-d412-48db-98fa-8fa859c86f16",
+        "text": {
+         "zh": "第16步，翻炒。"
+        }
+       },
+       {
+        "id": "4a6af8f4-3936-4498-80b5-a626edb25d54",
+        "text": {
+         "zh": "第17步，翻炒。"
+        }
+       },
+       {
+        "id": "89f7d5fb-2b35-4952-b7c1-332f906377e8",
+        "text": {
+         "zh": "第18步，翻炒。"
+        }
+       },
+       {
+        "id": "2eea8b6a-8f12-4112-956a-5d69f898bf92",
+        "text": {
+         "zh": "第19步，翻炒。"
+        }
+       },
+       {
+        "id": "c94ab463-4598-4a4c-af0b-5ad8dfae4a3d",
+        "text": {
+         "zh": "第20步，翻炒。"
+        }
+       },
+       {
+        "id": "8b5e28d0-015c-4c3b-944a-22921f40192a",
+        "text": {
+         "zh": "第21步，翻炒。"
+        }
+       },
+       {
+        "id": "e31f77bb-dcbd-4aba-867e-1ae69c4c7f83",
+        "text": {
+         "zh": "第22步，翻炒。"
+        }
+       },
+       {
+        "id": "2151f777-a7d1-486b-9d7e-8c719e526720",
+        "text": {
+         "zh": "第23步，翻炒。"
+        }
+       },
+       {
+        "id": "f4da201a-6fac-47c7-a7d2-757732d30f36",
+        "text": {
+         "zh": "第24步，翻炒。"
+        }
+       },
+       {
+        "id": "e430dc11-2866-4cf7-9d8e-79af13ff8143",
+        "text": {
+         "zh": "第25步，翻炒。"
+        }
+       },
+       {
+        "id": "419fb2a3-7652-45be-9463-2658a193ac74",
+        "text": {
+         "zh": "第26步，翻炒。"
+        }
+       },
+       {
+        "id": "27d27f02-63fc-4590-8f29-ac032d50e87f",
+        "text": {
+         "zh": "第27步，翻炒。"
+        }
+       },
+       {
+        "id": "1bf05027-7883-4480-b449-3ada432ac914",
+        "text": {
+         "zh": "第28步，翻炒。"
+        }
+       },
+       {
+        "id": "9ebb4638-b961-45dc-b7b5-23f758770024",
+        "text": {
+         "zh": "第29步，翻炒。"
+        }
+       },
+       {
+        "id": "ad34bd95-66b2-44ae-91ae-ceb3ad5c260d",
+        "text": {
+         "zh": "第30步，翻炒。"
+        }
+       },
+       {
+        "id": "d4bc498d-e04c-4e62-aa09-e345bb1267a8",
+        "text": {
+         "zh": "鲜虾只提鲜。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "51f093395642de286da15a84fdfce5ca7d658abac1454dbba00f819a15ce3927",
+      "rows": [
+       {
+        "rowId": "a1fec863-6797-44dc-a5da-e23ee0bb5915",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "40cd1db1-5127-41c2-bc86-700d067bd93f",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "1",
+     "note": "旧作业（版本 1）只读到截断的做法：鲜虾主料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "1",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "51f093395642de286da15a84fdfce5ca7d658abac1454dbba00f819a15ce3927",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "meat",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾作主料"
+        },
+        "rows": [
+         {
+          "rowId": "a1fec863-6797-44dc-a5da-e23ee0bb5915",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "40cd1db1-5127-41c2-bc86-700d067bd93f",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "a1fec863-6797-44dc-a5da-e23ee0bb5915",
+        "role": "stale",
+        "binding": "stale"
+       },
+       {
+        "rowId": "40cd1db1-5127-41c2-bc86-700d067bd93f",
+        "role": "stale",
+        "binding": "stale"
+       }
+      ],
+      "dish": {
+       "course": "stale",
+       "composition": "stale"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "roles",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "rows": [
+       {
+        "rowId": "a1fec863-6797-44dc-a5da-e23ee0bb5915",
+        "role": {
+         "value": null,
+         "status": "missing",
+         "origin": null
+        }
+       },
+       {
+        "rowId": "40cd1db1-5127-41c2-bc86-700d067bd93f",
+        "role": {
+         "value": null,
+         "status": "missing",
+         "origin": null
+        }
+       }
+      ],
+      "gaps": [
+       "dish.course",
+       "dish.judgment",
+       "row:a1fec863-6797-44dc-a5da-e23ee0bb5915.role",
+       "row:a1fec863-6797-44dc-a5da-e23ee0bb5915.ingredient",
+       "row:40cd1db1-5127-41c2-bc86-700d067bd93f.role",
+       "row:40cd1db1-5127-41c2-bc86-700d067bd93f.ingredient"
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 1,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 1,
+      "basisFingerprint": "51f093395642de286da15a84fdfce5ca7d658abac1454dbba00f819a15ce3927",
+      "status": "missing",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "51f093395642de286da15a84fdfce5ca7d658abac1454dbba00f819a15ce3927",
+       "course": {
+        "value": null,
+        "status": "missing",
+        "origin": null
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "2",
+     "note": "新作业（版本 2）读完整做法后重判：鲜虾调料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "51f093395642de286da15a84fdfce5ca7d658abac1454dbba00f819a15ce3927",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾只提鲜"
+        },
+        "rows": [
+         {
+          "rowId": "a1fec863-6797-44dc-a5da-e23ee0bb5915",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "40cd1db1-5127-41c2-bc86-700d067bd93f",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "a1fec863-6797-44dc-a5da-e23ee0bb5915",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "40cd1db1-5127-41c2-bc86-700d067bd93f",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 2,
+      "rows": [
+       {
+        "id": "a1fec863-6797-44dc-a5da-e23ee0bb5915",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "40cd1db1-5127-41c2-bc86-700d067bd93f",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "c7c1317a908e1c754b905b08af23d895bd06fef077254fda87549f66417ca9f4",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "鲜虾只提鲜",
+      "conflicts": [],
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "c7c1317a908e1c754b905b08af23d895bd06fef077254fda87549f66417ca9f4",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "c7c1317a908e1c754b905b08af23d895bd06fef077254fda87549f66417ca9f4",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "c7c1317a908e1c754b905b08af23d895bd06fef077254fda87549f66417ca9f4",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "鲜虾只提鲜",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 31
+     }
+    }
+   ],
+   "final": {
+    "version": 2,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "main",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "cutInputLongStep": {
+   "title": "唯一一步 249 字，最后 9 字说鲜虾只提鲜，旧作业截断",
+   "asks": [
+    "08 #000724 第 2 条",
+    "Sol #000705 第 3 条",
+    "Sol 08 七轮 #000719 第 31 步与长步骤"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "b777eaed-0dc0-4dd8-8432-5e7b48907519",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       },
+       {
+        "id": "4f0ecbe2-b274-451c-9802-c6445900f7b6",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "d7cc4863-6176-4875-80df-abb8b5eef7bc",
+        "text": {
+         "zh": "翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。翻炒均匀。最后：鲜虾只提鲜。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "a8476bb9bb36eea49a954b6962f980bfc05fee2fac6942dcc508d430c40f14a2",
+      "rows": [
+       {
+        "rowId": "b777eaed-0dc0-4dd8-8432-5e7b48907519",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "4f0ecbe2-b274-451c-9802-c6445900f7b6",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "1",
+     "note": "旧作业（版本 1）只读到截断的做法：鲜虾主料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "1",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "a8476bb9bb36eea49a954b6962f980bfc05fee2fac6942dcc508d430c40f14a2",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "meat",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾作主料"
+        },
+        "rows": [
+         {
+          "rowId": "b777eaed-0dc0-4dd8-8432-5e7b48907519",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "4f0ecbe2-b274-451c-9802-c6445900f7b6",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "b777eaed-0dc0-4dd8-8432-5e7b48907519",
+        "role": "stale",
+        "binding": "stale"
+       },
+       {
+        "rowId": "4f0ecbe2-b274-451c-9802-c6445900f7b6",
+        "role": "stale",
+        "binding": "stale"
+       }
+      ],
+      "dish": {
+       "course": "stale",
+       "composition": "stale"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "roles",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "rows": [
+       {
+        "rowId": "b777eaed-0dc0-4dd8-8432-5e7b48907519",
+        "role": {
+         "value": null,
+         "status": "missing",
+         "origin": null
+        }
+       },
+       {
+        "rowId": "4f0ecbe2-b274-451c-9802-c6445900f7b6",
+        "role": {
+         "value": null,
+         "status": "missing",
+         "origin": null
+        }
+       }
+      ],
+      "gaps": [
+       "dish.course",
+       "dish.judgment",
+       "row:b777eaed-0dc0-4dd8-8432-5e7b48907519.role",
+       "row:b777eaed-0dc0-4dd8-8432-5e7b48907519.ingredient",
+       "row:4f0ecbe2-b274-451c-9802-c6445900f7b6.role",
+       "row:4f0ecbe2-b274-451c-9802-c6445900f7b6.ingredient"
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 1,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 1,
+      "basisFingerprint": "a8476bb9bb36eea49a954b6962f980bfc05fee2fac6942dcc508d430c40f14a2",
+      "status": "missing",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "a8476bb9bb36eea49a954b6962f980bfc05fee2fac6942dcc508d430c40f14a2",
+       "course": {
+        "value": null,
+        "status": "missing",
+        "origin": null
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "2",
+     "note": "新作业（版本 2）读完整做法后重判：鲜虾调料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "a8476bb9bb36eea49a954b6962f980bfc05fee2fac6942dcc508d430c40f14a2",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾只提鲜"
+        },
+        "rows": [
+         {
+          "rowId": "b777eaed-0dc0-4dd8-8432-5e7b48907519",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "4f0ecbe2-b274-451c-9802-c6445900f7b6",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "b777eaed-0dc0-4dd8-8432-5e7b48907519",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "4f0ecbe2-b274-451c-9802-c6445900f7b6",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 2,
+      "rows": [
+       {
+        "id": "b777eaed-0dc0-4dd8-8432-5e7b48907519",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "4f0ecbe2-b274-451c-9802-c6445900f7b6",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "6584e9a2a817c88a8cfc0b3c1402185872dfb893564027b723baef89da2ac10c",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "鲜虾只提鲜",
+      "conflicts": [],
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "6584e9a2a817c88a8cfc0b3c1402185872dfb893564027b723baef89da2ac10c",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "6584e9a2a817c88a8cfc0b3c1402185872dfb893564027b723baef89da2ac10c",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "6584e9a2a817c88a8cfc0b3c1402185872dfb893564027b723baef89da2ac10c",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "鲜虾只提鲜",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    }
+   ],
+   "final": {
+    "version": 2,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "main",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "cutInputLegacy": {
+   "title": "第 31 步才说鲜虾只提鲜；旧作业的主料是修复前写入的",
+   "requiresDatabase": true,
+   "asks": [
+    "08 #000724 第 2 条",
+    "Sol #000705 第 3 条"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "3740640c-2f3d-4946-9140-184d0721511a",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       },
+       {
+        "id": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+        "name": {
+         "zh": "鲜虾"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "8d3e6583-89fc-4819-976d-3bd4d0dbf163",
+        "text": {
+         "zh": "第1步，翻炒。"
+        }
+       },
+       {
+        "id": "032fee98-a637-4fdd-9cce-c651304bdefd",
+        "text": {
+         "zh": "第2步，翻炒。"
+        }
+       },
+       {
+        "id": "147601b7-7c2f-40a4-8c7f-fcbbf113544c",
+        "text": {
+         "zh": "第3步，翻炒。"
+        }
+       },
+       {
+        "id": "2ed16a3d-e5ed-44d7-a933-f8b01ee787e4",
+        "text": {
+         "zh": "第4步，翻炒。"
+        }
+       },
+       {
+        "id": "86c36dc8-4e30-4778-8a77-2761edc72e53",
+        "text": {
+         "zh": "第5步，翻炒。"
+        }
+       },
+       {
+        "id": "d227a122-3703-4063-bd43-341aacd15e0f",
+        "text": {
+         "zh": "第6步，翻炒。"
+        }
+       },
+       {
+        "id": "fe9889da-6c64-4f37-b346-6454964dbea3",
+        "text": {
+         "zh": "第7步，翻炒。"
+        }
+       },
+       {
+        "id": "c177e25b-05d0-4118-a399-63c6630dad12",
+        "text": {
+         "zh": "第8步，翻炒。"
+        }
+       },
+       {
+        "id": "5f629dd3-0f5f-4e12-989a-aea2d34baf2b",
+        "text": {
+         "zh": "第9步，翻炒。"
+        }
+       },
+       {
+        "id": "e04e10a6-aec1-4e9f-a317-d435b3d26602",
+        "text": {
+         "zh": "第10步，翻炒。"
+        }
+       },
+       {
+        "id": "7be3c7a6-a77f-4ff8-aa11-284133547178",
+        "text": {
+         "zh": "第11步，翻炒。"
+        }
+       },
+       {
+        "id": "0f2e3d65-5d7e-4207-887a-b3c2e26e434c",
+        "text": {
+         "zh": "第12步，翻炒。"
+        }
+       },
+       {
+        "id": "ab3b9b5b-36d9-4d78-aba4-ef1e64fd2665",
+        "text": {
+         "zh": "第13步，翻炒。"
+        }
+       },
+       {
+        "id": "a4267cf9-0aa0-40dd-a693-e1c093397a44",
+        "text": {
+         "zh": "第14步，翻炒。"
+        }
+       },
+       {
+        "id": "0b9fb72b-ebf6-46a3-b01d-d00be77c04db",
+        "text": {
+         "zh": "第15步，翻炒。"
+        }
+       },
+       {
+        "id": "5d4badda-9057-4524-a42a-dc7d92883828",
+        "text": {
+         "zh": "第16步，翻炒。"
+        }
+       },
+       {
+        "id": "971ee1a3-cc31-4e67-a22f-1d31d55ac320",
+        "text": {
+         "zh": "第17步，翻炒。"
+        }
+       },
+       {
+        "id": "81edb5ad-cbbd-4355-a181-ea0bfe9f03c0",
+        "text": {
+         "zh": "第18步，翻炒。"
+        }
+       },
+       {
+        "id": "706088a4-ed2e-4af4-a092-c9e3a08d0b12",
+        "text": {
+         "zh": "第19步，翻炒。"
+        }
+       },
+       {
+        "id": "8fa09417-5c51-4dad-ae68-9b2b59853f3a",
+        "text": {
+         "zh": "第20步，翻炒。"
+        }
+       },
+       {
+        "id": "52840e76-fc28-4e4d-8675-d1551d7d3260",
+        "text": {
+         "zh": "第21步，翻炒。"
+        }
+       },
+       {
+        "id": "663de8da-80fa-4400-8191-175b65386054",
+        "text": {
+         "zh": "第22步，翻炒。"
+        }
+       },
+       {
+        "id": "1cb53ed2-d863-4d05-99a8-f5b90e1e22b8",
+        "text": {
+         "zh": "第23步，翻炒。"
+        }
+       },
+       {
+        "id": "25e5f1ef-aa64-4aed-a8bf-f25fb0cadab1",
+        "text": {
+         "zh": "第24步，翻炒。"
+        }
+       },
+       {
+        "id": "f3651229-b413-46a9-9ec1-789873ec5274",
+        "text": {
+         "zh": "第25步，翻炒。"
+        }
+       },
+       {
+        "id": "c130a07d-68d9-4b31-879e-d974a1df0104",
+        "text": {
+         "zh": "第26步，翻炒。"
+        }
+       },
+       {
+        "id": "6c029e17-6799-4e44-9e54-9db987860bb6",
+        "text": {
+         "zh": "第27步，翻炒。"
+        }
+       },
+       {
+        "id": "52598c3c-89a6-4a82-9c73-42e88577d50a",
+        "text": {
+         "zh": "第28步，翻炒。"
+        }
+       },
+       {
+        "id": "87da6de6-adf2-4c80-a860-1e9c2b48bfea",
+        "text": {
+         "zh": "第29步，翻炒。"
+        }
+       },
+       {
+        "id": "7d52346c-3841-4431-9afe-cc500cf8570f",
+        "text": {
+         "zh": "第30步，翻炒。"
+        }
+       },
+       {
+        "id": "037c0c25-6959-4f4f-a35a-bfb63d9e480d",
+        "text": {
+         "zh": "鲜虾只提鲜。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "51f093395642de286da15a84fdfce5ca7d658abac1454dbba00f819a15ce3927",
+      "rows": [
+       {
+        "rowId": "3740640c-2f3d-4946-9140-184d0721511a",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "as": "old",
+     "from": "v1",
+     "generator": "2",
+     "note": "同一回答先按版本 2 写入",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "51f093395642de286da15a84fdfce5ca7d658abac1454dbba00f819a15ce3927",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "meat",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾作主料"
+        },
+        "rows": [
+         {
+          "rowId": "3740640c-2f3d-4946-9140-184d0721511a",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "3740640c-2f3d-4946-9140-184d0721511a",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "asOldJob",
+     "batch": "old",
+     "note": "直接改临时库，把这一批改记为旧作业（版本 1），即 c62c651 之前旧作业写入的样子",
+     "expect": {}
+    },
+    {
+     "op": "read",
+     "what": "roles",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "rows": [
+       {
+        "rowId": "3740640c-2f3d-4946-9140-184d0721511a",
+        "role": {
+         "value": "main",
+         "status": "stale",
+         "origin": "ai"
+        }
+       },
+       {
+        "rowId": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+        "role": {
+         "value": "main",
+         "status": "stale",
+         "origin": "ai"
+        }
+       }
+      ],
+      "gaps": [
+       "dish.course",
+       "dish.judgment",
+       "row:3740640c-2f3d-4946-9140-184d0721511a.role",
+       "row:3740640c-2f3d-4946-9140-184d0721511a.ingredient",
+       "row:9cced361-26ed-4ab0-9966-7355d94e1adf.role",
+       "row:9cced361-26ed-4ab0-9966-7355d94e1adf.ingredient"
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "9864842c7cf9f5e6cbebe0cae3151f2b8ae7b4d3ba6490e2f4365216c27dc04c",
+      "status": "stale",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "9864842c7cf9f5e6cbebe0cae3151f2b8ae7b4d3ba6490e2f4365216c27dc04c",
+       "course": {
+        "value": null,
+        "status": "stale",
+        "origin": null
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v2",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dishFingerprint": "9864842c7cf9f5e6cbebe0cae3151f2b8ae7b4d3ba6490e2f4365216c27dc04c",
+      "rows": [
+       {
+        "rowId": "3740640c-2f3d-4946-9140-184d0721511a",
+        "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3"
+       },
+       {
+        "rowId": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+        "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v2",
+     "generator": "2",
+     "note": "新作业重判：鲜虾调料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 2
+        },
+        "dish": {
+         "fingerprint": "9864842c7cf9f5e6cbebe0cae3151f2b8ae7b4d3ba6490e2f4365216c27dc04c",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾只提鲜"
+        },
+        "rows": [
+         {
+          "rowId": "3740640c-2f3d-4946-9140-184d0721511a",
+          "fingerprint": "80805fa3e85e2861fecede0dcfeb6d8492227c9bc46c16f4a688009e07933be3",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+          "fingerprint": "446f38e1c71ffb2046cef36f9b4307e64bbad8f6947bf6e982adef352de132e5",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "3740640c-2f3d-4946-9140-184d0721511a",
+        "role": "kept",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 3,
+      "rows": [
+       {
+        "id": "3740640c-2f3d-4946-9140-184d0721511a",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "9cced361-26ed-4ab0-9966-7355d94e1adf",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 3,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "basisFingerprint": "c7c1317a908e1c754b905b08af23d895bd06fef077254fda87549f66417ca9f4",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "鲜虾只提鲜",
+      "conflicts": [],
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "c7c1317a908e1c754b905b08af23d895bd06fef077254fda87549f66417ca9f4",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "title": {
+       "zh": "工程测试·鲜虾炒黄瓜"
+      },
+      "course": "main",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "c7c1317a908e1c754b905b08af23d895bd06fef077254fda87549f66417ca9f4",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "c7c1317a908e1c754b905b08af23d895bd06fef077254fda87549f66417ca9f4",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "鲜虾只提鲜",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 31
+     }
+    }
+   ],
+   "final": {
+    "version": 3,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "main",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "candidateStepEdit": {
+   "title": "同一来源的新候选只改步骤（鲜虾由主料改为只提鲜），直接转存",
+   "asks": [
+    "08 #000724 第 3 条",
+    "Sol #000705 第 2 条"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。转存的有效版不带旧主料。",
+   "ops": [
+    {
+     "op": "source",
+     "as": "src",
+     "body": {
+      "folder": "吃的",
+      "claimedCount": 1,
+      "rows": [
+       {
+        "index": "1",
+        "folder": "吃的",
+        "kind": "note",
+        "content_id": "7000000000000000710",
+        "url": "https://www.douyin.com/note/7000000000000000710",
+        "author": "工程夹具",
+        "card_alt": "菜",
+        "display_text": "菜"
+       }
+      ]
+     },
+     "expect": {}
+    },
+    {
+     "op": "candidate",
+     "item": "src",
+     "as": "older",
+     "note": "旧候选：鲜虾作主料",
+     "capture": {
+      "method": "manual_post",
+      "status": "ready",
+      "evidence": {
+       "sourceUrl": "{{src.url}}",
+       "text": "鲜虾作主料，与黄瓜同炒。",
+       "segments": [
+        {
+         "kind": "post_text",
+         "locator": "正文",
+         "text": "鲜虾作主料，与黄瓜同炒。"
+        }
+       ]
+      }
+     },
+     "candidate": {
+      "captureId": "{{older.capture}}",
+      "recipe": {
+       "title": {
+        "zh": "工程测试·同源改步"
+       },
+       "ingredients": [
+        {
+         "id": "033aa114-9572-4aa3-9390-7b7771943f5a",
+         "name": {
+          "zh": "黄瓜"
+         },
+         "amount": {
+          "kind": "unknown"
+         }
+        },
+        {
+         "id": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+         "name": {
+          "zh": "鲜虾"
+         },
+         "amount": {
+          "kind": "unknown"
+         }
+        }
+       ],
+       "steps": [
+        {
+         "id": "235b2ff0-9749-44c5-98b1-f55e5228c8e1",
+         "text": {
+          "zh": "鲜虾作主料，与黄瓜同炒。"
+         }
+        }
+       ]
+      },
+      "fieldEvidence": {
+       "title": {
+        "locator": "正文",
+        "quote": "鲜虾作主料，与黄瓜同炒。"
+       },
+       "ingredients": [
+        {
+         "locator": "正文",
+         "quote": "鲜虾作主料，与黄瓜同炒。"
+        },
+        {
+         "locator": "正文",
+         "quote": "鲜虾作主料，与黄瓜同炒。"
+        }
+       ],
+       "steps": [
+        {
+         "locator": "正文",
+         "quote": "鲜虾作主料，与黄瓜同炒。"
+        }
+       ]
+      },
+      "imageCandidates": []
+     },
+     "expect": {}
+    },
+    {
+     "op": "collect",
+     "as": "olderSeen",
+     "subject": {
+      "candidate": "older"
+     },
+     "expect": {
+      "subject": {
+       "kind": "candidate",
+       "candidateId": "{{older}}",
+       "digest": "{{older.digest}}"
+      },
+      "dishFingerprint": "810b3c4815bfa64fb59a9e14a9b1a8ba837ce315a6a23bd6a964c065a66c2ebb",
+      "rows": [
+       {
+        "rowId": "033aa114-9572-4aa3-9390-7b7771943f5a",
+        "fingerprint": "382ce6b3ea01cdf3be6f4a135d0dbe682fcc704705981f14d8d99f1dc4bf7435"
+       },
+       {
+        "rowId": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+        "fingerprint": "1a124a058310871f6fa1269032abd5c266472f9b5166ab9257c2eb4ef3f1f590"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "olderSeen",
+     "generator": "2",
+     "note": "对旧候选的完整回答：鲜虾主料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "candidate",
+         "candidateId": "{{older}}",
+         "digest": "{{older.digest}}"
+        },
+        "dish": {
+         "fingerprint": "810b3c4815bfa64fb59a9e14a9b1a8ba837ce315a6a23bd6a964c065a66c2ebb",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "meat",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾作主料"
+        },
+        "rows": [
+         {
+          "rowId": "033aa114-9572-4aa3-9390-7b7771943f5a",
+          "fingerprint": "382ce6b3ea01cdf3be6f4a135d0dbe682fcc704705981f14d8d99f1dc4bf7435",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+          "fingerprint": "1a124a058310871f6fa1269032abd5c266472f9b5166ab9257c2eb4ef3f1f590",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "candidate",
+       "candidateId": "{{older}}",
+       "digest": "{{older.digest}}"
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "033aa114-9572-4aa3-9390-7b7771943f5a",
+        "role": "recorded",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+        "role": "recorded",
+        "binding": "undetermined"
+       }
+      ],
+      "dish": {
+       "course": "classified",
+       "composition": "classified"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "roles",
+     "subject": {
+      "candidate": "older"
+     },
+     "expect": {
+      "subject": {
+       "kind": "candidate",
+       "candidateId": "{{older}}",
+       "digest": "{{older.digest}}"
+      },
+      "rows": [
+       {
+        "rowId": "033aa114-9572-4aa3-9390-7b7771943f5a",
+        "role": {
+         "value": "main",
+         "status": "recorded",
+         "origin": "ai"
+        }
+       },
+       {
+        "rowId": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+        "role": {
+         "value": "main",
+         "status": "recorded",
+         "origin": "ai"
+        }
+       }
+      ],
+      "gaps": []
+     }
+    },
+    {
+     "op": "candidate",
+     "item": "src",
+     "as": "newer",
+     "note": "同一来源的新候选：行 ID 与步骤 ID 不变，只改步骤文字",
+     "capture": {
+      "method": "manual_post",
+      "status": "ready",
+      "evidence": {
+       "sourceUrl": "{{src.url}}",
+       "text": "黄瓜作主料，鲜虾只提鲜。",
+       "segments": [
+        {
+         "kind": "post_text",
+         "locator": "正文",
+         "text": "黄瓜作主料，鲜虾只提鲜。"
+        }
+       ]
+      }
+     },
+     "candidate": {
+      "captureId": "{{newer.capture}}",
+      "recipe": {
+       "title": {
+        "zh": "工程测试·同源改步"
+       },
+       "ingredients": [
+        {
+         "id": "033aa114-9572-4aa3-9390-7b7771943f5a",
+         "name": {
+          "zh": "黄瓜"
+         },
+         "amount": {
+          "kind": "unknown"
+         }
+        },
+        {
+         "id": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+         "name": {
+          "zh": "鲜虾"
+         },
+         "amount": {
+          "kind": "unknown"
+         }
+        }
+       ],
+       "steps": [
+        {
+         "id": "235b2ff0-9749-44c5-98b1-f55e5228c8e1",
+         "text": {
+          "zh": "黄瓜作主料，鲜虾只提鲜。"
+         }
+        }
+       ]
+      },
+      "fieldEvidence": {
+       "title": {
+        "locator": "正文",
+        "quote": "黄瓜作主料，鲜虾只提鲜。"
+       },
+       "ingredients": [
+        {
+         "locator": "正文",
+         "quote": "黄瓜作主料，鲜虾只提鲜。"
+        },
+        {
+         "locator": "正文",
+         "quote": "黄瓜作主料，鲜虾只提鲜。"
+        }
+       ],
+       "steps": [
+        {
+         "locator": "正文",
+         "quote": "黄瓜作主料，鲜虾只提鲜。"
+        }
+       ]
+      },
+      "imageCandidates": []
+     },
+     "expect": {}
+    },
+    {
+     "op": "read",
+     "what": "roles",
+     "subject": {
+      "candidate": "newer"
+     },
+     "expect": {
+      "subject": {
+       "kind": "candidate",
+       "candidateId": "{{newer}}",
+       "digest": "{{newer.digest}}"
+      },
+      "rows": [
+       {
+        "rowId": "033aa114-9572-4aa3-9390-7b7771943f5a",
+        "role": {
+         "value": null,
+         "status": "stale",
+         "origin": null
+        }
+       },
+       {
+        "rowId": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+        "role": {
+         "value": null,
+         "status": "stale",
+         "origin": null
+        }
+       }
+      ],
+      "gaps": [
+       "dish.course",
+       "dish.composition",
+       "dish.judgment",
+       "row:033aa114-9572-4aa3-9390-7b7771943f5a.role",
+       "row:033aa114-9572-4aa3-9390-7b7771943f5a.ingredient",
+       "row:2b147b57-f175-4add-a4d9-6edbaf0cc07c.role",
+       "row:2b147b57-f175-4add-a4d9-6edbaf0cc07c.ingredient"
+      ]
+     }
+    },
+    {
+     "op": "approve",
+     "candidate": "newer",
+     "as": "saved",
+     "body": {
+      "decision": "approve",
+      "reviewer": "工程测试",
+      "note": "",
+      "digest": "{{newer.digest}}"
+     },
+     "note": "直接转存新候选",
+     "expect": {
+      "id": "{{newer}}",
+      "sourceItemId": "{{src}}",
+      "captureId": "{{newer.capture}}",
+      "digest": "{{newer.digest}}",
+      "recipe": {
+       "title": {
+        "zh": "工程测试·同源改步"
+       },
+       "ingredients": [
+        {
+         "id": "033aa114-9572-4aa3-9390-7b7771943f5a",
+         "name": {
+          "zh": "黄瓜"
+         },
+         "amount": {
+          "kind": "unknown"
+         }
+        },
+        {
+         "id": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+         "name": {
+          "zh": "鲜虾"
+         },
+         "amount": {
+          "kind": "unknown"
+         }
+        }
+       ],
+       "steps": [
+        {
+         "id": "235b2ff0-9749-44c5-98b1-f55e5228c8e1",
+         "text": {
+          "zh": "黄瓜作主料，鲜虾只提鲜。"
+         }
+        }
+       ],
+       "tags": [],
+       "sources": [],
+       "assets": []
+      },
+      "fieldEvidence": {
+       "title": {
+        "locator": "正文",
+        "quote": "黄瓜作主料，鲜虾只提鲜。"
+       },
+       "ingredients": [
+        {
+         "locator": "正文",
+         "quote": "黄瓜作主料，鲜虾只提鲜。"
+        },
+        {
+         "locator": "正文",
+         "quote": "黄瓜作主料，鲜虾只提鲜。"
+        }
+       ],
+       "steps": [
+        {
+         "locator": "正文",
+         "quote": "黄瓜作主料，鲜虾只提鲜。"
+        }
+       ]
+      },
+      "imageCandidates": [],
+      "status": "approved",
+      "reviewer": "工程测试",
+      "reviewNote": "",
+      "recipeId": "{{saved}}",
+      "recipeVersion": 1,
+      "effectiveRecipeVersion": 1,
+      "illustrations": []
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "saved",
+     "expect": {
+      "version": 1,
+      "rows": [
+       {
+        "id": "033aa114-9572-4aa3-9390-7b7771943f5a",
+        "role": "unspecified",
+        "ingredientId": null
+       },
+       {
+        "id": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+        "role": "unspecified",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "saved",
+     "version": 1,
+     "expect": {
+      "recipeId": "{{saved}}",
+      "version": 1,
+      "basisFingerprint": "00d2709fa2b7c77ab005221680451437ad2193983c4d3b4c99cdb7ec5556b766",
+      "status": "missing",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": null,
+      "classification": {
+       "fingerprint": "00d2709fa2b7c77ab005221680451437ad2193983c4d3b4c99cdb7ec5556b766",
+       "course": {
+        "value": null,
+        "status": "missing",
+        "origin": null
+       },
+       "composition": {
+        "value": null,
+        "status": "missing",
+        "origin": null
+       }
+      }
+     }
+    },
+    {
+     "op": "collect",
+     "as": "savedSeen",
+     "subject": {
+      "recipe": "saved"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{saved}}",
+       "version": 1
+      },
+      "dishFingerprint": "00d2709fa2b7c77ab005221680451437ad2193983c4d3b4c99cdb7ec5556b766",
+      "rows": [
+       {
+        "rowId": "033aa114-9572-4aa3-9390-7b7771943f5a",
+        "fingerprint": "382ce6b3ea01cdf3be6f4a135d0dbe682fcc704705981f14d8d99f1dc4bf7435"
+       },
+       {
+        "rowId": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+        "fingerprint": "1a124a058310871f6fa1269032abd5c266472f9b5166ab9257c2eb4ef3f1f590"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "savedSeen",
+     "generator": "2",
+     "note": "按有效版判断：鲜虾调料",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{saved}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "00d2709fa2b7c77ab005221680451437ad2193983c4d3b4c99cdb7ec5556b766",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "main",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "鲜虾只提鲜"
+        },
+        "rows": [
+         {
+          "rowId": "033aa114-9572-4aa3-9390-7b7771943f5a",
+          "fingerprint": "382ce6b3ea01cdf3be6f4a135d0dbe682fcc704705981f14d8d99f1dc4bf7435",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         },
+         {
+          "rowId": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+          "fingerprint": "1a124a058310871f6fa1269032abd5c266472f9b5166ab9257c2eb4ef3f1f590",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{saved}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "033aa114-9572-4aa3-9390-7b7771943f5a",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{saved}}",
+       "version": 2
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "classified"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "saved",
+     "final": true,
+     "expect": {
+      "version": 2,
+      "rows": [
+       {
+        "id": "033aa114-9572-4aa3-9390-7b7771943f5a",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "2b147b57-f175-4add-a4d9-6edbaf0cc07c",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "saved",
+     "version": 2,
+     "final": true,
+     "expect": {
+      "recipeId": "{{saved}}",
+      "version": 2,
+      "basisFingerprint": "39ea530ac6c54e579a6e064e9b924b040873ff7b35aa40d1ad47e2c76ffc9326",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "鲜虾只提鲜",
+      "conflicts": [],
+      "course": "main",
+      "composition": "mixed",
+      "classification": {
+       "fingerprint": "39ea530ac6c54e579a6e064e9b924b040873ff7b35aa40d1ad47e2c76ffc9326",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "mixed",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "saved",
+     "final": true,
+     "expect": {
+      "recipeId": "{{saved}}",
+      "version": 2,
+      "title": {
+       "zh": "工程测试·同源改步"
+      },
+      "course": "main",
+      "composition": "mixed",
+      "classification": {
+       "fingerprint": "39ea530ac6c54e579a6e064e9b924b040873ff7b35aa40d1ad47e2c76ffc9326",
+       "course": {
+        "value": "main",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "mixed",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "39ea530ac6c54e579a6e064e9b924b040873ff7b35aa40d1ad47e2c76ffc9326",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "鲜虾只提鲜",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    }
+   ],
+   "final": {
+    "version": 2,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "main",
+    "composition": "mixed",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "swapLate": {
+   "title": "两行都叫「配料」，靠厨房备注区分；采集后只交换行 ID，旧回答迟到",
+   "asks": [
+    "Astra #000712 swap.withoutRule",
+    "Sol 08 七轮 #000719 迟到旧回答"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。与无迟到对照完全一致。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "recipeFormatVersion": "2",
+      "ingredients": [
+       {
+        "id": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "黄瓜，作主料"
+         }
+        }
+       },
+       {
+        "id": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "虾皮，只提鲜"
+         }
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "a5655bdc-e7e1-4984-8eff-ce9ffb840acd",
+        "text": {
+         "zh": "拌匀。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "rows": [
+       {
+        "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       },
+       {
+        "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       }
+      ]
+     }
+    },
+    {
+     "op": "edit",
+     "recipe": "dish",
+     "note": "采集后只交换两行的 ID，文字、厨房备注和顺序不变",
+     "body": {
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "recipeFormatVersion": "2",
+      "ingredients": [
+       {
+        "id": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "黄瓜，作主料"
+         }
+        }
+       },
+       {
+        "id": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "虾皮，只提鲜"
+         }
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "a5655bdc-e7e1-4984-8eff-ce9ffb840acd",
+        "text": {
+         "zh": "拌匀。"
+        }
+       }
+      ],
+      "tags": [],
+      "sources": [],
+      "assets": []
+     },
+     "expect": {
+      "from": 1,
+      "version": 2
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "2",
+     "late": true,
+     "note": "按 v1 做出的回答迟到",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "side",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "主料无动物配料，调料含虾皮"
+        },
+        "rows": [
+         {
+          "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：身份未定"
+          }
+         },
+         {
+          "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：虾皮身份未定"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "role": "stale",
+        "binding": "stale"
+       },
+       {
+        "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "role": "stale",
+        "binding": "stale"
+       }
+      ],
+      "dish": {
+       "course": "stale",
+       "composition": "stale"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "expect": {
+      "version": 2,
+      "rows": [
+       {
+        "id": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "role": "unspecified",
+        "ingredientId": null
+       },
+       {
+        "id": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "role": "unspecified",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "status": "missing",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+       "course": {
+        "value": null,
+        "status": "missing",
+        "origin": null
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v2",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dishFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "rows": [
+       {
+        "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       },
+       {
+        "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v2",
+     "generator": "2",
+     "note": "按当前版判断",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 2
+        },
+        "dish": {
+         "fingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "side",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "主料无动物配料，调料含虾皮"
+        },
+        "rows": [
+         {
+          "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：身份未定"
+          }
+         },
+         {
+          "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：虾皮身份未定"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 3,
+      "rows": [
+       {
+        "id": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 3,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "basisFingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "主料无动物配料，调料含虾皮",
+      "conflicts": [],
+      "course": "side",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "course": {
+        "value": "side",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "course": "side",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "course": {
+        "value": "side",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "主料无动物配料，调料含虾皮",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    }
+   ],
+   "final": {
+    "version": 3,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "side",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "swapControl": {
+   "title": "同上，无迟到回答（对照）",
+   "asks": [
+    "Astra #000712 swap.withoutRule（无迟到对照）",
+    "Sol 08 七轮 #000719 迟到旧回答"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "recipeFormatVersion": "2",
+      "ingredients": [
+       {
+        "id": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "黄瓜，作主料"
+         }
+        }
+       },
+       {
+        "id": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "虾皮，只提鲜"
+         }
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "a5655bdc-e7e1-4984-8eff-ce9ffb840acd",
+        "text": {
+         "zh": "拌匀。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "rows": [
+       {
+        "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       },
+       {
+        "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       }
+      ]
+     }
+    },
+    {
+     "op": "edit",
+     "recipe": "dish",
+     "note": "采集后只交换两行的 ID，文字、厨房备注和顺序不变",
+     "body": {
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "recipeFormatVersion": "2",
+      "ingredients": [
+       {
+        "id": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "黄瓜，作主料"
+         }
+        }
+       },
+       {
+        "id": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "虾皮，只提鲜"
+         }
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "a5655bdc-e7e1-4984-8eff-ce9ffb840acd",
+        "text": {
+         "zh": "拌匀。"
+        }
+       }
+      ],
+      "tags": [],
+      "sources": [],
+      "assets": []
+     },
+     "expect": {
+      "from": 1,
+      "version": 2
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v2",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dishFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "rows": [
+       {
+        "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       },
+       {
+        "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v2",
+     "generator": "2",
+     "note": "按当前版判断",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 2
+        },
+        "dish": {
+         "fingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "side",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "主料无动物配料，调料含虾皮"
+        },
+        "rows": [
+         {
+          "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：身份未定"
+          }
+         },
+         {
+          "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：虾皮身份未定"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "role": "applied",
+        "binding": "undetermined"
+       },
+       {
+        "rowId": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 3,
+      "rows": [
+       {
+        "id": "f410194c-ad5a-408c-b80a-21e8a25ffb42",
+        "role": "main",
+        "ingredientId": null
+       },
+       {
+        "id": "29dc132e-6bb2-40bc-af00-cec2b062ea56",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 3,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "basisFingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "主料无动物配料，调料含虾皮",
+      "conflicts": [],
+      "course": "side",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "course": {
+        "value": "side",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "course": "side",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "course": {
+        "value": "side",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "主料无动物配料，调料含虾皮",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    }
+   ],
+   "final": {
+    "version": 3,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     null,
+     null
+    ],
+    "status": "valid",
+    "course": "side",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "swapWithRuleLate": {
+   "title": "同上，另一道菜已采纳黄瓜规则，旧回答迟到",
+   "asks": [
+    "Astra #000712 swap.withRule",
+    "Sol 08 七轮 #000719 迟到旧回答"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。采购：两行，只有第 1 行绑黄瓜。与无迟到对照完全一致。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "other",
+     "body": {
+      "title": {
+       "zh": "工程夹具·拍黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "a1688fa0-f0a1-4dc7-8a2f-6ac752385ff9",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "49552cec-4371-4244-98dd-52912de25f4e",
+        "text": {
+         "zh": "拍碎拌匀。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "otherSeen",
+     "subject": {
+      "recipe": "other"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{other}}",
+       "version": 1
+      },
+      "dishFingerprint": "a06cc23ee80a14644e608f81b3880cdcbce34c27849ec13648e01d749602e1a3",
+      "rows": [
+       {
+        "rowId": "a1688fa0-f0a1-4dc7-8a2f-6ac752385ff9",
+        "fingerprint": "b12ae12b81a3b53535183e965db366a3aab3dab4c142f7c4464bb1dbdae84fc5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "otherSeen",
+     "generator": "2",
+     "note": "另一道菜先认出黄瓜",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{other}}",
+         "version": 1
+        },
+        "rows": [
+         {
+          "rowId": "a1688fa0-f0a1-4dc7-8a2f-6ac752385ff9",
+          "fingerprint": "b12ae12b81a3b53535183e965db366a3aab3dab4c142f7c4464bb1dbdae84fc5",
+          "roleBasis": "合成",
+          "role": "main",
+          "identity": {
+           "status": "identified",
+           "category": "vegetable",
+           "base": "黄瓜",
+           "standardName": {
+            "zh": "黄瓜"
+           },
+           "basis": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{other}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "a1688fa0-f0a1-4dc7-8a2f-6ac752385ff9",
+        "role": "applied",
+        "binding": "proposed"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{other}}",
+       "version": 2
+      }
+     }
+    },
+    {
+     "op": "adoptAll",
+     "operator": "工程测试·师傅（非真实）",
+     "names": [
+      "ingredient:黄瓜"
+     ],
+     "note": "采纳黄瓜的标准食材与规则",
+     "expect": {
+      "groups": 1,
+      "created": 1
+     }
+    },
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "recipeFormatVersion": "2",
+      "ingredients": [
+       {
+        "id": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "黄瓜，作主料"
+         }
+        }
+       },
+       {
+        "id": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "虾皮，只提鲜"
+         }
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "f167d4c1-aaed-464b-8520-baeb907944da",
+        "text": {
+         "zh": "拌匀。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "rows": [
+       {
+        "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       },
+       {
+        "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       }
+      ]
+     }
+    },
+    {
+     "op": "edit",
+     "recipe": "dish",
+     "note": "采集后只交换两行的 ID，文字、厨房备注和顺序不变",
+     "body": {
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "recipeFormatVersion": "2",
+      "ingredients": [
+       {
+        "id": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "黄瓜，作主料"
+         }
+        }
+       },
+       {
+        "id": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "虾皮，只提鲜"
+         }
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "f167d4c1-aaed-464b-8520-baeb907944da",
+        "text": {
+         "zh": "拌匀。"
+        }
+       }
+      ],
+      "tags": [],
+      "sources": [],
+      "assets": []
+     },
+     "expect": {
+      "from": 1,
+      "version": 2
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v1",
+     "generator": "2",
+     "late": true,
+     "note": "按 v1 做出的回答迟到",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 1
+        },
+        "dish": {
+         "fingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "side",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "主料无动物配料，调料含虾皮"
+        },
+        "rows": [
+         {
+          "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "identified",
+           "category": "vegetable",
+           "base": "黄瓜",
+           "standardName": {
+            "zh": "黄瓜"
+           },
+           "basis": "合成"
+          }
+         },
+         {
+          "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：虾皮身份未定"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "role": "stale",
+        "binding": "stale"
+       },
+       {
+        "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "role": "stale",
+        "binding": "stale"
+       }
+      ],
+      "dish": {
+       "course": "stale",
+       "composition": "stale"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "expect": {
+      "version": 2,
+      "rows": [
+       {
+        "id": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "role": "unspecified",
+        "ingredientId": null
+       },
+       {
+        "id": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "role": "unspecified",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 2,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 2,
+      "basisFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "status": "missing",
+      "standalone": null,
+      "containsAnimalIngredients": null,
+      "meatSlotEligible": null,
+      "conflicts": [],
+      "course": null,
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+       "course": {
+        "value": null,
+        "status": "missing",
+        "origin": null
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v2",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dishFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "rows": [
+       {
+        "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       },
+       {
+        "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v2",
+     "generator": "2",
+     "note": "按当前版判断",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 2
+        },
+        "dish": {
+         "fingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "side",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "主料无动物配料，调料含虾皮"
+        },
+        "rows": [
+         {
+          "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "identified",
+           "category": "vegetable",
+           "base": "黄瓜",
+           "standardName": {
+            "zh": "黄瓜"
+           },
+           "basis": "合成"
+          }
+         },
+         {
+          "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：虾皮身份未定"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "role": "applied",
+        "binding": "bound",
+        "ingredientId": "{{ingredient:黄瓜}}"
+       },
+       {
+        "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 3,
+      "rows": [
+       {
+        "id": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "role": "main",
+        "ingredientId": "{{ingredient:黄瓜}}"
+       },
+       {
+        "id": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 3,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "basisFingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "主料无动物配料，调料含虾皮",
+      "conflicts": [],
+      "course": "side",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "course": {
+        "value": "side",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "course": "side",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "course": {
+        "value": "side",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "主料无动物配料，调料含虾皮",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    }
+   ],
+   "final": {
+    "version": 3,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     "{{ingredient:黄瓜}}",
+     null
+    ],
+    "status": "valid",
+    "course": "side",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  },
+  "swapWithRuleControl": {
+   "title": "同上，已采纳黄瓜规则，无迟到回答（对照）",
+   "asks": [
+    "Astra #000712 swap.withRule（无迟到对照）",
+    "Sol 08 七轮 #000719 迟到旧回答"
+   ],
+   "meals": "终版 valid、meatSlotEligible=false：不占荤位，按 05 的回答进普通位；人工 meat 标签不授予荤位。采购：两行，只有第 1 行绑黄瓜。",
+   "ops": [
+    {
+     "op": "create",
+     "as": "other",
+     "body": {
+      "title": {
+       "zh": "工程夹具·拍黄瓜"
+      },
+      "ingredients": [
+       {
+        "id": "a1688fa0-f0a1-4dc7-8a2f-6ac752385ff9",
+        "name": {
+         "zh": "黄瓜"
+        },
+        "amount": {
+         "kind": "unknown"
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "49552cec-4371-4244-98dd-52912de25f4e",
+        "text": {
+         "zh": "拍碎拌匀。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "otherSeen",
+     "subject": {
+      "recipe": "other"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{other}}",
+       "version": 1
+      },
+      "dishFingerprint": "a06cc23ee80a14644e608f81b3880cdcbce34c27849ec13648e01d749602e1a3",
+      "rows": [
+       {
+        "rowId": "a1688fa0-f0a1-4dc7-8a2f-6ac752385ff9",
+        "fingerprint": "b12ae12b81a3b53535183e965db366a3aab3dab4c142f7c4464bb1dbdae84fc5"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "otherSeen",
+     "generator": "2",
+     "note": "另一道菜先认出黄瓜",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{other}}",
+         "version": 1
+        },
+        "rows": [
+         {
+          "rowId": "a1688fa0-f0a1-4dc7-8a2f-6ac752385ff9",
+          "fingerprint": "b12ae12b81a3b53535183e965db366a3aab3dab4c142f7c4464bb1dbdae84fc5",
+          "roleBasis": "合成",
+          "role": "main",
+          "identity": {
+           "status": "identified",
+           "category": "vegetable",
+           "base": "黄瓜",
+           "standardName": {
+            "zh": "黄瓜"
+           },
+           "basis": "合成"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{other}}",
+       "version": 1
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "a1688fa0-f0a1-4dc7-8a2f-6ac752385ff9",
+        "role": "applied",
+        "binding": "proposed"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{other}}",
+       "version": 2
+      }
+     }
+    },
+    {
+     "op": "adoptAll",
+     "operator": "工程测试·师傅（非真实）",
+     "names": [
+      "ingredient:黄瓜"
+     ],
+     "note": "采纳黄瓜的标准食材与规则",
+     "expect": {
+      "groups": 1,
+      "created": 1
+     }
+    },
+    {
+     "op": "create",
+     "as": "dish",
+     "body": {
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "recipeFormatVersion": "2",
+      "ingredients": [
+       {
+        "id": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "黄瓜，作主料"
+         }
+        }
+       },
+       {
+        "id": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "虾皮，只提鲜"
+         }
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "f167d4c1-aaed-464b-8520-baeb907944da",
+        "text": {
+         "zh": "拌匀。"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "label",
+     "recipe": "dish",
+     "body": {
+      "composition": "meat",
+      "note": "合成：师傅原标签"
+     },
+     "note": "人工 meat 标签（不授予荤位）",
+     "expect": {
+      "version": 1
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v1",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 1
+      },
+      "dishFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "rows": [
+       {
+        "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       },
+       {
+        "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       }
+      ]
+     }
+    },
+    {
+     "op": "edit",
+     "recipe": "dish",
+     "note": "采集后只交换两行的 ID，文字、厨房备注和顺序不变",
+     "body": {
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "recipeFormatVersion": "2",
+      "ingredients": [
+       {
+        "id": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "黄瓜，作主料"
+         }
+        }
+       },
+       {
+        "id": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "name": {
+         "zh": "配料"
+        },
+        "amount": {
+         "kind": "unknown"
+        },
+        "kitchenPrep": {
+         "note": {
+          "zh": "虾皮，只提鲜"
+         }
+        }
+       }
+      ],
+      "steps": [
+       {
+        "id": "f167d4c1-aaed-464b-8520-baeb907944da",
+        "text": {
+         "zh": "拌匀。"
+        }
+       }
+      ],
+      "tags": [],
+      "sources": [],
+      "assets": []
+     },
+     "expect": {
+      "from": 1,
+      "version": 2
+     }
+    },
+    {
+     "op": "collect",
+     "as": "v2",
+     "subject": {
+      "recipe": "dish"
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "dishFingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+      "rows": [
+       {
+        "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       },
+       {
+        "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87"
+       }
+      ]
+     }
+    },
+    {
+     "op": "batch",
+     "from": "v2",
+     "generator": "2",
+     "note": "按当前版判断",
+     "body": {
+      "batchVersion": "1",
+      "generator": {
+       "name": "kitchen-classify",
+       "version": "2",
+       "model": "engineering-fixture",
+       "instructions": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "items": [
+       {
+        "subject": {
+         "kind": "recipe",
+         "recipeId": "{{dish}}",
+         "version": 2
+        },
+        "dish": {
+         "fingerprint": "34d2d8dd020f861284d0f1f2f895fff7c127b594cccfd23bfd608bc3a016962b",
+         "basis": "合成：按用料、厨房备注与步骤",
+         "standalone": true,
+         "course": "side",
+         "composition": "mixed",
+         "containsAnimalIngredients": true,
+         "animalBasis": "主料无动物配料，调料含虾皮"
+        },
+        "rows": [
+         {
+          "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "main",
+          "animal": "none",
+          "identity": {
+           "status": "identified",
+           "category": "vegetable",
+           "base": "黄瓜",
+           "standardName": {
+            "zh": "黄瓜"
+           },
+           "basis": "合成"
+          }
+         },
+         {
+          "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+          "fingerprint": "8c9889ae23995746e9bbf20006e7a217408f27c9d571e9dceefd6ee09fe68d87",
+          "roleBasis": "合成",
+          "role": "seasoning",
+          "animal": "flesh",
+          "identity": {
+           "status": "undetermined",
+           "reason": "合成：虾皮身份未定"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "subject": {
+       "kind": "recipe",
+       "recipeId": "{{dish}}",
+       "version": 2
+      },
+      "outcome": "accepted",
+      "rows": [
+       {
+        "rowId": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "role": "applied",
+        "binding": "bound",
+        "ingredientId": "{{ingredient:黄瓜}}"
+       },
+       {
+        "rowId": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "role": "applied",
+        "binding": "undetermined"
+       }
+      ],
+      "revision": {
+       "recipeId": "{{dish}}",
+       "version": 3
+      },
+      "dish": {
+       "course": "classified",
+       "composition": "protected"
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "recipe",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "version": 3,
+      "rows": [
+       {
+        "id": "f1366523-4bac-48f2-8cd4-ce153059e9bb",
+        "role": "main",
+        "ingredientId": "{{ingredient:黄瓜}}"
+       },
+       {
+        "id": "219dfe89-34cb-4986-a54f-ba765dac8062",
+        "role": "seasoning",
+        "ingredientId": null
+       }
+      ]
+     }
+    },
+    {
+     "op": "read",
+     "what": "eligibility",
+     "recipe": "dish",
+     "version": 3,
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "basisFingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+      "status": "valid",
+      "standalone": true,
+      "containsAnimalIngredients": true,
+      "meatSlotEligible": false,
+      "animalBasis": "主料无动物配料，调料含虾皮",
+      "conflicts": [],
+      "course": "side",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "course": {
+        "value": "side",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      }
+     }
+    },
+    {
+     "op": "read",
+     "what": "catalog",
+     "recipe": "dish",
+     "final": true,
+     "expect": {
+      "recipeId": "{{dish}}",
+      "version": 3,
+      "title": {
+       "zh": "工程测试·两行配料"
+      },
+      "course": "side",
+      "composition": "meat",
+      "classification": {
+       "fingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "course": {
+        "value": "side",
+        "status": "classified",
+        "origin": "ai",
+        "basis": "合成：按用料、厨房备注与步骤"
+       },
+       "composition": {
+        "value": "meat",
+        "status": "classified",
+        "origin": "human"
+       }
+      },
+      "eligibility": {
+       "basisFingerprint": "3baa830720bc7c66fa3916632cabcba0cbab6f4b69e40c945e1cc038adfcb6f6",
+       "status": "valid",
+       "standalone": true,
+       "containsAnimalIngredients": true,
+       "meatSlotEligible": false,
+       "animalBasis": "主料无动物配料，调料含虾皮",
+       "conflicts": []
+      },
+      "ingredientCount": 2,
+      "stepCount": 1
+     }
+    }
+   ],
+   "final": {
+    "version": 3,
+    "roles": [
+     "main",
+     "seasoning"
+    ],
+    "ingredientIds": [
+     "{{ingredient:黄瓜}}",
+     null
+    ],
+    "status": "valid",
+    "course": "side",
+    "composition": "meat",
+    "standalone": true,
+    "containsAnimalIngredients": true,
+    "meatSlotEligible": false
+   }
+  }
+ },
+ "checks": {
+  "lateAnswersDecideNothing": true,
+  "oldJobOnCutInputRefused": true,
+  "legacyCutRoleReadsStale": true,
+  "newerCandidateTakesNoOldRole": true,
+  "originalKeepsItsOwnJudgment": true,
+  "everyFinalValidWithoutMeatSlot": true,
+  "everyFinalRoleFromTheLastAnswer": true,
+  "swapSameAsWithoutLate": true,
+  "onlyFirstRowIsCucumber": true
+ },
+ "ok": true,
+ "selfReplay": {
+  "ok": true,
+  "note": "把写出的文件原样在同一提交的新库上重放，逐步比较",
+  "problems": {}
+ },
+ "finishedAt": "2026-12-14T08:27:23.652Z"
+}

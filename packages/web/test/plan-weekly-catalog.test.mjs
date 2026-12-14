@@ -5,7 +5,8 @@
 //    05's knowledge base); 08's algorithm places them.
 // 2. 05's real knowledge base: 08 follows 05's own cursors over 05's 36-recipe library classified through 05's batches,
 //    reads every eligibility block, and reads an older judged version of a planned dish through 05's exact-version route.
-// 3. 05's round-7 counterexamples (late answers, cut inputs, a changed step) at 08's places and shopping list, by Astra's method.
+// 3. 05's round-7 role cases (cut inputs, a changed step, late answers) at 08's places, by Astra's method.
+// 4. 05's counterexample record (fixtures/05-counterexamples-replay.json), replayed step by step, at 08's places and shopping list.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
@@ -225,7 +226,8 @@ test('05’s knowledge base: a person labels a side meat; pepper is the main, sh
 // in its own knowledge base, answers synthetic as 05's job sends them, no model. 05's answer for the dish goes to 08's
 // readers, per exact version and from the catalog; the week holds only that dish (lunch 2026-12-14, three dishes and a soup,
 // at least one meat and one vegetable, seed engineering). The dish with cucumber adopted is frozen as the Worker freezes it
-// (readDependencies, then recipeMaterializationFiles) and its one meal listed for shopping (list v2).
+// (readDependencies, then recipeMaterializationFiles) and its one meal listed for shopping (list v2). Astra's swap cases come
+// from 05's own record and are replayed in part 4.
 const R7_GENERATOR=version=>({name:'kitchen-classify',version,model:'engineering-fixture',instructions:'0'.repeat(64)});
 const ALL_GAPS=['meat','vegetable','any','soup'];
 async function roundSeven(t){
@@ -263,7 +265,7 @@ async function roundSeven(t){
    assigned:rolesOf(r,listed.key),gaps:r.gaps.map(g=>g.role)};
  };
  // The Worker's freeze of one version and a one-meal plan listed for shopping: rows of the list, and which recipe rows feed each.
- const shopping=async(id,version,cucumberId)=>{
+ const shopping=async(id,version)=>{
   const detail=await call('GET',`/recipes/${id}/revisions/${version}`),ingredients=[];
   for(const ingredientId of [...new Set(detail.recipe.ingredients.map(row=>row.ingredientId).filter(Boolean))].sort()){
    const current=await call('GET',`/ingredients/${ingredientId}`),revision=await call('GET',`/ingredients/${ingredientId}/revisions/${current.version}`);
@@ -276,59 +278,12 @@ async function roundSeven(t){
   const selection=[{menuPlanRef:'week',date:'2026-12-14',mealType:'lunch'}];
   const list=createShoppingList('engineering',{sourceRevision:'0'.repeat(40),selection},inputs,'2'),{items,issues}=collectIngredientReferences(inputs,selection,'canonical');
   assert.deepEqual(list.items.map(item=>item.ingredientRef),items.map(item=>item.ingredientRef));
-  return {rows:list.items.length,sourceRows:items.map(item=>({isCucumber:item.ingredientRef===`kbci-${cucumberId.replaceAll('-','')}`,positions:item.sources.map(s=>s.componentIndex+1)})),issues:issues.map(i=>i.code)};
+  return {rows:list.items.length,items:items.map(item=>({ref:item.ingredientRef,positions:item.sources.map(s=>s.componentIndex+1)})),issues:issues.map(i=>i.code)};
  };
  return {call,request,view,detail,edit,label,answer,asOldJob,week,shopping};
 }
 const r7brief=w=>{const e=w.eligibility;return `v${w.version} 05 ${e.status} ${e.course??'-'}/${e.composition??'-'} meat ${e.meatSlotEligible} fp ${String(e.basisFingerprint).slice(0,12)} roles ${w.roles.join('/')}`
  +` · 08 ${'judgment' in w.exact?'valid':w.exact.withheld} same ${w.exactVsCatalog} · placed ${w.assigned.join('/')||'none'} · gaps ${w.gaps.join('/')}`;};
-
-test('05 17c1ae5, Astra’s swap: two rows both 配料, told apart only by kitchen notes, swap ids after the job collected the dish; the late answer decides nothing; judged again the dish takes a free place and the meat place stays open, the same as without the late answer; with cucumber adopted the frozen dish lists cucumber for row 1 only',async t=>{
- const dish={course:'side',composition:'mixed',containsAnimalIngredients:true,animalBasis:'主料无动物配料，调料含虾皮'};
- const cucumber={status:'identified',category:'vegetable',base:'黄瓜',standardName:{zh:'黄瓜'},basis:'合成'};
- const finals={};
- for(const withRule of [false,true])for(const late of [true,false]){
-  const k=await roundSeven(t),name=`${withRule?'withRule':'withoutRule'}.${late?'lateThenCurrent':'currentOnly'}`;
-  let cucumberId=null;
-  if(withRule){
-   const other=await k.call('POST','/recipes',{title:{zh:'工程夹具·拍黄瓜'},ingredients:[{id:randomUUID(),name:{zh:'黄瓜'},amount:{kind:'unknown'}}],steps:[{id:randomUUID(),text:{zh:'拍碎拌匀。'}}]});
-   await k.answer(await k.view(other.id),'2',null,[{role:'main',identity:cucumber}]);
-   const preview=await k.call('GET','/kitchen/proposals');
-   cucumberId=(await k.call('POST','/kitchen/adoptions',{groups:preview.groups.map(({key,digest})=>({key,digest})),operator:'工程测试·师傅（非真实）'})).created[0].ingredientId;
-  }
-  const made=await k.call('POST','/recipes',{title:{zh:'工程测试·两行配料'},recipeFormatVersion:'2',ingredients:[
-   {id:randomUUID(),name:{zh:'配料'},amount:{kind:'unknown'},kitchenPrep:{note:{zh:'黄瓜，作主料'}}},
-   {id:randomUUID(),name:{zh:'配料'},amount:{kind:'unknown'},kitchenPrep:{note:{zh:'虾皮，只提鲜'}}}],steps:[{id:randomUUID(),text:{zh:'拌匀。'}}]});
-  await k.label(made.id);
-  const collected=await k.view(made.id);
-  await k.edit(made.id,recipe=>{const [x,y]=recipe.ingredients;[x.id,y.id]=[y.id,x.id];return recipe;});
-  const rows=[{role:'main',animal:'none',identity:withRule?cucumber:{status:'undetermined',reason:'合成：身份未定'}},{role:'seasoning',animal:'flesh',identity:{status:'undetermined',reason:'合成：虾皮身份未定'}}];
-  if(late){
-   const item=(await k.answer(collected,'2',dish,rows)).items[0];
-   assert.deepEqual([item.dish?.course,item.rows.map(r=>r.role)],['stale',['stale','stale']],`${name}: the late answer is refused whole`);
-   const waiting=await k.week(made.id);
-   t.diagnostic(`${name} late · ${r7brief(waiting)}`);
-   assert.ok(!('judgment' in waiting.exact)&&waiting.exactVsCatalog,`${name}: no judgment for the swapped version yet`);
-   assert.deepEqual([waiting.assigned,waiting.gaps],[[],ALL_GAPS],`${name}: no place before it is judged`);
-  }
-  await k.answer(await k.view(made.id),'2',dish,rows);
-  const final=await k.week(made.id);
-  t.diagnostic(`${name} final · ${r7brief(final)}`);
-  assert.deepEqual([final.eligibility.status,final.eligibility.meatSlotEligible,final.roles],['valid',false,['main','seasoning']],`${name}: by position, cucumber the main and shrimp seasoning`);
-  assert.deepEqual([final.eligibility.composition,final.eligibility.classification.composition.origin],['meat','human'],`${name}: the person’s meat label is kept`);
-  assert.ok(final.exactVsCatalog,`${name}: the exact version and the catalog read alike`);
-  assert.deepEqual([final.assigned,final.gaps],[['any'],['meat','vegetable','soup']],`${name}: a free place; the meat label grants no meat place`);
-  if(withRule){
-   assert.deepEqual(final.ingredientIds.map(id=>id===cucumberId),[true,false],`${name}: only row 1 is bound to cucumber`);
-   final.shopping=await k.shopping(made.id,final.version,cucumberId);
-   t.diagnostic(`${name} shopping · ${JSON.stringify(final.shopping)}`);
-   assert.deepEqual(final.shopping,{rows:2,sourceRows:[{isCucumber:true,positions:[1]},{isCucumber:false,positions:[2]}],issues:[]},`${name}: two rows, cucumber from row 1 only`);
-  }
-  finals[name]=final;
- }
- for(const rule of ['withoutRule','withRule'])
-  assert.deepEqual(finals[`${rule}.lateThenCurrent`].exact,finals[`${rule}.currentOnly`].exact,`${rule}: the late answer leaves the same judgment as no late answer`);
-});
 
 const thirtyOneSteps=[...Array.from({length:30},(_,i)=>`第${i+1}步，翻炒。`),'鲜虾只提鲜。'],longStep=[`${'翻炒均匀。'.repeat(48)}最后：鲜虾只提鲜。`];
 const R7_ROLE=[
@@ -380,4 +335,92 @@ test('05 17c1ae5, Astra’s role cases: shrimp first answered as the main, judge
    assert.deepEqual(r.gaps.map(g=>g.role),['vegetable','any','soup']);
   }
  }
+});
+
+// Part 4. 05's counterexample record (fixtures/05-counterexamples-replay.json: 05's round7/counterexamples-replay.json,
+// copied as written on the 05 head it names), replayed by its own `replay` notes as 05 replays it (counterexamples-replay.mjs):
+// one knowledge base per case, each step's answer compared with the record once library ids are put back as {{name}} and
+// fields ending in At dropped. At each read of a dish's current version 08 keeps to 05's answer: no usable judgment, no
+// place; the meat place only with meat-slot eligibility; the vegetable place only without animal ingredients. A version read
+// after the dish moved on is planned there and counts by its own judgment. The dish a case ends with takes a free place with
+// the meat place open, and frozen and listed for shopping it gives one row per standard ingredient with exactly the recipe
+// rows bound to it, every unbound row on its own.
+const counterexamples=JSON.parse(await readFile(join(here,'fixtures/05-counterexamples-replay.json'),'utf8'));
+function recordNames(){
+ const values=new Map(),seen=new Map();
+ const get=name=>{if(!values.has(name))throw new Error(`nothing made as ${name}`);return values.get(name);};
+ return {values,seen,get,
+  set:(name,value)=>{if(value!=null)values.set(name,String(value));},
+  resolve:body=>JSON.parse(JSON.stringify(body).replace(/\{\{([^{}]+)\}\}/g,(_,name)=>get(name))),
+  tokenize:(value,strip=false)=>{
+   let text=JSON.stringify(value??null,(key,v)=>(strip&&/At$/.test(key)?undefined:v));
+   for(const [name,v] of [...values].sort((x,y)=>y[1].length-x[1].length))text=text.split(v).join(`{{${name}}}`);
+   return JSON.parse(text);
+  }};
+}
+async function recordStep(k,n,op){
+ const recipe=name=>`/recipes/${n.get(name)}`;
+ const subjectOf=async ref=>{const items=(await k.call('GET','/kitchen/subjects?scope=all')).items;
+  const found=ref.recipe?items.find(s=>s.subject.kind==='recipe'&&s.subject.recipeId===n.get(ref.recipe)):items.find(s=>s.subject.kind==='candidate'&&s.subject.candidateId===n.get(ref.candidate));
+  assert.ok(found,`no kitchen subject for ${JSON.stringify(ref)}`);return found;};
+ switch(op.op){
+  case 'create':{const made=await k.call('POST','/recipes',n.resolve(op.body));n.set(op.as,made.id);return {version:made.version};}
+  case 'label':{const d=await k.detail(n.get(op.recipe));await k.call('PUT',`${recipe(op.recipe)}/classification`,op.body,'web',{'if-match':`"v${d.version}"`});return {version:(await k.detail(n.get(op.recipe))).version};}
+  case 'edit':{const d=await k.detail(n.get(op.recipe));await k.call('PUT',recipe(op.recipe),n.resolve(op.body),'web',{'if-match':`"v${d.version}"`});return {from:d.version,version:(await k.detail(n.get(op.recipe))).version};}
+  case 'source':{await k.call('POST','/favorites/import/apply',op.body,'agent');const item=(await k.call('GET','/favorites/items')).items.find(x=>x.contentId===op.body.rows[0].content_id);n.set(op.as,item.id);n.set(`${op.as}.url`,item.url);return {};}
+  case 'candidate':{const capture=await k.call('POST',`/favorites/items/${n.get(op.item)}/captures`,n.resolve(op.capture),'agent');n.set(`${op.as}.capture`,capture.id);
+   const made=await k.call('POST',`/favorites/items/${n.get(op.item)}/candidates`,n.resolve(op.candidate),'agent');n.set(op.as,made.id);n.set(`${op.as}.digest`,made.digest);return {};}
+  case 'collect':{const view=await subjectOf(op.subject);n.seen.set(op.as,view);return {subject:view.subject,dishFingerprint:view.dish?.fingerprint??null,rows:view.rows.map(r=>({rowId:r.rowId,fingerprint:r.fingerprint}))};}
+  case 'batch':{const receipt=await k.call('POST','/kitchen/batches',n.resolve(op.body),'agent');if(op.as)n.set(op.as,receipt.batchId);return receipt.items[0];}
+  case 'asOldJob':{k.asOldJob(n.get(op.batch));return {};}
+  case 'approve':{const saved=await k.call('POST',`/favorites/candidates/${n.get(op.candidate)}/review`,n.resolve(op.body),'web');n.set(op.as,saved.recipeId);return saved;}
+  case 'adoptAll':{const preview=await k.call('GET','/kitchen/proposals');
+   const adopted=await k.call('POST','/kitchen/adoptions',{groups:preview.groups.map(({key,digest})=>({key,digest})),operator:op.operator});
+   adopted.created.forEach((made,i)=>n.set(op.names[i],made.ingredientId));return {groups:preview.groups.length,created:adopted.created.length};}
+  case 'read':{
+   if(op.what==='eligibility')return k.call('GET',`${recipe(op.recipe)}/revisions/${op.version}/eligibility`);
+   if(op.what==='catalog')return (await k.call('GET','/kitchen/catalog?limit=100')).items.find(x=>x.recipeId===n.get(op.recipe))??null;
+   if(op.what==='recipe'){const d=await k.detail(n.get(op.recipe));return {version:d.version,rows:d.recipe.ingredients.map(r=>({id:r.id,role:r.role??'unspecified',ingredientId:r.ingredientId??null}))};}
+   if(op.what==='roles'){const v=await subjectOf(op.subject);return {subject:v.subject,rows:v.rows.map(r=>({rowId:r.rowId,role:r.role})),gaps:v.gaps};}
+   throw new Error(`unknown read ${op.what}`);}
+  default:throw new Error(`unknown step ${op.op}`);
+ }
+}
+const byRef=items=>[...items].sort((x,y)=>x.ref.localeCompare(y.ref));
+for(const [key,c] of Object.entries(counterexamples.cases))test(`05 counterexample ${key}, recorded on ${counterexamples.head.slice(0,7)}: every step reads as 05 recorded it; nothing is placed without a usable judgment, a version read after the dish moved on counts by its own judgment, and the dish 05 ends with takes a free place with the meat place open and lists each standard ingredient once with exactly its rows`,async t=>{
+ const k=await roundSeven(t),n=recordNames();
+ for(const [step,op] of c.ops.entries()){
+  const label=`${key} step ${step} ${op.op}${op.what?` ${op.what}`:''}${op.note?` · ${op.note}`:''}`;
+  const answer=await recordStep(k,n,op);
+  assert.deepEqual(n.tokenize(answer,true),op.expect,label);
+  if(op.op!=='read'||op.what!=='eligibility')continue;
+  const id=n.get(op.recipe),current=(await k.detail(id)).version;
+  if(op.version===current){
+   const w=await k.week(id);
+   assert.ok(w.exactVsCatalog,`${label}: the exact version and the catalog read alike`);
+   if(answer.status!=='valid')assert.deepEqual(w.assigned,[],`${label}: no usable judgment, no place`);
+   if(w.assigned.includes('meat'))assert.equal(answer.meatSlotEligible,true,`${label}: the meat place only with meat-slot eligibility`);
+   if(w.assigned.includes('vegetable'))assert.equal(answer.containsAnimalIngredients,false,`${label}: the vegetable place only without animal ingredients`);
+   t.diagnostic(`${key} · step ${step} · v${op.version} 05 ${answer.status} meat ${answer.meatSlotEligible} · 08 placed ${w.assigned.join('/')||'none'}`);
+  }else if(answer.status==='valid'){
+   const planned=await readVersionJudgment(k.request,id,op.version),listed=(await readKitchenCatalog(k.request)).find(x=>x.recipeId===id);
+   const row={date:'2026-12-14',mealType:'lunch',dishRef:`kb-${id.replaceAll('-','')}-v${op.version}`,key:listed.key,index:0,version:op.version,judgment:planned.judgment};
+   const placed=suggestWeeklyMenu({slots:lunch,template,candidates:[listed],plan:[row],seed:'engineering'}).slots[0].items.filter(item=>item.key===listed.key).map(item=>[item.source,item.role]);
+   if(answer.meatSlotEligible===true)assert.deepEqual(placed,[['existing','meat']],`${label}: planned at v${op.version} it keeps its meat place`);
+   else assert.ok(placed.length===1&&placed[0][0]==='existing'&&placed[0][1]!=='meat'&&(placed[0][1]!=='vegetable'||answer.containsAnimalIngredients===false),`${label}: planned at v${op.version}`);
+   t.diagnostic(`${key} · step ${step} · planned v${op.version} (now v${current}) 05 ${answer.status} meat ${answer.meatSlotEligible} · 08 ${placed.map(p=>p.join(' ')).join('; ')}`);
+  }
+ }
+ const id=n.get(c.ops.find(op=>op.final).recipe),w=await k.week(id),e=w.eligibility;
+ assert.deepEqual(n.tokenize({version:w.version,roles:w.roles,ingredientIds:w.ingredientIds,status:e.status,course:e.course,composition:e.composition,standalone:e.standalone,containsAnimalIngredients:e.containsAnimalIngredients,meatSlotEligible:e.meatSlotEligible}),c.final,`${key}: the final the record names`);
+ assert.deepEqual([e.status,e.meatSlotEligible,e.containsAnimalIngredients],['valid',false,true],`${key}: as the record says of every case`);
+ assert.ok(w.exactVsCatalog,key);
+ assert.deepEqual([w.assigned,w.gaps],[['any'],['meat','vegetable','soup']],`${key}: a free place; the meat place stays open, a person’s meat label granting nothing`);
+ const rows=(await k.detail(id)).recipe.ingredients,groups=new Map();
+ rows.forEach((row,i)=>{const ref=row.ingredientId?`kbci-${row.ingredientId.replaceAll('-','')}`:`kbri-${id.replaceAll('-','')}-${row.id.replaceAll('-','')}`;groups.set(ref,[...(groups.get(ref)??[]),i+1]);});
+ const list=await k.shopping(id,w.version);
+ assert.deepEqual(byRef(list.items),byRef([...groups].map(([ref,positions])=>({ref,positions}))),`${key}: the list follows 05’s bindings`);
+ assert.deepEqual(list.issues,[],key);
+ const shown=ref=>[...n.values].find(([,v])=>ref===`kbci-${v.replaceAll('-','')}`)?.[0]??'unbound';
+ t.diagnostic(`${key} · final v${w.version} 05 ${e.status} ${e.course}/${e.composition} meat ${e.meatSlotEligible} · 08 placed ${w.assigned.join('/')} gaps ${w.gaps.join('/')} · list ${list.items.map(item=>`${shown(item.ref)} ← row ${item.positions.join(',')}`).join('; ')}`);
 });
