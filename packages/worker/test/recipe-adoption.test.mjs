@@ -41,6 +41,7 @@ function knowledgeBase(seen,{missingHistory=false,candidate={},nullHistory=false
   const revisions=new Map(dependencies.ingredients.map(d=>[d.id,new Map([[d.version,{ingredient:d.ingredient,createdAt:d.createdAt}]])]));
   const current=new Map(dependencies.ingredients.map(d=>[d.id,d.version]));
   let recipeCurrent=1,archived=false;
+  const techniqueCurrent=new Map();
   const fetch=async url=>{
     const path=new URL(String(url)).pathname;seen.push(path);
     const adoption=/\/recipes\/[0-9a-f-]{36}\/revisions\/(\d+)\/adoption$/.exec(path);
@@ -64,12 +65,15 @@ function knowledgeBase(seen,{missingHistory=false,candidate={},nullHistory=false
         if(!found||(missingHistory&&version!==current.get(id)))return json({error:{code:'INGREDIENT_REVISION_NOT_FOUND'}},404);
         return json({id,version,ingredient:found.ingredient,createdAt:found.createdAt});
       }
-      return json({id,version:1,technique:dependencies.techniques.find(x=>x.id===id).technique,createdAt:'2026-10-05T00:00:00.000Z'});
+      const technique=dependencies.techniques.find(x=>x.id===id).technique,latest=techniqueCurrent.get(id)??1,version=asked?Number(asked):latest;
+      if(version>latest)return json({error:{code:'TECHNIQUE_REVISION_NOT_FOUND'}},404);
+      return json({id,version,technique:version===1?technique:{...technique,name:{zh:'切丝（改名）'}},createdAt:'2026-10-05T00:00:00.000Z'});
     }
     return json(detail);
   };
   return {fetch,
     rename(){const d=dependencies.ingredients[0],next=current.get(d.id)+1;revisions.get(d.id).set(next,{ingredient:{...d.ingredient,name:{zh:'小米辣（改名）'}},createdAt:'2026-12-14T00:00:00.000Z'});current.set(d.id,next);return next;},
+    renameTechnique(){const id=dependencies.techniques[0].id;techniqueCurrent.set(id,2);return 2;},
     saveRecipeVersion(){return ++recipeCurrent;},archive(value=true){archived=value;}};
 }
 
@@ -124,6 +128,36 @@ test('same version again after the ingredient is renamed: both routes check the 
   assert.notEqual(next.body.snapshotHash,first.body.snapshotHash);
   assert.equal(JSON.parse(repo.fileText(`data/dishes/${next.body.dishRef}.json`)).components[0].canonicalIngredientVersion,renamed);
   assert.equal(JSON.parse(repo.fileText(dishPath)).components[0].canonicalIngredientVersion,ingredient.version);
+});
+
+test('same version again after a technique is renamed: both routes and the check take the first technique from the dish’s own commit; one that cannot be shown is refused',async()=>{
+  const repo=new FakeRepo();repo.commit({'data/techniques.json':'[]'});
+  const seen=[],kb=knowledgeBase(seen);
+  const {env}=makeEnv(repo,{KNOWLEDGE_BASE_URL:'http://127.0.0.1:4390',__knowledgeFetch:kb.fetch});
+  const route=`/knowledge-materializations/recipes/${detail.id}`,paths=[[route,{recipeVersion:1}],[`/knowledge-materializations/${CANDIDATE}`,{}]];
+  const first=await call(worker,env,'POST',route,{headers:bearer('chef'),body:{recipeVersion:1}});
+  assert.equal(first.status,200,JSON.stringify(first.body));
+  kb.renameTechnique();
+  const head=repo.head,writes=repo.writeCalls().length;seen.length=0;
+  for(const [path,body] of paths){
+    const again=await call(worker,env,'POST',path,{headers:bearer('chef'),body});
+    assert.equal(again.status,200,`${path} ${JSON.stringify(again.body)}`);
+    assert.deepEqual([again.body.unchanged,again.body.dishRef,again.body.snapshotHash],[true,first.body.dishRef,first.body.snapshotHash],path);
+  }
+  const checked=await call(worker,env,'GET',`${route}/versions/1`,{headers:bearer('chef')});
+  assert.deepEqual([checked.status,checked.body.state,checked.body.snapshotHash],[200,'fixed',first.body.snapshotHash]);
+  assert.deepEqual([repo.head,repo.writeCalls().length],[head,writes],'nothing written');
+  assert(!seen.some(path=>path.includes('/techniques/')),'the renamed technique is never read for this version');
+  // The technique list at the head no longer holds the first technique: it cannot be shown to be the original.
+  const files=Object.fromEntries([...repo.trees.get(repo.commits.get(repo.head).tree).keys()].map(p=>[p,repo.fileText(p)]));
+  files['data/techniques.json']='[]';repo.commit(files);
+  const before=repo.writeCalls().length;
+  for(const [path,body] of paths){
+    const refused=await call(worker,env,'POST',path,{headers:bearer('chef'),body});
+    assert.equal(refused.status,409,path);assert.equal(refused.body.errors[0].code,'fixed_snapshot_unverifiable');
+  }
+  assert.equal((await call(worker,env,'GET',`${route}/versions/1`,{headers:bearer('chef')})).status,409);
+  assert.equal(repo.writeCalls().length,before,'refused without writing');
 });
 
 test('same version again when the first pinned ingredient revision cannot be read: refused, nothing written, never rebuilt from the latest',async()=>{
