@@ -74,3 +74,44 @@ test('the hand-written pack check agrees with schemas/translation-pack.schema.js
   for (const value of cases) assert.equal(isTranslationPack(value), validate(value), JSON.stringify(value).slice(0, 120));
   assert.equal(isTranslationPack(pack()), true);
 });
+
+test('a pack must name exactly this dish: another recipe ID or version gives nothing', () => {
+  const source = inputs();
+  assert.equal(matchingEntries(pack(), REF, source.dishes[REF], source.ingredients).length, 7);
+  assert.deepEqual(matchingEntries(pack({ recipeId: 'aaaaaaaa-0000-4000-8000-0000000000ff' }), REF, source.dishes[REF], source.ingredients), []);
+  assert.deepEqual(matchingEntries(pack({ recipeVersion: 2 }), REF, source.dishes[REF], source.ingredients), []);
+  const other = structuredClone(source.dishes[REF]);
+  other.provenance.recipeVersion = 2;
+  assert.deepEqual(matchingEntries(pack(), REF, other, source.ingredients), [], 'a dish file claiming another version');
+});
+
+test('two rows bound to one standard ingredient show its one translated name with their own cuts; an unbound same-name row stays apart', () => {
+  const STD = 'bbbbbbbb-0000-4000-8000-000000000001', GINGER = `kbi-${STD.replaceAll('-', '')}-v1`;
+  const rows = ['aaaaaaaa-0000-4000-8000-0000000000a1', 'aaaaaaaa-0000-4000-8000-0000000000a2', 'aaaaaaaa-0000-4000-8000-0000000000a3'];
+  const source = inputs();
+  source.dishes[REF].components = [
+    { ingredientRef: GINGER, canonicalIngredientId: STD, canonicalIngredientVersion: 1, originalAmount: '一块', originalPreparation: { zh: '切片' }, knowledgeIngredientId: rows[0], prep: { size: '两指宽' } },
+    { ingredientRef: GINGER, canonicalIngredientId: STD, canonicalIngredientVersion: 1, originalAmount: '一小块', originalPreparation: { zh: '切丝' }, knowledgeIngredientId: rows[1] },
+    { ingredientRef: ing(3), originalAmount: '少许', knowledgeIngredientId: rows[2] },
+  ];
+  source.ingredients = { [GINGER]: { schemaVersion: '3', name: { zh: '生姜' }, trackStock: false, canonicalIngredientId: STD, canonicalIngredientVersion: 1 },
+    [ing(3)]: { schemaVersion: '3', name: { zh: '生姜' }, trackStock: false } };
+  const bound = { schemaVersion: '1', dishRef: REF, snapshotHash: SNAPSHOT, recipeId: RECIPE, recipeVersion: 1, entries: [
+    { path: '/components/0/name', source: '生姜', en: 'Ginger', uk: 'Імбир' },
+    { path: '/components/0/originalPreparation', source: '切片', en: 'Sliced', uk: 'Скибочками' },
+    { path: '/components/0/prep/size', source: '两指宽', en: 'Two fingers wide', uk: 'Завширшки у два пальці' },
+    { path: '/components/1/name', source: '生姜', en: 'Ginger', uk: 'Імбир' },
+    { path: '/components/1/originalPreparation', source: '切丝', en: 'Julienned', uk: 'Соломкою' },
+    { path: '/components/2/name', source: '生姜', en: 'Fresh ginger (own row)', uk: 'Свіжий імбир (окремий рядок)' },
+  ] };
+  const projection = projectTeamMeals(source, { sourceRevision: REVISION, selection }, { identity: 'canonical' });
+  const shown = localizeProjection(projection, { [REF]: bound });
+  assert.equal(shown.ingredients[GINGER].name.en, 'Ginger');
+  assert.equal(shown.ingredients[ing(3)].name.en, 'Fresh ginger (own row)');
+  assert.equal(shown.dishes[REF].components[0].originalPreparation.en, 'Sliced');
+  assert.equal(shown.dishes[REF].components[1].originalPreparation.en, 'Julienned');
+  assert.equal(localizedString(shown, REF, '/components/0/prep/size', '两指宽', 'uk'), 'Завширшки у два пальці');
+  // Purchasing groups the bound rows by identity; the unbound row of the same name is its own item.
+  const groups = shown.collection.items.map(item => [item.ingredientRef.slice(0, 5), item.sources.length, shown.ingredients[item.ingredientRef]?.name.en]);
+  assert.deepEqual(groups.sort(), [['kbci-', 2, 'Ginger'], ['kbri-', 1, 'Fresh ginger (own row)']]);
+});

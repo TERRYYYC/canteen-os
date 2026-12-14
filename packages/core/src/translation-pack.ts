@@ -53,11 +53,16 @@ export function packSources(dish: AnyDish, ingredients: Record<Id, AnyIngredient
   return sources;
 }
 
-/** The entries of a pack that still describe this frozen dish; a different snapshot gives none. */
+/**
+ * The entries of a pack that still describe this frozen dish. The pack must name exactly this dish: its reference,
+ * snapshot, recipe ID and version (which the reference also encodes); anything else gives none.
+ */
 export function matchingEntries(pack: TranslationPack | undefined, dishRef: Id, dish: AnyDish | undefined, ingredients: Record<Id, AnyIngredient>): TranslationPackEntry[] {
   if (!pack || !dish || pack.dishRef !== dishRef) return [];
-  const provenance = dish.provenance as { source?: string; snapshotHash?: string } | undefined;
-  if (provenance?.source !== 'knowledge' || provenance.snapshotHash !== pack.snapshotHash) return [];
+  const provenance = dish.provenance as { source?: string; snapshotHash?: string; recipeId?: string; recipeVersion?: number } | undefined;
+  if (provenance?.source !== 'knowledge' || provenance.snapshotHash !== pack.snapshotHash ||
+    provenance.recipeId !== pack.recipeId || provenance.recipeVersion !== pack.recipeVersion ||
+    dishRef !== `kb-${pack.recipeId.replaceAll('-', '')}-v${pack.recipeVersion}`) return [];
   const sources = packSources(dish, ingredients);
   return pack.entries.filter(entry => sources.get(entry.path) === entry.source);
 }
