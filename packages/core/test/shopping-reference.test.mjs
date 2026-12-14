@@ -212,6 +212,32 @@ test('CSV is the blank entry sheet: quoted cells, three fill columns, the source
   assert.deepEqual(core.referenceCsvRows('\uFEFF'+quotedCsv).map(row=>row.length),Array.from({length:quoted.items.length+1},()=>10),'the header and every row, quotes and line breaks included');
 });
 
+test('pairing keeps the identity of every kind of row: a version 1 row by its key alone, a version 2 row by its key and all of its snapshots',()=>{
+  const sourceOf=t=>'ref1-'+createHash('sha256').update(core.referenceTemplateSourceText(t),'utf8').digest('hex');
+  const sheet=rows=>rows.map(c=>c.map(x=>`"${x}"`).join(',')).join('\n');
+  const rowsOf=t=>{const source=sourceOf(t),lines=core.referenceTemplateCsv(t,source).slice(0,-1).split('\n');return {source,cells:lines.map(l=>l.slice(1,-1).split('","'))};};
+  // Version 1: no snapshot column at all, so the key alone is the identity. Re-sorted, the rows still find theirs.
+  const w=world(),v1={...w.list,shoppingListVersion:'1',items:w.list.items.map(({snapshotRefs,...rest})=>rest)};
+  const old=core.exportReferenceTemplate(v1,w.projection,BLOB),lamb=old.items.find(i=>i.label===LAMB),radish=old.items.find(i=>i.label==='萝卜');
+  const first=rowsOf(old);
+  assert.ok(first.cells.slice(1).every(cells=>cells[8]===''),'a version 1 sheet leaves the snapshot cell empty');
+  first.cells[lamb.row][3]='3';first.cells[lamb.row][4]='kg';first.cells[lamb.row][5]='set';first.cells[radish.row][5]='clear';
+  const mergedOld=core.mergeReferenceCsv(old,sheet([first.cells[0],...first.cells.slice(1).reverse()]),first.source);
+  assert.deepEqual([mergedOld.items.find(i=>i.ingredientRef===lamb.ingredientRef).quantity,mergedOld.items.find(i=>i.ingredientRef===radish.ingredientRef).operation,
+    mergedOld.items.some(i=>'snapshotRefs' in i),mergedOld.items.filter(i=>i.operation!=='keep').length],[{value:3,unit:'kg'},'clear',false,2]);
+  // Version 2 with several snapshots: the cell joins them with a bar, and the row is found by key and the whole set.
+  const shared=world({sharedGarlic:true}),garlic=shared.template.items.find(i=>i.snapshotRefs.length===2),second=rowsOf(shared.template);
+  assert.equal(second.cells[garlic.row][8],garlic.snapshotRefs.join('|'));
+  second.cells[garlic.row][3]='2500';second.cells[garlic.row][4]='g';second.cells[garlic.row][5]='set';
+  const mergedNew=core.mergeReferenceCsv(shared.template,sheet(second.cells),second.source),found=mergedNew.items.find(i=>i.ingredientRef===garlic.ingredientRef);
+  assert.deepEqual([found.quantity,found.snapshotRefs],[{value:2500,unit:'g'},garlic.snapshotRefs]);
+  // One snapshot swapped for another, or one of them dropped, is not this row.
+  for(const other of [garlic.snapshotRefs[0],`${garlic.snapshotRefs[0]}|kbi-not-a-member`]){
+    const stray=structuredClone(second.cells);stray[garlic.row][8]=other;
+    assert.throws(()=>core.mergeReferenceCsv(shared.template,sheet(stray),second.source),{code:'row-changed'});
+  }
+});
+
 test('the two drill sentences set and clear only the named row; every other row is untouched',()=>{
   const w=world();
   const set=w.preview('十二月十四日午餐，古法羊腩煲的羊腩，这次参考三公斤。萝卜先不改。');
