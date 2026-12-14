@@ -142,6 +142,18 @@ export function applyCookingState(log: CookingLog, change: CookingChange, status
   return { log: normalizeCookingLog({ ...log, records }), changed: true, record };
 }
 
+/**
+ * 这份记录里所有已确认的格都撤销之后的记录：它是这份记录以后最大的时候。每一条都走真实的撤销——
+ * done 换成 undone、修订加一、时间换成 now。接受一次确认之前拿它量大小：量得下，之后任何一次撤销都不过上限。
+ */
+export function cookingLogAllUndone(log: CookingLog, now: string): CookingLog {
+  let all = log;
+  for (const record of log.records) {
+    if (record.status === 'done') all = applyCookingState(all, record, 'undone', now).log;
+  }
+  return all;
+}
+
 /** 这一格的记录；没确认过就是 undefined（未确认）。 */
 export function cookingRecordOf(source: CookingLog | readonly CookingRecord[], slot: CookingSlot): CookingRecord | undefined {
   const records: readonly CookingRecord[] = 'records' in source ? source.records : source;

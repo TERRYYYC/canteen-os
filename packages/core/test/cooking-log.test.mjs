@@ -403,3 +403,23 @@ test('JSON 导出：同一输入同一输出；只带稳定标识、日期、餐
     ['date', 'mealType', 'name', 'planId', 'planRevision', 'recipeKey', 'refs', 'revision', 'status', 'updatedAt']);
   assert.deepEqual(core.cookingExport({ generatedAt: at(0), commit: R1, rows: [] }).leaderboard, []);
 });
+
+test('全部撤销之后是这份记录最大的时候：已确认的都变成撤销、修订加一，已是撤销的不动；单独撤销任何一格都不比它大', () => {
+  let log = core.emptyCookingLog('week-2026-50');
+  const at12 = (date, mealType, key) => ({ date, mealType, recipeKey: key, refs: [ref(key === KEY_A ? kb(A, 1) : kb(B, 1), 1)], planRevision: R1 });
+  log = core.applyCookingState(log, at12('2026-12-14', 'lunch', KEY_A), 'done', at(0)).log;
+  log = core.applyCookingState(log, at12('2026-12-14', 'dinner', KEY_B), 'done', at(0)).log;
+  log = core.applyCookingState(log, at12('2026-12-15', 'lunch', KEY_A), 'done', at(0)).log;
+  log = core.applyCookingState(log, at12('2026-12-14', 'dinner', KEY_B), 'undone', at(1)).log;
+  const all = core.cookingLogAllUndone(log, at(2));
+  assert.deepEqual(all.records.map((record) => [record.date, record.mealType, record.status, record.revision, record.updatedAt]), [
+    ['2026-12-14', 'lunch', 'undone', 2, at(2)], ['2026-12-14', 'dinner', 'undone', 2, at(1)], ['2026-12-15', 'lunch', 'undone', 2, at(2)],
+  ], '已是撤销的那一条不动：修订和时间都还是它撤销时的');
+  assert.deepEqual(all.records.map((record) => record.planRevision), [R1, R1, R1], '撤销不改原来那次确认的依据');
+  assert.deepEqual(log.records.map((record) => record.status), ['done', 'undone', 'done'], '不改传入的记录');
+  for (const [index, record] of log.records.entries()) {
+    const one = core.applyCookingState(log, record, 'undone', at(3)).log;
+    assert.ok(JSON.stringify(one).length <= JSON.stringify(all).length, `只撤销第 ${index} 条不比全部撤销之后大`);
+  }
+  assert.deepEqual(core.cookingLogAllUndone(core.emptyCookingLog('week-2026-50'), at(2)).records, [], '没有记录时还是空的');
+});

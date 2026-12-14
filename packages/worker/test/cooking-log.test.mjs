@@ -846,6 +846,66 @@ test('写入与读取共用上限：会让记录文件超过读取上限的保�
   assert.deepEqual([exported.status, exported.body.records.length, exported.body.skipped], [200, n, 0], '既有记录导得出，不被跳过');
 });
 
+test('接受了的确认始终撤销得了：确认时按「所有已确认的格全部撤销之后」量大小，量不下就不提交（413）；量得下的那次确认之后立即撤销成功、次数重算', async () => {
+  const { stableSerialize } = await import('../dist/serialize.js');
+  const LIMIT = 256 * 1024;
+  const dateAt = (at) => new Date(Date.UTC(2027, 0, 1 + at)).toISOString().slice(0, 10);
+  /** 夹具：各占一天的已确认记录。提交后师傅确认一格，马上撤销，返回这两次写入的响应。 */
+  const run = async (meals) => {
+    const { repo, files, env } = setup();
+    const text = stableSerialize({ cookingLogVersion: '1', planId: PLAN, records: meals.map((mealType, at) => ({ ...added, date: dateAt(at), mealType })) });
+    repo.commit({ ...files, [LOG]: text });
+    const writes = repo.writeCalls().length;
+    const view = await read(env);
+    if (view.status !== 200) return { repo, env, writes, text, confirmed: { status: view.status, body: view.body }, undone: null };
+    const confirmed = await write(env, change(), { 'If-Match': view.body.log.blobSha });
+    const undone = confirmed.status === 200 ? await write(env, change({ status: 'undone' }), { 'If-Match': confirmed.body.blobSha }) : null;
+    return { repo, env, writes, text, confirmed, undone };
+  };
+  // 师傅这一格确认之后新增的那一条。夹具的每一条都和它同形状，只换日期和餐次：午餐最短，换成晚餐多 1 字节、早餐多 4 字节。
+  const added = (await run([])).confirmed.body.record;
+  const rowsOf = (meals) => meals.map((mealType, at) => ({ ...added, date: dateAt(at), mealType }));
+  const size = (records) => Buffer.byteLength(stableSerialize({ cookingLogVersion: '1', planId: PLAN, records }));
+  const lunches = (n) => Array(n).fill('lunch');
+  /** n 天各一条，让「确认这一格之后」的文件正好是 target 字节：先都用最短的午餐，差的字节数用早餐（4）和晚餐（1）补齐。 */
+  const tuned = (n, target) => {
+    const extra = target - size([...rowsOf(lunches(n)), added]);
+    assert.ok(extra >= 0 && Math.floor(extra / 4) + (extra % 4) <= n, `调得到 ${target} 字节：差 ${extra}，共 ${n} 条`);
+    return lunches(n).map((_mealType, at) => (at < Math.floor(extra / 4) ? 'breakfast' : at < Math.floor(extra / 4) + (extra % 4) ? 'dinner' : 'lunch'));
+  };
+  /** 每条午餐之外每条再算 perRow 字节，最多放得下几条仍在 bound 之内。 */
+  const most = (bound, perRow) => {
+    let low = 0, high = 2400;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (size([...rowsOf(lunches(mid)), added]) + perRow * mid <= bound) low = mid; else high = mid - 1;
+    }
+    return low;
+  };
+  // 确认之后文件正好是上限：这次确认自己没有越过读取上限。可撤销会把每个 done 换成 undone、各多 2 字节，
+  // 接受了它，这一格就再也撤销不了。所以不接受，零提交。
+  const n = most(LIMIT, 0);
+  const meals = tuned(n, LIMIT);
+  const edge = await run(meals);
+  if (edge.confirmed.status === 200) assert.equal(edge.undone.status, 200, `接受了的确认要撤销得了，撤销回了 ${edge.undone.status}`);
+  assert.equal(edge.confirmed.status, 413, JSON.stringify(edge.confirmed.body));
+  assert.deepEqual([edge.confirmed.body.errors[0].code, edge.confirmed.body.errors[0].path], ['too_large', '/status']);
+  assert.equal(size([...rowsOf(meals), added]), LIMIT, '这次确认本身没有越过读取上限');
+  assert.equal(edge.repo.writeCalls().length, edge.writes, '零提交');
+  assert.equal(edge.repo.fileText(LOG), edge.text, '已存的记录一字不动');
+  const after = await read(edge.env);
+  assert.deepEqual([after.status, after.body.log.records.length], [200, n], '这份计划仍读得出');
+  // 刚好给撤销留够了位置的一档：确认之后把所有已确认的格全部撤销，正好是上限。接受，并且马上撤销得了。
+  const fit = most(LIMIT - 2, 2);
+  const ok = await run(tuned(fit, LIMIT - 2 * (fit + 1)));
+  assert.equal(ok.confirmed.status, 200, JSON.stringify(ok.confirmed.body));
+  assert.equal(size(ok.confirmed.body.records), LIMIT - 2 * (fit + 1), '确认之后的文件：离上限正好差所有格撤销时要长出的字节数');
+  assert.equal(ok.undone.status, 200, JSON.stringify(ok.undone.body));
+  assert.deepEqual([ok.undone.body.record.status, ok.undone.body.record.revision, ok.undone.body.leaderboard.find((rank) => rank.recipeKey === KEY_A)?.count],
+    ['undone', 2, fit], '撤销成功，次数少一次');
+  assert.equal(size(ok.undone.body.records), LIMIT - 2 * fit, '撤销之后的文件仍在上限之内');
+});
+
 test('文件数也共用上限：已有 500 份记录时再新建第 501 份不提交（413），已有的仍读得出、导得出', async () => {
   const { repo, files, env, revision } = setup();
   const id = (i) => `plan-${String(i).padStart(3, '0')}`;

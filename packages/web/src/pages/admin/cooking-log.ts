@@ -5,10 +5,14 @@
  * 没有记录的格就是未确认。备料勾选和计划行数量都不经过这里。换菜后留下的记录单独列出，仍计次、可撤销。
  *
  * 写入只发目标状态，带点的时候看到的那一版计划（提交号和计划文件指纹）和记录修订（新建 If-None-Match、
- * 更新 If-Match）。同一时间只有一笔未落定的写入，后点的排队，轮到它时仍按点的时候看到的那一版发出。
+ * 更新 If-Match）。同一时间只有一笔未落定的写入，后点的排队，轮到它时仍按点的时候看到的那一版发出。发出之前先核这一格：
+ * 前一笔的重读可能已经让页面知道这一格被别人动过——已是目标状态就是完成；从点的时候起被别人改过就不发。
  * 结果不确定（409、断线、5xx）时先 GET 重读比较：已是目标状态就是完成；菜单被别人改了就按最新菜单重画、
  * 由师傅重新点，不替他确认没看过的菜单；记录被别人写过时，只有这一格自己从点的时候起没被动过才带新修订重发一次。
  * 所以连点、重试、刷新、换版本都不会多记，也不会盖掉别人更新的改动。
+ *
+ * 保存还没落定时，这一页里的应用内跳转先不走，落定了再前往；页面被卸载（后退、换语言）时排队中的照常发完，
+ * 没存下的回到这份计划时说明。
  *
  * 应用内只显示次数，不做趋势、评分或经营分析。只有师傅和管理员能到这里，而且只在本机模式（私有存储）下有入口：
  * Worker 的权限矩阵是最终一道，菜单入口和这里的守卫看的是服务给的「能记实做」标志——本机采购账户共享排菜和发布，
@@ -80,9 +84,12 @@ const copy = {
     'План меню змінився, тепер показано актуальне меню. Скасування не збережено; перегляньте й натисніть ще раз.'],
   raced: ['这一格刚被别人改过，已显示最新状态。确认无误后再点一次。', 'Someone else just changed this cell; the latest state is now shown. Click again once you have checked it.',
     'Хтось щойно змінив цю клітинку; тепер показано актуальний стан. Перевірте й натисніть ще раз.'],
-  tooLarge: ['实做记录到了保存上限，这次操作没有生效，已存的记录不受影响。请联系管理员处理。',
-    'The cooking log has reached its storage limit; this action did not take effect and existing records are untouched. Ask an admin to look at it.',
-    'Журнал досяг межі зберігання; ця дія не виконана, наявні записи не змінені. Попросіть адміністратора розібратися.'],
+  savingNav: ['正在保存，存好后自动前往。', 'Saving; you will be taken there once everything is saved.', 'Зберігаємо; після збереження перейдемо далі.'],
+  stranded: ['离开这一页时有 {n} 下没有存下，请核对后再点：', '{n} of your clicks were not saved after you left this page; check and mark again: ',
+    'Після того, як ви пішли з цієї сторінки, {n} позначок не збережено; перевірте й позначте знову: '],
+  tooLarge: ['实做记录到了保存上限，这次操作没有生效，已存的记录不受影响；已确认过的记录始终可以撤销。请联系管理员处理。',
+    'The cooking log has reached its storage limit; this action did not take effect, existing records are untouched and confirmed ones can always be undone. Ask an admin to look at it.',
+    'Журнал досяг межі зберігання; ця дія не виконана, наявні записи не змінені, підтверджені завжди можна скасувати. Попросіть адміністратора розібратися.'],
   forbidden: ['只有师傅和管理员能查看和勾选实做记录。', 'Only chefs and admins can view and mark the cooking log.', 'Лише шеф і адміністратори можуть переглядати й відмічати журнал.'],
   badResponse: ['后台回的实做记录读不懂，这一下没有记。请刷新页面再看。', "The back office returned a cooking log that can't be read; nothing was marked. Reload the page and check.",
     'Журнал із сервера не читається; нічого не відмічено. Оновіть сторінку й перевірте.'],
@@ -107,6 +114,17 @@ const cellKey = (cell: { date: string; mealType: MealType; recipeKey: string | n
 /** 记录一定有身份：它的键就是它所在那一格的键。 */
 const recordKey = (record: CookingRecord): string => `${record.date}|${record.mealType}|${record.recipeKey}`;
 const recordOf = (records: CookingRecord[], key: string): CookingRecord | undefined => records.find((record) => recordKey(record) === key);
+
+/**
+ * 离开页面之后才落定的写入里有没存下的：原因记在这里，按计划。换周、后退、换语言都会卸载这一页，排队中的写入照常发完，
+ * 但那时候已经没有地方给师傅看原因了，所以下一次打开同一份计划的实做记录时说明。
+ */
+const stranded = new Map<string, string[]>();
+const strandedWatchers = new Set<(planId: string) => void>();
+const strand = (planId: string, message: string): void => {
+  stranded.set(planId, [...stranded.get(planId) ?? [], message]);
+  for (const watch of strandedWatchers) watch(planId);
+};
 
 /** 导出文件名用本地日期，不用时间戳：师傅找的是「哪一天导出的那份」。 */
 export function exportFileName(kind: 'json' | 'csv', isoDate: string): string {
@@ -153,7 +171,9 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   const revision = revisionFromHash();
   const api = getCookingLogApi();
   const session = getAuthSessionVersion();
-  const live = () => el.isConnected && peekAuthSessionVersion() === session;
+  /** 同一会话才继续发：换了会话，后面那一下就不是这位师傅点的了。页面卸载不拦，见 writeOne。 */
+  const sessionLive = (): boolean => peekAuthSessionVersion() === session;
+  const live = () => el.isConnected && sessionLive();
   let view: CookingLogView | null = null;
   let monday = week;
   /** 保存中的格：键 → 目标状态。保存中不能再点，也不多记。 */
@@ -184,12 +204,45 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   });
   ctx.setReloadCoverage?.('tracked');
   const stopAuth = onAuthSessionChange(() => { if (!canRecordCooking()) replace(root); });
-  onDetached(el, () => { stopAuth(); reload.dispose(); });
 
   /** 状态栏里如果是「要师傅留意并重新操作」的提示（warned），下一次保存成功就清掉，免得他照提示重新勾过之后还挂着「没有记下」。 */
   let warned = false;
   const warn = (message: string, action?: { label: string; href: string }): void => { warned = true; replace(statusBox, notice({ kind: 'warn', text: message, action })); };
   const inform = (message: string): void => replace(statusBox, notice({ kind: 'info', text: message }));
+  /** 离开这一页之后才落定的写入里有没存下的：回到这份计划时说明是哪一下没存下、为什么。 */
+  const reportStranded = (): void => {
+    const messages = stranded.get(planId);
+    if (!view || !messages?.length || !live()) return;
+    stranded.delete(planId);
+    warn(`${t('stranded', { n: messages.length })}${messages.join(' ')}`);
+  };
+  const watchStranded = (at: string): void => { if (at === planId) reportStranded(); };
+  strandedWatchers.add(watchStranded);
+  onDetached(el, () => { stopAuth(); reload.dispose(); strandedWatchers.delete(watchStranded); });
+  /**
+   * 保存还没落定时，这一页里的应用内跳转先不走：页面一卸载，师傅看到的「正在保存」就没了。点了先记下地址，状态栏说明在等保存，
+   * 队列落定、都存好了再前往；有没存下的就留在这一页，让他看到是哪一下、为什么。
+   */
+  let held: string | null = null;
+  const hold = (event: Event, href: string): void => {
+    const mouse = event as MouseEvent;
+    // 新标签页打开不卸载这一页，不拦。
+    if (!pending.size || mouse.metaKey || mouse.ctrlKey || mouse.shiftKey || mouse.altKey || mouse.button) return;
+    event.preventDefault();
+    held = href;
+    inform(t('savingNav'));
+  };
+  const release = (): void => {
+    if (pending.size || held === null) return;
+    const href = warned ? null : held;
+    held = null;
+    if (href !== null) location.hash = href;
+  };
+  // 返回菜单这一类页面里的链接也这样处理：捕获阶段先于链接自己的跳转。换周链接另有直接的监听，两处做的是同一件事。
+  el.addEventListener('click', (event) => {
+    const href = (event.target as Element | null | undefined)?.closest?.('a[href]')?.getAttribute('href');
+    if (href?.startsWith('#/')) hold(event, href);
+  }, true);
   /**
    * 保存成功后的视图。实做记录不改计划，格子照旧；记录和榜单换成回执里的。
    * 「已不在这版菜单里」按页面正画着的这一版菜单算：原来在列表里的换成回执里的新记录，撤销了的去掉。
@@ -248,14 +301,20 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     const days = cookingWeekDays(monday)!;
     const inWeek = (date: string): boolean => date >= days[0]! && date <= days[6]!;
     const latest = cookingLogHref(planId, monday, null);
+    /** 换周的链接：保存还没落定时点了先不走（hold）。 */
+    const weekLink = (kind: 'prev' | 'next' | 'current' | 'planned', at: string, label: string, accent = false): HTMLElement => {
+      const link = h('a', { class: accent ? 'chip accent' : 'chip', href: at, 'data-cooking-week-link': kind }, label);
+      link.addEventListener('click', (event) => hold(event, at));
+      return link;
+    };
     const nav = h('nav', { class: 'adm-cooking-week', 'aria-label': t('week') },
       h('h3', { class: 'adm-cooking-range' }, displayDateRange(days[0]!, days[6]!, lang)),
-      h('a', { class: 'chip', href: cookingLogHref(planId, shiftIsoDate(monday, -7), revision), 'data-cooking-week-link': 'prev' }, t('prevWeek')),
-      h('a', { class: 'chip', href: cookingLogHref(planId, shiftIsoDate(monday, 7), revision), 'data-cooking-week-link': 'next' }, t('nextWeek')),
+      weekLink('prev', cookingLogHref(planId, shiftIsoDate(monday, -7), revision), t('prevWeek')),
+      weekLink('next', cookingLogHref(planId, shiftIsoDate(monday, 7), revision), t('nextWeek')),
       monday === cookingWeekStart(localDateIso()) ? null
-        : h('a', { class: 'chip', href: cookingLogHref(planId, cookingWeekStart(localDateIso()), revision), 'data-cooking-week-link': 'current' }, t('currentWeek')),
+        : weekLink('current', cookingLogHref(planId, cookingWeekStart(localDateIso()), revision), t('currentWeek')),
       view.plan.weeks.includes(monday) ? null
-        : h('a', { class: 'chip accent', href: view.plan.weeks[0] ? cookingLogHref(planId, view.plan.weeks[0], revision) : latest, 'data-cooking-week-link': 'planned' }, t('plannedWeek')));
+        : weekLink('planned', view.plan.weeks[0] ? cookingLogHref(planId, view.plan.weeks[0], revision) : latest, t('plannedWeek'), true));
     const grid = h('div', { class: 'adm-cooking-days' });
     if (!view.slots.some((slot) => inWeek(slot.date))) grid.append(h('p', { class: 'card muted adm-cooking-empty', role: 'status' }, t('emptyWeek')));
     for (const date of days) {
@@ -318,7 +377,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   async function reread(at: string | null): Promise<CookingLogView | null> {
     try {
       const fresh = await api.view(planId, at === null ? undefined : { revision: at });
-      return live() ? fresh : null;
+      return sessionLive() ? fresh : null;
     } catch { return null; }
   }
 
@@ -330,14 +389,21 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     if (!draining) { draining = true; void drain(); }
   }
 
-  /** 一笔落定（保存成功，或者已经查清没存下并说明原因）才发下一笔。 */
+  /** 一笔落定（保存成功，或者已经查清没存下并说明原因）才发下一笔。页面卸载了也把队列走完，只是不再重画。 */
   async function drain(): Promise<void> {
     try {
       for (let next = queue.shift(); next; next = queue.shift()) {
         try { await writeOne(next.target, next.status, next.seen); }
-        finally { pending.delete(next.target.key); generation++; if (live()) paint(); }
+        finally {
+          pending.delete(next.target.key); generation++;
+          if (live()) { paint(); if (held !== null && !warned) inform(t('savingNav')); }
+        }
       }
-    } finally { draining = false; }
+    } finally {
+      draining = false;
+      // 拦下的跳转等队列落定再放行；页面已经卸载就不放了，那时放行会把师傅带到他早已离开的地方。
+      if (live()) release(); else held = null;
+    }
   }
 
   /**
@@ -350,7 +416,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
    *  - 断线或服务故障不自动重发，如实提示，等下一次点击。
    * 正常返回＝这一笔有了结论（存好了，或者查清没存下并说明了原因）；抛出＝没存下、要显示原因。
    */
-  async function attempt(target: Target, status: CookingStatus, seen: number, ticket: Ticket): Promise<void> {
+  async function attempt(target: Target, status: CookingStatus, seen: number, ticket: Ticket | null): Promise<void> {
     // 勾选所依据的那一版计划是师傅点的时候看到的那一版：菜单上的格子是当时画着的菜单，离开菜单的记录是它自己那一版。
     // 排队等前一笔的时候页面可能已经换成别的菜单，这一笔不跟着换。
     const change = (): CookingChange => ({ date: target.date, mealType: target.mealType, dishRef: target.dishRef, status,
@@ -367,7 +433,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
       apply(await api.setRecord(planId, change(), condition(view!.blobSha)));
     } catch (caught) {
       if (isApiError(caught) && DEFINITE.has(caught.status)) throw caught;
-      reload.markUnknown(ticket);
+      if (ticket) reload.markUnknown(ticket);
       const moved = planMoved(caught);
       // 较早那一版里的勾选永远落不到当前菜单上：不重读、不重发，请师傅回到最新版。
       if (moved && view!.revision !== view!.commit) { warn(t('older'), latest); return; }
@@ -389,19 +455,34 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     }
   }
 
-  /** 把一格写成目标状态并等它落定。无论哪种结局都落定这张票据：留着不落定，这一页的整页更新会一直被拦。 */
+  /**
+   * 把一格写成目标状态并等它落定。页面已经卸载也照常发完：师傅点过的那一下不能因为换了页面就没有了，同一会话才发。
+   * 页面在的时候，无论哪种结局都落定这张票据：留着不落定，这一页的整页更新会一直被拦。
+   */
   async function writeOne(target: Target, status: CookingStatus, seen: number): Promise<void> {
-    if (!view || !live()) return;
-    const ticket = reload.beginOperation('write');
+    if (!view || !sessionLive()) return;
+    // 出队了，发出之前先核这一格。排队等前一笔的时候，前一笔的重读可能已经让页面知道这一格被别人动过：
+    // 已是目标状态就是完成，不发；从点的时候起被别人改过就不发，免得带着新指纹盖掉对方更新的改动。
+    const now = recordOf(view.records, target.key);
+    if ((now?.status ?? 'undone') === status) return;
+    if ((now?.revision ?? 0) !== seen) {
+      if (live()) warn(t('raced')); else strand(planId, t('raced'));
+      return;
+    }
+    const ticket = live() ? reload.beginOperation('write') : null;
     try { await attempt(target, status, seen, ticket); }
     catch (caught) {
-      reload.settleOperation(ticket, 'failed');
-      if (!live()) return;
+      if (ticket) reload.settleOperation(ticket, 'failed');
+      if (!live()) {
+        // 页面已经卸载：没有地方当场说明，记下来，回到这份计划时给师傅看。
+        if (sessionLive()) strand(planId, messageOf(caught));
+        return;
+      }
       if (isApiError(caught) && caught.status === 401) sessionExpired(el, lang);
       else warn(messageOf(caught));
       return;
     }
-    reload.settleOperation(ticket, 'completed');
+    if (ticket) reload.settleOperation(ticket, 'completed');
   }
 
   async function exportAs(kind: 'json' | 'csv', button: HTMLButtonElement): Promise<void> {
@@ -424,4 +505,5 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   }
 
   await load();
+  reportStranded();
 }

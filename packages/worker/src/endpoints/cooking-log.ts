@@ -13,7 +13,8 @@
  * 同一次的连点、重试、刷新、重新发布都只计一次。
  *
  * 读取上限同时是写入上限：读不出来的文件（单个超过 256 KiB，或文件多于 500 个）写入也不许造出来，
- * 越界就零提交。写入的回执只由提交之前读到的内容和这次提交的结果组成，不在提交之后再读一遍全库：
+ * 越界就零提交。接受了的确认还始终撤销得了：撤销会让文件长一点，所以接受一次确认之前，先把所有已确认的格
+ * 全部撤销之后的大小也量一遍，那也得在上限之内。写入的回执只由提交之前读到的内容和这次提交的结果组成，不在提交之后再读一遍全库：
  * 全库读不了（别的计划的文件数越界）不会把一次已经落盘的保存说成失败。
  *
  * 权限在 auth.ts 的矩阵里：仅 chef / admin，不进本机团队绑定对采购的放宽名单；而且只在本机仓库绑定
@@ -23,7 +24,7 @@
  */
 import type { AnyDish, AnyMenuPlan, CookingLog, CookingRecord, CookingStatus, I18nString, MealType } from '@canteenos/core';
 import {
-  applyCookingState, cookingExport, cookingLeaderboard, cookingLogError, cookingWeekStart, cookingWeeksOf,
+  applyCookingState, cookingExport, cookingLeaderboard, cookingLogAllUndone, cookingLogError, cookingWeekStart, cookingWeeksOf,
   emptyCookingLog, recipeKeyOf, recipeVersionOf,
 } from '@canteenos/core';
 import type { Ctx } from '../context.js';
@@ -49,6 +50,7 @@ const MAX_LOG_FILES = 500;
 const MAX_LOG_BYTES = 256 * 1024;
 const TOO_MANY_FILES = '实做记录的文件太多了，这次没有保存';
 const TOO_LARGE_FILE = '这份计划的实做记录太大了，这次没有保存';
+const TOO_LARGE_TO_UNDO = '这份计划的实做记录快到上限，再确认就给撤销留不出位置，这次确认没有保存';
 
 /**
  * 一次确认请求：这一格是哪天哪餐的哪个菜谱文件，依据勾选时看到的那一版计划（提交号和计划文件的 blobSha），
@@ -394,9 +396,10 @@ export async function handleCookingLogWrite(ctx: Ctx): Promise<unknown> {
   };
   const revision = await check(head);
   const cell = await resolveCell(gh, snapshots, revision, planId, change);
+  const now = new Date(ctx.rt.now()).toISOString();
   const applied = applyCookingState(own?.log ?? emptyCookingLog(planId),
     { date: cell.date, mealType: cell.mealType, recipeKey: cell.recipeKey, refs: cell.refs, planRevision: revision },
-    change.status, new Date(ctx.rt.now()).toISOString());
+    change.status, now);
   const error = cookingLogError(applied.log);
   if (error !== null) throw fail('invalid_source', { path: error });
 
@@ -405,9 +408,13 @@ export async function handleCookingLogWrite(ctx: Ctx): Promise<unknown> {
     outcome = { commit: head, blobSha: own?.sha ?? null, unchanged: true };
   } else {
     const bytes = new TextEncoder().encode(stableSerialize(applied.log));
+    // 接受了的确认要始终撤销得了。撤销会让文件长一点（done 换成 undone、修订号加长），所以接受一次确认之前，
+    // 先量这份记录把所有已确认的格全部撤销之后的大小——那是它以后最大的时候——也得在上限之内。
+    const undoneBytes = change.status === 'done' ? new TextEncoder().encode(stableSerialize(cookingLogAllUndone(applied.log, now))).length : 0;
     // 写入和读取用同一条上限：这次保存会让文件超过读取上限，就不提交。
     const withinLimits = (): void => {
       if (bytes.length > MAX_LOG_BYTES) throw fail('too_large', { path: '/status', message: TOO_LARGE_FILE });
+      if (undoneBytes > MAX_LOG_BYTES) throw fail('too_large', { path: '/status', message: TOO_LARGE_TO_UNDO });
       if (count + (own ? 0 : 1) > MAX_LOG_FILES) throw fail('too_large', { path: '/status', message: TOO_MANY_FILES });
     };
     withinLimits();
