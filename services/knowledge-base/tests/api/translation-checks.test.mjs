@@ -223,6 +223,12 @@ test('every ratio a translation writes is checked, "to" / "до" included, while
   assert.deepEqual(check('鸡蛋1到3个', 'Яйця: 1 до 3', 'uk'), []);
   assert.deepEqual(check('炒1到3分钟', 'Stir-fry 1 to 3 minutes'), []);
   assert.deepEqual(check('炒1到3分钟', 'Обсмажувати від 1 до 3 хвилин', 'uk'), []);
+  // A range written with an ellipsis, as Ukrainian typography does, is a range; a lost minus is still refused.
+  assert.deepEqual(check('冷冻-18~-12℃', 'Заморозити при −18…−12 °C', 'uk'), []);
+  assert.deepEqual(check('冷冻-18~-12℃', 'Freeze at −18 to −12 °C'), []);
+  assert.deepEqual(check('冷冻-18~-12℃', 'Заморозити при 18…12 °C', 'uk'), ['number_missing:-18', 'number_missing:-12']);
+  assert.deepEqual(check('煮20～30分钟', 'Варити 20…30 хвилин', 'uk'), []);
+  assert.deepEqual(check('煮20～30分钟', 'Варити 20 хвилин…', 'uk'), ['number_missing:30']);
   // The ratio itself, written with to / до, still passes.
   assert.deepEqual(check('按1:3配比', 'Mix 1 to 3 by weight'), []);
   assert.deepEqual(check('按1:3配比', 'Змішайте 1 до 3 за вагою', 'uk'), []);

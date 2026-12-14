@@ -157,8 +157,8 @@ const QIAN_AFTER_LIANG = {
   uk: /^\s+(\d)(?:\s*цян\p{L}*|(?![\d.,])(?=\s*(?:~|-|–|—|до(?![\p{L}])|[,;.()]|$)))/iu,
 };
 // The second end of a range may be signed: "-18~-12℃", "−18 to −12 °C", "零下18到零下12度".
-const RANGE = { zh: /^\s*(?:~|-|–|—|至|到)\s*(?=(?:[-−]|零下|负)?\d)/u, en: /^\s*(?:~|～|〜|-|–|—|to(?![\p{L}])|through(?![\p{L}]))\s*(?=(?:[-−]|minus\s+)?\d)/iu,
-  uk: /^\s*(?:~|～|〜|-|–|—|до(?![\p{L}]))\s*(?=(?:[-−]|мінус\s+)?\d)/iu };
+const RANGE = { zh: /^\s*(?:~|-|–|—|至|到)\s*(?=(?:[-−]|零下|负)?\d)/u, en: /^\s*(?:~|～|〜|-|–|—|…|\.{3}|to(?![\p{L}])|through(?![\p{L}]))\s*(?=(?:[-−]|minus\s+)?\d)/iu,
+  uk: /^\s*(?:~|～|〜|-|–|—|…|\.{3}|до(?![\p{L}]))\s*(?=(?:[-−]|мінус\s+)?\d)/iu };
 // A number is negative when a minus is written against it ("−18", "(-18", "至-18") but not between two quantities
 // ("1-2", "5g-10g", "1%-2%"); when 零下 / 负 comes before it; or minus / мінус as a word. "18 °C below zero" too.
 const MINUS_CONTEXT = '(?:^|[^0-9A-Za-z.,%°℃\\u0400-\\u04ff])[-−]';
