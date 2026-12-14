@@ -48,8 +48,8 @@ function world({meals=[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'
   const uses=core.referenceUses(projection);
   const template=core.exportReferenceTemplate(list,projection,BLOB);
   const row=zh=>template.items.find(item=>item.label===zh);
-  /** Preview `text` against a template, knowing which saved list that template describes. */
-  const preview=(text,base=template,stored=list)=>core.previewReferenceChanges(base,text,{uses,stored});
+  /** Preview `text` against a template, knowing which saved list that template describes and which rows the cook picked. */
+  const preview=(text,base=template,stored=list,picks)=>core.previewReferenceChanges(base,text,{uses,stored},picks);
   /** A confirm row as the main thread's sheet has it: row key, snapshots, operation and amount, nothing else. */
   const request=(operation,quantity)=>{const r=row(LAMB);return {ingredientRef:r.ingredientRef,snapshotRefs:r.snapshotRefs,operation,...(quantity?{quantity}:{})};};
   /** The template as it would be exported again after `saved` was written. */
@@ -171,10 +171,10 @@ test('same name, missing unit, per-serving nets, original amounts and buy instru
   const buy=w.preview('羊腩改成两包，已经买了');
   assert.deepEqual([buy.ready,buy.changes[0].quantity,buy.changes[0].status,buy.notes.map(n=>n.code)],[true,{value:2,unit:'pack'},'ready',['purchase-status']]);
   assert.equal('decision' in buy.changes[0],false);
-  assert.deepEqual(see(w)('改成两包，已经买了'),{ready:false,changes:[],notes:['missing-target','purchase-status']});
+  assert.deepEqual(see(w)('改成两包，已经买了'),{ready:false,changes:[['','needs-input',['missing-target'],{value:2,unit:'pack'},undefined]],notes:['purchase-status']});
   assert.deepEqual(see(w)('羊腩三斤').changes[0].slice(0,3),[LAMB,'needs-input',['unit-unconfirmed']]);
   assert.deepEqual(w.preview('羊腩三斤').changes[0].suggestion,{value:1.5,unit:'kg'});
-  assert.deepEqual(see(w)('牛肉参考两公斤'),{ready:false,changes:[['牛肉','needs-input',['unknown-ingredient'],undefined,undefined]],notes:[]});
+  assert.deepEqual(see(w)('牛肉参考两公斤'),{ready:false,changes:[['牛肉','needs-input',['unknown-ingredient'],{value:2,unit:'kg'},undefined]],notes:[]},'the name is not in the list, and the amount heard stays with it');
   assert.deepEqual(see(w)('羊腩适量'),{ready:false,changes:[[LAMB,'rejected',['vague-amount'],undefined,undefined]],notes:[]});
   for(const text of ['羊腩百分之五','羊腩 5%','羊腩 -3公斤','羊腩 0公斤'])assert.equal(see(w)(text).changes[0][1],'rejected',text);
   // "不要改了" drops the unsubmitted preview only; nothing here says a stored value is deleted.
@@ -219,6 +219,96 @@ test('scope must match the list; a row wider than the spoken scope asks before i
   assert.deepEqual([tuesday.status,tuesday.reasons,tuesday.quantity,tuesday.amount],['needs-input',['scope-mismatch'],{value:3,unit:'kg'},undefined]);
   for(const day of ['周二','星期三','礼拜五','本周','这周','周末','大后天'])
     assert.deepEqual(w.preview(`${day}午餐羊腩参考三公斤`).changes[0].quantity,{value:3,unit:'kg'},day);
+});
+
+test('a clause that names something the list does not have never falls back on the row named before it',()=>{
+  const w=world(),held=['','needs-input',['missing-target'],{value:3,unit:'kg'},undefined],beef=['牛肉','needs-input',['unknown-ingredient'],{value:3,unit:'kg'},undefined];
+  // The kept row is not what the next clause is about, and beef is not in the list at all.
+  assert.deepEqual(see(w)('羊腩先不改，牛肉参考三公斤'),{ready:false,changes:[beef],notes:['keep']});
+  // A row said to stay as it is is not the target of a bare amount either.
+  assert.deepEqual(see(w)('羊腩先不改，参考三公斤'),{ready:false,changes:[held],notes:['keep']});
+  // A row number past either end of the list (19 rows here) is unknown too.
+  for(const number of [0,20,99])assert.deepEqual(see(w)(`羊腩，第${number}行参考三公斤`),{ready:false,changes:[[`第 ${number} 行`,'needs-input',['unknown-ingredient'],{value:3,unit:'kg'},undefined]],notes:[]},String(number));
+  // What a clause names is still carried on to the bare amount right after it.
+  assert.deepEqual(see(w)('羊腩，参考三公斤'),{ready:true,changes:[[LAMB,'ready',[],{value:3,unit:'kg'},undefined]],notes:[]});
+  assert.equal(w.preview('第4行参考三公斤').changes[0].ingredientRef,w.row(LAMB).ingredientRef);
+});
+
+test('a date or a meal qualifies the clause it is in and carries on to the clauses after it, not to the row before',()=>{
+  // The first dish is lunch and dinner; the second is dinner only.
+  const w=world({meals:[[R1,'2026-12-14','lunch'],[R1,'2026-12-14','dinner'],[R2,'2026-12-14','dinner']]});
+  const shape=p=>p.changes.map(c=>[c.label,c.status,c.reasons,c.quantity]);
+  // Lunch for the lamb and dinner for the onion: the lamb row is held to the lunch that was said for it.
+  assert.deepEqual(shape(w.preview('午餐羊腩参考九公斤，晚餐洋葱参考九公斤')),
+    [[LAMB,'needs-input',['row-scope-wider'],{value:9,unit:'kg'}],['洋葱','ready',[],{value:9,unit:'kg'}]]);
+  // A clause with no scope of its own carries on the one before it.
+  assert.deepEqual(shape(w.preview('午餐羊腩参考九公斤，洋葱参考九公斤')),[[LAMB,'needs-input',['row-scope-wider'],{value:9,unit:'kg'}],['洋葱','needs-input',['scope-mismatch'],{value:9,unit:'kg'}]]);
+  // A scope said on its own holds for the row named after it, and a clause's own meal is laid over the sentence's date.
+  const days=world({meals:[[R1,'2026-12-14','lunch'],[R1,'2026-12-15','lunch'],[R2,'2026-12-14','lunch']]});
+  for(const text of ['十二月十四日，羊腩参考三公斤','十二月十四日，午餐羊腩参考三公斤','十二月十四日午餐，羊腩，这次参考三公斤'])
+    assert.deepEqual([days.preview(text).ready,days.preview(text).changes[0].reasons,days.preview(text).changes[0].quantity],[false,['row-scope-wider'],{value:3,unit:'kg'}],text);
+  assert.equal(days.preview('十四号和十五号，羊腩参考三公斤').ready,true,'both days named: the whole row');
+  // The scope a row was named under stays with a bare amount after it, even across a sentence's end.
+  assert.deepEqual(w.preview('午餐羊腩。参考三公斤').changes[0].reasons,['row-scope-wider']);
+  // A new sentence does not inherit the one before: its first row is named with no scope.
+  assert.deepEqual(shape(w.preview('午餐羊腩参考三公斤。洋葱参考三公斤')),[[LAMB,'needs-input',['row-scope-wider'],{value:3,unit:'kg'}],['洋葱','ready',[],{value:3,unit:'kg'}]]);
+});
+
+test('a weekday is read against the list’s own dates: a row two lunches share, spoken for Monday, is held and opened up',()=>{
+  // 2026-12-14 is a Monday. The first dish is also Tuesday's lunch, so each of its rows stands for two lunches.
+  const week=world({meals:[[R1,'2026-12-14','lunch'],[R2,'2026-12-14','lunch'],[R3,'2026-12-14','lunch'],[R1,'2026-12-15','lunch']]});
+  const monday=week.preview('周一的萝卜参考三公斤'),radish=monday.changes[0];
+  assert.deepEqual([monday.ready,radish.reasons,radish.quantity,radish.uses],[false,['row-scope-wider'],{value:3,unit:'kg'},
+    [{date:'2026-12-14',mealType:'lunch',dish:'古法羊腩煲',covered:true},{date:'2026-12-15',mealType:'lunch',dish:'古法羊腩煲',covered:false}]]);
+  assert.equal(week.preview('周一周二的萝卜参考三公斤').ready,true,'both days named');
+  assert.deepEqual(week.preview('星期二萝卜参考三公斤').changes[0].reasons,['row-scope-wider'],'Tuesday alone is held as well');
+  assert.equal(week.preview('周一古法羊腩煲的萝卜参考三公斤').ready,false,'the dish does not widen the day');
+  // A day this list does not have, and a day that needs today's date, are a scope to settle, never a guess.
+  for(const text of ['周三萝卜参考三公斤','下周二萝卜参考三公斤','这周一萝卜参考三公斤','周一明天萝卜参考三公斤'])
+    assert.deepEqual([week.preview(text).ready,week.preview(text).changes[0].reasons[0],week.preview(text).changes[0].quantity],[false,'scope-mismatch',{value:3,unit:'kg'}],text);
+  // The list's own day is a Monday here, so 周一 names it; a list with no Monday at all reads the weekday as a mismatch.
+  assert.equal(world().preview('周一萝卜参考三公斤').ready,true);
+  const tuesday=world({meals:[[R1,'2026-12-15','lunch'],[R2,'2026-12-15','lunch'],[R3,'2026-12-15','lunch']]});
+  assert.deepEqual(tuesday.preview('周一萝卜参考三公斤').changes[0].reasons,['scope-mismatch']);
+  assert.equal(tuesday.preview('礼拜二萝卜参考三公斤').ready,true);
+});
+
+test('a purchase instruction, an amount with no row, a negative and two amounts never become a reference',()=>{
+  const w=world(),ready=[LAMB,'ready',[],{value:3,unit:'kg'},undefined];
+  // "买三公斤羊腩" tells the buyer what to buy; it does not set what this list refers to.
+  for(const text of ['买三公斤羊腩','羊腩买三公斤','采购羊腩三公斤'])
+    assert.deepEqual(see(w)(text),{ready:false,changes:[],notes:['purchase-status']},text);
+  // A status said of a row still names it for a bare amount after it, and 参考 is a reference as before.
+  assert.deepEqual(see(w)('羊腩已经买了，参考三公斤'),{ready:true,changes:[ready],notes:['purchase-status']});
+  // An instruction of its own names no row for a bare amount after it.
+  assert.deepEqual(see(w)('羊腩买三公斤，参考五公斤'),{ready:false,changes:[['','needs-input',['missing-target'],{value:5,unit:'kg'},undefined]],notes:['purchase-status']});
+  // An amount or a clearing with no row is waiting for an answer; it is never only a note.
+  assert.deepEqual(see(w)('清除'),{ready:false,changes:[['','needs-input',['missing-target'],undefined,undefined]],notes:[]});
+  assert.deepEqual(see(w)('这次午餐参考三公斤'),{ready:false,changes:[['','needs-input',['missing-target'],{value:3,unit:'kg'},undefined]],notes:[]});
+  assert.deepEqual(see(w)('改成两包，已经买了'),{ready:false,changes:[['','needs-input',['missing-target'],{value:2,unit:'pack'},undefined]],notes:['purchase-status']});
+  assert.deepEqual(see(w)('清除牛肉本次参考量'),{ready:false,changes:[['牛肉','needs-input',['unknown-ingredient'],undefined,undefined]],notes:[]});
+  for(const text of ['羊腩参考负三公斤','羊腩参考-3公斤','羊腩参考零公斤'])assert.equal(see(w)(text).changes[0][1],'rejected',text);
+  // Two amounts in one clause: which one was meant is for the cook to say.
+  for(const text of ['羊腩参考三公斤或五公斤','羊腩参考三公斤500克'])assert.deepEqual(see(w)(text),{ready:false,changes:[[LAMB,'needs-input',['ambiguous-amount'],undefined,undefined]],notes:[]},text);
+  assert.deepEqual(see(w)('羊腩参考三公斤半'),{ready:true,changes:[[LAMB,'ready',[],{value:3.5,unit:'kg'},undefined]],notes:[]},'半 is part of the one amount');
+});
+
+test('choosing one of two rows that share a name keeps the scope the words stated',()=>{
+  // Two rows called 蒜: the first dish's stands for lunch and dinner, the second dish's for lunch only.
+  const w=world({meals:[[R1,'2026-12-14','lunch'],[R1,'2026-12-14','dinner'],[R2,'2026-12-14','lunch']]});
+  const garlic=dish=>w.template.items.find(item=>item.dish===dish&&item.label.startsWith('蒜')).row;
+  const [both,lunch]=[garlic('古法羊腩煲'),garlic('土豆咖喱鸡')];
+  assert.deepEqual(w.preview('晚餐蒜参考三公斤').changes[0].reasons,['ambiguous-row']);
+  // Picking the row of two meals is held to the meal that was named, exactly as if the words had named it outright.
+  const picked=w.preview('晚餐蒜参考三公斤',w.template,w.list,{蒜:both});
+  assert.deepEqual([picked.ready,picked.changes[0].row,picked.changes[0].reasons,picked.changes[0].quantity,picked.changes[0].uses?.length],
+    [false,both,['row-scope-wider'],{value:3,unit:'kg'},2]);
+  assert.deepEqual(w.preview('晚餐蒜参考三公斤',w.template,w.list,{蒜:lunch}).changes[0].reasons,['scope-mismatch']);
+  assert.equal(w.preview('午餐和晚餐蒜参考三公斤',w.template,w.list,{蒜:both}).ready,true,'both meals named: the picked row is taken whole');
+  // A choice that is not one of the rows offered for that name settles nothing, and a pick for another name is ignored.
+  assert.deepEqual(w.preview('晚餐蒜参考三公斤',w.template,w.list,{蒜:lunch+1}).changes[0].reasons,['ambiguous-row']);
+  assert.deepEqual(w.preview('晚餐蒜参考三公斤',w.template,w.list,{姜:both}).changes[0].reasons,['ambiguous-row']);
+  assert.deepEqual(w.preview('古法羊腩煲的蒜晚餐参考三公斤').changes[0].reasons,['row-scope-wider'],'a dish in the words was always kept to the scope');
 });
 
 test('numbers, row numbers and the read-me columns resolve deterministically; an equal value is not a change',()=>{

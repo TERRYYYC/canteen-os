@@ -449,3 +449,34 @@ test('a sheet is tied to the scope it was cut from: once the list is saved on an
     assert.equal(alone.status, 4); assert.match(alone.stderr, /JSON 原件/);
   } finally { await w.close(); }
 });
+
+test('a shared name is chosen with --row, and the row chosen is still held to the meal the words named', async () => {
+  const w = await opened({ dinner: true }), out = scratchFile('pick.json');
+  try {
+    const writes = w.repo.writeCalls().length;
+    const ask = async (args) => { const r = await w.run(['preview', '--list', LIST, '--transcript', '晚餐姜来两个', ...args, '--out', out]); return { r, draft: r.status === 3 || r.status === 0 ? JSON.parse(readFileSync(out, 'utf8')) : null }; };
+    const asking = await ask([]);
+    assert.equal(asking.r.status, 3, asking.r.stderr);
+    assert.match(readbackOf(out), /同名 2 行：古法羊腩煲、土豆咖喱鸡/);
+    const candidates = asking.draft.preview.changes[0].candidates;
+    const [wide, oneMeal] = ['古法羊腩煲', '土豆咖喱鸡'].map(dish => candidates.find(row => row.dish === dish).row);
+    // The row that stands for two meals is held to the dinner that was named, as if the words had named it outright.
+    const held = await ask(['--row', String(wide)]);
+    assert.equal(held.r.status, 3, held.r.stderr);
+    assert.deepEqual([held.draft.preview.ready, held.draft.preview.changes.length, held.draft.preview.changes[0].reasons, held.draft.preview.changes[0].uses.map(use => [use.mealType, use.covered])],
+      [false, 1, ['row-scope-wider'], [['lunch', false], ['dinner', true]]]);
+    assert.match(readbackOf(out), new RegExp(`这一行来自：12 月 14 日午餐 古法羊腩煲（没说到）；12 月 14 日晚餐 古法羊腩煲（说到的）`));
+    // The row of one meal only is asked about, as its own clause would be; the whole row is taken only on the cook's word.
+    const other = await ask(['--row', String(oneMeal)]);
+    assert.deepEqual([other.r.status, other.draft.preview.changes[0].reasons], [3, ['scope-mismatch']]);
+    const whole = await ask(['--row', String(wide), '--whole-row', String(wide)]);
+    assert.equal(whole.r.status, 0, whole.r.stderr);
+    assert.equal(whole.draft.preview.changes[0].quantity.value, 2);
+    // A pick that is not one of the offered rows, or one without the words, is a usage error and changes nothing.
+    const miss = await ask(['--row', String([wide, oneMeal].includes(1) ? 2 : 1)]);
+    assert.equal(miss.r.status, 2); assert.match(miss.r.stderr, /不是等选择的同名行/);
+    const bare = await w.run(['preview', '--list', LIST, '--row', String(wide), '--out', out]);
+    assert.equal(bare.status, 2); assert.match(bare.stderr + bare.stdout, /--row 要和 --transcript 一起用|原话|录入表/);
+    assert.equal(w.confirms().length, 0); assert.equal(w.repo.writeCalls().length, writes, 'a choice writes nothing');
+  } finally { await w.close(); }
+});

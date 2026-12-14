@@ -56,15 +56,15 @@ export interface ReferenceTemplate {
 export type ReferenceReasonCode =
   | 'ambiguous-row' | 'unknown-ingredient' | 'missing-target' | 'missing-unit' | 'unit-unconfirmed'
   | 'scope-mismatch' | 'row-scope-wider' | 'duplicate-target'
-  | 'invalid-quantity' | 'vague-amount'
+  | 'invalid-quantity' | 'vague-amount' | 'ambiguous-amount'
   | 'keep' | 'cancel' | 'unchanged' | 'recipe-quantity' | 'original-recipe' | 'purchase-status';
 /** Reasons in the order a preview always lists them. */
 const REASON_ORDER: ReferenceReasonCode[] = [
   'ambiguous-row', 'unknown-ingredient', 'scope-mismatch', 'row-scope-wider', 'missing-target',
-  'missing-unit', 'unit-unconfirmed', 'invalid-quantity', 'vague-amount', 'duplicate-target',
+  'missing-unit', 'unit-unconfirmed', 'ambiguous-amount', 'invalid-quantity', 'vague-amount', 'duplicate-target',
 ];
 const NEEDS_INPUT: ReadonlySet<ReferenceReasonCode> = new Set([
-  'ambiguous-row', 'unknown-ingredient', 'missing-target', 'missing-unit', 'unit-unconfirmed',
+  'ambiguous-row', 'unknown-ingredient', 'missing-target', 'missing-unit', 'unit-unconfirmed', 'ambiguous-amount',
   'scope-mismatch', 'row-scope-wider', 'duplicate-target',
 ]);
 const REJECTED: ReadonlySet<ReferenceReasonCode> = new Set(['invalid-quantity', 'vague-amount']);
@@ -342,15 +342,19 @@ function suggest(spoken: string, unit: Unit, value: number): Quantity {
   return { value, unit };
 }
 type QuantityParse =
-  | { kind: 'none' } | { kind: 'vague' } | { kind: 'invalid'; why: 'percentage' | 'number' }
+  | { kind: 'none' } | { kind: 'vague' } | { kind: 'invalid'; why: 'percentage' | 'number' | 'multiple' }
   | { kind: 'number'; value: number; unit?: Unit; unconfirmed: boolean; suggestion?: Quantity; span: [number, number] };
 const half = (tail: string): number => tail.startsWith('半') ? 0.5 : 0;
 /**
  * Read the first amount in a clause. A number without a unit stays a number: the unit is never assumed.
  * `span` is where the amount sits (number, unit and a trailing 半), so the rest can be read as a name.
+ * A second amount in the same clause leaves it unsaid which one was meant, so the clause waits for the cook.
  */
 function parseQuantity(text: string): QuantityParse {
   if (PERCENT.test(text)) return { kind: 'invalid', why: 'percentage' };
+  // Whether anything after `end` reads as a number too.
+  const alone = (end: number): boolean => !text.slice(end).match(NUMBER);
+  const several: QuantityParse = { kind: 'invalid', why: 'multiple' };
   for (const match of text.matchAll(NUMBER)) {
     const start = match.index ?? 0;
     if (start > 0 && /[-−负]/u.test(text[start - 1] ?? '')) return { kind: 'invalid', why: 'number' };
@@ -364,13 +368,14 @@ function parseQuantity(text: string): QuantityParse {
     const gap = text.slice(numberEnd);
     const tail = gap.trimStart();
     const tailStart = numberEnd + (gap.length - tail.length);
-    const read: QuantityParse = { kind: 'number', value, unconfirmed: false, span: [start, numberEnd] };
+    const read: QuantityParse = alone(numberEnd) ? { kind: 'number', value, unconfirmed: false, span: [start, numberEnd] } : several;
     for (const [pattern, unit, confirmed] of SPOKEN_UNITS) {
       const hit = pattern.exec(tail);
       if (!hit) continue;
       const extra = half(tail.slice(hit[0].length));
       const amount = value + extra;
       const span: [number, number] = [start, tailStart + hit[0].length + (extra ? 1 : 0)];
+      if (!alone(span[1])) return several;
       if (confirmed && unit === 'g' && digits.endsWith('千')) {
         // 三千克 is said as 三·千克. Read as 三千·克 it is the same weight, so the kg form is the one to save.
         value /= 1000;
@@ -395,8 +400,14 @@ const SPOKEN_DATES: [RegExp, (month: string | undefined, day: string) => { month
   [/(?<![0-9])([0-9]{1,2})[-/]([0-9]{1,2})(?![0-9])/gu, (month, day) => ({ month: Number(month), day: Number(day) })],
   [new RegExp(`(?<![月日号0-9零〇一二三四五六七八九十])(${CN_DIGITS}|[0-9]{1,2})[号](?![0-9])`, 'gu'), (_month, day) => ({ day: dayOf(day) })],
 ];
-/** A relative day needs today's date and this module has no clock: it is reported, never guessed. */
+/** A day that needs today's date: this module has no clock, so it is reported, never guessed. */
 const RELATIVE_DAY = /今天|明天|后天|大后天|昨天|前天|周[一二三四五六日天末]|星期[一二三四五六日天末]|礼拜[一二三四五六日天末]|本周|这周|下周|上周|本礼拜|这礼拜/u;
+/** A weekday of this or another week (下周二, 这周一, 本周末): it needs today's date like any relative day. */
+const WEEK_SHIFT = /(?:下|上|本|这)(?:周|星期|礼拜)[一二三四五六日天末]?/gu;
+/** A plain weekday (周一, 星期三, 礼拜天). It is placed on this list's own dates, which needs no clock. */
+const WEEKDAY = /(?<![上下本这])(?:周|星期|礼拜)([一二三四五六日天])/gu;
+const WEEKDAYS = '日一二三四五六';
+const weekdayOf = (date: string): number => new Date(`${date}T00:00:00Z`).getUTCDay();
 /** 午餐肉 is an ingredient, not a meal. */
 const SPOKEN_MEALS: [RegExp, MealType][] = [[/午餐(?!肉)|午饭|中饭|中午/gu, 'lunch'], [/晚餐|晚饭|晚上/gu, 'dinner'], [/早餐|早饭|早上/gu, 'breakfast']];
 const THIS_LIST = /这次|这一?次|本单|这单|这个单|这批|本次/gu;
@@ -404,14 +415,17 @@ const ROW_NUMBER = /第\s*([0-9]{1,4})\s*行/u;
 const DISH_PHRASE = /^(.{1,30}?)的(.+)$/u;
 /** Request words that never belong to an ingredient name; only used to read a name the list does not have. */
 const REQUEST_WORDS = /参考量|本次参考|参考|用量|改成|改为|换成|设为|设成|设置|填写/gu;
+/** The same for what a clause asks of a row other than a reference: keeping, clearing, buying. */
+const OTHER_ASKS = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零|不改|先不改|暂不改|不用改|不必改|别改|不要改|不动|先不动|保持|已经?买了|买好了|已买|买过|买到|买回来|买|购买|采购/gu;
 /** A single request word is never part of a name when it sits at the very start or end of what is left. */
-const EDGE_WORD = /^[给帮请问我你他麻烦来要用备称拿放加记填上是为就还也都把将吧啊呢]|[来要用备称拿放加记上是为就还也都把将吧啊呢]$/u;
+const EDGE_WORD = /^[给帮请问我你他麻烦来要用备称拿放加记填上是为就还也都把将吧啊呢]|[来要用备称拿放加记填上是为就还也都把将吧啊呢]$/u;
 const CANCEL_ALL = /算了|都?不要改|全部取消|都取消|都?不用改/u;
 const KEEP = /不改|先不改|暂不改|不用改|不必改|别改|不要改|不动|先不动|保持/u;
 const CLEAR = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零/u;
 const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
 const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
-const BOUGHT = /已经?买了|买好了|已买|买过|买到|买回来/u;
+/** A purchase instruction or a purchase status said of a row: never what this list refers to. */
+const PURCHASE = /买|购买|采购/u;
 /** Words inside a label's note that must never be mistaken for an ingredient ("适量", "未录"). */
 const NOT_NAMES = new Set(['适量', '未录', '若干', '少许', '来点', '一点点', '一些', '待核', '未知']);
 
@@ -451,8 +465,39 @@ function findRows(part: string, rows: IndexedRow[]): Hit | undefined {
   if (named.length) best = named;
   return { hits: best, name: best[0]!.keys.find(key => key.length === length) ?? best[0]!.row.label };
 }
-interface Scope { stated: boolean; mismatch: boolean; covers: (date: string, meal: MealType) => boolean }
-/** The date and meal a sentence names, resolved against the list's own slots. */
+interface Scope {
+  /** A date or a meal was named. */
+  stated: boolean;
+  /** A named day or meal is not one of the list's own, or needs today's date to be placed. */
+  mismatch: boolean;
+  /** The clause says a scope of its own, whether or not it can be placed: it is not about the whole list. */
+  spoken: boolean;
+  dates: Set<string>; meals: Set<MealType>;
+  covers: (date: string, meal: MealType) => boolean;
+}
+/** Every date and every meal named together must be the list's own slots: a meal the list has on no named day is off it. */
+function offList(dates: Set<string>, meals: Set<MealType>, selection: ShoppingSelection[]): boolean {
+  const days = dates.size ? [...dates] : [...new Set(selection.map(slot => slot.date))];
+  const times = meals.size ? [...meals] : [...new Set(selection.map(slot => slot.mealType))];
+  return days.some(date => times.some(meal => !selection.some(slot => slot.date === date && slot.mealType === meal)));
+}
+function scopeOf(dates: Set<string>, meals: Set<MealType>, selection: ShoppingSelection[], mismatch = false): Scope {
+  return {
+    stated: dates.size > 0 || meals.size > 0,
+    mismatch: mismatch || ((dates.size > 0 || meals.size > 0) && offList(dates, meals, selection)),
+    spoken: dates.size > 0 || meals.size > 0 || mismatch,
+    dates, meals,
+    covers: (date, meal) => (!dates.size || dates.has(date)) && (!meals.size || meals.has(meal)),
+  };
+}
+/** One scope laid over another: date and meal are the overlay's where it states them, the base's otherwise. */
+function combine(base: Scope, overlay: Scope, selection: ShoppingSelection[]): Scope {
+  return scopeOf(overlay.dates.size ? overlay.dates : base.dates, overlay.meals.size ? overlay.meals : base.meals, selection, base.mismatch || overlay.mismatch);
+}
+/**
+ * The dates and meals a clause names, resolved against the list's own slots. A plain weekday is every date of
+ * that weekday in the list. A day that needs today's date is marked, never guessed.
+ */
 function readScope(text: string, selection: ShoppingSelection[]): Scope {
   const dates = new Set<string>(), meals = new Set<MealType>();
   let rest = text, mismatch = false;
@@ -466,35 +511,31 @@ function readScope(text: string, selection: ShoppingSelection[]): Scope {
       rest = rest.replace(match[0], ' ');
     }
   }
-  if (RELATIVE_DAY.test(rest)) mismatch = true;
-  for (const [pattern, meal] of SPOKEN_MEALS) if (pattern.test(rest)) meals.add(meal);
-  const stated = dates.size > 0 || meals.size > 0;
-  if (stated) {
-    // Every slot the sentence names must be one of the list's own slots.
-    const days = dates.size ? [...dates] : [...new Set(selection.map(slot => slot.date))];
-    const times = meals.size ? [...meals] : [...new Set(selection.map(slot => slot.mealType))];
-    for (const date of days) for (const meal of times) {
-      if (!selection.some(slot => slot.date === date && slot.mealType === meal)) mismatch = true;
-    }
+  for (const match of [...rest.matchAll(WEEKDAY)]) {
+    const weekday = match[1] === '天' ? 0 : WEEKDAYS.indexOf(match[1]!);
+    const hits = selection.filter(slot => weekdayOf(slot.date) === weekday);
+    if (!hits.length) mismatch = true;
+    for (const slot of hits) dates.add(slot.date);
+    rest = rest.replace(match[0], ' ');
   }
-  return {
-    stated, mismatch,
-    covers: (date, meal) => (!dates.size || dates.has(date)) && (!meals.size || meals.has(meal)),
-  };
+  if (RELATIVE_DAY.test(rest)) mismatch = true;
+  // `match`, not `test`: these patterns are global, and `test` would resume from where the last clause stopped.
+  for (const [pattern, meal] of SPOKEN_MEALS) if (rest.match(pattern)) meals.add(meal);
+  return scopeOf(dates, meals, selection, mismatch);
 }
-/** The clause with its row number, date, meal and "this list" words removed: only an amount is left to read. */
+/** The clause with its row number, dates, weekdays, meals and "this list" words removed: only an amount is left to read. */
 function blankScope(text: string): string {
   let rest = text.replace(ROW_NUMBER, ' ');
   for (const [pattern] of SPOKEN_DATES) rest = rest.replace(pattern, ' ');
-  // A weekday or "tomorrow" cannot be placed on this list (readScope says so); the digit inside 周二 is not an amount.
-  rest = rest.replace(new RegExp(RELATIVE_DAY.source, 'gu'), ' ');
+  // A day of another week, a plain weekday, or "tomorrow" cannot be read as an amount: the digit inside 下周二 or 周二 is part of the day.
+  rest = rest.replace(WEEK_SHIFT, ' ').replace(WEEKDAY, ' ').replace(new RegExp(RELATIVE_DAY.source, 'gu'), ' ');
   for (const [pattern] of SPOKEN_MEALS) rest = rest.replace(pattern, ' ');
   return rest.replace(THIS_LIST, ' ');
 }
-/** What is left of a clause once its amount and the request words are gone: a name, or nothing. */
+/** What is left of a clause once its amount and the words of a request are gone: a name, or nothing. */
 function leftoverName(scan: string, span: [number, number] | undefined): string {
   let name = (span ? scan.slice(0, span[0]) + scan.slice(span[1]) : scan)
-    .replace(REQUEST_WORDS, '').replace(/[\s,，。；;:：、!！?？]/gu, '');
+    .replace(REQUEST_WORDS, '').replace(OTHER_ASKS, '').replace(/[\s,，。；;:：、!！?？]/gu, '');
   for (let match = EDGE_WORD.exec(name); match; match = EDGE_WORD.exec(name)) {
     name = match.index === 0 ? name.slice(1) : name.slice(0, -1);
   }
@@ -509,6 +550,8 @@ interface RowRequest { operation: 'set' | 'clear'; amount: QuantityParse }
 interface Read { reasons: ReferenceReasonCode[]; quantity?: Quantity; suggestion?: Quantity; amount?: number }
 /** Judge an amount alone: can it be saved, and if not, what is missing? */
 function readAmount(amount: QuantityParse): Read {
+  // Two amounts were said where one was meant: the cook says which, and nothing is read as the first.
+  if (amount.kind === 'invalid' && amount.why === 'multiple') return { reasons: ['ambiguous-amount'] };
   if (amount.kind === 'invalid' || amount.kind === 'none') return { reasons: ['invalid-quantity'] };
   if (amount.kind === 'vague') return { reasons: ['vague-amount'] };
   if (!(amount.value > 0) || !Number.isFinite(amount.value)) return { reasons: ['invalid-quantity'], amount: amount.value };
@@ -562,12 +605,20 @@ function judge(row: ReferenceTemplateRow, request: RowRequest, options: {
   };
 }
 
+/** For a name that several rows share, the row the cook meant: by the name as it was heard, and the row's number. */
+export type ReferencePicks = Record<string, number>;
+
 /**
  * What a transcript and a filled sheet would change, read against the saved list the template came from.
  * Nothing here writes. Every request ends as a `ready` change, a change waiting for an answer, a
- * rejected one, or a note; `ready` on the preview means a confirm may save all of it and nothing else.
+ * rejected one, or a note; `ready` on a preview means a confirm may save all of it and nothing else.
+ *
+ * The words are read clause by clause. A date or a meal qualifies the clause it is in and the clauses after
+ * it in the same sentence. A clause that names a row the list does not have never falls back on the row
+ * named before it. `picks` settles a name that several rows share; the row picked is then judged exactly
+ * as if the words had named it, under the scope they stated.
  */
-export function previewReferenceChanges(template: ReferenceTemplate, transcript: string | undefined, context: ReferenceContext): ReferencePreview {
+export function previewReferenceChanges(template: ReferenceTemplate, transcript: string | undefined, context: ReferenceContext, picks: ReferencePicks = {}): ReferencePreview {
   if (!template || template.format !== REFERENCE_DRAFT_FORMAT || !Array.isArray(template.items)) {
     throw new TeamMealsError('invalid-template', '这不是导出的录入模板（shopping-reference-draft/1）');
   }
@@ -576,25 +627,65 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
   const rows: IndexedRow[] = template.items.map(row => ({ row, keys: rowKeys(row.label) }));
   const changes: ReferenceChange[] = [], notes: ReferenceNote[] = [];
   const cancelNote = (quote: string): void => { if (!notes.some(note => note.code === 'cancel')) notes.push({ code: 'cancel', quote }); };
-  let target: Hit | undefined;
+  const selection = template.basis.selection;
+  // With no date and no meal named, a clause is about the whole list.
+  const whole = readScope('', selection);
+  /** Only a row offered for that very name counts; a pick for anything else settles nothing. */
+  const pickedRow = (hit: Hit): Hit => {
+    if (hit.hits.length < 2) return hit;
+    const chosen = hit.hits.find(entry => picks[hit.name] === entry.row.row);
+    return chosen ? { hits: [chosen], name: hit.name } : hit;
+  };
+  /** What is asked of no row at all is a change waiting for an answer, never only a note: the preview cannot be confirmed past it. */
+  const unnamed = (label: string, amount: QuantityParse, clear: boolean, quote: string): void => {
+    const read = clear ? { reasons: [] as ReferenceReasonCode[] } : readAmount(amount);
+    const reasons = orderReasons([label ? 'unknown-ingredient' : 'missing-target', ...read.reasons]);
+    changes.push({
+      ingredientRef: '', operation: clear ? 'clear' : 'set', origin: 'dictation', status: statusOf(reasons), reasons,
+      before: null, row: 0, dish: '', label,
+      ...(read.quantity ? { quantity: read.quantity } : {}), ...(read.suggestion ? { suggestion: read.suggestion } : {}),
+      ...(read.amount !== undefined ? { amount: read.amount } : {}),
+      quote,
+    });
+  };
+  // The row a bare amount is for, with the scope that row was named under.
+  let target: { hit: Hit; scope: Scope } | undefined;
 
   for (const raw of (transcript ?? '').normalize('NFKC').split(/(?<=[。！？;!?])/u)) {
     const sentence = raw.trim();
     if (!sentence) continue;
     const quote = sentence.replace(/[。！？;!?]+$/u, '').trim();
-    const scope = readScope(sentence, template.basis.selection);
+    // A date or a meal stated in one clause holds for the clauses after it, and for this sentence only.
+    let opening: Scope | undefined;
     for (const part of quote.split(',').map(piece => piece.trim()).filter(Boolean)) {
       const scan = blankScope(part);
       const number = ROW_NUMBER.exec(part);
       const indexed = number ? rows[Number(number[1]) - 1] : undefined;
+      const own = readScope(part, selection);
       // "第4行" names a row outright; anything else is read by its names.
-      const hit: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label } : undefined) : findRows(part, rows);
+      const found: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label } : undefined) : findRows(part, rows);
+      const hit = found && pickedRow(found);
       const amount = parseQuantity(scan);
       const wantsAmount = amount.kind !== 'none';
       const clear = CLEAR.test(part) && !wantsAmount;
-      if (hit) target = hit;
+      const leftover = leftoverName(scan, amount.kind === 'number' ? amount.span : undefined);
+      // The clause names a row by its number or by a name, whether or not the list has it.
+      const named = !!number || leftover !== '';
+      // A clause's own date and meal are laid over the sentence's opening ones. With none of its own, a row it
+      // names takes the opening scope, and a bare amount takes the scope its row was named under.
+      const scope = own.spoken ? combine(opening ?? own, own, selection)
+        : hit ? (opening ?? whole)
+        : target ? combine(target.scope, opening ?? target.scope, selection)
+        : (opening ?? whole);
+      if (own.spoken) opening = scope;
       if (RECIPE_LANE.test(part)) { notes.push({ code: 'recipe-quantity', quote }); continue; }
       if (ORIGINAL_LANE.test(part)) { notes.push({ code: 'original-recipe', quote }); continue; }
+      // "买三公斤羊腩" is a purchase instruction, however definite its amount: it never sets what this list refers to.
+      if (PURCHASE.test(part) && !part.match(REQUEST_WORDS)) {
+        // A status said of a row ("羊腩已经买了") still names it for a bare amount after it; an instruction of its own does not.
+        if (!wantsAmount && hit) target = { hit, scope };
+        notes.push({ code: 'purchase-status', quote }); continue;
+      }
       // "算了" withdraws everything not yet confirmed; it never touches what is saved.
       if (CANCEL_ALL.test(part) && !hit && !wantsAmount) {
         if (changes.length) changes.splice(0);
@@ -604,23 +695,22 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       }
       if (KEEP.test(part) && !CLEAR.test(part) && !wantsAmount) {
         // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too.
+        // It is not what a bare amount after it is for either.
         const kept = hit && hit.hits.length === 1 ? hit.hits[0]!.row.ingredientRef : undefined;
         for (let index = changes.length - 1; index >= 0; index--) if (kept && changes[index]!.ingredientRef === kept) changes.splice(index, 1);
         notes.push({ code: 'keep', ...(kept ? { ingredientRef: kept } : {}), quote });
+        target = undefined;
         continue;
       }
-      if (BOUGHT.test(part) && !wantsAmount && !CLEAR.test(part)) { notes.push({ code: 'purchase-status', quote }); continue; }
-      if (!wantsAmount && !clear) continue;   // a name on its own only sets the target for what follows
-      const chosen = hit ?? target;
-      if (!chosen) {
-        // An amount with no row: either a name the list does not have, or no name at all.
-        const name = leftoverName(scan, amount.kind === 'number' ? amount.span : undefined);
-        if (name && !clear) {
-          changes.push({ ingredientRef: '', operation: 'set', origin: 'dictation', status: 'needs-input', reasons: ['unknown-ingredient'],
-            before: null, row: 0, dish: '', label: name, quote });
-        } else notes.push({ code: 'missing-target', quote });
+      if (!wantsAmount && !clear) {
+        // A name on its own only sets the target for what follows.
+        if (hit) target = { hit, scope };
         continue;
       }
+      // A clause that names something the list does not have is about that, never about the row named before it.
+      const chosen = hit ?? (named ? undefined : target?.hit);
+      if (hit) target = { hit, scope };
+      if (!chosen) { unnamed(number ? `第 ${number[1]} 行` : leftover, amount, clear, quote); continue; }
       if (chosen.hits.length > 1) {
         const read = clear ? { reasons: [] as ReferenceReasonCode[] } : readAmount(amount);
         changes.push({

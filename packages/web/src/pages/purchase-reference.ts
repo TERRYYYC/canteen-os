@@ -37,6 +37,8 @@ const words={
  saveFirst:['清单有未保存的修改；先保存清单，再确认参考量。','The list has unsaved changes. Save the list before confirming references.','У списку є незбережені зміни. Збережіть список, а потім підтверджуйте значення.'],
  // The input has changed under a preview, or the page could not read back what the service saved.
  stale:['输入改过了，这份预览对应的是之前的输入。请重新预览。','The input changed; this preview is of what was there before. Preview again.','Вхідні дані змінилися; цей перегляд показує те, що було раніше. Перегляньте ще раз.'],
+ noRow:['没有说是哪一行','No row was named','Не вказано, який рядок'],
+ anotherRow:['另选一行','Choose another row','Обрати інший рядок'],
  notReread:['已保存，但页面没能重新读取清单。读回之前不能再确认；请重新读取。','Saved, but this page could not read the list back. Nothing more is confirmed until it is read; read it again.','Збережено, але сторінка не змогла повторно прочитати список. Нічого більше не підтверджується, доки він не буде прочитаний; прочитайте його знову.'],
  reread:['重新读取清单','Read the list again','Прочитати список знову'],
  notSaved:['还没有保存这份清单；先保存清单，再口述或填写参考量。','This list is not saved yet. Save it before dictating or typing references.','Список ще не збережено. Збережіть його, а потім диктуйте або вводьте значення.'],
@@ -68,6 +70,7 @@ const reasons:Record<string,readonly[string,string,string]>={
  'scope-mismatch':['说的日期或餐次不在这份清单里','The date or meal is not in this list','Дата або прийом їжі відсутні в цьому списку'],
  'row-scope-wider':['这一行还用于别的餐次；参考量是整行一个数，不分摊','This row is also used for other meals; a reference is one number for the whole row and is never split','Цей рядок використовується й в інших прийомах; довідкове значення — одне на весь рядок і не ділиться'],
  'duplicate-target':['这一行被说了两次，留一个','This row was given twice; keep one','Цей рядок вказано двічі; залиште один'],
+ 'ambiguous-amount':['这一句里说了两个数，没说是哪一个；留一个再说，或改用手填','Two amounts were said in one clause and it is not said which one; say one, or type the row','В одному реченні названо дві кількості, і не сказано яку; назвіть одну або введіть рядок'],
  'invalid-quantity':['这个数不能保存（负数、百分比，或没有数字）','This amount cannot be saved (negative, a percentage, or no number)','Цю кількість не можна зберегти (від’ємна, відсоток або без числа)'],
  'vague-amount':['「适量」不是确定数值，不作保存','“To taste” is not a definite amount and is not saved','«За смаком» — не точна кількість, не зберігається'],
 };
@@ -95,6 +98,8 @@ export interface ReferencePanelState{
  transcript:string;
  /** Typed rows of this draft, by list row. */
  fills:Map<string,ReferenceFill>;
+ /** For a name that several rows share, the row the cook picked, by the name as it was heard. */
+ picks:Record<string,number>;
  manual:ReferenceManual;
  /** Whether the cook has the typed form open. Every paint rebuilds the form this way. */
  manualOpen:boolean;
@@ -119,7 +124,7 @@ export interface ReferencePanelState{
 }
 /** A confirm on its way or unanswered, with the revision of the draft it was cut from. */
 export interface ReferencePendingConfirm{confirm:ShoppingReferenceConfirm;revision:number}
-export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,saved:null,unread:null,manualOpen:false});
+export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),picks:{},manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,saved:null,unread:null,manualOpen:false});
 /** An unconfirmed draft that a whole-page update would lose. */
 export const referencePending=(state:ReferencePanelState):boolean=>state.transcript.trim()!==''||state.fills.size>0||state.preview!==null||state.pending!==null;
 /** Whether the preview shown answers the draft as it stands. One asked for other words or other typed rows confirms nothing. */
@@ -177,6 +182,10 @@ export interface ReferencePanelOptions{
  onTypedInvalid():void;
  /** A typed row joins the draft; null takes it out again. */
  onFill(ingredientRef:string,fill:ReferenceFill|null):void;
+ /** The cook picks, for a name that several rows share, which row was meant; null takes the choice back. */
+ onPick(name:string,row:number|null):void;
+ /** The rows picked so far, by the name they were picked for. */
+ picks:Record<string,number>;
 }
 /** The panel of one saved list. Every control is rebuilt on each paint from `state`; nothing else is kept. */
 export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
@@ -257,8 +266,7 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  const verdict=h('section',{class:'tm-reference-verdict','data-reference-preview':!preview?'empty':stale?'stale':!preview.changes.length?'empty':ready?'ready':'blocked'});
  verdict.append(h('h3',{},t('check')),h('p',{},!preview?t('noPreview'):stale?t('stale'):!preview.changes.length?t('nothing'):ready?t('willSave')+rows(count,lang):t('blocked')));
  if(preview){
-  const changes=h('ul',{class:'tm-reference-changes'},...preview.changes.map(change=>changeRow(change,lang,options,busy)));
-  verdict.append(changes);
+  const changes=h('ul',{class:'tm-reference-changes'},...preview.changes.map(change=>changeRow(change,lang,options,busy)));  verdict.append(changes);
   if(preview.notes.length)verdict.append(h('ul',{class:'tm-reference-notes'},
    ...preview.notes.map(note=>h('li',{'data-reference-note':note.code},note.quote?`“${note.quote}” · `:'',noteText(note.code,lang)))));
  }
@@ -270,7 +278,8 @@ type Panel=ReferencePanelOptions;
 function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  const t=(key:Word)=>say(lang,key);
  const item=h('li',{'data-reference-change':change.ingredientRef||'unknown','data-status':change.status});
- item.append(h('p',{class:'tm-reference-change'},h('b',{},change.label),change.dish?` · ${change.dish}`:'',' · ',changeText(change,lang)));
+ // A change that names no row (an amount or a clearing with nothing to apply it to) says so where a row's name would be.
+ item.append(h('p',{class:'tm-reference-change'},...(change.label?[h('b',{},change.label)]:[t('noRow')]),change.dish?` · ${change.dish}`:'',change.label?' · ':'',changeText(change,lang)));
  if(change.status!=='ready'&&change.reasons.length)item.append(h('p',{class:'muted'},change.reasons.map(code=>reasonText(code,lang)).join(lang==='zh'?'；':'; ')));
  if(change.uses?.length){
   // A row merged across meals is opened up: every meal it stands for, and which of them the cook named.
@@ -285,7 +294,7 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  // Without a canonical amount the row opens in the typed form, prefilled from what was said: a clove is not grams.
  const prefillRow=(row:string)=>{options.onManualOpen(true);options.onManual({row,value:change.amount===undefined?'':String(change.amount),unit:'',operation:change.operation});};
  const prefill=()=>prefillRow(change.ingredientRef);
- if(change.status==='needs-input'&&change.amount!==undefined)fixes.push(button(t('typeInstead'),prefill,'type-instead'));
+ if(change.status==='needs-input'&&change.amount!==undefined&&!!change.ingredientRef)fixes.push(button(t('typeInstead'),prefill,'type-instead'));
  // Spoken for one meal of a merged row: taking it for the whole row is the cook's confirmation. It joins the draft as
  // that row's typed amount, so what is saved is exactly what was heard, or the suggestion the cook accepts.
  const wider=change.status==='needs-input'&&change.reasons.includes('row-scope-wider')&&!!change.ingredientRef;
@@ -301,11 +310,14 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
   fixes.push(button(`${t('accept')}${bracket(lang,`${t('suggestion')} ${displayQuantity(suggestion,lang)}`)}`,()=>options.onFill(ingredientRef,fillOf(change,suggestion)),'accept-suggestion'));
  }
  for(const candidate of change.status==='needs-input'?(change.candidates??[]):[]){
-  // A row with one name is picked with the amount that was heard, or opens in the typed form without one.
-  const amount=change.quantity??change.suggestion,picked=amount?fillOf(change,amount):null;
-  const pick=button(`${candidate.label} · ${candidate.dish}`,()=>{if(picked)options.onFill(candidate.ingredientRef,picked);else prefillRow(candidate.ingredientRef);},'pick');
-  // The request itself names no row yet; the button of each offered row does.
+  // The request itself names no row yet; the button of each offered row does. It is a choice, not a typed answer: the
+  // service judges the chosen row under the scope the words stated, so a row that stands for more meals is still held.
+  const pick=button(`${candidate.label} · ${candidate.dish}`,()=>options.onPick(change.label,candidate.row),'pick');
   pick.setAttribute('data-ref',candidate.ingredientRef);fixes.push(pick);
+ }
+ // The row picked for a shared name can be taken back while the words stay; the choice of rows is offered again.
+ if(change.ingredientRef&&options.picks?.[change.label]!==undefined){
+  const again=button(t('anotherRow'),()=>options.onPick(change.label,null),'unpick');again.disabled=busy;fixes.push(again);
  }
  if(fixes.length)item.append(h('div',{class:'tm-reference-fixes'},...fixes));
  return item;
@@ -316,6 +328,7 @@ function changeText(change:ReferenceChange,lang:Lang):string{
  const t=(key:Word)=>say(lang,key);
  const was=change.before?.quantity?`（${t('was')} ${displayQuantity(change.before.quantity,lang)}）`:'';
  if(change.operation==='clear')return `${clearReferenceLabel(lang)}${was}`;
- if(change.quantity)return `${referenceText(change.quantity,lang)}${was}`;
- return change.amount===undefined?change.label:`${referenceLabel(lang)}${lang==='zh'?' ':': '}${change.amount}${was}`;
+ // Two amounts were heard where one was meant: the first is not shown as the value.
+ if(change.quantity&&!change.reasons.includes('ambiguous-amount'))return `${referenceText(change.quantity,lang)}${was}`;
+ return change.amount===undefined?(change.reasons.includes('ambiguous-amount')?'':change.label):`${referenceLabel(lang)}${lang==='zh'?' ':': '}${change.amount}${was}`;
 }

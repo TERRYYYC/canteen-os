@@ -251,8 +251,10 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    reference.template=fresh;return fresh;
   }
   /** The draft changed. A preview of what was there confirms nothing; a confirm already sent keeps its own request. */
-  function editDraft(){
+  function editDraft(words=false){
    reference.revision++;
+   // A pick is for a name in the words: new words may not hold that name any more.
+   if(words)reference.picks={};
    if(reference.pending)return;
    Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null,unread:null,error:null});
   }
@@ -260,6 +262,13 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   function fill(ingredientRef:string,fill:ReferenceFill|null){
    if(fill)reference.fills.set(ingredientRef,fill);else reference.fills.delete(ingredientRef);
    reference.invalid=false;editDraft();
+  }
+  /** The cook picks, for a name that several rows share, which row was meant; null takes the choice back. The service judges the pick. */
+  function pickRow(name:string,row:number|null){
+   const picks={...reference.picks};
+   if(row===null)delete picks[name];else picks[name]=row;
+   reference.picks=picks;editDraft();
+   void run(previewReference,'read',false,'reference');
   }
   /** Read only. The service judges the words and the typed rows against the saved list. */
   async function previewReference(){
@@ -272,7 +281,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    const asked=reference.revision;
    try{
     const template=await referenceSheetNow();
-    const result=await form.previewReference(referenceSheet({...reference,template})!,transcript,live);
+    const result=await form.previewReference(referenceSheet({...reference,template})!,transcript,live,reference.picks);
     // The answer is of the draft it was asked for. If the cook has typed since, it describes what is no longer there.
     if(!live()||reference.revision!==asked)return;
     // A preview is one content; confirmed, it gets a request ID of its own.
@@ -295,7 +304,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     // Nothing was sent, or the list this page holds moved on before it could be.
     if(!outcome){reference.error=new ApiError(409,'stale_template','');Object.assign(reference,{preview:null,previewOf:null});return;}
     // The service saved what was sent. The draft goes only if the cook has not changed it since.
-    if(sent.revision===reference.revision)Object.assign(reference,{transcript:'',fills:new Map(),preview:null,previewOf:null,invalid:false});
+    if(sent.revision===reference.revision)Object.assign(reference,{transcript:'',fills:new Map(),picks:{},preview:null,previewOf:null,invalid:false});
     else Object.assign(reference,{preview:null,previewOf:null});
     reference.requestId=null;reference.error=null;
     reference.saved={count:sent.confirm.changes.length,replayed:outcome.replayed};
@@ -333,10 +342,11 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    const node=panel('reference',{class:'tm-purchase-advanced'},referencePanelTitle(lang),renderReferencePanel({
     lang,state:reference,busy,canConfirm:!busy&&form.canReference,saved:!!form.session.getState().source,
     // New words end the preview they no longer match, unless a confirm of it is still unanswered.
-    onTranscript:text=>{reference.transcript=text;editDraft();retype();},
+    onTranscript:text=>{reference.transcript=text;editDraft(true);retype();},
     onManual:patch=>{Object.assign(reference.manual,patch);reference.invalid=false;retype();},
     onManualOpen:open=>{reference.manualOpen=open;},
     onTypedInvalid:()=>{reference.invalid=true;retype();},
+    picks:reference.picks,onPick:pickRow,
     // A typed row joins the draft and is judged at once, together with the words.
     onFill:(ingredientRef,change)=>{fill(ingredientRef,change);void run(previewReference,'read',false,'reference');},
     onPreview:()=>void run(previewReference,'read',false,'reference'),

@@ -166,12 +166,15 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
       const template = await api.getShoppingReferenceTemplate(id);
       return live() ? template : null;
     },
-    /** The service judges the words and the typed rows; nothing is written. */
-    async previewReference(template: ReferenceTemplate, transcript: string | undefined, isCurrent: () => boolean = () => true): Promise<ShoppingReferencePreviewResult | null> {
+    /**
+     * The service judges the words and the typed rows; nothing is written. `picks` names, for a name that several
+     * rows share, the row the cook meant; the service judges that row under the scope the words stated.
+     */
+    async previewReference(template: ReferenceTemplate, transcript: string | undefined, isCurrent: () => boolean = () => true, picks: Record<string, number> = {}): Promise<ShoppingReferencePreviewResult | null> {
       guard();
       const live = loadTicket(isCurrent), id = current().state.identity?.id;
       if (!id) return null;
-      const result = await api.previewShoppingReference(id, { template, ...(transcript ? { transcript } : {}) });
+      const result = await api.previewShoppingReference(id, { template, ...(transcript ? { transcript } : {}), ...(Object.keys(picks).length ? { picks } : {}) });
       // A preview of another list is not this document's, whatever the service meant to answer.
       return live() && result.preview.listId === id ? result : null;
     },

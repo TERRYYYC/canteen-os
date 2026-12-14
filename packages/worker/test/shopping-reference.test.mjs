@@ -369,6 +369,50 @@ test('the whole-list endpoint never creates, forges or drops a reference',async(
   }
 });
 
+/** What the service answers to `text` on `w`, with the rows the cook picked; the words go as they are. */
+async function judged(w,text,picks){
+  const {template,preview}=await drill(w,{text});
+  const answered=picks?await w.post('buyer','/reference/preview',{template,transcript:text,picks}):preview;
+  assert.equal(answered.status,200,JSON.stringify(answered.body));return answered.body.preview;
+}
+
+test('the words are judged clause by clause: what each clause names, the scope of that clause, and the row picked for a shared name',async()=>{
+  const w=await opened(),writes=heads(w);
+  // Sol's first sentence: the row said to stay is not what the next clause is about, and beef is not in the list.
+  const beef=await judged(w,'羊腩先不改，牛肉参考三公斤');
+  assert.deepEqual([beef.ready,beef.changes.map(c=>[c.label,c.reasons,c.quantity]),beef.notes.map(n=>n.code)],
+    [false,[['牛肉',['unknown-ingredient'],{value:3,unit:'kg'}]],['keep']]);
+  for(const text of ['羊腩，第99行参考三公斤','清除','羊腩参考三公斤或五公斤'])assert.equal((await judged(w,text)).ready,false,text);
+  // "买三公斤羊腩" is a purchase instruction; it never sets what this list refers to.
+  const bought=await judged(w,'买三公斤羊腩');
+  assert.deepEqual([bought.ready,bought.changes,bought.notes.map(n=>n.code)],[false,[],['purchase-status']]);
+  // None of that can be confirmed: only a preview ready throughout has rows to send.
+  const {template,preview}=await drill(w,{text:'羊腩先不改，牛肉参考三公斤'});
+  const refused=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(refused.status,400);assert.equal(heads(w),writes,'nothing was written');
+
+  // Sol's second sentence, on a list where the first dish is lunch and dinner: each clause keeps its own meal.
+  const both=await opened({dinner:true}),writesBefore=heads(both);
+  const two=await judged(both,'午餐羊腩参考九公斤，晚餐萝卜参考九公斤');
+  assert.deepEqual([two.ready,two.changes.map(c=>[c.label,c.reasons,c.uses.map(u=>[u.mealType,u.covered])])],
+    [false,[[LAMB,['row-scope-wider'],[['lunch',true],['dinner',false]]],['萝卜',['row-scope-wider'],[['lunch',false],['dinner',true]]]]]);
+  // Two rows are called 蒜, and the first dish's stands for two meals. Picking it keeps the dinner that was said.
+  const asked=await judged(both,'晚餐蒜参考三公斤');
+  assert.deepEqual(asked.changes[0].reasons,['ambiguous-row']);
+  const candidates=asked.changes[0].candidates;
+  const [wide,oneMeal]=['古法羊腩煲','土豆咖喱鸡'].map(dish=>candidates.find(candidate=>candidate.dish===dish).row);
+  const picked=await judged(both,'晚餐蒜参考三公斤',{蒜:wide});
+  assert.deepEqual([picked.ready,picked.changes[0].reasons,picked.changes[0].uses.map(u=>[u.mealType,u.covered])],[false,['row-scope-wider'],[['lunch',false],['dinner',true]]]);
+  assert.deepEqual((await judged(both,'晚餐蒜参考三公斤',{蒜:oneMeal})).changes[0].reasons,['scope-mismatch'],'the row of one meal only is asked about');
+  assert.deepEqual((await judged(both,'晚餐蒜参考三公斤',{姜:wide})).changes[0].reasons,['ambiguous-row'],'a pick for another name settles nothing');
+  assert.deepEqual((await judged(both,'午餐和晚餐蒜参考三公斤',{蒜:wide})).ready,true,'both meals named: the picked row is taken whole');
+  // The pick must be a row of this sheet; whether it is one of the rows offered is the parser's to say.
+  const {template:sheet}=await drill(both,{text:'晚餐蒜参考三公斤'});
+  for(const picks of [{蒜:0},{蒜:999},{蒜:1.5},{蒜:'3'},{蒜:null},[],'蒜']){const r=await both.post('buyer','/reference/preview',{template:sheet,transcript:'晚餐蒜参考三公斤',picks});
+    assert.deepEqual([r.status,r.body.errors[0].path],[400,'/picks'],JSON.stringify(picks));}
+  assert.equal(heads(both),writesBefore,'a preview writes nothing, picked or not');
+});
+
 test('a receipt outlives a later edit of its row, its clearing and a basis change; only what it recorded replays',async()=>{
   const w=await opened();
   /** Preview, confirm under `key`, and keep exactly what was sent. */

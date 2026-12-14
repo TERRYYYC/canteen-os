@@ -124,6 +124,15 @@ function readTemplate(value: unknown): ReferenceTemplate {
   });
   return { format: REFERENCE_DRAFT_FORMAT, listId: value.listId, shoppingListVersion, expectedBlobSha: value.expectedBlobSha, basis, requestId: null, items };
 }
+/** The cook's choice for a name that several rows share: the name as it was heard, and a row of this sheet. */
+function readPicks(value: unknown, rows: number): Record<string, number> {
+  if (value === undefined || value === null) return {};
+  if (!object(value)) throw malformed('/picks', 'picks');
+  return Object.fromEntries(Object.entries(value).map(([name, row]) => {
+    if (!name || name.length > 80 || typeof row !== 'number' || !Number.isInteger(row) || row < 1 || row > rows) throw malformed('/picks', 'picks');
+    return [name, row];
+  }));
+}
 /** The rows a confirm submits: only changed rows, nothing else on them. */
 function readChanges(value: unknown): ReferenceChangeInput[] {
   if (!Array.isArray(value) || !value.length) throw malformed('/changes', 'changes');
@@ -165,6 +174,8 @@ export async function handleShoppingReferencePreview(ctx: Ctx): Promise<unknown>
   if (transcript !== undefined && transcript !== null && typeof transcript !== 'string') throw malformed('/transcript', 'transcript');
   if (typeof transcript === 'string' && transcript.length > TRANSCRIPT_MAX_CHARS) throw refusal('too_large', [{ path: '/transcript', words: WORDS.too_long }]);
   const template = readTemplate(body.template);
+  // A pick only settles a name that several rows share; whether it is one of the rows offered for that name is the parser's to say.
+  const picks = readPicks(body.picks, template.items.length);
   const loaded = await readerFor(githubClient(ctx), id, entityPath('shopping-list', id)).read();
   if (!loaded) throw notFound();
   // The sheet must describe the list exactly as it is saved: same list, same version, same blob, same full basis.
@@ -182,7 +193,7 @@ export async function handleShoppingReferencePreview(ctx: Ctx): Promise<unknown>
     target.operation = item.operation;
     target.quantity = item.quantity;
   }
-  const preview = previewReferenceChanges(sheet, transcript ?? undefined, { uses: referenceUses(projection), stored: loaded.list });
+  const preview = previewReferenceChanges(sheet, transcript ?? undefined, { uses: referenceUses(projection), stored: loaded.list }, picks);
   return { ok: true, commit: loaded.head, preview, previewDigest: await sha256Hex(referencePreviewBinding(preview)) };
 }
 

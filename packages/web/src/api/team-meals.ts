@@ -52,8 +52,8 @@ export interface TeamMealsApi {
   saveShoppingList(id: string, list: ShoppingList, condition: WriteCondition): Promise<WriteResult>;
   /** This list's fillable reference sheet, cut by the service from what is saved now. null: no such list. */
   getShoppingReferenceTemplate(id: string): Promise<ReferenceTemplate | null>;
-  /** Judged by the service; reads the list and writes nothing. */
-  previewShoppingReference(id: string, request: { template: ReferenceTemplate; transcript?: string }): Promise<ShoppingReferencePreviewResult>;
+  /** Judged by the service; reads the list and writes nothing. `picks` settles a name that several rows share, by the name and the row chosen. */
+  previewShoppingReference(id: string, request: { template: ReferenceTemplate; transcript?: string; picks?: Record<string, number> }): Promise<ShoppingReferencePreviewResult>;
   /** One confirmed preview under the list's own lock. A retry carries the same requestId and content. */
   confirmShoppingReference(id: string, confirm: ShoppingReferenceConfirm, condition: { ifMatch: string }): Promise<ReferenceWriteResult>;
   dispose(): void;
@@ -221,7 +221,7 @@ class TeamHttpApi implements TeamMealsApi {
     try { return readReferenceTemplate(await this.transport.request<unknown>({method:'GET',path}),id); }
     catch (err) { if (err instanceof ApiError && err.status===404 && err.code==='not_found') return null; throw err; }
   }
-  async previewShoppingReference(id: string, request: { template: ReferenceTemplate; transcript?: string }): Promise<ShoppingReferencePreviewResult> {
+  async previewShoppingReference(id: string, request: { template: ReferenceTemplate; transcript?: string; picks?: Record<string, number> }): Promise<ShoppingReferencePreviewResult> {
     const path=`/shopping-list/${encodeURIComponent(id)}/reference/preview`;
     return readReferencePreview(await this.transport.request<unknown>({method:'POST',path,json:request}),id);
   }

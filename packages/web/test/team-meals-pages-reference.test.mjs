@@ -47,7 +47,7 @@ function referenceService({catalog=()=>inputs(A)}={}){
    const projection=core.projectTeamMeals(catalog(),list.basis,{identity:'canonical'});
    if(route==='/reference-template')return json({ok:true,commit:saved.commit,template:core.exportReferenceTemplate(list,projection,saved.blobSha)});
    if(route==='/reference/preview'){
-    const preview=core.previewReferenceChanges(body.template,body.transcript??undefined,{uses:core.referenceUses(projection),stored:list});
+    const preview=core.previewReferenceChanges(body.template,body.transcript??undefined,{uses:core.referenceUses(projection),stored:list},body.picks);
     return json({ok:true,commit:saved.commit,preview,previewDigest:sha(core.referencePreviewBinding(preview))});
    }
    // Judged as the Worker judges it: a request the saved list already knows is answered as a replay before any lock is looked at.
@@ -209,10 +209,35 @@ test('a market unit is converted only when the cook accepts the suggestion; a sh
  assert.deepEqual(picks.map(n=>n.attrs['data-ref']).sort(),[tomato.ingredientRef,'tomato-twin'].sort(),'both rows are offered');
  assert.equal(action(el,'confirm').disabled,true);
  await click(el,picks.find(n=>n.attrs['data-ref']===tomato.ingredientRef),'pick');
+ // The pick is the cook's choice of row, not a typed answer: the words go again with that choice, and the service
+ // judges the row under the scope the words stated. Nothing is typed on the cook's behalf.
+ const chosen=previews(twin).at(-1).body;
+ assert.deepEqual([chosen.transcript,chosen.picks],['番茄参考三公斤',{'番茄':chosen.template.items.find(item=>item.ingredientRef===tomato.ingredientRef).row}]);
+ assert.ok(chosen.template.items.every(item=>item.operation==='keep'&&item.quantity===null));
+ await click(el,action(el,'unpick'),'choose another row');
+ assert.equal(actions(el,'pick').length,2,'the choice of rows is offered again');
+ assert.equal(action(el,'confirm').disabled,true);
+ await click(el,actions(el,'pick').find(n=>n.attrs['data-ref']===tomato.ingredientRef),'pick');
  await click(el,action(el,'confirm'),'confirm');
  assert.deepEqual(confirms(twin)[0].body.changes.map(c=>c.ingredientRef),[tomato.ingredientRef]);
  assert.equal(twin.sources.get('team-shop').content.items.find(item=>item.ingredientRef==='tomato-twin').reference,undefined);
  twin.cleanup();
+});
+
+test('what cannot be applied waits in the preview: no row named, a name the list does not have, two amounts, a purchase instruction',async()=>{
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ const waits=async(text,shown)=>{
+  await typed(el,'transcript',text);await preview(el);
+  assert.equal(node(el,'data-reference-preview','ready'),undefined,text);
+  assert.equal(action(el,'confirm').disabled,true,text);
+  assert.match(textOf(node(el,'data-reference-preview').parentNode),shown);
+ };
+ await waits('清除',/没有说是哪一行/);
+ await waits('番茄参考三公斤。牛肉参考两公斤',/牛肉[\s\S]*清单里没有这一项/);
+ await waits('番茄参考三公斤或五公斤',/两个数/);
+ await waits('买三公斤番茄',/购买状态要在这里另外点选/);
+ assert.equal(confirms(w).length,0,'nothing was confirmed');
+ w.cleanup();
 });
 
 test('clearing goes through the same preview: by the row’s own button, and by voice',async()=>{

@@ -7,13 +7,14 @@
 | 步骤 | 命令 | 读 / 写 |
 |---|---|---|
 | 导出 | `template --list <编号> --out <录入表.json\|csv>` | 只读，`GET /shopping-list/:id/reference-template` |
-| 预览 | `preview --list <编号> [--transcript "<原话>" \| --transcript-file <文件>] [--sheet <填好的录入表>] [--whole-row <行号>] --out <预览.json>` | 只读，`GET …/reference-template` 加 `POST …/reference/preview`（带 `--whole-row` 时两次） |
+| 预览 | `preview --list <编号> [--transcript "<原话>" \| --transcript-file <文件>] [--sheet <填好的录入表>] [--whole-row <行号>] [--row <行号>] --out <预览.json>` | 只读，`GET …/reference-template` 加 `POST …/reference/preview`（带 `--whole-row` 或 `--row` 时两次） |
 | 确认 | `confirm --list <编号> --preview <预览.json> --yes` | 唯一的写入，`POST /shopping-list/:id/reference` |
 | 读回 | `show --list <编号>` | 只读，模板加 `GET /source/shopping-list/:id` |
 
 - `--api-base <地址>` 或环境变量 `CANTEENOS_API_BASE`；钥匙只从环境变量 `CANTEENOS_TOKEN` 读。
-- 退出码：`0` 完成；`2` 用法不对、没有钥匙、没加 `--yes`，或 `--whole-row` 没有对上被拦下的行；`3` 预览还有要补的行，没有可确认的内容；`4` 服务拒绝、录入表对不上或连不上。只有 `0` 可能伴随过写入（`confirm`）。
+- 退出码：`0` 完成；`2` 用法不对、没有钥匙、没加 `--yes`，或 `--whole-row`、`--row` 没有对上各自的行；`3` 预览还有要补的行，没有可确认的内容；`4` 服务拒绝、录入表对不上或连不上。只有 `0` 可能伴随过写入（`confirm`）。
 - 命令行不判读任何一句话，也不自己算摘要：裁决、摘要和保存都来自 Worker。它只做三件事：取服务端新切的表，把填好的三个格按行标识放回去，把预览里 `ready` 的行原样交给确认接口。
+- `--row <行号>`（只和 `--transcript` 一起用）：口述里的名字有两行同名，服务端答 `ambiguous-row` 并列出候选。师傅说是哪一行后加它重新预览。命令把第一次预览里这个名字和选中的行号作为 `picks` 连同原话再交服务端，要求这个名字不再待选。它是选择，不是手填：选中的行仍按原话的日期和餐次裁决，跨了几餐的行会停下（`row-scope-wider`），那时再加 `--whole-row`。不是候选里的行就退出 `2`。
 - `--whole-row <行号>`（只和 `--transcript` 一起用）：一行合并了多餐、口述只说其中一餐时，服务端把这一行拦下并展开来源（`row-scope-wider`）。师傅确认这个数作用于整行后加它重新预览。命令取第一次预览里那一行听到的数（或建议值），作为这一行的手填值连同原话再交服务端裁决，要求答回来正好是这一行、同一个操作、同一个数；预览文件里记 `wholeRow`。对不上被拦下的行就退出 `2`。
 - 依赖 `packages/core/dist` 的 CSV 列名与合并规则，先 `pnpm -C packages/core build`；测试另需 `pnpm -C packages/worker build`。
 

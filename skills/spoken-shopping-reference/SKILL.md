@@ -46,10 +46,13 @@ node skills/spoken-shopping-reference/scripts/reference.mjs template --list <清
 node skills/spoken-shopping-reference/scripts/reference.mjs preview --list <清单编号> --transcript "<原话>" --out <工作目录>/预览.json
 node skills/spoken-shopping-reference/scripts/reference.mjs preview --list <清单编号> --sheet <填好的录入表> --out <工作目录>/预览.json
 node skills/spoken-shopping-reference/scripts/reference.mjs preview --list <清单编号> --transcript "<原话>" --whole-row <行号> --out <工作目录>/预览.json
+node skills/spoken-shopping-reference/scripts/reference.mjs preview --list <清单编号> --transcript "<原话>" --row <行号> --out <工作目录>/预览.json
 ```
 
 - 服务端裁决，这里不判读任何一句话。命令把裁决念出来：范围、将保存的每一项（原值 → 新值）、待补的行和原因、只是记下的话，以及「只改这 N 项，其他 M 项不动」。
-- `ready` 才可以确认。待补的常见原因：缺单位（「羊腩 3」不默认公斤）、同名多行（列出菜名请师傅选）、单位要换算（三斤 → 建议 1.5 千克，确认后才采用）、范围不在清单里、一行被说了两次。「适量」、负数、百分比不作确定数值。
+- `ready` 才可以确认。待补的常见原因：缺单位（「羊腩 3」不默认公斤）、同名多行（列出菜名请师傅选）、单位要换算（三斤 → 建议 1.5 千克，确认后才采用）、范围不在清单里、一行被说了两次、说了清单里没有的东西、有数量却没说哪一行、一句话里说了两个数。「适量」、负数、百分比不作确定数值。
+- **两行同名**（预览说「同名 N 行」并列出菜名）：请师傅说是哪一行，再加 `--row <行号>` 重新预览。这是选择，不是手填：命令把选的行连同原话交回服务端，按原话说的日期和餐次再裁一次，所以这一行要是跨了几餐，照样会先停下（见下一条）。不要为了绕过它去把这一行填进录入表，填录入表等于确认整行。
+- 口述里说「买三公斤…」是购买指令，只记一句，不是参考量；说「周一的萝卜」时，「周一」按清单自己的日期对，清单里没有周一就停下。
 - **一行合并了多餐，口述只说其中一餐**（同一食材午餐和晚餐都用到，师傅说「这次午餐…」）：预览把这一行的来源展开（哪一餐是说到的、哪几餐没说到）并停下，不分摊。把来源念给师傅听：
   - 师傅确认这个数作用于整行 → 加 `--whole-row <行号>` 重新预览。命令把听到的那个数作为这一行的手填值交回服务端裁决，保存的正是听到的数（要换算的单位则是师傅确认的建议值）。
   - 师傅只想改其中一餐 → 换一份范围更窄的已存清单再口述；不要把数拆开写到这一行上。

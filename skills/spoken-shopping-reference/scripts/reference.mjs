@@ -3,7 +3,7 @@
  * 本单参考量（ADR-0013 §4）的命令行，给跑口述 Skill 的 agent 用。
  *
  *   node skills/spoken-shopping-reference/scripts/reference.mjs template  --list <清单编号> --out <录入表.json|csv>
- *   node skills/spoken-shopping-reference/scripts/reference.mjs preview   --list <清单编号> [--transcript "<原话>" | --transcript-file <文件>] [--sheet <填好的录入表>] [--whole-row <行号>] --out <预览.json>
+ *   node skills/spoken-shopping-reference/scripts/reference.mjs preview   --list <清单编号> [--transcript "<原话>" | --transcript-file <文件>] [--sheet <填好的录入表>] [--whole-row <行号>] [--row <行号>] --out <预览.json>
  *   node skills/spoken-shopping-reference/scripts/reference.mjs confirm   --list <清单编号> --preview <预览.json> --yes
  *   node skills/spoken-shopping-reference/scripts/reference.mjs show      --list <清单编号>
  *
@@ -13,9 +13,11 @@
  * 唯一的写入是 confirm，并且只发预览判定 ready 的行；同一份预览文件重试沿用同一个请求编号。
  * 一行合并了多餐而口述只说其中一餐时，预览把这一行的来源展开并停下（不分摊）。师傅确认作用于整行后，
  * 加 --whole-row <行号> 再预览：命令把听到的那个数作为这一行的手填值交回服务端裁决，自己不判读也不改写。
+ * 两行同名、口述只说了名字时，加 --row <行号> 说是哪一行。这是选择，不是手填：命令把选的行连同原话交回
+ * 服务端，按原话说的日期和餐次再裁一次，所以跨了几餐的行照样先停下。
  * CSV 的列名和合并规则取自 core（packages/core/dist），所以先 `pnpm -C packages/core build`。
  *
- * 退出码：0 完成；2 用法不对、--whole-row 没有对上被拦下的行，或没有钥匙；3 预览还有要补的行，没有可确认的内容；4 服务拒绝或连不上（确认被拒时没有写入）。
+ * 退出码：0 完成；2 用法不对、--whole-row 没有对上被拦下的行、--row 没有对上等选择的同名行，或没有钥匙；3 预览还有要补的行，没有可确认的内容；4 服务拒绝或连不上（确认被拒时没有写入）。
  */
 import { randomUUID } from 'node:crypto';
 import {readFileSync, writeFileSync, existsSync} from 'node:fs';
@@ -27,10 +29,11 @@ const CONFIRM_DRAFT = 'shopping-reference-confirm-draft/1';
 const TOKEN_ENV = 'CANTEENOS_TOKEN';
 const USAGE = `用法：
   reference.mjs template --list <清单编号> --out <录入表.json|csv>
-  reference.mjs preview --list <清单编号> [--transcript "<原话>" | --transcript-file <文件>] [--sheet <填好的录入表>] [--whole-row <行号>] --out <预览.json>
+  reference.mjs preview --list <清单编号> [--transcript "<原话>" | --transcript-file <文件>] [--sheet <填好的录入表>] [--whole-row <行号>] [--row <行号>] --out <预览.json>
   reference.mjs confirm --list <清单编号> --preview <预览.json> --yes
   reference.mjs show --list <清单编号>
 --whole-row <行号>：一行合并了多餐、口述只说其中一餐时，师傅确认这个数作用于整行。只在和 --transcript 一起时有效。
+--row <行号>：两行同名、口述只说了名字时，选是哪一行。它是选择，不是手填：选的行仍按原话说的日期和餐次裁决。只在和 --transcript 一起时有效。
 可选：--api-base <服务地址>（或环境变量 CANTEENOS_API_BASE）。钥匙只从环境变量 ${TOKEN_ENV} 读。`;
 
 /** 读回、单位、餐次和裁决的中文说法。和采购页的中文文案保持一致。 */
@@ -46,6 +49,7 @@ const REASONS = {
   'scope-mismatch': '说的日期或餐次不在这份清单里',
   'row-scope-wider': '这一行还用于别的餐次；参考量是整行一个数，不分摊',
   'duplicate-target': '这一行被说了两次，留一个',
+  'ambiguous-amount': '这一句里说了两个数，没说是哪一个；留一个再说',
   'invalid-quantity': '这个数不能保存（负数、百分比，或没有数字）',
   'vague-amount': '「适量」不是确定数值，不作保存',
 };
@@ -56,7 +60,6 @@ const NOTES = {
   'recipe-quantity': '每份净料是菜谱用量，不是本次参考量',
   'original-recipe': '原方用量没有被改动',
   'purchase-status': '购买状态要另走采购状态入口，没有自动打勾',
-  'missing-target': '没有说要改哪一行，什么都没做',
 };
 
 class Refused extends Error {
@@ -68,7 +71,7 @@ class Refused extends Error {
 
 export function parseArgs(argv) {
   const options = { command: argv[0], transcript: undefined };
-  const takes = new Set(['list', 'out', 'sheet', 'transcript', 'transcript-file', 'preview', 'api-base', 'whole-row']);
+  const takes = new Set(['list', 'out', 'sheet', 'transcript', 'transcript-file', 'preview', 'api-base', 'whole-row', 'row']);
   for (let index = 1; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === '--yes') options.yes = true;
@@ -85,6 +88,7 @@ export function parseArgs(argv) {
   };
   if (options.help || !options.command) throw new Refused(USAGE, options.help ? 0 : 2);
   if (options['whole-row'] !== undefined && options.command !== 'preview') throw new Refused(`--whole-row 只用于 preview：它确认的是口述里听到的那个数要作用于整行。\n${USAGE}`, 2);
+  if (options.row !== undefined && options.command !== 'preview') throw new Refused(`--row 只用于 preview：它说的是同名的几行里选哪一行。\n${USAGE}`, 2);
   if (options.command === 'template') need('list', 'out');
   else if (options.command === 'preview') need('list', 'out');
   else if (options.command === 'confirm') need('list', 'preview');
@@ -135,7 +139,9 @@ const scopeText = selection => {
     .map(slot => `${dateText(slot.date)}${MEALS[slot.mealType] ?? slot.mealType}`);
   return slots.length > 3 ? `${slots.slice(0, 3).join('、')}等 ${slots.length} 餐` : slots.join('、');
 };
-const rowName = change => `${change.row ? `第 ${change.row} 行 ` : ''}${change.label}${change.dish ? ` · ${change.dish}` : ''}`;
+// An amount or a clearing that named no row has neither a number nor a name to read back.
+const rowName = change => !change.row && !change.label ? '没有说是哪一行'
+  : `${change.row ? `第 ${change.row} 行 ` : ''}${change.label}${change.dish ? ` · ${change.dish}` : ''}`;
 
 /**
  * 把预览念给师傅听：范围、每一项改什么、哪些还要补、哪些话只是记下，以及其余各行不动。
@@ -276,15 +282,32 @@ async function preview(context, options, transcript) {
     } else sheet = mergeSheet(fresh, JSON.parse(text));
   }
   expect(!transcript || transcript.length <= 4000, '原话太长了，请分几次说。');
-  const ask = async template => {
+  const ask = async (template, picks = {}) => {
     const answered = await call(context, 'POST', `/shopping-list/${options.list}/reference/preview`,
-      { body: { template, ...(transcript ? { transcript } : {}) } });
+      { body: { template, ...(transcript ? { transcript } : {}), ...(Object.keys(picks).length ? { picks } : {}) } });
     const judged = answered.preview;
     expect(answered.ok === true && judged?.format === core.REFERENCE_PREVIEW_FORMAT && judged.listId === options.list && /^[0-9a-f]{64}$/.test(answered.previewDigest ?? ''),
       '服务给的不是这份清单的预览。');
     return { judged, previewDigest: answered.previewDigest };
   };
   let { judged, previewDigest } = await ask(sheet);
+  if (options.row !== undefined) {
+    // A name that several rows share: the cook says which row was meant. It is a choice, not a typed answer, so the
+    // service judges that row under the scope the words stated; a row that stands for more meals is still held.
+    const named = options.row;
+    if (!transcript) throw new Refused(`--row 要和 --transcript 一起用：它说的是口述里同名的那几行中选哪一行。\n${USAGE}`, 2);
+    const asking = judged.changes.find(change => (change.reasons ?? []).includes('ambiguous-row')
+      && (change.candidates ?? []).some(row => [String(row.row), row.ingredientRef].includes(named)));
+    if (!asking) {
+      // The words are still read back, so the cook sees which rows do wait to be chosen.
+      console.log(readback(judged, fresh.items.length));
+      throw new Refused(`第 ${named} 行不是等选择的同名行：它没被说到，或名字只对上一行。`, 2);
+    }
+    const chosen = asking.candidates.find(row => [String(row.row), row.ingredientRef].includes(named));
+    ({ judged, previewDigest } = await ask(sheet, { [asking.label]: chosen.row }));
+    expect(!judged.changes.some(change => change.label === asking.label && (change.reasons ?? []).includes('ambiguous-row')),
+      '服务没有认下选的这一行，什么都没有做。把预览念给师傅听。');
+  }
   let wholeRow = null;
   if (options['whole-row'] !== undefined) {
     const named = options['whole-row'];
