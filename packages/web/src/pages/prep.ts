@@ -1,4 +1,5 @@
 import {recipeLibraryLine,recordValue,translations,supportDetails,word} from './record-display';
+import { markContent } from './content-language';
 import {renderRecordNotice} from './record-notices';
 import {PREP_LIST_KINDS,PREP_STEP_KINDS,unknownLine,unknownsAt} from './recipe-unknowns';
 /**
@@ -479,6 +480,8 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
   const root = h("div", { class: cooking ? "prep prep-cooking" : "prep", "data-frozen-prep": "", "data-source-revision": projection.sourceRevision });
   el.replaceChildren(root);
   const fact = (label: string, value: string | number | undefined): HTMLElement => h("p", {}, h("b", {}, `${label}: `), value === undefined ? t("missing") : String(value));
+  // ADR-0013 §3: recipe text (notes, cut size) still in Chinese on an English or Ukrainian page is marked.
+  const recordFact = (label: string, value: string | undefined): HTMLElement => h("p", {}, h("b", {}, `${label}: `), value === undefined ? t("missing") : markContent(h("span", {}, value), value, lang));
   const names = (name: I18nString | undefined): HTMLElement => translations(name, lang);
   const external = (url: string | undefined, label: string): HTMLElement => {
     const safe = rawSafeLink(url);
@@ -487,8 +490,8 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
   const sourceLink = (url?: string) => options.localApp ? otherSourceUrl(url) : url;
   const reference = (kind: "dish" | "ingredient", id: string, name: string): HTMLElement => {
     const href = options.href?.(kind, id);
-    if (!href?.startsWith("#/")) return h("span", {}, name);
-    const link = h("a", { href }, name);
+    if (!href?.startsWith("#/")) return markContent(h("span", {}, name), name, lang);
+    const link = markContent(h("a", { href }, name), name, lang);
     link.addEventListener("click", () => options.onReference?.(kind, id));
     return link;
   };
@@ -498,10 +501,10 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
   };
   function originalNote(text: string, key: string): HTMLElement {
     const letters=Array.from(text),limit=lang==="zh"?32:80;
-    if(letters.length<=limit)return fact(t("note"),text);
+    if(letters.length<=limit)return recordFact(t("note"),text);
     const details=h("details",{class:"prep-original-note","data-prep-note":key},h("summary",{},
       h("span",{class:"prep-note-label"},word(lang,"原备注 · 查看全文","Note · Full text","Примітка · Повний текст")),
-      h("span",{class:"prep-note-excerpt"},`${letters.slice(0,Math.floor(limit*2/3)).join("")}…`)),h("p",{class:"prep-note-full"},text));
+      markContent(h("span",{class:"prep-note-excerpt"},`${letters.slice(0,Math.floor(limit*2/3)).join("")}…`),text,lang)),markContent(h("p",{class:"prep-note-full"},text),text,lang));
     details.open=options.disclosureState?.get(key)??false;
     details.addEventListener("toggle",()=>{if(live&&el.isConnected&&details.isConnected)options.disclosureState?.set(key,details.open);});
     return details;
@@ -596,12 +599,12 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
         quantityText = `${originalLabel}: ${quantityText}`;
       }
       if (scaled) quantityText = `${word(lang,"本次","This meal","Цей прийом")}: ${rawQuantityText(scaled, lang)} · ${quantityText}`;
-      const label = h("h4", {}, reference("ingredient", component.ingredientRef, ingredient ? pick(ingredient.name, lang) : t("missingRecord"))), quantity = h("p", { class: "num", "data-original-quantity": "" }, quantityText);
+      const label = h("h4", {}, reference("ingredient", component.ingredientRef, ingredient ? pick(ingredient.name, lang) : t("missingRecord"))), quantity = markContent(h("p", { class: "num", "data-original-quantity": "" }, quantityText), quantityText, lang);
       const card = h("section", { class: "card", "data-component-index": componentIndex });
       const ingredientRecord = h("details", { class: "prep-ingredient-record" }, h("summary", {}, word(lang,"材料与采购资料","Ingredient and purchase record","Дані інгредієнта й закупівлі")));
       if (cooking) { card.append(h("div", { class: "prep-ingredient-heading" }, label, quantity)); ingredientRecord.append(names(ingredient?.name), fact(t("role"), ingredient?.role ? t(ingredient.role) : undefined)); }
       else card.append(label, names(ingredient?.name), quantity, fact(t("role"), ingredient?.role ? t(ingredient.role) : undefined));
-      if('originalPreparation' in component&&component.originalPreparation)card.append(h('p',{'data-original-preparation':''},`${word(lang,'原方预处理','Original preparation','Підготовка')}: ${pick(component.originalPreparation,lang)}`));
+      if('originalPreparation' in component&&component.originalPreparation){const words=pick(component.originalPreparation,lang);card.append(h('p',{'data-original-preparation':''},`${word(lang,'原方预处理','Original preparation','Підготовка')}: `,markContent(h('span',{},words),words,lang)));}
       if (ingredient?.image) (cooking ? ingredientRecord : card).append(image(ingredient.image, `data/ingredients/${component.ingredientRef}.json`, "/image"));
       if (!ingredient) card.append(cooking ? attention(word(lang,"食材资料未找到。","Ingredient information is unavailable.","Дані інгредієнта недоступні."), "ingredient", component.ingredientRef) : h("p", { role: "status" }, t("missingRecord")),supportDetails(lang,component.ingredientRef));
       const amountAsked = cooking && kitchen?.value === undefined && (kitchen ?? original)?.unit !== "to-taste";
@@ -618,9 +621,9 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       (cooking ? ingredientRecord : card).append(purchase);
       if (prep) {
         (cooking && !prep.techniqueRef ? ingredientRecord : card).append(technique(prep.techniqueRef, meal.dishRef, cooking?ingredientRecord:undefined,`${rowKey}/components/${componentIndex}`));
-        (cooking && !prep.size ? ingredientRecord : card).append(fact(t("size"), localPrepSize(projection.localized, meal.dishRef, componentIndex, prep.size, lang)));
+        (cooking && !prep.size ? ingredientRecord : card).append(recordFact(t("size"), localPrepSize(projection.localized, meal.dishRef, componentIndex, prep.size, lang)));
         (cooking && !prep.timing ? ingredientRecord : card).append(fact(t("timing"), recordValue(prep.timing, lang)));
-        (cooking && !prep.note ? ingredientRecord : card).append(cooking&&prep.note?originalNote(pick(prep.note,lang),`${rowKey}/components/${componentIndex}/prep-note`):fact(t("note"), prep.note ? pick(prep.note, lang) : undefined));
+        (cooking && !prep.note ? ingredientRecord : card).append(cooking&&prep.note?originalNote(pick(prep.note,lang),`${rowKey}/components/${componentIndex}/prep-note`):recordFact(t("note"), prep.note ? pick(prep.note, lang) : undefined));
         (cooking && !prep.image ? ingredientRecord : card).append(image(prep.image, owner, `/components/${componentIndex}/prep/image`,undefined,cooking?ingredientRecord:undefined));
       }
       if (cooking) card.append(ingredientRecord);
@@ -629,7 +632,7 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
     section.append(h("h3", { class: "section-label" }, t("steps")));
     if (!dish.steps?.length) section.append(cooking ? attention(word(lang,"做法尚未录入，无法按记录完成制作。","Method not recorded; the recipe cannot be followed from this record.","Спосіб приготування не записано; за цим записом неможливо приготувати страву."), "dish", meal.dishRef) : h("p", { class: "muted", role: "status" }, t("missing")));
     for (const [stepIndex, step] of (dish.steps ?? []).entries()) {
-      const body = h("div", { class: "tx" }, h("p", {}, pick(step.text, lang)));
+      const body = h("div", { class: "tx" }, markContent(h("p", {}, pick(step.text, lang)), pick(step.text, lang), lang));
       // On a step the prep page says only how far ahead, cut size and anything else (D3 §4.3, sign-off B3).
       const unsaid = cooking ? unknownLine(unknownsAt(dish, { step: stepIndex }, PREP_STEP_KINDS), lang) : "";
       if (unsaid) body.append(h("p", { class: "prep-task-note", role: "status", "data-unknowns": "step" }, unsaid));
@@ -824,7 +827,7 @@ function row(c: PrepSheetComponent, day: PrepSheetDay, meal: PrepSheetMeal, lang
     if (tech) append(body, h("div", { class: "tech" }, tech));
     else append(body, h("div", { class: "tech none" }, tt(lang, "prep.none")));
     const note = pick(c.prep?.note, lang);
-    if (note) append(body, h("div", { class: "note" }, note));
+    if (note) append(body, markContent(h("div", { class: "note" }, note), note, lang));
   }
   const img = c.prep?.image ?? c.image;
   const thumb = small
@@ -946,7 +949,7 @@ function renderDetail(root: HTMLElement, ctx: PageCtx, day: PrepSheetDay, meal: 
     tech.append(h("span", { class: "chip ghost" }, tt(lang, `group.${c.group}`)));
     cap.append(tech);
     const note = pick(c.prep.note, lang);
-    if (note) cap.append(h("div", { class: "note" }, note));
+    if (note) cap.append(markContent(h("div", { class: "note" }, note), note, lang));
   } else if (!c.isSeasoning) {
     cap.append(h("div", { class: "tech" }, h("span", { class: "chip ghost" }, tt(lang, "prep.none"))));
   } else {

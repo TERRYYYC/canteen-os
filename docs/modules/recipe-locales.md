@@ -23,19 +23,21 @@ created: 2026-12-14
 
 - **对象**：菜谱修订（ID + 版本）、候选（ID + 摘要）、标准食材修订（ID + 版本）。
 - **目标**：整道菜、食材行（行 ID）、步骤（步骤 ID），或标准食材记录本身。
-- **字段**：`title`、`description`、`name`、`preparation`、`original`（原方用量原话）、`rawText`、`kitchenPrep.note`、`kitchenPrep.size`、`text`。
+- **字段**：`title`、`description`、`name`、`preparation`、`original`（原方用量原话）、`kitchenPrep.note`、`kitchenPrep.size`、`text`。定位器里的 `rawText`（记录的原片句）属于来源证据，受限角色看不到，所以不盘点、不发给译者、不附译、不写入，也不参与搜索。
 - **指纹**：`fieldFingerprint(源文)`。源文按 zh → en → uk 取第一个非空值。只有含汉字的源文才需要翻译。
 
 ## 读取规则
 
 1. 文档自己的英乌值优先（人填的，或来源不明的非空值），机器译文永不覆盖。
 2. 其次是指纹与当前源文相同的机器译文。
-   - 能借用的范围：本修订、同一谱系更早的修订、所存自的候选。不借更新的版本、别名或同名行。
+   - 能借用的范围：菜谱可以借本修订、同一谱系更早的修订和所存自的候选，不借更新的版本、别名或同名行。标准名只用确切版本自己的译文；某一版还没有译文时，显示记录的名称，不借更早版本的译文。
    - 行内名称以外的字段从别的修订借用时，还要求那一版这一行的名称没变。例如「两根」换到另一种食材，就不沿用旧译文。
    - 同一处有多条时，取最近的修订，再取最新的，再按 ID。
 3. 都没有时显示原文，英乌页面给这段文字加 `lang="zh-Hans"`、虚下划线和「尚未翻译」提示。
 
-附译只在显式请求时返回（`translations=1`）。Worker 只在页面的显示类读取上替调用方加这个参数，调用方自己不能加。固定器读取不带它，所以附译永远进不了快照哈希。写入响应不带附译，回执逐字节原样重放。编辑器只把附译当灰字提示；人点「采用 AI 译文」时再核对一次当前源文和行名，通过才写进新修订。
+附译只在显式请求时返回（`translations=1`）。Worker 只在页面的显示类读取上替调用方加这个参数，调用方自己不能加。固定器读取不带它，所以附译永远进不了快照哈希。写入响应不带附译，回执逐字节原样重放。编辑器只把附译当灰字提示；人点「采用 AI 译文」时再核对一次当前源文和行名，通过才写进新修订。同一标签页离开编辑器再回来时，未保存的输入保留，但要重新读到同一版本的附译后才显示提示，已撤回的提示不会再出现，也不能采用。
+
+页面在英乌界面退回原文时都会标出缺译，包括菜单、备料（含备注）、采购行和详情、已存清单。复制给菜贩和复制完整记录是纯文本，在退回中文的条目后加「(not translated)」或「(не перекладено)」。
 
 ## 显示位置
 
@@ -53,13 +55,13 @@ created: 2026-12-14
 
 - 带 `translations=1` 的读取：`GET /recipes`、`/recipes/:id`、`/recipes/:id/revisions/:v`、`/favorites/items`、`/favorites/candidates/:id`、`/ingredients/:id`、`/ingredients/:id/revisions/:v`。
 - 搜索：菜谱库按标题和食材名匹配；待整理按标题匹配，带 `scope` 时按全部已译字段匹配。匹配页面实际显示的那条译文：人工值会遮住机器词，以最新更正为准；各语言都不分大小写。
-- `GET /translations/inventory?scope=…&revision=<ID@v>&ingredient=<ID@v>`：盘点当前可见对象，以及点名的历史修订。
+- `GET /translations/inventory?scope=…&revision=<ID@v>&ingredient=<ID@v>`：盘点当前可见对象，以及点名的历史修订。知识库里没有的修订逐项列在 `missing`，其余对象照常盘点。
 - `POST /translations`：只接受本机作业，即 `X-KB-Client: agent` 加 `Idempotency-Key`，逐条判定。
 - `POST /translations/batches/:job/:batch/disable {reason}`：整批停用。
 
 Worker：
 
-- 采购等受限角色的菜谱响应，食材行和步骤逐字段放行，不含 `rawText`；保存时从原修订补回。附译按已知形状放行。
+- 采购等受限角色的菜谱响应，食材行和步骤逐字段放行，不含 `rawText`。用量出处 `qtySource` 按固定器的方式只写 chef，不显示具体姓名。保存时，`rawText` 和没改动的出处都从原修订补回。附译按已知形状放行。采购的候选搜索（`scope=recipe`）由 Worker 改成知识库的 `visible` 范围，只匹配采购能看到的字段及其译文。
 - `GET /translation-packs?revision=<sha>&dish=<dishRef>…`（师傅、采购、管理员）：按每道固定菜谱自己的菜谱 ID 和版本、以及绑定行的标准食材确切修订，从知识库现算译文包。每条都按同一提交的固定菜谱和固定食材文件核对，所以不会带出固定文件里没有的内容，例如绑定行的本菜行名。
 - `GET /translation-packs/status`：哪些固定菜谱的译文包与已存的不同。
 - `GET /translation-packs/subjects`（师傅、管理员）：列出固定菜品和已存清单用到的菜谱修订与标准食材修订。已存清单按 `basis.sourceRevision` 和餐次读取当时的菜，包括以前的基准和各行的 `snapshotRefs`、旧格式的 `ingredientRef`。读不到的快照列为缺项，不用当前文件补。
@@ -80,7 +82,7 @@ node services/knowledge-base/scripts/translate-content.mjs apply  --kb http://12
 node services/knowledge-base/scripts/translate-content.mjs report --kb http://127.0.0.1:4391 --job-dir <目录>
 ```
 
-- **`collect`**：加 `--worker` 时先向 Worker 要历史任务，并保存到 `discovery.json`。当前菜谱删掉的行、后来改名的标准食材，也都有自己的旧任务。接着按「字段 + 原文 + 行名」合并相同文字。标准食材自己的名称单独成为单元，请求里标 `target: "record"`，不与同名的菜谱行合并。请求文件只有业务文字、翻译规则和仍缺的语言。
+- **`collect`**：加 `--worker` 时先向 Worker 要历史任务，并保存到 `discovery.json`。当前菜谱删掉的行、后来改名的标准食材，也都有自己的旧任务。知识库里没有的修订逐项记下，其余照常收集。接着按「字段 + 原文 + 行名」合并相同文字。标准食材自己的名称单独成为单元，请求里标 `target: "record"`，并且单独成批，不和菜谱行混在一批，所以默认批量下也能分开撤回。请求文件只有业务文字、翻译规则和仍缺的语言。
 - **`apply`**：先在本地核对：
   - 数值与单位成对，区间作为一个整体单元；
   - 百分号、比例和公制单位；
@@ -89,7 +91,7 @@ node services/knowledge-base/scripts/translate-content.mjs report --kb http://12
 
   通过后经知识库写入，知识库会再核一次。英、乌写成 `<批次>.en`、`<批次>.uk` 两个批次。已应用的响应若被修改，作为修订作业 `<作业>.r<n>` 只写改了的文字，而且只写到这一批当初实际写入过的位置和语言。
 - **续跑**：每一步都可以重跑。作业目录必须在仓库外。
-- **`report`**：写 `coverage.json` 与 `coverage.md`，并列出读不到的快照。
+- **`report`**：写 `coverage.json` 与 `coverage.md`，并列出读不到的快照和知识库里没有的修订。
 
 ## 验证
 
@@ -105,7 +107,7 @@ npm --prefix packages/core run check:types        # types.ts 与 schemas/ 一致
 ## 已知限制
 
 - 新导入、新存或编辑过的内容，要再跑一次作业才有机器译文；在此之前页面会标出缺译。
-- 撤回以批次为单位。想单独撤回某一项，作业要用较小的批量，例如 `--batch-size 1`。
+- 撤回以批次为单位。标准名和菜谱行已经分批；同一批里的多道菜要分开撤回时，作业得用较小的批量。
 - 同一标签页已有会话时，打开另一身份的链接不会换人；要等原会话结束（退出或链接失效）后才会换。会话一结束，页面会清掉译文和目录缓存。
 - 标准食材目录页（05）的名称暂时不显示机器译文。备料和采购里的标准名已经按上表显示。
 - 「视频里没说清」的原话（`unknowns[].text`）只给师傅和管理员看，本次不译。技法词表沿用 Git `data/techniques.json` 的三语名称。

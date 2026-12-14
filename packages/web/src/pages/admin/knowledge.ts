@@ -16,6 +16,7 @@ import { words, button, field, input, select, multilingual, recipeLanguage, sect
 import { fresh, editable, dirty, pending, validate, removeStep, saveBody, canteenFormat, perServing, servingsHeld, type Draft } from './knowledge/model';
 import { originalLine, unknownsPanel } from './knowledge/canteen';
 import { mediaEditor, readonlyDetail, type MediaView } from './knowledge/media';
+import { markContent } from '../content-language';
 import {workflowPanel,kitchenFields,workflowBlocked,syncWorkflow} from './knowledge/adoption';
 import {contractErrorText} from '../../admin/kit';
 import { sourceIllustrationPanel, syncSourceIllustrationLinks } from './knowledge/source-illustrations';
@@ -113,6 +114,9 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   }
   const key = rest;
   let draft = drafts.get(key);
+  // A draft kept from an earlier visit in this tab keeps its unsaved input, but its machine translations may have
+  // been withdrawn since: hide its hints until the editor has read the same version again (ADR-0013 §3).
+  if (draft?.detail) draft.hintsReady = false;
   if (!draft) {
     root.append(status(t('正在读取菜谱…', 'Loading recipe…', 'Завантаження рецепта…')));
     try {
@@ -323,6 +327,8 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   function adopt(detail: RecipeDetail, etag: string | null) {
     // Shared across language/route renders: all lists and snapshots belong to this epoch.
     draft.historyEpoch++;
+    // A read or save is the server's word for this version; an older hints read still in flight is dropped.
+    draft.hintsReady = true; draft.hintsRequest = (draft.hintsRequest ?? 0) + 1;
     draft.recipe = editable(detail.recipe); draft.baseline = JSON.stringify(draft.recipe); draft.detail = detail;
     draft.etag = etag || undefined; draft.media = detail.media || []; draft.sources = detail.sourceRecords || detail.sources || []; draft.pending = {}; draft.rightsChanged = false; draft.generation++;
     referenceRequest++;referenceVersion=0;references=undefined;referenceError='';
@@ -444,6 +450,22 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       paint();
     } catch { /* hints are optional */ }
   }
+  // Back on a kept draft: read the same version once more and keep only its current machine translations. The
+  // unsaved input is untouched; a reply for another version, or after a save or reload, is dropped.
+  async function reloadTranslations() {
+    const detail = draft.detail;
+    if (!detail) return;
+    const { id, version } = detail, request = draft.hintsRequest = (draft.hintsRequest ?? 0) + 1;
+    try {
+      const response = await api.request<RecipeDetail>(`/recipes/${id}/revisions/${version}`);
+      if (!current() || request !== draft.hintsRequest || draft.detail?.id !== id || draft.detail.version !== version) return;
+      if (response.data.id !== id || response.data.version !== version) return;
+      const { translations: _previous, ...kept } = draft.detail;
+      draft.detail = response.data.translations ? { ...kept, translations: response.data.translations } : kept;
+      draft.hintsReady = true;
+      paint();
+    } catch { /* the hints stay hidden: they could have been withdrawn */ }
+  }
   async function loadHistory() {
     historyOpen = !historyOpen; paint();
     if (!historyOpen || historyLoaded || !draft.detail) return;
@@ -503,7 +525,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     // ADR-0013 §3: hints come from the saved revision's machine translations and only while the text they translated is
     // unchanged: the same source as the KB locator reads it (zh → en → uk) and, for a row's other fields, the same row
     // name. The check is repeated when a hint is adopted, because typing does not repaint the editor.
-    const saved = draft.detail?.recipe, machine = draft.detail?.translations;
+    const saved = draft.detail?.recipe, machine = draft.hintsReady === false ? undefined : draft.detail?.translations;
     const same = (current: I18n | undefined, before: I18n | undefined) => !!sourceText(current) && sourceText(current) === sourceText(before);
     const hintFor = (current: I18n | undefined, before: I18n | undefined, langs: MachineLangs | undefined): I18n | undefined =>
       same(current, before) ? machineText(langs) : undefined;
@@ -593,11 +615,22 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
         return;
       }
       const original = h('span'), net = h('span');
+      // ADR-0013 §3: in English or Ukrainian the original column shows the same-version translation of the recorded
+      // words while they and the row name are unchanged, beside any structured amount; words still in Chinese are
+      // marked. Display only: the field below keeps the recorded words. The Chinese page shows them as recorded.
+      const shownLang = draft.lang || ctx.lang;
       const syncAmounts = () => {
         const format = (qty?: typeof row.qty) => qty?.unit === 'to-taste' ? t('适量', 'To taste', 'За смаком')
           : qty ? `${qty.value ?? ''} ${qty.unit}`.trim() : '';
-        original.textContent = (amount?.kind === 'exact' ? `${amount.value} ${amount.unit}`.trim() : amount?.raw)
+        const recorded = (amount?.kind === 'exact' ? `${amount.value} ${amount.unit}`.trim() : amount?.raw)
           || row.originalAmount || format(row.originalQty) || '—';
+        // The translation belongs to the locator's original words (kitchen-locator.mjs originalWords): shown only when
+        // the column shows those same words, apart from spacing ("300克" recorded, "300 克" shown).
+        const squash = (text: string) => text.replace(/\s+/g, '');
+        const translated = shownLang !== 'zh' && recorded !== '—' && wordsUnchanged() && squash(recorded) === squash(originalWords(row) ?? '')
+          ? machine?.ingredients?.[row.id]?.original?.[shownLang]?.text : undefined;
+        const text = translated ?? recorded;
+        original.replaceChildren(markContent(h('span', { 'data-original-words': '' }, text), text, shownLang));
         net.textContent = format(row.qty) || '—';
         if (original.textContent === '—' && net.textContent === '—') {
           original.setAttribute('data-empty', '');
@@ -611,6 +644,8 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       const extras = h('tr', { class: 'kb-ingredient-extras', id: `kb-ingredient-${index}` },
         h('td', { colspan: headings.length }, quantity, raw, kitchen));
       extras.addEventListener('input', syncAmounts);
+      // The row name is part of what the words were translated with: renaming the row drops the shown translation.
+      name.addEventListener('input', syncAmounts);
       const more = button(t('详情', 'Details', 'Деталі'), () => {
         if (expanded.has(row.id)) expanded.delete(row.id); else expanded.add(row.id);
         reveal();
@@ -666,4 +701,5 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   }
   draft.mount = root; draft.repaint = paint;
   paint();
+  if (draft.detail && draft.hintsReady === false) void reloadTranslations();
 }

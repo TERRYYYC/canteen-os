@@ -97,6 +97,10 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
  const missing=displayQuantity(undefined,lang);
  const sourceLabel=({original,kitchen,scaled}:ReturnType<typeof purchaseAmounts>)=>
   scaled?`${prepLabel} ${scaled}`:kitchen?`${kitchenLabel} ${kitchen}`:original?`${originalLabel} ${original}`:missing;
+ const originalNode=(original:string)=>markContent(h('span',{'data-original-amount':''},original),original,lang);
+ /** One source's amount as the usage cell shows it; the recorded original words are marked while still Chinese. */
+ const sourceNode=(amount:ReturnType<typeof purchaseAmounts>)=>!amount.scaled&&!amount.kitchen&&amount.original
+  ?h('span',{},`${originalLabel} `,originalNode(amount.original)):h('span',{},sourceLabel(amount));
  let rowNumber=0;
  // The estimated total sits at the top, right after the whole-list copy, before the coverage note and issues.
  const totals=options.sections?sumByCurrency(options.sections.flatMap(x=>x.group.lines.map(y=>y.line))):[];
@@ -134,8 +138,9 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
     const {original,kitchen,scaled}=amounts[index]!;
     const planned=s.plannedServings===undefined?t('unknownCount'):word(lang,`计划 ${s.plannedServings} 份`,`Planned servings: ${s.plannedServings}`,`Порцій у плані: ${s.plannedServings}`);
     const base=s.baseServings===undefined?'':word(lang,`配方 ${s.baseServings} 份`,`Recipe servings: ${s.baseServings}`,`Порцій за рецептом: ${s.baseServings}`);
-    const parts=[planned,base,original&&`${originalLabel}: ${original}`,kitchen&&`${kitchenLabel}: ${kitchen}`,scaled&&`${prepLabel}: ${scaled}`,!original&&!kitchen&&!scaled&&missing];
-    return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),` · ${parts.filter(Boolean).join(' · ')}`,s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,supportDetails(lang,s.menuPlanRef));
+    // The recorded original words stay marked while they are still the Chinese record (ADR-0013 §3).
+    const parts:(string|HTMLElement)[]=[planned,base,original?h('span',{},`${originalLabel}: `,originalNode(original)):'',kitchen&&`${kitchenLabel}: ${kitchen}`,scaled&&`${prepLabel}: ${scaled}`,!original&&!kitchen&&!scaled&&missing].filter((part):part is string|HTMLElement=>Boolean(part));
+    return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),...parts.flatMap(part=>[' · ',part]),s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,supportDetails(lang,s.menuPlanRef));
   }))));
   if(estimateItem?.status==='complete'){
    if(!table||estimateItem.lines.length){
@@ -165,7 +170,7 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
   else{
    if(amounts.length>1||collection.coverage.enumeration==='incomplete')
     usage.append(h('small',{},word(lang,'分项','By source','За джерелами')));
-   for(const amount of amounts)usage.append(h('span',{},sourceLabel(amount)));
+   for(const amount of amounts)usage.append(sourceNode(amount));
   }
   const quantity=h('td',{class:'tm-estimate-value'});
   if(entry.lines.length){

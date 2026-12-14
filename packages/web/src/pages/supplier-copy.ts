@@ -4,6 +4,7 @@
  * estimate or fixed records; no list, plan, revision or ingredient ids.
  */
 import {formatSupplierOrderText,UNSPECIFIED_SUPPLIER,type AnyIngredient,type ShoppingEstimate,type ShoppingList,type ShoppingSelection,type SupplierOrderGroup,type TeamMealsProjection} from '@canteenos/core';
+import {markCopied} from './content-language';
 import {pick,type Lang} from '../i18n';
 import {shoppingText} from './purchase-list';
 
@@ -70,7 +71,8 @@ export function supplierSections(items:readonly SupplierItem[],projection:Pick<T
   const refs=item.snapshotRefs??projection.collection.items.find(x=>x.ingredientRef===item.ingredientRef)?.snapshotRefs??[item.ingredientRef];
   const records=refs.map(ref=>own(projection.ingredients,ref));
   // The fixed record the list heading shows; an unnamed record never falls back to its id.
-  const name=pick((own(projection.ingredients,item.ingredientRef)??records[0])?.name,lang)||shoppingText(lang,'missing');
+  // Only the copied order text uses these names; recorded Chinese copied in English or Ukrainian says so (ADR-0013 §3).
+  const name=markCopied(pick((own(projection.ingredients,item.ingredientRef)??records[0])?.name,lang)||shoppingText(lang,'missing'),lang);
   const estimated=estimate.items.find(x=>x.ingredientRef===item.ingredientRef);
   if(estimated?.status==='complete'&&estimated.lines.length){for(const {supplier,line} of estimated.lines){const target=section(supplier);target.group.lines.push({name,line});entry(target,item.ingredientRef).lines.push(line);}continue;}
   // No line: name only, under the supplier every fixed record names; otherwise unassigned.

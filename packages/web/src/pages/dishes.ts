@@ -218,7 +218,7 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
           cut ? h('span', { class: technique ? 'dishes-row-cut' : 'dishes-row-cut missing' }, cut) : null,
           !technique && size ? h('span', { class: 'dishes-row-note' }, `${t('size')}: `, markContent(h('span', {}, size), size, lang)) : null,
           originalPrep ? h('span', { class: 'dishes-row-note' }, `${t('original')}: `, markContent(h('span', {}, originalPrep), originalPrep, lang)) : null,
-          note ? h('span', { class: 'dishes-row-note muted' }, `${t('note')}: ${note}`) : null,
+          note ? h('span', { class: 'dishes-row-note muted' }, `${t('note')}: `, markContent(h('span', { 'data-prep-note': '' }, note), note, lang)) : null,
           unsaid ? h('span', { class: 'dishes-row-note', 'data-unknowns': 'component' }, unsaid) : null);
       });
       const whole = dishUnknownLine(unknownsAt(dish, 'dish', ALL_KINDS), lang);

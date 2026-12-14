@@ -247,7 +247,7 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
           partnerLine(ingredient ? other(ingredient.name, main) : undefined),
           ...cut,
           unsaid ? h('p', { class: 'prep-list-note', 'data-unknowns': 'component' }, unsaid) : null,
-          note ? h('p', { class: 'prep-list-note' }, note) : null,
+          note ? markContent(h('p', { class: 'prep-list-note', 'data-prep-note': '' }, note), note, lang) : null,
           markContent(h('p', { class: 'prep-list-for' }, forText), dishMain, lang),
           partnerLine(dishOther)));
       item.node = node; items.push(item);

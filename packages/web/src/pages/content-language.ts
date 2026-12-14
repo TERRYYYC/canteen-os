@@ -9,6 +9,10 @@ const NOT_TRANSLATED: Record<Lang, string> = { zh: '', en: 'Not translated yet; 
 
 export const untranslated = (text: string | undefined | null, lang: Lang): boolean => lang !== 'zh' && !!text && HAN.test(text);
 
+/** Plain copied text cannot carry a mark: recorded Chinese copied from an English or Ukrainian page says so in words. */
+const COPY_NOTE: Record<Lang, string> = { zh: '', en: ' (not translated)', uk: ' (не перекладено)' };
+export const markCopied = (text: string, lang: Lang): string => untranslated(text, lang) ? `${text}${COPY_NOTE[lang]}` : text;
+
 export function markContent<T extends HTMLElement>(node: T, text: string | undefined | null, lang: Lang): T {
   if (!untranslated(text, lang)) return node;
   node.setAttribute('lang', LANG_TAG.zh);

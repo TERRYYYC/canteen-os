@@ -75,9 +75,12 @@ async function setup(handler, { compact = false, favorites = true } = {}) {
   globalThis.fetch = async (url, init = {}) => fixture.handler(String(url), init);
   const mod = await import(pathToFileURL(output).href + `?run=${++serial}`);
   const flush = async () => { for (let i = 0; i < 15; i++) await new Promise(resolve => setImmediate(resolve)); };
-  await mod.render(el, { lang: 'en', planId: 'week-2026-51', setReloadCoverage() {} }, id); await flush();
+  const ctx = { lang: 'en', planId: 'week-2026-51', setReloadCoverage() {} };
+  await mod.render(el, ctx, id); await flush();
   const button = text => { const control = el.querySelectorAll('button').find(b => b.textContent === text); assert(control, `button ${text}`); return control; };
-  return { el, flush, button };
+  /** Leave the editor and come back to the same recipe in this tab: the module keeps the draft. */
+  const revisit = async () => { const next = new Element('main'); body.append(next); await mod.render(next, ctx, id); return next; };
+  return { el, flush, button, revisit };
 }
 const fieldset = (scope, title) => { const box = scope.querySelectorAll('fieldset').find(f => f.children[0]?.tagName === 'LEGEND' && f.children[0].textContent === title); assert(box, `fieldset ${title}`); return box; };
 const langInput = (box, lang) => box.querySelectorAll('input,textarea').find(input => input.getAttribute('aria-label')?.endsWith(lang === 'zh' ? '中文' : lang === 'en' ? 'English' : 'Українська') || input.parentNode?.children[0]?.textContent === ({ zh: '中文', en: 'English', uk: 'Українська' })[lang]);
@@ -148,4 +151,87 @@ test('a restricted team view gets no original ingredient line field; a view that
   assert.equal(field?.querySelector('textarea')?.value, '生姜一块切片');
   const desk = await setup(knowledgeBase(recipe({ rawText: false })).handler, { favorites: false });
   assert.equal(desk.el.querySelectorAll('label').some(item => item.children[0]?.textContent === label), false, 'the full editor follows the same rule');
+});
+
+/** As knowledgeBase, with machine translations per version that can be withdrawn, and reads that can be held. */
+function changingKnowledgeBase(document) {
+  const versions = [{ id, version: 1, createdAt: '2026-12-14T00:00:00.000Z', recipe: document, media: [], sourceRecords: [] }], puts = [], reads = [];
+  const state = { sidecars: { 1: sidecar }, held: [] , hold: false };
+  const latest = () => versions.at(-1);
+  const reply = saved => json({ ...saved, ...(state.sidecars[saved.version] ? { translations: state.sidecars[saved.version] } : {}) }, 200, { etag: `"v${saved.version}"` });
+  const handler = (url, init) => {
+    const path = new URL(url, 'http://fixture.invalid').pathname;
+    if (url.includes('/source-illustrations')) return json({ recipeId: id, recipeVersion: latest().version, illustrations: [], stepLinks: [] });
+    if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: latest().version, current: { version: latest().version, archived: false }, origin: { kind: 'manual', originalRecipeVersion: 1 }, source: { status: 'needs_review' }, kitchenApproval: null });
+    if (url.includes('/ingredients?') || url.includes('/techniques?')) return json({ items: [], nextCursor: null });
+    if (init.method === 'PUT') {
+      const body = JSON.parse(init.body); puts.push(body);
+      versions.push({ ...latest(), version: latest().version + 1, recipe: body });
+      return json(latest(), 200, { etag: `"v${latest().version}"` });
+    }
+    reads.push(path);
+    const revision = /\/revisions\/([0-9]+)$/.exec(path);
+    if (revision) {
+      const saved = versions.find(item => item.version === Number(revision[1]));
+      if (state.hold && saved.version === 1) return new Promise(resolve => state.held.push(() => resolve(reply(saved))));
+      return reply(saved);
+    }
+    if (path.endsWith('/revisions')) return json({ items: versions.map(item => ({ version: item.version, createdAt: item.createdAt })) });
+    return reply(latest());
+  };
+  return { handler, puts, reads, state };
+}
+const stepHint = scope => langInput(fieldset(scope, 'Step instructions'), 'en');
+
+test('back on a kept draft in the same tab, withdrawn hints are gone, unsaved input stays, and nothing is adoptable while the read is pending', async () => {
+  const kb = changingKnowledgeBase(recipe()), h = await setup(kb.handler);
+  assert.equal(stepHint(h.el).getAttribute('placeholder'), 'Boil the soup');
+  type(langInput(fieldset(h.el, 'Title (at least one language)'), 'en'), 'My own title');
+  // The batch is withdrawn while the cook is elsewhere; the same version is read again on return, slowly.
+  kb.state.sidecars[1] = undefined; kb.state.hold = true;
+  const back = await h.revisit(); await h.flush();
+  assert.equal(back.querySelector('[data-adopt-machine]'), null, 'no hint can be adopted before the read returns');
+  assert.equal(back.querySelector('[data-machine-hint]'), null);
+  assert.equal(langInput(fieldset(back, 'Title (at least one language)'), 'en').value, 'My own title', 'the unsaved input is kept');
+  kb.state.held.splice(0).forEach(release => release()); kb.state.hold = false; await h.flush();
+  assert.equal(back.querySelector('[data-adopt-machine]'), null, 'the withdrawn translations stay away');
+  assert.equal(stepHint(back).getAttribute('placeholder'), null);
+  assert.equal(langInput(fieldset(back, 'Title (at least one language)'), 'en').value, 'My own title');
+  // Translations that are still there come back on the next visit.
+  kb.state.sidecars[1] = sidecar;
+  const again = await h.revisit(); await h.flush();
+  assert.equal(stepHint(again).getAttribute('placeholder'), 'Boil the soup');
+});
+
+test('a hints reply for the old version that arrives after a save is dropped', async () => {
+  const kb = changingKnowledgeBase(recipe()), h = await setup(kb.handler);
+  kb.state.sidecars[1] = { ...sidecar, steps: { [step]: { text: m('STALE reply for version 1') } } };
+  kb.state.sidecars[2] = { steps: { [step]: { text: m('Boil the soup, version 2') } } };
+  kb.state.hold = true;
+  const back = await h.revisit(); await h.flush();
+  type(langInput(fieldset(back, 'Title (at least one language)'), 'en'), 'Saved title');
+  back.querySelectorAll('button').find(b => b.textContent === 'Save recipe').click(); await h.flush();
+  assert.equal(kb.puts.length, 1);
+  assert.equal(stepHint(back).getAttribute('placeholder'), 'Boil the soup, version 2', 'the saved version’s own hints');
+  kb.state.held.splice(0).forEach(release => release()); await h.flush();
+  assert.equal(stepHint(back).getAttribute('placeholder'), 'Boil the soup, version 2', 'the late reply for version 1 changes nothing');
+});
+
+test('the compact original column shows the same-version translation of the recorded words, or marks them while still Chinese', async () => {
+  const kb = changingKnowledgeBase(recipe()), h = await setup(kb.handler, { compact: true });
+  const column = scope => scope.querySelectorAll('.kb-original-qty').map(cell => cell.querySelector('[data-original-words]'));
+  const [ginger, curry] = column(h.el);
+  assert.deepEqual([ginger.textContent, ginger.getAttribute('data-untranslated')], ['One piece', null]);
+  assert.deepEqual([curry.textContent, curry.getAttribute('data-untranslated')], ['300 g', null], 'a structured amount stays; its different words are not put in its place');
+  // Changing the recorded words drops the translation; the new words are marked while they are still Chinese.
+  const rows = h.el.querySelectorAll('.kb-ingredient-extras');
+  const words = rows[0].querySelectorAll('label').find(label => label.children[0]?.textContent === 'Original amount text').querySelector('input');
+  type(words, '两块');
+  const [edited] = column(h.el);
+  assert.deepEqual([edited.textContent, edited.getAttribute('data-untranslated'), edited.getAttribute('lang')], ['两块', '', 'zh-Hans']);
+  // Without a translation the recorded words are shown and marked.
+  kb.state.sidecars[1] = undefined;
+  const plain = await setup(kb.handler, { compact: true });
+  const [bare] = column(plain.el);
+  assert.deepEqual([bare.textContent, bare.getAttribute('data-untranslated')], ['一块', '']);
 });
