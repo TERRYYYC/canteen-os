@@ -138,7 +138,7 @@ Worker 网关新增 `GET /knowledge/kitchen/catalog`、`GET /knowledge/kitchen/p
 |---|---|
 | `status` | `valid` 判断建立在这一版的完整依据上；`stale` 有判断但依据已变；`missing` 从未判断。带 `?fingerprint=` 且不一致时也返回 `stale`。非 `valid` 时三态字段都为 `null` |
 | `basisFingerprint` | 判断依据指纹（§1 v2）：菜名、描述、各行名称/原话/食堂用量/用途/预处理/rawText/厨房备注（切法、时机、技法）、步骤与技法。不含标准食材记录，只改译文也不变。整菜判断按行 ID 记录动物配料证据，所以只有当各行 ID 与内容的对应关系和判断时那一版相同（同样的行 ID、同样的顺序）时才算有效；交换或替换行 ID 后为 `stale`，荤位为 `null`，等新判断 |
-| `course`、`composition` | 人工值优先（`classification.*.origin`），否则取与本版指纹一致的 AI 值 |
+| `course`、`composition` | 人工值优先（`classification.*.origin`）。否则取本版那次 AI 判断的值：指纹一致、且是在本版这些行 ID（同样顺序）上做出的最新一次。资格也取自这一次判断。交换或替换行 ID 后，新版在重判前菜类、荤素和资格都为待判（`stale`），旧版仍读自己的判断。候选转存时，带走的也是在同一组行 ID 上做出的那次判断 |
 | `standalone` | 能否独立成菜：酱料、馅料、半成品、技法片段为 `false` |
 | `containsAnimalIngredients` | 任一行（含调料、汤底、预处理）或步骤出现动物配料即 `true`；每行都确认无、预处理和步骤也无才 `false`；否则 `null` |
 | `meatSlotEligible` | 服务端按本版用途推导：荤素为 `meat`、含动物配料，且有一行「肉禽水产」以主料入菜才 `true`；肉禽水产只作调料为 `false`；其用途不明为 `null`。人工 `meat` 标签不会单独促成 `true` |
