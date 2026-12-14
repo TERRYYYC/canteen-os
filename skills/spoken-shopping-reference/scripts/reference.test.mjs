@@ -5,6 +5,7 @@
 //   UPDATE_FIXTURES=1 node --test skills/spoken-shopping-reference/scripts/reference.test.mjs
 import {test, after} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {createServer as createNetServer} from 'node:net';
 import {mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -330,7 +331,7 @@ test('a filled sheet is typed by hand: the three columns travel by row identity,
     const stray = current.map((line, index) => index === lambIndex ? line.replace(line.split('","')[7], 'kbri-not-in-this-list') : line).join('\n') + '\n';
     writeFileSync(filled, stray);
     const r1 = await w.run(['preview', '--list', LIST, '--sheet', filled, '--out', scratchFile('x.json')]);
-    assert.equal(r1.status, 4); assert.match(r1.stderr, /录入表和导出的模板对不上/); assert.equal(w.seen.filter(entry => entry.method === 'POST').length, sentBefore, 'a sheet that does not match is not judged');
+    assert.equal(r1.status, 4); assert.match(r1.stderr, /CSV 和它的 JSON 原件对不上，不是同一次导出/); assert.equal(w.seen.filter(entry => entry.method === 'POST').length, sentBefore, 'a sheet that does not match is not judged');
     const dropped = [current[0], ...current.slice(1).filter((_, index) => index + 1 !== lambIndex)].join('\n') + '\n';
     writeFileSync(filled, dropped);
     assert.equal((await w.run(['preview', '--list', LIST, '--sheet', filled, '--out', scratchFile('x.json')])).status, 4);
@@ -558,5 +559,124 @@ test('a shared name is chosen with --row, and the row chosen is still held to th
     const bare = await w.run(['preview', '--list', LIST, '--row', String(wide), '--out', out]);
     assert.equal(bare.status, 2); assert.match(bare.stderr + bare.stdout, /--row 要和 --transcript 一起用|原话|录入表/);
     assert.equal(w.confirms().length, 0); assert.equal(w.repo.writeCalls().length, writes, 'a choice writes nothing');
+  } finally { await w.close(); }
+});
+
+const sourceOf = template => 'ref1-' + createHash('sha256').update(core.referenceTemplateSourceText(template), 'utf8').digest('hex');
+const csvText = rows => rows.map(cells => cells.map(x => `"${String(x).replaceAll('"', '""')}"`).join(',')).join('\n') + '\n';
+const jsonText = value => `${JSON.stringify(value, null, 2)}\n`;
+const typeLamb = text => text.split('\n').map(line => line.includes(LAMB) ? line.replace('"","","keep"', '"3","kg","set"') : line).join('\n');
+const asDinner = original => ({...original, basis: {...original.basis, selection: [...original.basis.selection, {menuPlanRef: 'menu-week-fixture', date: '2026-12-14', mealType: 'dinner'}]}});
+
+test('a CSV is paired with its JSON original before anything is judged: two sheets of one list with the very same rows are told apart by the last column', async () => {
+  const w = await opened();
+  try {
+    const lunch = scratchFile('lunch.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', lunch])).status, 0);
+    const lunchCsv = readFileSync(lunch, 'utf8'), lunchJson = readFileSync(scratchFile('lunch.json'), 'utf8'), cut = JSON.parse(lunchJson);
+    // The same list cut as a lunch-and-dinner list: the same rows and snapshots, another scope. The two sheets differ in the last column only.
+    const dinner = asDinner(cut), dinnerCsv = core.referenceTemplateCsv(dinner, sourceOf(dinner)), other = {...cut, expectedBlobSha: 'f'.repeat(40)};
+    const withoutSource = text => text.replace(/,"ref1-[0-9a-f]{64}"\n/g, '\n');
+    assert.equal(withoutSource(dinnerCsv), withoutSource(lunchCsv), 'rows alone cannot tell the two sheets apart');
+    assert.equal(new Set([sourceOf(cut), sourceOf(dinner), sourceOf(other)]).size, 3);
+    const pair = async (csv, json, name) => {
+      const sheet = scratchFile(`${name}.csv`), twin = scratchFile(`${name}.json`), out = scratchFile(`${name}-preview.json`);
+      writeFileSync(sheet, csv); writeFileSync(twin, json);
+      const posts = w.seen.filter(entry => entry.method === 'POST').length, writes = w.repo.writeCalls().length;
+      const r = await w.run(['preview', '--list', LIST, '--sheet', sheet, '--out', out]);
+      assert.deepEqual([readFileSync(sheet, 'utf8'), readFileSync(twin, 'utf8')], [csv, json], 'both files are left as they were, what was typed included');
+      assert.equal(w.seen.filter(entry => entry.method === 'POST').length, posts, 'nothing is judged'); assert.equal(w.repo.writeCalls().length, writes, 'nothing is written');
+      assert.throws(() => readFileSync(out, 'utf8'), /ENOENT/, 'no confirmable draft is left behind');
+      return r;
+    };
+    // Each sheet beside the other's original, both ways round; and beside an original of the same scope under another blob.
+    for (const [name, csv, json] of [['swapped', typeLamb(lunchCsv), jsonText(dinner)], ['reverse', typeLamb(dinnerCsv), lunchJson], ['other-blob', typeLamb(lunchCsv), jsonText(other)]]) {
+      const r = await pair(csv, json, name);
+      assert.equal(r.status, 4, r.stdout);
+      assert.match(r.stderr, /CSV 和它的 JSON 原件对不上，不是同一次导出：第 1 行（冬菇（厨师称香菇））的导出来源和旁边的 JSON 原件不是同一份清单版本/, name);
+      assert.match(r.stderr, /请保留填过的文件：给新表换个文件名，按当前清单重新导出一对文件，核对后再填/, name);
+    }
+    // The same typed sheet beside its own original is judged: the pairing alone is what stopped the three above.
+    const own = scratchFile('own.csv');
+    writeFileSync(own, typeLamb(lunchCsv)); writeFileSync(scratchFile('own.json'), lunchJson);
+    const judged = await w.run(['preview', '--list', LIST, '--sheet', own, '--out', scratchFile('own-preview.json')]);
+    assert.equal(judged.status, 0, judged.stderr); assert.match(judged.stdout, /空白 → 本次参考 3 千克/);
+  } finally { await w.close(); }
+});
+
+test('a damaged sheet stops whole and is kept: an old nine-column sheet, a missing or altered source, one row of another version mixed in, a missing or duplicated row', async () => {
+  const w = await opened();
+  try {
+    const whole = scratchFile('whole.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', whole])).status, 0);
+    const rows = core.referenceCsvRows(readFileSync(whole, 'utf8')), original = readFileSync(scratchFile('whole.json'), 'utf8'), idle = 1;
+    const lamb = rows.findIndex(cells => cells[2] === LAMB);
+    rows[lamb][3] = '3'; rows[lamb][4] = 'kg'; rows[lamb][5] = 'set';
+    const other = sourceOf(asDinner(JSON.parse(original))), digit = rows[1][9].slice(0, -1) + (rows[1][9].endsWith('0') ? '1' : '0');
+    const withIdle = change => { const table = structuredClone(rows); change(table); return table; };
+    const cases = [
+      ['nine-columns', structuredClone(rows).map(cells => cells.slice(0, 9)), /九列的旧录入表/],
+      ['no-source', withIdle(table => { table[idle][9] = ''; }), /第 1 行（冬菇（厨师称香菇））没有导出来源/],
+      ['one-digit', structuredClone(rows).map((cells, index) => index === 0 ? cells : [...cells.slice(0, 9), digit]), /不是同一份清单版本/],
+      ['one-row-of-another-version', withIdle(table => { table[idle][9] = other; }), /第 1 行（冬菇（厨师称香菇））的导出来源和旁边的 JSON 原件不是同一份清单版本/],
+      ['missing-row', rows.filter((_, index) => index !== idle), /原件的第 1 行在录入表里缺失/],
+      ['twice', [...rows, rows[idle]], /第 1 行在录入表里出现了两次/],
+    ];
+    for (const [name, table, pattern] of cases) {
+      const sheet = scratchFile(`${name}.csv`), twin = scratchFile(`${name}.json`), out = scratchFile(`${name}-preview.json`), text = csvText(table);
+      writeFileSync(sheet, text); writeFileSync(twin, original);
+      const posts = w.seen.filter(entry => entry.method === 'POST').length, writes = w.repo.writeCalls().length;
+      const r = await w.run(['preview', '--list', LIST, '--sheet', sheet, '--out', out]);
+      assert.equal(r.status, 4, `${name}: ${r.stdout}`);
+      assert.match(r.stderr, pattern, name); assert.match(r.stderr, /CSV 和它的 JSON 原件对不上，不是同一次导出/, name);
+      assert.equal(readFileSync(sheet, 'utf8'), text, `${name}: the sheet is kept as filled`); assert.equal(readFileSync(twin, 'utf8'), original, `${name}: the original is kept`);
+      assert.equal(w.seen.filter(entry => entry.method === 'POST').length, posts, `${name}: nothing is judged`); assert.equal(w.repo.writeCalls().length, writes, `${name}: nothing is written`);
+      assert.throws(() => readFileSync(out, 'utf8'), /ENOENT/, `${name}: no confirmable draft is left behind`);
+    }
+  } finally { await w.close(); }
+});
+
+test('a sheet of the saved version pairs again: whole rows may be re-sorted and carry a BOM, quotes or line breaks in the reading columns; only the fill columns are judged', async () => {
+  const w = await opened();
+  try {
+    const first = scratchFile('first.csv'), again = scratchFile('again.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', first])).status, 0);
+    assert.equal((await w.run(['template', '--list', LIST, '--out', again])).status, 0);
+    assert.equal(readFileSync(again, 'utf8'), readFileSync(first, 'utf8'), 'one saved version always gives the same sheet');
+    assert.equal(readFileSync(scratchFile('again.json'), 'utf8'), readFileSync(scratchFile('first.json'), 'utf8'));
+    const rows = core.referenceCsvRows(readFileSync(first, 'utf8')), lamb = rows.findIndex(cells => cells[2] === LAMB);
+    rows[lamb][3] = '2500'; rows[lamb][4] = 'g'; rows[lamb][5] = 'set';
+    // Reading columns are the spreadsheet's business: a quote and a line break in them change nothing.
+    rows[lamb][1] = '古法羊腩煲（"改"过的阅读列）'; rows[lamb][2] = `${LAMB}\n第二行`; rows[lamb][6] = '4斤\n（约）';
+    const sorted = scratchFile('sorted.csv'), text = '\uFEFF' + csvText([rows[0], ...rows.slice(1).reverse()]);
+    writeFileSync(sorted, text); writeFileSync(scratchFile('sorted.json'), readFileSync(scratchFile('first.json')));
+    const out = scratchFile('sorted-preview.json'), r = await w.run(['preview', '--list', LIST, '--sheet', sorted, '--out', out]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /羊腩（备注为带筋整块） · 古法羊腩煲：空白 → 本次参考/);
+    assert.doesNotMatch(r.stdout, /过的阅读列|第二行|（约）/, 'what is shown comes from the saved list, never from a reading column');
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', out, '--yes'])).status, 0);
+    assert.deepEqual(w.stored().items.find(item => item.reference).reference.quantity, {value: 2500, unit: 'g'});
+  } finally { await w.close(); }
+});
+
+test('exporting never replaces a sheet someone has begun, not even one filled cell of the three fill columns; the pair is left as it was', async () => {
+  const w = await opened();
+  try {
+    const csv = scratchFile('begun.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', csv])).status, 0);
+    const twin = scratchFile('begun.json'), before = readFileSync(twin, 'utf8'), rows = core.referenceCsvRows(readFileSync(csv, 'utf8'));
+    rows[1][3] = '2500';
+    const begun = csvText(rows);
+    writeFileSync(csv, begun);
+    const r = await w.run(['template', '--list', LIST, '--out', csv]);
+    assert.equal(r.status, 4); assert.match(r.stderr, /已经填过（1 行有改动）/);
+    assert.deepEqual([readFileSync(csv, 'utf8'), readFileSync(twin, 'utf8')], [begun, before], 'both files are as they were');
+    // The JSON original on its own: a number typed with the row still on keep is work too.
+    const sheet = JSON.parse(before);
+    sheet.items[0] = {...sheet.items[0], quantity: {value: 2500, unit: 'g'}};
+    const half = JSON.stringify(sheet);
+    writeFileSync(twin, half);
+    const guarded = await w.run(['template', '--list', LIST, '--out', twin]);
+    assert.equal(guarded.status, 4); assert.match(guarded.stderr, /已经填过（1 行有改动）/); assert.equal(readFileSync(twin, 'utf8'), half);
   } finally { await w.close(); }
 });

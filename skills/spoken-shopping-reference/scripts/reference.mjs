@@ -19,7 +19,7 @@
  *
  * 退出码：0 完成；2 用法不对、--whole-row 没有对上被拦下的行、--row 没有对上等选择的同名行，或没有钥匙；3 预览还有要补的行，没有可确认的内容；4 服务拒绝或连不上（确认被拒时没有写入）。
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {readFileSync, writeFileSync, existsSync} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -191,19 +191,18 @@ const validListId = id => /^[a-z][a-z0-9-]*$/.test(id ?? '');
 
 /** A row someone typed into a sheet, as the cook reads it back. */
 const typedText = (label, operation, quantity) => `${label} ${operation === 'clear' ? '清除' : quantity ? `本次参考 ${amount(quantity)}` : '本次参考'}`;
-const typedOfSheet = sheet => (sheet?.items ?? []).filter(row => row.operation !== 'keep').map(row => typedText(row.label, row.operation, row.quantity));
-/** The rows a CSV has typed: the three fill columns of each line, named by the row key at the end of that line. */
-function typedOfCsv(text, sheet) {
-  const rows = new Map(sheet.items.map(item => [rowKey(item), item]));
-  return text.replace(/^\uFEFF/u, '').split('\n').slice(1).filter(line => line.trim()).flatMap(line => {
-    const fill = /,"([^"]*)","([^"]*)","(set|clear)"(?:,"[^"]*"){3}\s*$/i.exec(line), tail = /,"([^"]+)","([^"]*)"\s*$/.exec(line);
-    const item = tail ? rows.get(`${tail[1]}|${tail[2]}`) : undefined;
-    return fill && item ? [typedText(item.label, fill[3].toLowerCase(), fill[1] ? {value: Number(fill[1]), unit: fill[2]} : null)] : [];
-  });
-}
-/** The fields of one CSV line, quoted or not; the operation of a row is the sixth. */
-const csvFields = line => line.match(/(?:"([^"]*)"|([^,]*))(?:,|$)/g)?.map(field => field.replace(/,$/u, '').replace(/^"|"$/g, '')) ?? [];
-const typedCsvRows = text => text.replace(/^\uFEFF/u, '').split('\n').slice(1).filter(line => line.trim()).filter(line => /^(set|clear)$/i.test(csvFields(line)[5] ?? '')).length;
+const typedOfSheet = sheet => (sheet?.items ?? []).filter(row => row.operation !== 'keep' || row.quantity != null).map(row => typedText(row.label, row.operation, row.quantity));
+/**
+ * The rows of a sheet someone has begun: a number or a unit filled in, or an operation other than the keep a blank
+ * export carries, wherever the row sits and whatever its reading columns hold.
+ */
+const typedRows = text => core.referenceCsvRows(text).slice(1).filter(cells => (cells[3] ?? '').trim() !== '' || (cells[4] ?? '').trim() !== ''
+  || !['', 'keep'].includes((cells[5] ?? '').trim().toLowerCase()));
+/**
+ * How many rows a CSV has typed. A file that cannot be read as a CSV counts as typed: a file under the name an export
+ * would write to is then never written over.
+ */
+const typedCsvRows = text => { try { return typedRows(text).length; } catch { return 1; } };
 /**
  * A file under a name this export would write to is looked at first. A sheet someone has typed into is work: it is
  * never replaced by a blank one. An empty sheet, or a file that is not a sheet, is written over as asked.
@@ -231,12 +230,15 @@ async function template(context, options) {
     expect(!existsSync(twin) || isDraftOf(JSON.parse(safeText(twin)), sheet.listId), `同名文件 ${twin} 已存在，而且不是这份清单的录入表原件。请换个文件名导出。`, 4);
     unfilledOrStop(twin, sheet.listId);
   }
-  writeFileSync(options.out, csv ? core.referenceTemplateCsv(sheet) : `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(options.out, csv ? core.referenceTemplateCsv(sheet, sourceOf(sheet)) : `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
   if (csv) writeFileSync(twin, `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
   console.log(`已导出 ${options.list} 的录入表：${sheet.items.length} 行，基于已保存的 ${sheet.expectedBlobSha.slice(0, 12)}。`);
   console.log(csv ? '只填「本次参考数值」「单位」「操作」三列：设定写数值、规范单位和 set；清除写 clear，数值和单位留空；其余行保持 keep。'
     : '只改每行的 operation 和 quantity：设定写 set 和 {value, unit}；清除写 clear 且不带 quantity；其余行保持 keep。');
-  if (csv) console.log(`同时写了同名 .json 原件：这份 CSV 的清单编号、范围和保存状态在里面，两者要放在一起用。`);
+  if (csv) {
+    console.log(`同时写了同名 .json 原件：这份 CSV 的清单编号、范围和保存状态在里面，两者要放在一起用。`);
+    console.log('最后一列「导出来源（只读）」说明这份表是从哪一版清单导出的，每一行都一样：排序时整行一起移动，不要删改。');
+  }
   console.log('这是输入草稿，不是清单：不要把它交给整份清单的保存接口。');
 }
 
@@ -261,6 +263,11 @@ function sameCutOrStop(cut, saved, typed) {
 }
 const originalPath = file => file.replace(/\.csv$/i, '.json');
 const safeText = file => readFileSync(file, 'utf8');
+/**
+ * The source column of a sheet: the saved list version its JSON original was cut from, hashed. Core gives the text and
+ * stays a pure function; the SHA-256 is taken here, where a digest is at hand. Nothing typed into the sheet is part of it.
+ */
+const sourceOf = template => 'ref1-' + createHash('sha256').update(core.referenceTemplateSourceText(template), 'utf8').digest('hex');
 /** A CSV's own list, scope and saved state are in the JSON original it was exported with, beside it under the same name. */
 function originalOf(csv) {
   const twin = originalPath(csv);
@@ -309,17 +316,16 @@ async function preview(context, options, transcript) {
     if (options.sheet.endsWith('.csv')) {
       const original = originalOf(options.sheet);
       expect(isDraftOf(original, options.list) && original.shoppingListVersion === fresh.shoppingListVersion, 'CSV 的 JSON 原件不是这份清单的录入表，请把导出时一起导出的那份放在旁边，或重新导出。');
-      sameScopeOrStop(original.basis, fresh.basis);
-      // The CSV was cut with this original, so it is judged only while the list is still the one both were cut from.
-      sameCutOrStop(original, fresh, typedOfCsv(text, fresh));
-      try { sheet = core.mergeReferenceCsv({ ...fresh, basis: original.basis }, text); }
-      catch (error) { throw new Refused(`录入表和导出的模板对不上：${error.message}`, 4); }
-      // The pair must be one export: every row of the CSV is a row of the original.
-      const known = new Set((original.items ?? []).map(rowKey));
-      for (const line of text.replace(/^\uFEFF/u, '').split('\n').slice(1)) {
-        const tail = /,"([^"]+)","([^"]*)"\s*$/.exec(line);
-        if (line.trim() && tail) expect(known.has(`${tail[1]}|${tail[2]}`), `CSV 和它的 JSON 原件不是同一次导出的：第 ${tail[1].slice(0, 24)}… 行在原件里没有。请重新导出。`);
+      // 先配对，后看过期。整表逐行对照同名原件：最后一格的导出来源、行标识和快照都得是同一次导出的。只凭行分不出同一清单的
+      // 两个版本（午餐表和午晚餐表的行可以一字不差），所以缺列、九列旧表、改一位、混进一行异版的都整表停下，还没有问过清单。
+      let paired;
+      try { paired = core.mergeReferenceCsv(original, text, sourceOf(original)); }
+      catch (error) {
+        if (error?.code === 'invalid-quantity') throw new Refused(`录入表填得不对：${error.message}`, 4);
+        throw new Refused(`CSV 和它的 JSON 原件对不上，不是同一次导出：${error.message}。请保留填过的文件：给新表换个文件名，按当前清单重新导出一对文件，核对后再填。`, 4);
       }
+      // 配得上的原件还得是清单现在这一版：导出后清单保存过、范围变过、行拆并过，都停下（见 mergeSheet）。
+      sheet = mergeSheet(fresh, paired);
     } else sheet = mergeSheet(fresh, JSON.parse(text));
   }
   expect(!transcript || transcript.length <= 4000, '原话太长了，请分几次说。');
