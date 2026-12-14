@@ -351,3 +351,24 @@ test('a job answer counts only where it provably sent the whole dish: by its dig
   const proven = await clash(V3, { 配料: identity('seafood', '虾皮', '虾皮') }, true);
   assert.deepEqual([proven.items[0].rows[0].role, proven.items[0].rows[0].binding], ['kept', 'proposed'], 'version 3 says what it sent: recorded (its role was already main)');
 });
+
+// Sol's review of 890fdba (finding 1): a whole-dish answer that carries no rows went past the digest check, which only row
+// results were held to. Every item of a batch is held to the same proof, whatever it answers.
+test('a whole-dish answer without rows is held to the same proof: no digest, or the digest of a part, writes nothing', async t => {
+  const app = await fixture(t);
+  const V3 = { ...GENERATOR, version: '3' };
+  const dish = await save(app, { title: { zh: '工程夹具·三十一步清汤' }, ingredients: [row('白萝卜'), row('配料')],
+    steps: steps(...Array.from({ length: 30 }, (_, i) => `第${i + 1}步，慢炖。`), '配料是虾皮，只提鲜。') });
+  const view = async () => (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === dish.id);
+  const answer = async input => { const v = await view();
+    return ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: V3, items: [{ subject: v.subject, ...(input ? { input } : {}),
+      dish: { fingerprint: v.dish.fingerprint, basis: '工程夹具', course: 'soup', composition: 'vegetable', standalone: true, containsAnimalIngredients: false } }] }), 201); };
+  const status = async () => (await eligibility(app, await ok(await call(app, 'GET', `/recipes/${dish.id}`)))).status;
+  const whole = dishInput(await view());
+  assert.equal((await answer()).items[0].dish.course, 'stale', 'no statement of what was sent');
+  assert.equal(await status(), 'missing');
+  assert.equal((await answer({ digest: inputDigest({ ...whole, steps: [] }) })).items[0].dish.course, 'stale', 'the digest of the dish without its steps');
+  assert.equal(await status(), 'missing');
+  assert.equal((await answer({ digest: inputDigest(whole) })).items[0].dish.course, 'classified', 'the whole dish');
+  assert.equal(await status(), 'valid');
+});

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildApp } from '../../apps/api/app.mjs';
 import { rowFingerprint, dishFingerprint } from '../../apps/api/kitchen-locator.mjs';
-import { dishInput, inputDigest } from '../../apps/api/kitchen-input.mjs';
+import { dishContent, dishInput, inputDigest } from '../../apps/api/kitchen-input.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
 const GENERATOR = { name: 'kitchen-classify', version: '1', model: 'engineering-fixture', instructions: '0'.repeat(64) };
@@ -249,4 +249,34 @@ test('an adoption counts only while the proposal it adopted would; one judged on
     assert.ok(await ok(await call(app, 'GET', `/ingredients/${record}`)), `${label}: the record stays`);
     db.close();
   }
+});
+
+// Sol's review of 890fdba (finding 2): one batch answered two candidates of one source (only a step differs), both proposing
+// 黄瓜 for the same row, so their answers share row id, words, identity, lineage and batch. The preview offers the newer
+// candidate's proposal and the adoption binds that row; the adoption must keep that very proposal, not whichever answer of
+// the batch looks like it, or the confirmed binding falls back to a name conflict and is lost when the candidate is saved.
+test('an adoption keeps the exact proposal it confirmed when one batch answered two candidates of one source', async t => {
+  const app = await fixture(t);
+  const cucumber = randomUUID(), step = randomUUID();
+  const doc = zh => ({ title: { zh: '工程夹具·同批两版黄瓜' }, ingredients: [{ id: cucumber, name: { zh: '黄瓜' }, amount: { kind: 'unknown' } }], steps: [{ id: step, text: { zh } }] });
+  const older = await candidate(app, '7000000000000000830', doc('黄瓜拍碎。'));
+  const newer = await propose(app, older.item, doc('黄瓜拍碎，拌匀。'));
+  assert.notEqual(newer.candidate.id, older.candidate.id);
+  const item = c => ({ subject: { kind: 'candidate', candidateId: c.candidate.id, digest: c.candidate.digest }, input: { digest: inputDigest(dishInput(dishContent(c.candidate.recipe))) },
+    rows: c.candidate.recipe.ingredients.map(row => ({ rowId: row.id, fingerprint: rowFingerprint(c.candidate.recipe, row), role: 'main', roleBasis: '工程夹具',
+      identity: { status: 'identified', category: 'vegetable', base: '黄瓜', standardName: { zh: '黄瓜' }, basis: '工程夹具' } })) });
+  // The newer candidate first, so the older one's answer is the later result of the batch.
+  const batch = await ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: { ...GENERATOR, version: '3' }, items: [item(newer), item(older)] }), 201);
+  assert.ok(batch.items.every(entry => entry.rows.every(row => row.role !== 'stale')), 'both answers were made on their own candidate, whole');
+  const preview = await ok(await call(app, 'GET', '/kitchen/proposals'));
+  const group = preview.groups.find(g => g.standardName === '黄瓜');
+  assert.deepEqual(group.rows.map(row => row.subject.candidateId), [newer.candidate.id], 'the preview offers the newer candidate');
+  const adopted = await ok(await call(app, 'POST', '/kitchen/adoptions', { groups: [{ key: group.key, digest: group.digest }], operator: '工程测试·师傅（非真实）' }, { 'x-kb-client': 'web' }), 201);
+  assert.equal(adopted.applied.length, 1);
+  const record = adopted.created[0].ingredientId;
+  const field = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(v => v.subject.candidateId === newer.candidate.id).rows[0].ingredient;
+  assert.deepEqual([field.value, field.status], [record, 'recorded'], 'the confirmed binding stands, not a name conflict again');
+  assert.ok(!(await ok(await call(app, 'GET', '/kitchen/proposals'))).groups.some(g => g.rows.some(row => row.subject.candidateId === newer.candidate.id)), 'nothing left to adopt for it');
+  const saved = await ok(await approve(app, newer.candidate.id, { digest: newer.candidate.digest }));
+  assert.equal((await ok(await call(app, 'GET', `/recipes/${saved.recipeId}`))).recipe.ingredients[0].ingredientId, record, 'bound when saved');
 });

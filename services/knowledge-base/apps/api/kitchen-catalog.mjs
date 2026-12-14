@@ -224,20 +224,25 @@ export class KitchenCatalog {
       AND json_extract(basis,'$.outcome')='name-conflict' LIMIT 1`, ...lineages, rowId, before, batchId));
   }
   resultLineages(result) { return this.lineagesOf({ subject: { kind: result.subject_kind, recipeId: result.subject_id }, lineage: result.lineage }); }
-  // The proposal an adoption confirmed for this row: the newest proposal of the same identity for the same row and words,
-  // recorded before the adoption (in the batch it names, from this fix on). It must speak for the dish the adoption bound
-  // by the same rules; a proposal adopted under older rules that cannot pass them leaves the row open. The adoption's
-  // receipt and record, a binding already written into a revision, and anything already fixed stay as they are.
-  adoptedProposal(result) {
-    const basis = JSON.parse(result.basis), lineages = this.resultLineages(result);
-    return this.repo.one(`SELECT id,rowid AS seq,lineage,row_id,fingerprint,value,basis,batch_id,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results
-      WHERE row_id=? AND field='ingredient' AND origin='ai' AND fingerprint=? AND lineage IN (${lineages.map(() => '?').join(',')}) AND rowid<?
-      AND json_extract(basis,'$.outcome')='proposed' AND json_extract(basis,'$.key')=? AND (? IS NULL OR batch_id=?) ORDER BY rowid DESC LIMIT 1`,
-      result.row_id, result.fingerprint, ...lineages, result.seq, basis.key ?? null, basis.proposal ?? null, basis.proposal ?? null) ?? null;
-  }
+  // The proposal an adoption confirmed for this row must speak for the dish the adoption bound, by the same rules; one
+  // adopted under older rules that cannot leaves the row open. The adoption's receipt and record, a binding already written
+  // into a revision, and anything already fixed stay as they are.
+  // - From this fix on the adoption records the very result the preview offered: one batch can hold answers for two
+  //   candidates of one source with the same row, words, identity and lineage (Sol's review of 890fdba, finding 2).
+  // - An older adoption names no result: it stands if a proposal of the same identity for the same row and words, recorded
+  //   before it (in the batch it names, if it names one), speaks for the dish; that is the one the preview would offer.
   adoptionStands(result) {
-    const source = this.adoptedProposal(result), shape = this.judgedShape(result);
-    return Boolean(source) && Boolean(shape) && this.speaksFor(source, shape);
+    const basis = JSON.parse(result.basis), shape = this.judgedShape(result);
+    if (!shape) return false;
+    const columns = 'id,rowid AS seq,lineage,row_id,fingerprint,value,basis,batch_id,subject_kind,subject_id,subject_version,subject_digest';
+    if (basis.proposalResult) {
+      const source = this.repo.one(`SELECT ${columns} FROM kitchen_results WHERE id=? AND row_id=? AND field='ingredient' AND origin='ai'`, basis.proposalResult, result.row_id);
+      return Boolean(source) && this.speaksFor(source, shape);
+    }
+    const lineages = this.resultLineages(result);
+    return this.repo.all(`SELECT ${columns} FROM kitchen_results WHERE row_id=? AND field='ingredient' AND origin='ai' AND fingerprint=? AND lineage IN (${lineages.map(() => '?').join(',')})
+      AND rowid<? AND json_extract(basis,'$.outcome')='proposed' AND json_extract(basis,'$.key')=? AND (? IS NULL OR batch_id=?) ORDER BY rowid DESC`,
+      result.row_id, result.fingerprint, ...lineages, result.seq, basis.key ?? null, basis.proposal ?? null, basis.proposal ?? null).some(source => this.speaksFor(source, shape));
   }
   generatorOf(batchId) {
     if (this.generatorCache?.has(batchId)) return this.generatorCache.get(batchId);
@@ -472,7 +477,9 @@ export class KitchenCatalog {
     // evidence keyed by row id to misplace.
     const now = json((target.recipe.ingredients ?? []).map(row => row.id)), answered = json((item.rows ?? []).map(row => row.rowId));
     const inPlace = !(item.rows ?? []).length || answered === now;
-    return { item, target, rows, dishFresh: item.dish ? item.dish.fingerprint === this.judgmentPrint(target) && inPlace && rows.every(row => row.fresh) : false };
+    // A whole-dish answer is held to the same proof as the rows, with or without rows of its own (Sol's review of 890fdba,
+    // finding 1): an answer that carries none must not pass because there is nothing to check.
+    return { item, target, rows, dishFresh: item.dish ? fits && item.dish.fingerprint === this.judgmentPrint(target) && inPlace && rows.every(row => row.fresh) : false };
   }
 
   nameIndex() {
@@ -738,7 +745,7 @@ export class KitchenCatalog {
         // Each row's use in its own dish: the saved role, or for a candidate the role recorded for it (its document never changes).
         const role = this.rowField(row.id, 'role', print, row.role && row.role !== 'unspecified' ? row.role : null, lineages, here).value ?? 'unspecified';
         // The batch (and so the rule) is the one behind this very result, chosen under this row's own lineage.
-        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role, fingerprint: print, batchId: result.batch_id });
+        group.rows.push({ subject: target.subject, title: target.recipe.title, rowId: row.id, name: row.name, role, fingerprint: print, batchId: result.batch_id, resultId: result.id });
         group.names.set(identity.standardName.zh.trim(), (group.names.get(identity.standardName.zh.trim()) ?? 0) + 1);
         group.batches.add(result.batch_id);
       }
@@ -756,8 +763,9 @@ export class KitchenCatalog {
       // row its exact subject (recipe and version, or candidate and digest), row id, fingerprint, batch and rule, in a
       // stable order. Any of them changing after the preview (a new version, a transfer, another rule) changes the digest.
       const subjectRef = subject => subject.kind === 'recipe' ? ['recipe', subject.recipeId, subject.version] : ['candidate', subject.candidateId, subject.digest];
-      const scope = group.rows.map(row => [subjectRef(row.subject), row.rowId, row.fingerprint, row.batchId, ruleOf.get(row.batchId)]).sort((a, b) => json(a).localeCompare(json(b)));
-      return { ...view, digest: hash({ v: 2, key: view.key, standardName, attributes: group.attributes, scope }) };
+      // ...and the very proposal result: one batch can answer two candidates of one source alike (Sol's review of 890fdba).
+      const scope = group.rows.map(row => [subjectRef(row.subject), row.rowId, row.fingerprint, row.batchId, row.resultId, ruleOf.get(row.batchId)]).sort((a, b) => json(a).localeCompare(json(b)));
+      return { ...view, digest: hash({ v: 3, key: view.key, standardName, attributes: group.attributes, scope }) };
     });
     const byName = new Map();
     for (const group of list) byName.set(normalizeName(group.standardName), [...(byName.get(normalizeName(group.standardName)) ?? []), group.key]);
@@ -841,7 +849,7 @@ export class KitchenCatalog {
           const target = row.subject.kind === 'recipe' ? this.recipeTarget(row.subject.recipeId, this.repo.recipeRow(row.subject.recipeId).version) : this.entry(`candidate:${row.subject.candidateId}`);
           const current = target.recipe.ingredients.find(item => item.id === row.rowId);
           if (!current || rowFingerprint(target.recipe, current) !== row.fingerprint || current.ingredientId || this.humanDecision(row.rowId, this.lineagesOf(target))) { skipped.push({ rowId: row.rowId, reason: 'changed' }); continue; }
-          this.insertResult(ctx, target, row.rowId, 'ingredient', record.id, row.fingerprint, { outcome: 'bound', adoptedIn: ctx.batchId, key: group.key, proposal: row.batchId });
+          this.insertResult(ctx, target, row.rowId, 'ingredient', record.id, row.fingerprint, { outcome: 'bound', adoptedIn: ctx.batchId, key: group.key, proposalResult: row.resultId });
           if (target.subject.kind === 'recipe') revisions.set(target.subject.recipeId, [...(revisions.get(target.subject.recipeId) ?? []), [row.rowId, record.id]]);
           applied.push({ subject: row.subject, rowId: row.rowId, ingredientId: record.id });
         }
