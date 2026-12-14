@@ -212,15 +212,30 @@ function originalText(source: IngredientSource | undefined): string {
   return raw && raw !== NOT_RECORDED_AMOUNT ? raw : NOT_RECORDED;
 }
 
-export const REFERENCE_CSV_COLUMNS = ['原单序号', '菜谱', '食材', '本次参考数值', '单位', '操作', '原方（只读）', '清单行标识（只读）', '快照（只读）'] as const;
+export const REFERENCE_CSV_SOURCE_COLUMN = '导出来源（只读）';
+export const REFERENCE_CSV_COLUMNS = ['原单序号', '菜谱', '食材', '本次参考数值', '单位', '操作', '原方（只读）', '清单行标识（只读）', '快照（只读）', REFERENCE_CSV_SOURCE_COLUMN] as const;
+/** The shape of the source column: "ref1-" and the 64 lower-case hex digits of a SHA-256. */
+export const REFERENCE_SOURCE = /^ref1-[0-9a-f]{64}$/u;
 const cell = (value: string | number): string => `"${String(value).replaceAll('"', '""')}"`;
 
-/** The sheet as CSV for a spreadsheet: every cell quoted, LF line ends, the three fill columns blank. */
-export function referenceTemplateCsv(template: ReferenceTemplate): string {
+/**
+ * The text the source column of a sheet is cut from: the saved list version the sheet belongs to, and nothing anyone
+ * types into it. Rows and their order, dish names, recipe amounts and the request id take no part, so one saved
+ * version always gives the same text and a re-export pairs again. Core stays a pure function: the caller hashes these
+ * UTF-8 bytes (SHA-256, 64 lower-case hex digits) and writes "ref1-" plus that into every row of the sheet.
+ */
+export function referenceTemplateSourceText(template: ReferenceTemplate): string {
+  const slots = normalizeSelection(template.basis.selection).map(slot => [slot.menuPlanRef, slot.date, slot.mealType]);
+  return JSON.stringify([template.format, template.listId, template.shoppingListVersion, template.expectedBlobSha, template.basis.sourceRevision, slots]);
+}
+
+/** The sheet as CSV for a spreadsheet: every cell quoted, LF line ends, the three fill columns blank, the source in every row. */
+export function referenceTemplateCsv(template: ReferenceTemplate, source: string): string {
+  if (!REFERENCE_SOURCE.test(source)) throw new TeamMealsError('invalid-template', '录入表的导出来源格式不对，请重新导出');
   const lines = [REFERENCE_CSV_COLUMNS.map(cell).join(',')];
   for (const item of template.items) {
     lines.push([item.row, item.dish, item.label, item.quantity?.value ?? '', item.quantity?.unit ?? '', item.operation, item.original,
-      item.ingredientRef, item.snapshotRefs?.join('|') ?? ''].map(cell).join(','));
+      item.ingredientRef, item.snapshotRefs?.join('|') ?? '', source].map(cell).join(','));
   }
   return `${lines.join('\n')}\n`;
 }
@@ -269,10 +284,25 @@ function fillValue(item: ReferenceTemplateRow, value: string, unit: string, oper
   return { ...item, operation: action, quantity: { value: parsed, unit: symbol as Unit } };
 }
 
-/** Read a filled CSV copy back into the template. Rows are matched by identity, so the copy may be re-sorted. */
-export function mergeReferenceCsv(template: ReferenceTemplate, csv: string): ReferenceTemplate {
-  const rows = parseCsv(String(csv ?? '').replace(/^\uFEFF/u, ''));
+/** The rows of a sheet's CSV text, header included: quoted cells, doubled quotes, newlines inside quotes; a spreadsheet BOM is harmless. */
+export function referenceCsvRows(csv: string): string[][] {
+  return parseCsv(String(csv ?? '').replace(/^\uFEFF/u, ''));
+}
+
+/**
+ * Read a filled CSV copy back into the template it was cut from. Rows are matched by identity, so the copy may be re-sorted.
+ * The last column says which saved list version each row was cut from, and every row must carry `source`: the source of
+ * the JSON original the sheet was exported with. Rows alone cannot tell two versions of one list apart (the same row key
+ * and snapshots serve a lunch sheet and a lunch-and-dinner sheet of one list), so a sheet of another version, or one row
+ * of it mixed in, stops here. Whether that original is still the list as it stands now is the caller's next question.
+ */
+export function mergeReferenceCsv(template: ReferenceTemplate, csv: string, source: string): ReferenceTemplate {
+  if (!REFERENCE_SOURCE.test(source)) throw new TeamMealsError('invalid-template', '录入表的导出来源格式不对，请重新导出');
+  const rows = referenceCsvRows(csv);
   if (rows.length < 2) throw new TeamMealsError('invalid-template', '录入表是空的，或没有数据行');
+  if (sameJson(rows[0], REFERENCE_CSV_COLUMNS.slice(0, -1))) {
+    throw new TeamMealsError('invalid-template', '这是九列的旧录入表，没有「导出来源（只读）」一列。请保留填过的文件：给新表换个文件名，按当前清单重新导出一对文件，逐项核对后再填。');
+  }
   if (!sameJson(rows[0], REFERENCE_CSV_COLUMNS)) {
     throw new TeamMealsError('invalid-template', '录入表的列名和导出的模板不一致，请从导出的那份开始填');
   }
@@ -283,12 +313,17 @@ export function mergeReferenceCsv(template: ReferenceTemplate, csv: string): Ref
       throw new TeamMealsError('invalid-template', `录入表有 ${cells.length} 列，导出的模板是 ${REFERENCE_CSV_COLUMNS.length} 列`);
     }
     const item = byKey.get(`${cells[7]}|${cells[8]}`);
-    if (!item) throw new TeamMealsError('row-changed', `录入表第 ${cells[0]} 行（${cells[7]}）不在这份模板里：模板可能过期，请重新导出`);
+    if (!item) throw new TeamMealsError('row-changed', `录入表第 ${cells[0]} 行（${cells[7]}）不在这份原件里：这一行不是从它导出的`);
+    if (cells[9] !== source) {
+      throw new TeamMealsError('sheet-source', cells[9] === ''
+        ? `第 ${item.row} 行（${item.label}）没有导出来源：这一行不是从旁边的 JSON 原件导出的`
+        : `第 ${item.row} 行（${item.label}）的导出来源和旁边的 JSON 原件不是同一份清单版本：这一行来自另一次导出`);
+    }
     if (filled.has(item.ingredientRef)) throw new TeamMealsError('row-changed', `第 ${item.row} 行在录入表里出现了两次`);
     filled.set(item.ingredientRef, fillValue(item, cells[3]!, cells[4]!, cells[5]!));
   }
   const missing = template.items.find(item => !filled.has(item.ingredientRef));
-  if (missing) throw new TeamMealsError('row-changed', `第 ${missing.row} 行在录入表里缺失，请用完整的一份再填`);
+  if (missing) throw new TeamMealsError('row-changed', `原件的第 ${missing.row} 行在录入表里缺失，请用完整的一份再填`);
   return { ...template, items: template.items.map(item => filled.get(item.ingredientRef)!) };
 }
 

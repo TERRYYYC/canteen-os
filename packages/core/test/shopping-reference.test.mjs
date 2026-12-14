@@ -101,32 +101,63 @@ test('a row shared by two dishes names both dishes and keeps every member snapsh
   assert.equal(shared.preview('蒜来三个').ready,true,'one list row needs no dish name');
 });
 
-test('CSV is the blank entry sheet: quoted cells, three fill columns, and a filled copy merges back by identity',()=>{
-  const w=world(),csv=core.referenceTemplateCsv(w.template),lines=csv.slice(0,-1).split('\n');
-  assert.equal(lines[0],'"原单序号","菜谱","食材","本次参考数值","单位","操作","原方（只读）","清单行标识（只读）","快照（只读）"');
+test('CSV is the blank entry sheet: quoted cells, three fill columns, the source in every row, and a filled copy merges back by identity',()=>{
+  const w=world(),sourceOf=t=>'ref1-'+createHash('sha256').update(core.referenceTemplateSourceText(t),'utf8').digest('hex'),source=sourceOf(w.template);
+  const merge=(csv,at=source)=>core.mergeReferenceCsv(w.template,csv,at);
+  const csv=core.referenceTemplateCsv(w.template,source),lines=csv.slice(0,-1).split('\n');
+  assert.equal(lines[0],'"原单序号","菜谱","食材","本次参考数值","单位","操作","原方（只读）","清单行标识（只读）","快照（只读）","导出来源（只读）"');
+  assert.ok(lines.slice(1).every(line=>line.endsWith(`,"${source}"`)),'every row, the keep rows too, carries the same source');
   assert.equal(lines.length,w.template.items.length+1);assert.equal(csv.endsWith('\n'),true);assert.equal(csv.includes('\r'),false);
   const lamb=w.row(LAMB);
-  assert.equal(lines[lamb.row],`"${lamb.row}","古法羊腩煲","${LAMB}","","","keep","4斤","${lamb.ingredientRef}","${lamb.snapshotRefs[0]}"`);
+  assert.equal(lines[lamb.row],`"${lamb.row}","古法羊腩煲","${LAMB}","","","keep","4斤","${lamb.ingredientRef}","${lamb.snapshotRefs[0]}","${source}"`);
   // Fill the lamb row in a spreadsheet copy, sort the sheet the other way round, then merge: identity finds the row.
   const cells=lines.map(l=>l.slice(1,-1).split('","'));
   cells[lamb.row][3]='3';cells[lamb.row][4]='kg';cells[lamb.row][5]='set';
   const radish=w.row('萝卜');cells[radish.row][5]='clear';
   const sheet=rows=>rows.map(c=>c.map(x=>`"${x}"`).join(',')).join('\n');
-  const filled=core.mergeReferenceCsv(w.template,sheet([cells[0],...cells.slice(1).reverse()]));
+  const filled=merge(sheet([cells[0],...cells.slice(1).reverse()]));
   const byRef=ref=>filled.items.find(i=>i.ingredientRef===ref);
   assert.deepEqual([byRef(lamb.ingredientRef).quantity,byRef(lamb.ingredientRef).operation,byRef(radish.ingredientRef).operation],[{value:3,unit:'kg'},'set','clear']);
   assert.deepEqual(filled.items.filter(i=>i.operation!=='keep').map(i=>i.ingredientRef).sort(),[lamb.ingredientRef,radish.ingredientRef].sort(),'every other row is still keep');
   assert.deepEqual(filled.items.map(i=>i.row),w.template.items.map(i=>i.row),'merging keeps the template rows and their order');
-  assert.equal(core.referenceTemplateCsv(core.mergeReferenceCsv(w.template,csv)),csv,'an untouched copy re-exports byte for byte');
-  assert.equal(core.referenceTemplateCsv(core.mergeReferenceCsv(w.template,'\uFEFF'+csv)),csv,'a spreadsheet BOM is harmless');
+  assert.equal(core.referenceTemplateCsv(merge(csv,source),source),csv,'an untouched copy re-exports byte for byte');
+  assert.equal(core.referenceTemplateCsv(merge('\uFEFF'+csv,source),source),csv,'a spreadsheet BOM is harmless');
   // A stale or damaged sheet stops here: unknown row, missing row, duplicated row, a unit that is not canonical.
   const tampered=structuredClone(cells);tampered[lamb.row][7]='kbri-not-in-this-list';
-  assert.throws(()=>core.mergeReferenceCsv(w.template,sheet(tampered)),{code:'row-changed'});
-  assert.throws(()=>core.mergeReferenceCsv(w.template,sheet(cells.filter((_,i)=>i!==radish.row))),{code:'row-changed'});
-  assert.throws(()=>core.mergeReferenceCsv(w.template,sheet([...cells,cells[lamb.row]])),{code:'row-changed'});
+  assert.throws(()=>merge(sheet(tampered)),{code:'row-changed'});
+  assert.throws(()=>merge(sheet(cells.filter((_,i)=>i!==radish.row))),{code:'row-changed'});
+  assert.throws(()=>merge(sheet([...cells,cells[lamb.row]])),{code:'row-changed'});
   const badUnit=structuredClone(cells);badUnit[lamb.row][3]='3';badUnit[lamb.row][4]='斤';badUnit[lamb.row][5]='set';
-  assert.throws(()=>core.mergeReferenceCsv(w.template,sheet(badUnit)),{code:'invalid-quantity'});
-  assert.throws(()=>core.mergeReferenceCsv(w.template,''),{code:'invalid-template'});
+  assert.throws(()=>merge(sheet(badUnit)),{code:'invalid-quantity'});
+  assert.throws(()=>merge(''),{code:'invalid-template'});
+  assert.throws(()=>core.referenceTemplateCsv(w.template,'ref1-not-a-source'),{code:'invalid-template'});
+  // The last column names the saved list version the sheet was cut from. Nothing typed into the sheet is part of it, so
+  // a re-export of one version pairs again; anything that makes another version of the list makes another source.
+  const t=w.template,other=sourceOf({...t,expectedBlobSha:'f'.repeat(64)});
+  assert.notEqual(other,source);
+  assert.equal(sourceOf({...t,items:[...t.items].reverse(),requestId:'another-request'}),source,'row order and the request id take no part');
+  assert.equal(sourceOf(merge(sheet(cells))),source,'what someone typed takes no part');
+  assert.equal(sourceOf({...t,basis:{...t.basis,selection:[...t.basis.selection].reverse()}}),source,'the order of the scope takes no part');
+  for(const [name,variant] of Object.entries({format:{...t,format:'other'},listId:{...t,listId:'other-list'},shoppingListVersion:{...t,shoppingListVersion:'1'},
+    expectedBlobSha:{...t,expectedBlobSha:'f'.repeat(40)},sourceRevision:{...t,basis:{...t.basis,sourceRevision:'e'.repeat(40)}},
+    selection:{...t,basis:{...t.basis,selection:[...t.basis.selection,{...t.basis.selection[0],date:'2026-12-21',mealType:'dinner'}]}}}))
+    assert.notEqual(sourceOf(variant),source,`${name} makes another source`);
+  // A nine-column sheet from before the source column, a row with no source, one changed digit, one keep row of another
+  // version mixed in, a whole sheet of another version of the same list: all stop, and none of it is read as a change.
+  const idle=cells.findIndex((c,i)=>i>0&&c[5]==='keep');
+  assert.throws(()=>merge(sheet(cells.map(c=>c.slice(0,9)))),error=>error.code==='invalid-template'&&/九列的旧录入表/.test(error.message));
+  const blank=structuredClone(cells);blank[idle][9]='';
+  assert.throws(()=>merge(sheet(blank)),error=>error.code==='sheet-source'&&/没有导出来源/.test(error.message));
+  const mixed=structuredClone(cells);mixed[idle][9]=other;
+  assert.throws(()=>merge(sheet(mixed)),error=>error.code==='sheet-source'&&/不是同一份清单版本/.test(error.message));
+  assert.throws(()=>merge(sheet(cells),other),'a whole sheet of another version of the same list, row keys and snapshots alike');
+  assert.throws(()=>merge(sheet(cells),source.slice(0,-1)+(source.endsWith('0')?'1':'0')),'one changed digit');
+  // Reading columns may hold quotes and line breaks: they survive a round trip, and the parsed rows still have ten cells.
+  const quoted={...t,items:t.items.map((item,at)=>at===0?{...item,dish:'姜"丝\n（切片）',label:'姜\n"嫩"'}:item)},atQuoted=sourceOf(quoted);
+  const quotedCsv=core.referenceTemplateCsv(quoted,atQuoted);
+  assert.ok(quotedCsv.includes('"姜""丝\n（切片）"'));
+  assert.equal(core.referenceTemplateCsv(core.mergeReferenceCsv(quoted,quotedCsv,atQuoted),atQuoted),quotedCsv);
+  assert.deepEqual(core.referenceCsvRows('\uFEFF'+quotedCsv).map(row=>row.length),Array.from({length:quoted.items.length+1},()=>10),'the header and every row, quotes and line breaks included');
 });
 
 test('the two drill sentences set and clear only the named row; every other row is untouched',()=>{
