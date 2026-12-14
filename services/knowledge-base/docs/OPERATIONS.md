@@ -78,11 +78,21 @@ KB_DEPLOY_USER="$(id -un)" \
 prepare 只创建独立目录并复制 runtime，不启动服务。构建和测试通过后，在一个全新仓外 staging 中复制 `package.json`、`package-lock.json`、`apps/`、`contracts/`、`db/`、`infra/`、`scripts/`；保留已构建 `apps/web/dist`，排除 `node_modules`、`.env`、数据库、上传、凭据和私有运行证据。不要把源目录或持久目录直接打包。
 
 ```sh
-node scripts/release-manifest.mjs create /absolute/staging/kb-example-001 kb-example-001 6
-node scripts/release-manifest.mjs verify /absolute/staging/kb-example-001 kb-example-001
+stage=/absolute/staging/kb-example-001
+schema=$(node -e '
+  const files = require("node:fs").readdirSync(process.argv[1])
+    .filter(name => /^\d{3}_[a-z0-9_]+\.sql$/.test(name)).sort()
+  if (!files.length || files.some((name, i) => Number(name.slice(0, 3)) !== i + 1))
+    throw new Error("Expected consecutive migrations from 001")
+  console.log(files.length)
+' "$stage/db") &&
+  node scripts/release-manifest.mjs create "$stage" kb-example-001 "$schema" &&
+  node scripts/release-manifest.mjs verify "$stage" kb-example-001
 ```
 
-schema `6` 必须与目标代码和数据库迁移一致。manifest 拒绝秘密文件、数据库和符号链接；它校验内容完整性，不是数字签名。经受信通道上传整个 staging 到目标 `incoming/kb-example-001` 后，核对该具体 release 并运行：
+核对输出的 `schemaVersion` 与目标提交的迁移清单。示例从 staging 的 `db/` 读取连续编号。迁入基线到 006，包含厨房目录和两次附译迁移的包到 009，对应版本分别为 6 和 9。打包前还要对照目标提交逐个核对文件名和散列，避免漏掉末尾迁移。仅通过 `verify` 不能证明数据库可以升级。用目标包的 `scripts/migrate-database.mjs` 在隔离副本演练，核对返回版本。
+
+manifest 拒绝秘密文件、数据库和符号链接，只校验内容完整性，发布者身份仍须单独核实。经受信通道上传整个 staging 到目标 `incoming/kb-example-001` 后，核对该具体 release 并运行：
 
 ```sh
 KB_DEPLOY_USER="$(id -un)" \
