@@ -41,6 +41,7 @@ test('words that only look negative or uncertain are not forced to carry a marke
   assert.deepEqual(check('一点点', 'a little bit'), []);
   assert.deepEqual(check('大小差不多', 'About the same size', 'en', 'preparation'), []);
   assert.deepEqual(check('疑似沙葱', 'Sounds like shazong (desert chives)', 'en', 'name'), []);
+  assert.deepEqual(check('待卤荤素食材', 'Meat and vegetables to be braised in master stock', 'en', 'name'), []);
   assert.deepEqual(check('无糖', 'без цукру', 'uk', 'name'), []);
   // "until" is not a negation: dropping 未定量 is still caught when the only near-miss word is "until".
   assert.deepEqual(check('炖至软烂，水量未定量', 'Stew until tender', 'en', 'text'), ['negation_missing', 'uncertainty_missing']);

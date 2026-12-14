@@ -26,7 +26,8 @@ const NEGATION = {
   uk: new RegExp(`${B}(?:ні|не|без|нема|немає|менше|менш|щонайбільше|максимум)${E}|${B}(?:не|без|нема|жодн)\\p{L}`, 'iu'),
 };
 const UNCERTAIN = {
-  zh: /约|大约|大概|左右|少许|适量|若干|一点|一些|几|待|似|疑|可能|或|估|未定|不确定|不详|上下|差不多/u,
+  // 待 alone often means "to be (braised, used)"; only 待核 / 待确认 and the like are uncertain.
+  zh: /约|大约|大概|左右|少许|适量|若干|一点|一些|几|待核|待确认|待定|待查|待考|待验|待补|待议|似|疑|可能|或|估|未定|不确定|不详|上下|差不多/u,
   en: /\b(?:about|approx\w*|around|roughly|nearly|almost|some|several|few|little|bit|pinch|splash|dash|handful|taste|needed|pending|tbd|unclear|uncertain|unconfirmed|unsure|maybe|may|might|possibly|probably|likely|seems?|appears?|apparently|looks?|sounds?|resembl\w*|or|estimated?|unspecified|unknown|unstated|undetermined|unverified|stated|specified|measured|quantified|verif\w*|check\w*|confirm\w*|either)\b|~/i,
   uk: new RegExp(`${B}(?:або|чи|десь)${E}|${B}(?:близько|приблизно|майже|трохи|трішк|трошк|кілька|декілька|небагато|щіпк|дрібк|смак|потреб|можливо|мабуть|ймовірно|схоже|здається|нагаду|вигляда|орієнтовно|невизнач|невідом|неясн|уточн|очікує|перевір|підтвердж|вказ|зазнач|вимір)`, 'iu'),
 };
