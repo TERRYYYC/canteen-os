@@ -237,7 +237,7 @@ export class Repository {
     return { items, nextCursor: rows.length > limit ? Buffer.from(json({ after: page.at(-1).id, filter })).toString('base64url') : null };
   }
 
-  write({ method, path, headers, recipe, id, archive = false, unknownsSent = false }, { inTransaction = false } = {}) {
+  write({ method, path, headers, recipe, id, archive = false, unknownsSent = false }, { inTransaction = false, bindingHook = true } = {}) {
     // An explicit [] clears every unknown; it is a different request from one that leaves the field out.
     const cleared = unknownsSent && !recipe?.unknowns;
     const requestHash = hash({ method, path, ifMatch: headers.match, body: archive ? {} : cleared ? { ...recipe, unknowns: [] } : recipe });
@@ -247,14 +247,14 @@ export class Repository {
         if (receipt.request_hash !== requestHash) fail(409, 'IDEMPOTENCY_KEY_REUSED', '这个请求键已用于不同内容，请使用新请求键。');
         return { status: receipt.http_status, body: JSON.parse(receipt.response), replayed: true };
       }
-      let current;
+      let current, previous = null;
       const creating = !id;
       if (creating) id = randomUUID();
       else {
         current = this.recipeRow(id);
         if (current.version !== headers.version) fail(409, 'VERSION_CONFLICT', '菜谱已被修改，请保留当前输入并重新读取最新版本。', { currentVersion: current.version });
         if (current.archived_at) fail(409, 'RECIPE_ARCHIVED', '菜谱已归档。');
-        const previous = this.detailWithinTransaction(id).recipe;
+        previous = this.detailWithinTransaction(id).recipe;
         if (archive) recipe = previous;
         if(!archive&&formatRank(recipe)<formatRank(previous))fail(409,'FORMAT_DOWNGRADE','已升级的厨房核定资料不能被旧客户端降级。');
         // A client that does not know unknowns must not delete them by leaving the field out (K7 is an explicit []).
@@ -274,6 +274,8 @@ export class Repository {
       const body = this.snapshot(id, recipe);
       const status = creating ? 201 : 200;
       this.run('INSERT INTO recipe_revisions(recipe_id,version,document,actor,created_at) VALUES(?,?,?,?,?)', id, body.version, json(body), headers.actor, now);
+      // A person's save that changes a row's standard ingredient is that person's decision for the row (ADR-0013 §6).
+      if (bindingHook && headers.actor === 'web' && !archive && this.afterRecipeWrite) this.afterRecipeWrite({ id, version: body.version, previous, recipe });
       this.run('INSERT INTO write_receipts(actor,request_key,request_hash,http_status,response,created_at) VALUES(?,?,?,?,?,?)', headers.actor, headers.key, requestHash, status, json(body), now);
       return { status, body, replayed: false };
     };

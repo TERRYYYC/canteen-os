@@ -91,7 +91,8 @@ function snapshot(view, rowGap, hint = () => null) {
     input: { title: sourceText(view.title), ...(view.description ? { description: sourceText(view.description) } : {}),
       rows: view.rows.map(row => ({ name: sourceText(row.name), ...(row.original ? { original: row.original } : {}),
         ...(row.preparation ? { preparation: sourceText(row.preparation) } : {}), ...(row.rawText ? { rawText: row.rawText.trim() } : {}),
-        ...(hint(view, row) ? { conflict: hint(view, row) } : {}) })),
+        ...(row.qty ? { canteenAmount: `${row.qty.value ?? ''} ${row.qty.unit}`.trim() } : {}), ...(row.kitchenPrep?.note ? { kitchenNote: sourceText(row.kitchenPrep.note) } : {}),
+        ...(row.kitchenPrep?.size ? { cut: row.kitchenPrep.size } : {}), ...(hint(view, row) ? { conflict: hint(view, row) } : {}) })),
       steps: view.steps.slice(0, 30).map(step => clip(sourceText(step.text), 240)).filter(Boolean) } };
 }
 function plan(views, opts, rowGap, hint) {
@@ -256,7 +257,8 @@ async function report(opts) {
     `| 菜类 course | ${JSON.stringify(value.coverage.dish.course)} |`, `| 荤素 composition | ${JSON.stringify(value.coverage.dish.composition)} |`,
     `| 行用途 role | ${JSON.stringify(value.coverage.rows.role)} |`, `| 行绑定 ingredient | ${JSON.stringify(value.coverage.rows.ingredient)} |`, '',
     `取值分布：course ${JSON.stringify(value.values.course)}；composition ${JSON.stringify(value.values.composition)}；role ${JSON.stringify(value.values.role)}。`, '',
-    `标准食材 ${value.standardIngredients.total} 个（有身份记录 ${value.standardIngredients.withIdentity} 个），归类批次 ${value.batches} 个。`, '',
+    `菜判断（同版依据）：${JSON.stringify(value.judgments)}。`, '',
+    `标准食材映射：建议 ${value.proposals.groups} 组 / ${value.proposals.rows} 行（其中名称冲突 ${value.proposals.conflicts} 组），待师傅或管理员整批采纳；已采纳规则 ${value.adoptedRules} 条，标准食材 ${value.standardIngredients.total} 个；人工逐行决定 ${value.humanDecisions} 条。归类批次 ${value.batches} 个。`, '',
     `## 未决项（${value.pending.length} 道菜）`, ''];
   for (const item of value.pending) {
     const dish = Object.entries(item.dish).map(([field, status]) => `${field}=${status}`).join('，');
@@ -286,7 +288,7 @@ async function main() {
     const open = state.batches.filter((_, index) => !existsSync(join(opts.dir, 'batches', pad(index + 1), 'receipt.json')));
     const dishes = open.reduce((sum, batch) => sum + batch.length, 0), registry = (await api(opts, 'GET', '/kitchen/registry')).items;
     const scope = { dishes, rows: open.reduce((sum, batch) => sum + batch.reduce((n, s) => n + s.rows.length, 0), 0), batches: open.length,
-      sent: '菜名、描述、各行名称/原话/预处理/rawText、每步不超过 240 字的做法；标准目录的标准名、身份属性与别名',
+      sent: '菜名、描述、各行名称/原话/预处理/rawText/食堂用量/厨房备注/切法、每步不超过 240 字的做法；标准目录的标准名、身份属性与别名',
       notSent: '来源网址、作者、原片、证据引文、审核记录、菜谱与行的 ID',
       registry: { records: registry.length, aliases: registry.reduce((n, item) => n + item.aliases.length, 0) },
       // Measured on the 88-dish acceptance copy: 7.65 USD, about 0.09 per dish; retries can add up to half again.

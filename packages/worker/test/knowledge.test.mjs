@@ -413,6 +413,18 @@ test('Mac recipe edits preserve exactly the hidden records from If-Match, includ
   assert.equal((await send(f,'POST',path+'/archive',{...buyer,body:{}})).status,403);
 });
 
+test('Mac purchase edits never change standard-ingredient bindings, and never drop them (ADR-0013 §6)',async()=>{
+  const kept='00000000-0000-4000-8000-00000000000a',other='00000000-0000-4000-8000-00000000000b',fresh='00000000-0000-4000-8000-00000000000c';
+  const pepper='11111111-1111-4111-8111-111111111111',forged='22222222-2222-4222-8222-222222222222';
+  const recipe={title:{zh:'胡椒豆腐'},recipeFormatVersion:'3',ingredients:[{id:kept,name:{zh:'白胡椒粉'},ingredientId:pepper},{id:other,name:{zh:'豆腐'}}],steps:[],sources:[],assets:[]};
+  const f=fixture(async()=>asJson({id,version:2,recipe},200,{'ETag':'"v2"'}),{LOCAL_REPOSITORY:{}});
+  const result=await send(f,'PUT','/knowledge/recipes/'+id,{role:'buyer',headers:{'If-Match':'"v2"','Idempotency-Key':'bind-save'},
+    body:{...recipe,ingredients:[{id:kept,name:{zh:'白胡椒粉（现磨）'}},{id:other,name:{zh:'豆腐'},ingredientId:forged},{id:fresh,name:{zh:'葱'},ingredientId:forged}]}});
+  assert.equal(result.status,200);
+  const sent=await f.seen.at(-1).json();
+  assert.deepEqual(sent.ingredients.map(row=>[row.id,row.name.zh,row.ingredientId]),[[kept,'白胡椒粉（现磨）',pepper],[other,'豆腐',undefined],[fresh,'葱',undefined]]);
+});
+
 test('Mac edits keep hidden notes on surviving row IDs and detach media from deleted steps', async () => {
   const removed = '00000000-0000-4000-8000-000000000001';
   const kept = '00000000-0000-4000-8000-000000000002';

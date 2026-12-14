@@ -53,7 +53,9 @@ test('the job sends only allowed fields, refuses off-contract answers, resumes a
   const saved = await (await fetch(`${base}/api/v1/recipes/${recipe.id}`)).json();
   assert.deepEqual(saved.recipe.ingredients.map(row => row.role), ['main', 'seasoning']);
   const report = JSON.parse(await readFile(join(planDir, 'report.json'), 'utf8'));
-  assert.equal(report.pending.length, 0);
+  // Roles and the dish class are done; the two new mappings wait for a chef or admin to adopt them (ADR-0013 §6).
+  assert.deepEqual(report.pending.flatMap(item => item.rows.map(row => row.ingredient)), ['proposed', 'proposed']);
+  assert.equal(report.proposals.groups, 2);
   assert.match(await readFile(join(planDir, 'report.md'), 'utf8'), /1 道已存菜，2 行食材/);
 
   await execute(process.execPath, args);

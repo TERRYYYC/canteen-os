@@ -112,7 +112,15 @@ export function restorePrivateFields(ctx: Ctx, value: unknown, version: number):
     // Match removeStep in the full editor. Preserve the asset and any video clip.
     return stepId !== undefined && !steps.has(stepId) ? { ...asset, role:"reference" } : value;
   });
-  const restored = { ...body, sources:saved.sources, assets };
+  // A Mac purchase account edits recipes but never their standard-ingredient bindings (ADR-0013 §6, bc59641): each
+  // row keeps the binding of the revision it edited, so a client that drops the field cannot drop a binding either.
+  const bindings = new Map((Array.isArray(saved.ingredients) ? saved.ingredients : []).map(value => [fields(value).id, fields(value).ingredientId]));
+  const ingredients = Array.isArray(body.ingredients) ? body.ingredients.map(value => {
+    const { ingredientId: _ignored, ...row } = fields(value);
+    const kept = bindings.get(row.id);
+    return kept === undefined ? row : { ...row, ingredientId: kept };
+  }) : body.ingredients;
+  const restored = { ...body, ...(ingredients === undefined ? {} : { ingredients }), sources:saved.sources, assets };
   if (saved.unknowns === undefined) return JSON.stringify(restored);
   if (!Array.isArray(saved.unknowns)) throw fail("upstream_error");
   // An explicit [] is required when the last attached note leaves this version.

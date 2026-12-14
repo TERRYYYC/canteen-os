@@ -9,25 +9,25 @@
  "note": "Real 05 output on synthetic recipes. Read GET /knowledge/recipes/:id/revisions/:version/eligibility (exact version) or the eligibility block of GET /knowledge/kitchen/catalog (current versions). Use a judgment only when status is valid; pass ?fingerprint= at adoption to recheck it.",
  "cases": {
   "skin": {
-   "recipeId": "15e4d55d-2b47-4d7e-a6c6-cb3fed1ef6c7",
+   "recipeId": "5408a8e2-d420-4892-a888-6fe178aecf4d",
    "title": {
     "zh": "合成样例·麻糍皮（商用蒸制及搅打）"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "15e4d55d-2b47-4d7e-a6c6-cb3fed1ef6c7",
+    "recipeId": "5408a8e2-d420-4892-a888-6fe178aecf4d",
     "version": 2,
-    "basisFingerprint": "0757b2f075b7ab75d6b28bae542bb74a38fe77d5699cb96a28768647ea5ef242",
+    "basisFingerprint": "6609160564766488ddf34dbd24b82830375917d6fce78ecaedfe21e43a5b8c74",
     "status": "valid",
     "standalone": false,
     "containsAnimalIngredients": false,
     "meatSlotEligible": false,
-    "animalBasis": "糯米粉、白糖、玉米淀粉、水均为植物或水，步骤未加动物配料",
+    "animalBasis": "糯米粉、白糖、玉米淀粉、水四行均为植物或水，步骤中没有加入动物配料",
     "conflicts": [],
     "course": "side",
     "composition": "vegetable",
     "classification": {
-     "fingerprint": "0757b2f075b7ab75d6b28bae542bb74a38fe77d5699cb96a28768647ea5ef242",
+     "fingerprint": "6609160564766488ddf34dbd24b82830375917d6fce78ecaedfe21e43a5b8c74",
      "course": {
       "value": "side",
       "status": "classified",
@@ -42,135 +42,135 @@
    }
   },
   "cucumber": {
-   "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+   "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
    "title": {
     "zh": "合成样例·凉拌黄瓜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 2,
-    "basisFingerprint": "5c796706967ac1ec46f6f1352576112d5e5caccd0b5c6d5b7973ef858adda6d2",
+    "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": false,
     "meatSlotEligible": false,
-    "animalBasis": "黄瓜、蒜、盐、白醋、香油、白糖均为植物或矿物，步骤未加动物配料",
+    "animalBasis": "黄瓜、蒜、盐、白醋、香油、白糖均为植物或矿物，步骤中没有加入动物配料",
     "conflicts": [],
     "course": "side",
     "composition": "vegetable",
     "classification": {
-     "fingerprint": "5c796706967ac1ec46f6f1352576112d5e5caccd0b5c6d5b7973ef858adda6d2",
+     "fingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，凉菜，以黄瓜为主无肉"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，没有肉"
      },
      "composition": {
       "value": "vegetable",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，凉菜，以黄瓜为主无肉"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，没有肉"
      }
     }
    }
   },
   "shrimpSide": {
-   "recipeId": "e55da1a0-42ec-4b9f-a015-5c01f9dc5138",
+   "recipeId": "44cd5eec-a66f-46c7-ae6b-d116df34b4aa",
    "title": {
     "zh": "合成样例·虾皮拌菠菜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "e55da1a0-42ec-4b9f-a015-5c01f9dc5138",
+    "recipeId": "44cd5eec-a66f-46c7-ae6b-d116df34b4aa",
     "version": 2,
-    "basisFingerprint": "a5dd00d035fb780717d6d7caebcb6a2fbb1cfccb8f74d3d8239239ad0ab21cbe",
+    "basisFingerprint": "8fda896d72de328b05999d0e2e3dc30923e720a3c399daedd11c978afb7bdf86",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": true,
     "meatSlotEligible": false,
-    "animalBasis": "r2「虾皮」，步骤「加入虾皮」",
+    "animalBasis": "r2「虾皮」属于水产",
     "conflicts": [],
     "course": "side",
     "composition": "mixed",
     "classification": {
-     "fingerprint": "a5dd00d035fb780717d6d7caebcb6a2fbb1cfccb8f74d3d8239239ad0ab21cbe",
+     "fingerprint": "8fda896d72de328b05999d0e2e3dc30923e720a3c399daedd11c978afb7bdf86",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "「虾皮拌菠菜」凉菜，菠菜为主，虾皮为菜名主料之一"
+      "basis": "「虾皮拌菠菜」是凉拌小菜，大量菠菜配少量虾皮，属于少量荤料配大量素菜"
      },
      "composition": {
       "value": "mixed",
       "status": "classified",
       "origin": "ai",
-      "basis": "「虾皮拌菠菜」凉菜，菠菜为主，虾皮为菜名主料之一"
+      "basis": "「虾皮拌菠菜」是凉拌小菜，大量菠菜配少量虾皮，属于少量荤料配大量素菜"
      }
     }
    }
   },
   "unclearSoup": {
-   "recipeId": "caa680a1-6b9f-43e0-88ca-f6fb9e06ed53",
+   "recipeId": "7f0354b1-49f9-4eff-95ae-42e3067df109",
    "title": {
     "zh": "合成样例·清汤萝卜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "caa680a1-6b9f-43e0-88ca-f6fb9e06ed53",
+    "recipeId": "7f0354b1-49f9-4eff-95ae-42e3067df109",
     "version": 2,
-    "basisFingerprint": "e727543c2d5e76d362ce8342bdf560c3591759192f202ba8173f8ddfdfa820f5",
+    "basisFingerprint": "621c846e395bd6e94764e5807d5fe6ca4129d11b5d7c09b8c0fc8042dfac293c",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": null,
     "meatSlotEligible": null,
-    "animalBasis": "r2「高汤（成分未说明）」无法确认是否含动物原料",
+    "animalBasis": "r2「高汤（成分未说明）」看不出是否含骨汤或鸡汤",
     "conflicts": [],
     "course": "soup",
     "composition": "vegetable",
     "classification": {
-     "fingerprint": "e727543c2d5e76d362ce8342bdf560c3591759192f202ba8173f8ddfdfa820f5",
+     "fingerprint": "621c846e395bd6e94764e5807d5fe6ca4129d11b5d7c09b8c0fc8042dfac293c",
      "course": {
       "value": "soup",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「清汤萝卜」，高汤煮萝卜片，以萝卜为主体"
+      "basis": "「清汤萝卜」以高汤煮萝卜片，成菜以汤为主，主体是白萝卜"
      },
      "composition": {
       "value": "vegetable",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「清汤萝卜」，高汤煮萝卜片，以萝卜为主体"
+      "basis": "「清汤萝卜」以高汤煮萝卜片，成菜以汤为主，主体是白萝卜"
      }
     }
    }
   },
   "jia": {
-   "recipeId": "d7534751-53b1-470f-9225-8b210bc3b670",
+   "recipeId": "c9a98c78-7fe9-4c90-bc2f-f3b3b4c79a26",
    "title": {
     "zh": "合成样例·甲·芥末老虎菜"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "d7534751-53b1-470f-9225-8b210bc3b670",
+    "recipeId": "c9a98c78-7fe9-4c90-bc2f-f3b3b4c79a26",
     "version": 2,
-    "basisFingerprint": "706d4806a023ccbec5788edda5e654e7615810a4e3eeb5e1d1431dbd7ad44e1b",
+    "basisFingerprint": "3a6f41f1b4ebf015fdd2c7bedce44a1211b45234083417e9d320a2d405eda11d",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": true,
     "meatSlotEligible": false,
-    "animalBasis": "r4「虾皮」，步骤「撒少许虾皮提鲜」",
+    "animalBasis": "r4「虾皮」属于水产，步骤写「撒少许虾皮提鲜」",
     "conflicts": [],
     "course": "side",
     "composition": "meat",
     "classification": {
-     "fingerprint": "706d4806a023ccbec5788edda5e654e7615810a4e3eeb5e1d1431dbd7ad44e1b",
+     "fingerprint": "3a6f41f1b4ebf015fdd2c7bedce44a1211b45234083417e9d320a2d405eda11d",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "「芥末老虎菜」凉菜，以青椒黄瓜香菜为主，撒少许虾皮"
+      "basis": "「芥末老虎菜」是凉拌菜，以青椒、黄瓜、香菜为主，另撒少许虾皮，属于少量荤料配大量素菜"
      },
      "composition": {
       "value": "meat",
@@ -181,30 +181,30 @@
    }
   },
   "yi": {
-   "recipeId": "95ab04c1-5b23-4301-b653-1db7a1f9a1c9",
+   "recipeId": "20b8fc7e-04af-4fb3-995e-436b25ca79aa",
    "title": {
     "zh": "合成样例·乙·韭菜土豆丝拌牛肉"
    },
    "version": 2,
    "eligibility": {
-    "recipeId": "95ab04c1-5b23-4301-b653-1db7a1f9a1c9",
+    "recipeId": "20b8fc7e-04af-4fb3-995e-436b25ca79aa",
     "version": 2,
-    "basisFingerprint": "e010acc5203dfb0afe3e57090ad3ab1f3fa690e3b73485aa0de75d3e56fd5434",
+    "basisFingerprint": "6d4b31fda9eca6ed3a0818db26148afe5e2e812eff0ba65c47ff1abeb158025e",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": true,
     "meatSlotEligible": true,
-    "animalBasis": "r1「牛腱」为牛肉",
+    "animalBasis": "r1「牛腱」卤熟切片作主料，是畜肉",
     "conflicts": [],
-    "course": "main",
+    "course": "side",
     "composition": "meat",
     "classification": {
-     "fingerprint": "e010acc5203dfb0afe3e57090ad3ab1f3fa690e3b73485aa0de75d3e56fd5434",
+     "fingerprint": "6d4b31fda9eca6ed3a0818db26148afe5e2e812eff0ba65c47ff1abeb158025e",
      "course": {
-      "value": "main",
+      "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "步骤称「牛腱卤熟切片，作为主料」，以牛肉为主"
+      "basis": "「韭菜土豆丝拌牛肉」是凉拌菜，牛腱「作为主料」，土豆丝和韭菜同为主体，荤素都是主体"
      },
      "composition": {
       "value": "meat",
@@ -220,9 +220,9 @@
    "change": "只改「白醋」行的预处理，加入虾皮",
    "derivedVersion": 3,
    "beforeRejudge": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 3,
-    "basisFingerprint": "8dd9126d1bac8486e1af3e561e71e923c739460167c4f3f618154e776573c627",
+    "basisFingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
     "status": "stale",
     "standalone": null,
     "containsAnimalIngredients": null,
@@ -231,7 +231,7 @@
     "course": null,
     "composition": null,
     "classification": {
-     "fingerprint": "8dd9126d1bac8486e1af3e561e71e923c739460167c4f3f618154e776573c627",
+     "fingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
      "course": {
       "value": null,
       "status": "stale",
@@ -246,9 +246,9 @@
    },
    "judgedVersion": 3,
    "afterRejudge": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 3,
-    "basisFingerprint": "8dd9126d1bac8486e1af3e561e71e923c739460167c4f3f618154e776573c627",
+    "basisFingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": true,
@@ -256,48 +256,48 @@
     "animalBasis": "白醋行预处理写「加入一勺虾皮同拌」，虾皮属水产",
     "conflicts": [],
     "course": "side",
-    "composition": "vegetable",
+    "composition": "mixed",
     "classification": {
-     "fingerprint": "8dd9126d1bac8486e1af3e561e71e923c739460167c4f3f618154e776573c627",
+     "fingerprint": "bcb4ce2d45272b0833d1960f114ae8b236c391f0183359ade012ad5efd03b9a7",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，以黄瓜为主体，属凉菜；白醋行预处理里的一勺虾皮只是少量配料"
+      "basis": "凉拌黄瓜为凉菜，以黄瓜为主体；白醋行预处理写「加入一勺虾皮同拌」，少量虾皮配大量素菜"
      },
      "composition": {
-      "value": "vegetable",
+      "value": "mixed",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，以黄瓜为主体，属凉菜；白醋行预处理里的一勺虾皮只是少量配料"
+      "basis": "凉拌黄瓜为凉菜，以黄瓜为主体；白醋行预处理写「加入一勺虾皮同拌」，少量虾皮配大量素菜"
      }
     }
    },
    "originalStillValid": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 2,
-    "basisFingerprint": "5c796706967ac1ec46f6f1352576112d5e5caccd0b5c6d5b7973ef858adda6d2",
+    "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": false,
     "meatSlotEligible": false,
-    "animalBasis": "黄瓜、蒜、盐、白醋、香油、白糖均为植物或矿物，步骤未加动物配料",
+    "animalBasis": "黄瓜、蒜、盐、白醋、香油、白糖均为植物或矿物，步骤中没有加入动物配料",
     "conflicts": [],
     "course": "side",
     "composition": "vegetable",
     "classification": {
-     "fingerprint": "5c796706967ac1ec46f6f1352576112d5e5caccd0b5c6d5b7973ef858adda6d2",
+     "fingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，凉菜，以黄瓜为主无肉"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，没有肉"
      },
      "composition": {
       "value": "vegetable",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，凉菜，以黄瓜为主无肉"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，没有肉"
      }
     }
    }
@@ -306,9 +306,9 @@
    "change": "只改第 2 步，加入肉末",
    "derivedVersion": 4,
    "beforeRejudge": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 4,
-    "basisFingerprint": "17d4f8f60b1984b56308e40f6cb67a3415e7af69de0e5e4ffffa1fa27f388aae",
+    "basisFingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
     "status": "stale",
     "standalone": null,
     "containsAnimalIngredients": null,
@@ -317,7 +317,7 @@
     "course": null,
     "composition": null,
     "classification": {
-     "fingerprint": "17d4f8f60b1984b56308e40f6cb67a3415e7af69de0e5e4ffffa1fa27f388aae",
+     "fingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
      "course": {
       "value": null,
       "status": "stale",
@@ -332,58 +332,58 @@
    },
    "judgedVersion": 4,
    "afterRejudge": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 4,
-    "basisFingerprint": "17d4f8f60b1984b56308e40f6cb67a3415e7af69de0e5e4ffffa1fa27f388aae",
+    "basisFingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": true,
     "meatSlotEligible": false,
-    "animalBasis": "用料行均为植物或调味料，但步骤「加入……炒香的肉末拌匀」加入了肉末",
+    "animalBasis": "用料行无动物配料，但步骤「加入…炒香的肉末拌匀」加入了肉末",
     "conflicts": [],
     "course": "side",
     "composition": "mixed",
     "classification": {
-     "fingerprint": "17d4f8f60b1984b56308e40f6cb67a3415e7af69de0e5e4ffffa1fa27f388aae",
+     "fingerprint": "4d3b0b0bb753639df2b860e1a382b51d2541c019169e75f43e730adb9f1521c2",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "「凉拌黄瓜」是凉菜，属配菜；步骤加入「炒香的肉末」拌匀，属少量肉末配大量黄瓜"
+      "basis": "菜名「凉拌黄瓜」属凉菜，以黄瓜为主体，步骤中又拌入「炒香的肉末」，属少量肉末配大量素菜"
      },
      "composition": {
       "value": "mixed",
       "status": "classified",
       "origin": "ai",
-      "basis": "「凉拌黄瓜」是凉菜，属配菜；步骤加入「炒香的肉末」拌匀，属少量肉末配大量黄瓜"
+      "basis": "菜名「凉拌黄瓜」属凉菜，以黄瓜为主体，步骤中又拌入「炒香的肉末」，属少量肉末配大量素菜"
      }
     }
    },
    "originalStillValid": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 2,
-    "basisFingerprint": "5c796706967ac1ec46f6f1352576112d5e5caccd0b5c6d5b7973ef858adda6d2",
+    "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": false,
     "meatSlotEligible": false,
-    "animalBasis": "黄瓜、蒜、盐、白醋、香油、白糖均为植物或矿物，步骤未加动物配料",
+    "animalBasis": "黄瓜、蒜、盐、白醋、香油、白糖均为植物或矿物，步骤中没有加入动物配料",
     "conflicts": [],
     "course": "side",
     "composition": "vegetable",
     "classification": {
-     "fingerprint": "5c796706967ac1ec46f6f1352576112d5e5caccd0b5c6d5b7973ef858adda6d2",
+     "fingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，凉菜，以黄瓜为主无肉"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，没有肉"
      },
      "composition": {
       "value": "vegetable",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，凉菜，以黄瓜为主无肉"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，没有肉"
      }
     }
    }
@@ -392,9 +392,9 @@
    "change": "单独新增一行猪肉末",
    "derivedVersion": 5,
    "beforeRejudge": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 5,
-    "basisFingerprint": "e49b2388bccc556dd17a62ad37fc707aae698d712ff3da550e0fe63bc495ab41",
+    "basisFingerprint": "c2a4e2b76d52d061ac83509d1d6de5b7a13bba2583b44c0a8d0fcf4e8877341b",
     "status": "stale",
     "standalone": null,
     "containsAnimalIngredients": null,
@@ -403,7 +403,7 @@
     "course": null,
     "composition": null,
     "classification": {
-     "fingerprint": "e49b2388bccc556dd17a62ad37fc707aae698d712ff3da550e0fe63bc495ab41",
+     "fingerprint": "c2a4e2b76d52d061ac83509d1d6de5b7a13bba2583b44c0a8d0fcf4e8877341b",
      "course": {
       "value": null,
       "status": "stale",
@@ -418,58 +418,58 @@
    },
    "judgedVersion": 6,
    "afterRejudge": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 6,
-    "basisFingerprint": "4213d5a673a7ec1ff3b7b56ee961f6cac53788b8eeb1dff26d5494647c9bc5f1",
+    "basisFingerprint": "98a5992a88e77d5e002811b42a48a058f29aa8cabf1930757599a0d455c71798",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": true,
     "meatSlotEligible": false,
-    "animalBasis": "用料行「猪肉末」（炒香）是猪肉，虽然步骤里没写加入，但它列在用料中",
+    "animalBasis": "用料行「猪肉末」预处理写「炒香」，属于肉类配料",
     "conflicts": [],
     "course": "side",
     "composition": "mixed",
     "classification": {
-     "fingerprint": "4213d5a673a7ec1ff3b7b56ee961f6cac53788b8eeb1dff26d5494647c9bc5f1",
+     "fingerprint": "98a5992a88e77d5e002811b42a48a058f29aa8cabf1930757599a0d455c71798",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "「凉拌黄瓜」是凉菜，黄瓜为主体，另有「猪肉末」一行，属少量肉末配大量素菜"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，用料另列「猪肉末」炒香，属于少量肉末配大量素菜；但步骤未写何时加入肉末"
      },
      "composition": {
       "value": "mixed",
       "status": "classified",
       "origin": "ai",
-      "basis": "「凉拌黄瓜」是凉菜，黄瓜为主体，另有「猪肉末」一行，属少量肉末配大量素菜"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，用料另列「猪肉末」炒香，属于少量肉末配大量素菜；但步骤未写何时加入肉末"
      }
     }
    },
    "originalStillValid": {
-    "recipeId": "ba879073-2a92-40e6-a6dd-6116e72cd85c",
+    "recipeId": "c630c283-39c6-4370-869d-aa482d63d754",
     "version": 2,
-    "basisFingerprint": "5c796706967ac1ec46f6f1352576112d5e5caccd0b5c6d5b7973ef858adda6d2",
+    "basisFingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
     "status": "valid",
     "standalone": true,
     "containsAnimalIngredients": false,
     "meatSlotEligible": false,
-    "animalBasis": "黄瓜、蒜、盐、白醋、香油、白糖均为植物或矿物，步骤未加动物配料",
+    "animalBasis": "黄瓜、蒜、盐、白醋、香油、白糖均为植物或矿物，步骤中没有加入动物配料",
     "conflicts": [],
     "course": "side",
     "composition": "vegetable",
     "classification": {
-     "fingerprint": "5c796706967ac1ec46f6f1352576112d5e5caccd0b5c6d5b7973ef858adda6d2",
+     "fingerprint": "d22eec403d9148ba66fb076975f9ff406d10ba1a921a17031af440e4125ab23e",
      "course": {
       "value": "side",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，凉菜，以黄瓜为主无肉"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，没有肉"
      },
      "composition": {
       "value": "vegetable",
       "status": "classified",
       "origin": "ai",
-      "basis": "菜名「凉拌黄瓜」，凉菜，以黄瓜为主无肉"
+      "basis": "「凉拌黄瓜」是凉菜，以黄瓜为主，没有肉"
      }
     }
    }
