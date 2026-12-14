@@ -82,7 +82,7 @@ export class KitchenCatalog {
       .map(row => `source:${row.source_item_id}`)];
   }
   latestRow(rowId, field, fingerprint, lineages) {
-    return this.repo.one(`SELECT value,basis,batch_id FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
+    return this.repo.one(`SELECT value,basis,batch_id,subject_kind,subject_id,subject_version,subject_digest FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
       ORDER BY rowid DESC LIMIT 1`, rowId, field, fingerprint, ...lineages);
   }
   // A person's explicit choice for one row (bind, or explicitly not bind), traced by lineage and row id, never by
@@ -139,9 +139,9 @@ export class KitchenCatalog {
       // A role is AI's own only if the job wrote it; then it is judged again once its basis changes. A person's role, or
       // one of unknown origin, is kept, even when an answer happens to agree.
       if (field === 'role' && !aiFilled) return { value: documentValue, status: 'kept', origin: null };
-      // AI's own role counts as current only if judged on this row's words in this same dish, steps and other rows included
-      // (the result records that context; results from before carry none and are held to the row alone).
-      const judgedIn = field === 'role' && context && basis?.context ? basis.context === context : true;
+      // AI's own role counts as current only if judged on this row's words in this same dish, steps and other rows included:
+      // the dish context of the exact document the job judged, read back from the result's subject (old results too).
+      const judgedIn = field === 'role' && context && result ? roleContext(this.judgedDocument(result) ?? {}) === context : true;
       if (result?.value === documentValue && judgedIn) return { value: documentValue, status: 'classified', origin: 'ai' };
       if (field === 'role' && (!result || !judgedIn)) return { value: documentValue, status: 'stale', origin: 'ai' };
       return { value: documentValue, status: 'kept', origin: null };
@@ -245,6 +245,15 @@ export class KitchenCatalog {
   }
   // The row ids, in order, of the exact subject a result was recorded on (a saved revision or an immutable candidate).
   judgedDocument(result) {
+    const key = `${result.subject_kind}:${result.subject_id}@${result.subject_version ?? result.subject_digest}`;
+    if (this.documentCache?.has(key)) return this.documentCache.get(key);
+    const recipe = this.readDocument(result);
+    this.documentCache ??= new Map();
+    if (this.documentCache.size > 2000) this.documentCache.clear();
+    this.documentCache.set(key, recipe);
+    return recipe;
+  }
+  readDocument(result) {
     const source = result.subject_kind === 'recipe'
       ? this.repo.one('SELECT document FROM recipe_revisions WHERE recipe_id=? AND version=?', result.subject_id, result.subject_version)
       : this.repo.one('SELECT document FROM favorite_candidates WHERE id=?', result.subject_id);
@@ -446,7 +455,7 @@ export class KitchenCatalog {
       const lineages = this.lineagesOf(target), hasRole = Boolean(row.role && row.role !== 'unspecified');
       const roleBefore = target.kind === 'candidate' ? null : this.rowField(row.id, 'role', result.fingerprint, hasRole ? row.role : null, lineages,
         this.aiFilledRoles(target.subject.recipeId, target.subject.version).has(row.id), roleContext(target.recipe));
-      this.insertResult(ctx, target, row.id, 'role', role, result.fingerprint, { text: result.roleBasis, context: roleContext(target.recipe) });
+      this.insertResult(ctx, target, row.id, 'role', role, result.fingerprint, { text: result.roleBasis });
       this.insertResult(ctx, target, row.id, 'ingredient', ingredientId, result.fingerprint,
         { outcome: binding.outcome, identity: result.identity, ...(binding.key ? { key: binding.key } : {}), ...(binding.conflictWith ? { conflictWith: binding.conflictWith } : {}) });
       if (ingredientId) {
