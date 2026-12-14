@@ -54,9 +54,20 @@ export class Repository {
     const params = [];
     if (q) {
       const needle = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+      // A machine translation of the current title or an ingredient name also matches, borrowed only from this
+      // recipe's own or older revisions and the candidate it was saved from, and only while its source still matches.
       where.push(`(EXISTS (SELECT 1 FROM json_each(r.title) t WHERE t.value LIKE ? ESCAPE '\\') OR EXISTS
-        (SELECT 1 FROM recipe_ingredients ri, json_each(ri.name) n WHERE ri.recipe_id=r.id AND n.value LIKE ? ESCAPE '\\'))`);
-      params.push(needle, needle);
+        (SELECT 1 FROM recipe_ingredients ri, json_each(ri.name) n WHERE ri.recipe_id=r.id AND n.value LIKE ? ESCAPE '\\') OR EXISTS
+        (SELECT 1 FROM content_translations ct JOIN content_translation_batches cb
+          ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
+          WHERE instr(kb_fold(ct.text), ?) > 0
+            AND ((ct.subject_kind='recipe' AND ct.subject_id=r.id AND CAST(ct.subject_version AS INTEGER) <= r.version)
+              OR (ct.subject_kind='candidate' AND EXISTS (SELECT 1 FROM favorite_candidates fc WHERE fc.id=ct.subject_id
+                AND fc.digest=ct.subject_version AND fc.recipe_id=r.id AND fc.status='approved' AND fc.recipe_version<=r.version)))
+            AND ((ct.target_kind='recipe' AND ct.field='title' AND ct.source_hash=kb_fingerprint('title', json_extract(r.title,'$.zh'), ''))
+              OR (ct.target_kind='ingredient' AND ct.field='name' AND EXISTS (SELECT 1 FROM recipe_ingredients tri
+                WHERE tri.recipe_id=r.id AND tri.id=ct.target_id AND ct.source_hash=kb_fingerprint('name', json_extract(tri.name,'$.zh'), ''))))))`);
+      params.push(needle, needle, q.normalize('NFKC').toLowerCase());
     }
     if (tag) { where.push('EXISTS (SELECT 1 FROM json_each(r.tags) t WHERE t.value=?)'); params.push(tag); }
     if (after) { where.push('(r.updated_at<? OR (r.updated_at=? AND r.id<?))'); params.push(after.time, after.time, after.id); }

@@ -92,6 +92,9 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   "GET /shopping-lists": ["chef", "buyer", "admin"],
   "GET /changes": ["chef", "buyer", "admin"],
   "POST /translate": ["chef", "admin"],
+  "GET /translation-packs": ["chef", "buyer", "admin"],
+  "GET /translation-packs/status": ["chef", "buyer", "admin"],
+  "POST /translation-packs": ["chef", "admin"],
   "POST /image/:kind/:id": ["chef", "admin"],
 };
 
@@ -100,7 +103,7 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
 const LOCAL_TEAM = new Set([
   "POST /plan/:planId", "POST /publish",
   "POST /ingredient/:id", "POST /dish/:id/draft", "POST /dish/:id",
-  "POST /image/:kind/:id", "POST /translate",
+  "POST /image/:kind/:id", "POST /translate", "POST /translation-packs",
   "POST /knowledge-materializations/recipes/:id", "POST /knowledge-materializations/:id",
   "GET /knowledge/recipes", "GET /knowledge/recipes/:id", "GET /knowledge/recipes/:id/revisions",
   "GET /knowledge/recipes/:id/revisions/:version", "GET /knowledge/recipes/:id/revisions/:version/adoption",

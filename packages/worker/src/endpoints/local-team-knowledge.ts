@@ -13,6 +13,43 @@ function pick(value: unknown, ...keys: string[]): Fields {
   return Object.fromEntries(keys.filter(key => Object.hasOwn(data, key)).map(key => [key, data[key]]));
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ROW_FIELDS = ["name", "preparation", "amount", "kitchenNote", "size"];
+// ADR-0013 §3: machine translations beside the document. Only their known shape passes; anything else is dropped.
+function languages(value: unknown): Fields | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Fields = {};
+  for (const lang of ["en", "uk"]) {
+    const entry = (value as Fields)[lang] as Fields | undefined;
+    if (entry && typeof entry === "object" && typeof entry.text === "string" && entry.text.length <= 20000 && entry.origin === "machine") out[lang] = { text: entry.text, origin: "machine" };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+function rows(value: unknown, fieldNames: string[]): Fields | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Fields = {};
+  for (const [id, fieldsOf] of Object.entries(value as Fields)) {
+    if (!UUID.test(id) || !fieldsOf || typeof fieldsOf !== "object") continue;
+    const kept = Object.fromEntries(fieldNames.flatMap(name => { const v = languages((fieldsOf as Fields)[name]); return v ? [[name, v]] : []; }));
+    if (Object.keys(kept).length) out[id] = kept;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+export function translations(value: unknown): Fields | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const data = value as Fields;
+  const out: Fields = {};
+  for (const key of ["title", "description"]) { const v = languages(data[key]); if (v) out[key] = v; }
+  const ingredients = rows(data.ingredients, ROW_FIELDS), steps = rows(data.steps, ["text"]);
+  if (ingredients) out.ingredients = ingredients;
+  if (steps) out.steps = steps;
+  return Object.keys(out).length ? out : undefined;
+}
+const withTranslations = (target: Fields, source: unknown): Fields => {
+  const value = translations((source as Fields | undefined)?.translations);
+  return value ? { ...target, translations: value } : target;
+};
+
 function recipe(value: unknown) {
   return pick(value, "recipeFormatVersion", "title", "description", "tags", "baseServings", "ingredients", "steps");
 }
@@ -28,7 +65,7 @@ export function teamView(endpoint: string, value: unknown, ok: boolean): unknown
   };
   switch (endpoint) {
     case "GET /knowledge/recipes":
-      return { items: items(row => pick(row, "id", "version", "title", "description", "tags", "updatedAt")), nextCursor: data.nextCursor };
+      return { items: items(row => withTranslations(pick(row, "id", "version", "title", "description", "tags", "updatedAt"), row)), nextCursor: data.nextCursor };
     case "GET /knowledge/recipes/:id/revisions":
       return { items: items(row => pick(row, "version", "createdAt")) };
     case "GET /knowledge/recipes/:id/revisions/:version/adoption":
@@ -38,16 +75,16 @@ export function teamView(endpoint: string, value: unknown, ok: boolean): unknown
     case "PUT /knowledge/recipes/:id":
     case "GET /knowledge/recipes/:id":
     case "GET /knowledge/recipes/:id/revisions/:version":
-      return { ...pick(data, "id", "version", "createdAt", "updatedAt", "archivedAt"), recipe: recipe(data.recipe),
-        douyinUrl: recipeDouyinUrl(fields(data.recipe).sources, data.sourceRecords) };
+      return withTranslations({ ...pick(data, "id", "version", "createdAt", "updatedAt", "archivedAt"), recipe: recipe(data.recipe),
+        douyinUrl: recipeDouyinUrl(fields(data.recipe).sources, data.sourceRecords) }, data);
     case "GET /knowledge/favorites/items":
       return { items: items(row => ({
         douyinUrl: favoriteDouyinUrl(fields(row)),
-        candidateSummary: pick(fields(row).candidateSummary, "candidateId", "title", "status", "ingredientCount", "stepCount"),
+        candidateSummary: withTranslations(pick(fields(row).candidateSummary, "candidateId", "title", "status", "ingredientCount", "stepCount"), fields(row).candidateSummary),
       })), nextCursor: data.nextCursor };
     case "GET /knowledge/favorites/candidates/:id":
     case "POST /knowledge/favorites/candidates/:id/review":
-      return { ...pick(data, "id", "status", "recipeId", "recipeVersion"), recipe: recipe(data.recipe) };
+      return withTranslations({ ...pick(data, "id", "status", "recipeId", "recipeVersion"), recipe: recipe(data.recipe) }, data);
     default:
       throw fail("forbidden");
   }

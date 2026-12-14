@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, chmodSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { fingerprint } from './content-locator.mjs';
 
 export function transaction(db, fn, write = true) {
   db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN');
@@ -46,6 +47,11 @@ export function openDatabase(dbPath, migrationsDir = fileURLToPath(new URL('../.
     const sqliteVersion = db.prepare('SELECT sqlite_version() AS version').get().version;
     assertSQLiteVersion(sqliteVersion);
     db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA synchronous=FULL;');
+    // Search helpers (ADR-0013 §3): SQLite lower() folds ASCII only, so Ukrainian matching uses JavaScript case folding;
+    // the fingerprint lets a query check that a borrowed translation still matches the current source text.
+    db.function('kb_fingerprint', { deterministic: true }, (field, source, context) =>
+      fingerprint(String(field), typeof source === 'string' ? source.trim() : '', typeof context === 'string' ? context.trim() : ''));
+    db.function('kb_fold', { deterministic: true }, value => typeof value === 'string' ? value.normalize('NFKC').toLowerCase() : null);
     if (db.prepare('PRAGMA journal_mode=WAL').get().journal_mode !== 'wal') throw new Error('SQLite WAL mode unavailable');
     const files = readdirSync(migrationsDir).filter(name => /^\d{3}_[a-z0-9_]+\.sql$/.test(name)).sort();
     if (!files.length) throw new Error('No bundled migrations');

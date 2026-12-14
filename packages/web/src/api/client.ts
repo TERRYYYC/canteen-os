@@ -82,7 +82,13 @@ export interface AdminApi {
   getPublishLatest(): Promise<PublishProgress>;
   /** POST /rollback/:sha（只有 admin 令牌）；回退不自动发布 */
   rollback(sha: string): Promise<RollbackResult>;
+  /**
+   * GET /translation-packs/status 或 POST /translation-packs（ADR-0013 §3）：dryRun 只读，数出哪些固定菜谱的同版译文包有变化；否则一次提交写入，
+   * 之后作为普通改动出现在待发布列表里。模拟模式没有这一项。
+   */
+  translationPacks?(dryRun: boolean): Promise<TranslationPackSummary>;
 }
+export interface TranslationPackSummary { commit: string; written: boolean; changed: number; dishes: { dishRef: string; entries: number; changed: boolean; unavailable?: true }[] }
 
 // ---------------------------------------------------------------------------
 // 真实 HTTP 实现（#27 前置；端点、请求体、响应体、错误形状以 packages/worker/src 为准）
@@ -186,6 +192,13 @@ export class HttpAdminApi implements AdminApi {
   // —— 辅助写 ——
 
   /** POST /translate（worker translate.ts）：请求 `{ text, targets }`，响应 `{ translations: { en?, uk? } }` → 只返回 translations */
+  async translationPacks(dryRun: boolean): Promise<TranslationPackSummary> {
+    // The check is a read (GET); only writing the packs is a POST that creates a commit.
+    const body = await this.request<TranslationPackSummary & { ok: true }>(dryRun ? { method: "GET", path: "/translation-packs/status" } : { method: "POST", path: "/translation-packs", json: {} });
+    if (typeof body.commit !== "string" || typeof body.changed !== "number" || !Array.isArray(body.dishes)) throw new ApiError(502, "bad_response", "");
+    return stripOk(body);
+  }
+
   async translate(zh: string, targets?: ReadonlyArray<"en" | "uk">): Promise<Translation> {
     const json: { text: string; targets?: string[] } = { text: zh };
     if (targets) json.targets = [...targets];
@@ -368,6 +381,7 @@ export function withReadCache(inner: AdminApi, session?: SessionBoundary): Admin
     getPublish: (runId) => afterProgress(inner.getPublish(runId)),
     getPublishLatest: () => afterProgress(inner.getPublishLatest()),
     rollback: (sha) => afterWrite(inner.rollback(sha)),
+    ...(inner.translationPacks ? { translationPacks: (dryRun: boolean) => dryRun ? inner.translationPacks!(true) : afterWrite(inner.translationPacks!(false)) } : {}),
   };
 }
 

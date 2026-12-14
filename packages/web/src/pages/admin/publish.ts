@@ -32,6 +32,7 @@ import { registerAuxiliaryEdits, type AuxiliaryEditHandle, type AuxiliaryOperati
 import type { ChangeItem, Changes, PublishProgress, PublishRecord, PublishResult, PublishStep, PublishStepKey } from "../../api/types";
 import { ApiError, isApiError } from "../../api/types";
 import { h, replace } from "../../dom";
+import { translationPackPanel } from './publish-translations';
 import {pick,type Lang,type TParams} from "../../i18n";
 import type { PageCtx } from "../../types";
 import { adminHref } from "../admin";
@@ -1078,7 +1079,9 @@ export function render(el: HTMLElement, ctx: PageCtx, rest: string): void {
   const progressBox = h("div", { class: "adm-pub-section adm-pub-progress-box" });
   const logBox = h("div", { class: "adm-pub-section adm-pub-log" });
   const planContext = ctx.refreshLocalPublication ? null : h('div', { class: 'adm-pub-plan-context' });
-  const root = h("div", { class: "adm adm-pub" }, topBar({ back, title: tt(lang, "pub.title"), actions: [btn] }), planContext, notices, changesBox, progressBox, logBox);
+  // ADR-0013 §3: new same-version translations become a saved change, reviewed in the list below before publishing.
+  const translations = translationPackPanel(owner.api, lang, () => void loadChanges(true), () => live() === v);
+  const root = h("div", { class: "adm adm-pub" }, topBar({ back, title: tt(lang, "pub.title"), actions: [btn] }), planContext, notices, translations, changesBox, progressBox, logBox);
   if(plan.id)planContext?.append(h('p',{class:'muted'},word(lang,'当前计划：','Current plan: ','Поточний план: '),h('a',{href:adminHref('plan',plan.id)},pick(plan.name,lang)||teamText(lang,'plan'))));
   if(ctx.publication)planContext?.append(h('p',{class:'muted'},word(lang,'当前页面载入的资料生成于 ','Loaded page data was built at ','Дані поточної сторінки створено '),fmtWhen(ctx.publication.manifest.builtAt,lang),word(lang,'；与线上状态分别核对。','; verify live status separately.','; стан онлайн перевіряється окремо.')));
   replace(el, root);

@@ -1,5 +1,5 @@
 import { h } from '../../../dom';
-import { LANG_NAME, type Lang } from '../../../i18n';
+import { getLang, LANG_NAME, type Lang } from '../../../i18n';
 import type { I18n } from '../../../api/knowledge';
 export const words = (lang: Lang) => (zh: string, en: string, uk: string) => ({ zh, en, uk })[lang];
 export type Words = ReturnType<typeof words>;
@@ -29,7 +29,11 @@ export function recipeLanguage(language: Lang, t: Words, choose: (next: Lang) =>
     h('strong', {}, label), h('div', {}, ...choices),
     h('small', {}, t('灰字仅供参考，不会存为译文。', 'Grey hints are not saved as translations.', 'Сірі підказки не зберігаються як переклад.')));
 }
-export function multilingual(title: string, value: I18n | undefined, change: (value: I18n) => void, multiline = false, language?: Lang): HTMLElement {
+/**
+ * `hint` holds machine translations of the saved text (ADR-0013 §3). They appear only as grey hints in an empty
+ * field and are saved only if a person adopts them; nothing is filled in automatically.
+ */
+export function multilingual(title: string, value: I18n | undefined, change: (value: I18n) => void, multiline = false, language?: Lang, hint?: I18n): HTMLElement {
   const local = { ...value };
   const languages = language ? [language] : entryLanguages;
   return h('fieldset', { class: language ? 'kb-languages kb-one-language' : 'kb-languages' }, h('legend', {}, title), ...languages.map(lang => {
@@ -37,14 +41,24 @@ export function multilingual(title: string, value: I18n | undefined, change: (va
     const control = input(local[lang] || '', text => {
       if (text.trim()) local[lang] = text; else delete local[lang]; change({ ...local });
     }, multiline);
+    const machine = !local[lang] ? hint?.[lang] : undefined;
     if (language) {
       control.setAttribute('aria-label', title + ' · ' + name);
       control.setAttribute('lang', lang);
       // Never seed a missing translation with the text of another language.
       const other = entryLanguages.find(key => key !== lang && local[key]);
-      if (other) control.setAttribute('placeholder', local[other]!);
-    }
-    return field(name, control);
+      if (machine) { control.setAttribute('placeholder', machine); control.setAttribute('data-machine-hint', ''); }
+      else if (other) control.setAttribute('placeholder', local[other]!);
+    } else if (machine) { control.setAttribute('placeholder', machine); control.setAttribute('data-machine-hint', ''); }
+    if (!machine) return field(name, control);
+    const t = words(getLang());
+    const adopt = button(t('采用 AI 译文', 'Use AI translation', 'Використати переклад ШІ'), () => {
+      (control as HTMLInputElement).value = machine;
+      local[lang] = machine; change({ ...local });
+      adopt.remove();
+    });
+    adopt.setAttribute('data-adopt-machine', lang);
+    return h('div', { class: 'kb-machine-field' }, field(name, control), h('small', { class: 'kb-muted' }, t('灰字是 AI 译文，采用后才保存', 'The grey text is an AI translation; it is saved only if you use it', 'Сірий текст — переклад ШІ; він зберігається, лише якщо ви його використаєте')), adopt);
   }));
 }
 export function section(title: string, ...children: HTMLElement[]): HTMLElement { return h('section', { class: 'kb-panel' }, h('h3', {}, title), ...children); }

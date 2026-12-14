@@ -84,6 +84,8 @@ img { max-width: 100%; }
 }
 .card { background: var(--surface); border-radius: 16px; overflow: hidden; }
 .muted { color: var(--muted); }
+/* ADR-0013 §3: recipe text still shown as recorded Chinese in an English or Ukrainian page. */
+.content-untranslated { text-decoration: underline dotted; text-decoration-color: var(--muted); text-underline-offset: 0.2em; }
 .section-label {
   font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
   color: var(--muted); font-weight: 600; padding: 6px 6px 0;

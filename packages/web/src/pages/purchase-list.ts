@@ -1,5 +1,6 @@
 /** Presentation only: collection and numerical estimates are supplied by core/C2. */
-import {plannedNetQuantity,UNSPECIFIED_SUPPLIER,type IngredientCollection,type ShoppingEstimate,type AnyDish,type Ingredient} from '@canteenos/core';
+import {plannedNetQuantity,UNSPECIFIED_SUPPLIER,type IngredientCollection,type ShoppingEstimate,type AnyDish,type Ingredient,type LocalizedStrings} from '@canteenos/core';
+import {markContent} from './content-language';
 import {h} from '../dom';
 import {pick,type Lang} from '../i18n';
 import {displayDate} from '../display-date';
@@ -55,6 +56,8 @@ export interface CandidatesOptions {
  tabular?:boolean;
  openRows?:Set<string>;
  compact?:boolean;lang:Lang;collection:IngredientCollection;estimate:ShoppingEstimate;ingredients:Record<string,Pick<Ingredient,'name'|'role'>>;dishes:Record<string,AnyDish>;
+ /** Same-version translations of recorded amounts (ADR-0013 §3), from a localized projection. */
+ localized?:LocalizedStrings;
  href?:(kind:'ingredient'|'dish',id:string)=>string;
  controls?:(id:string)=>HTMLElement;
  /** Candidates grouped by supplier, from supplierSections(); absent keeps the flat list. */
@@ -84,7 +87,7 @@ function estimateLineText(line:EstimatedLine,lang:Lang):string {
 export function renderCandidates(options:CandidatesOptions):HTMLElement {
  const {lang,collection,estimate,ingredients,dishes}=options,t=(key:ShoppingWord)=>shoppingText(lang,key);
  const name=(kind:'ingredient'|'dish',id:string)=>pick(lookup<Pick<Ingredient,'name'|'role'>|AnyDish>(kind==='ingredient'?ingredients:dishes,id)?.name,lang)||t('missing');
- const ref=(kind:'ingredient'|'dish',id:string)=>options.href?h('a',{href:options.href(kind,id)},name(kind,id)):h('span',{},name(kind,id));
+ const ref=(kind:'ingredient'|'dish',id:string)=>markContent(options.href?h('a',{href:options.href(kind,id)},name(kind,id)):h('span',{},name(kind,id)),name(kind,id),lang);
  const result=h('div',{class:'tm-candidates'});
  const table=!!options.tabular&&!!options.sections;
  const compact=table||options.compact;
@@ -126,7 +129,7 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
    const body=sectionLines.length?sectionLines.map(line=>h('p',{},estimateLineText(line,lang))):[h('p',{class:'muted'},sectionEntry.covered?t('covered'):reasons.join(' · ')||t('unavailable'))];
    (card??details).append(h('div',{class:'tm-material-estimate','data-estimate':sectionLines.length?'lines':sectionEntry.covered?'covered':'reason'},...body));
   }
-  const amounts=item.sources.map(s=>purchaseAmounts(dishes,item.ingredientRef,s,lang));
+  const amounts=item.sources.map(s=>purchaseAmounts(dishes,item.ingredientRef,s,lang,options.localized));
   details.append(h(compact?'section':'details',{},h(compact?'h4':'summary',{},`${t('sources')} · ${item.sources.length}`),h('ul',{},...item.sources.map((s,index)=>{
     const {original,kitchen,scaled}=amounts[index]!;
     const planned=s.plannedServings===undefined?t('unknownCount'):word(lang,`计划 ${s.plannedServings} 份`,`Planned servings: ${s.plannedServings}`,`Порцій у плані: ${s.plannedServings}`);

@@ -14,7 +14,8 @@ import { word } from './record-display';
 import { publishedPlanPicker } from './published-plan-picker';
 import { onDetached } from './team-ui';
 import { rawQuantityText, recordedAmountText } from './prep';
-import { kitchenRecipeLabel, originalQuantity } from './quantity-text';
+import { kitchenRecipeLabel, originalQuantity, localRecordedAmount } from './quantity-text';
+import { markContent } from './content-language';
 import { ALL_KINDS, dishUnknownLine, unknownLine, unknownsAt } from './recipe-unknowns';
 
 const copy = {
@@ -58,16 +59,18 @@ type Component = NonNullable<AnyDish['components']>[number];
  * 原配方用量，写法同备料清单（D0 四条线第一批第 1、4 条）：有数值按读者语言写数值，已录原文另有说法时照原文附在旁边；
  * 没有数值时照原文写，原文也没有就写「用量未录」；to-taste 写「适量」。都不补数，也不按份数换算。
  */
-export function originalAmount(component: Component, lang: Lang): { amount: string; wording?: string; unrecorded?: true } {
+export function originalAmount(component: Component, lang: Lang, shown?: string): { amount: string; wording?: string; unrecorded?: true } {
   const recorded = recordedAmountText('originalAmount' in component ? component.originalAmount : undefined);
+  // ADR-0013 §3: `shown` is the same recorded words in the page language; comparisons keep the recorded text.
+  const words = recorded === undefined ? undefined : shown ?? recorded;
   const qty = originalQuantity(component);
-  if (qty?.unit === 'to-taste') return { amount: rawQuantityText(qty, lang), wording: recorded && recorded !== '适量' ? recorded : undefined };
+  if (qty?.unit === 'to-taste') return { amount: rawQuantityText(qty, lang), wording: recorded && recorded !== '适量' ? words : undefined };
   if (qty?.value !== undefined) {
     // "500 g" recorded for 500 g is the same amount in another language's words, not a different wording.
-    const same = recorded !== undefined && LANG_CODES.some(code => squash(rawQuantityText(qty, code)) === squash(recorded));
-    return { amount: rawQuantityText(qty, lang), wording: recorded && !same ? recorded : undefined };
+    const same = recorded !== undefined && LANG_CODES.some(code => [recorded, words].some(text => squash(rawQuantityText(qty, code)).toLowerCase() === squash(text!).toLowerCase()));
+    return { amount: rawQuantityText(qty, lang), wording: recorded && !same ? words : undefined };
   }
-  if (recorded) return { amount: recorded };
+  if (words) return { amount: words };
   if (component.qty && 'qtySource' in component && component.qtySource)
     return { amount: `${kitchenRecipeLabel(lang)}: ${rawQuantityText(component.qty, lang)}` };
   return { amount: rawQuantityText(qty, lang), unrecorded: true };
@@ -198,7 +201,8 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
       const rows = (dish!.components ?? []).map((component, componentIndex) => {
         const record = own(projection.ingredients, component.ingredientRef);
         const name = record ? pick(record.name, lang) || t('ingredientUnnamed') : t('ingredientMissing');
-        const { amount, wording, unrecorded } = originalAmount(component, lang);
+        const shown = localRecordedAmount(projection.localized, id, componentIndex, 'originalAmount' in component ? component.originalAmount : undefined, lang);
+        const { amount, wording, unrecorded } = originalAmount(component, lang, shown);
         // Every kind not said in the video, minus what the data has and what 「用量未录」 already says (D3 §4.4).
         const unsaid = unknownLine(unknownsAt(dish, { component: componentIndex }, ALL_KINDS, unrecorded ? ['amount'] : []), lang);
         // How to cut: technique and size; a technique id with no record says so; the recorded size and
@@ -208,12 +212,12 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
         const originalPrep = 'originalPreparation' in component && component.originalPreparation ? pick(component.originalPreparation, lang) : '';
         const note = pick(prep?.note, lang);
         return h('li', { class: 'dishes-row' },
-          h('div', { class: 'dishes-row-top' }, h('span', { class: record ? 'dishes-row-name' : 'dishes-row-name missing' }, name),
-            h('span', { class: 'dishes-row-qty' }, h('b', { class: 'num' }, amount),
-              wording ? h('span', { class: 'dishes-row-wording muted' }, lang === 'zh' ? `（${wording}）` : ` (${wording})`) : null)),
+          h('div', { class: 'dishes-row-top' }, markContent(h('span', { class: record ? 'dishes-row-name' : 'dishes-row-name missing' }, name), name, lang),
+            h('span', { class: 'dishes-row-qty' }, markContent(h('b', { class: 'num' }, amount), amount, lang),
+              wording ? markContent(h('span', { class: 'dishes-row-wording muted' }, lang === 'zh' ? `（${wording}）` : ` (${wording})`), wording, lang) : null)),
           cut ? h('span', { class: technique ? 'dishes-row-cut' : 'dishes-row-cut missing' }, cut) : null,
           !technique && size ? h('span', { class: 'dishes-row-note' }, `${t('size')}: ${size}`) : null,
-          originalPrep ? h('span', { class: 'dishes-row-note' }, `${t('original')}: ${originalPrep}`) : null,
+          originalPrep ? h('span', { class: 'dishes-row-note' }, `${t('original')}: `, markContent(h('span', {}, originalPrep), originalPrep, lang)) : null,
           note ? h('span', { class: 'dishes-row-note muted' }, `${t('note')}: ${note}`) : null,
           unsaid ? h('span', { class: 'dishes-row-note', 'data-unknowns': 'component' }, unsaid) : null);
       });
@@ -233,7 +237,7 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
         // Every kind on this step, heat, how long and doneness included: they are shown on the dish page only (D3 §3).
         const unsaid = unknownLine(unknownsAt(dish, { step: index }, ALL_KINDS), lang);
         return h('li', { class: 'dishes-step' }, h('span', { class: 'dishes-step-no num', 'aria-hidden': 'true' }, String(index + 1)),
-          h('div', {}, h('p', { class: 'dishes-step-text' }, pick(step.text, lang)),
+          h('div', {}, markContent(h('p', { class: 'dishes-step-text' }, pick(step.text, lang)), pick(step.text, lang), lang),
             tech ? h('p', { class: 'muted' }, `${t('technique')}: ${tech}`) : null, remark ? h('p', { class: 'muted' }, `${t('note')}: ${remark}`) : null,
             unsaid ? h('p', { class: 'dishes-step-unknowns', 'data-unknowns': 'step' }, unsaid) : null));
       });
@@ -246,7 +250,7 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
     const others = LANG_CODES.filter(code => code !== lang).map(code => dish.name[code]).filter(name => name && name !== pick(dish.name, lang));
     const work = h('div', {class:'dishes-work'});
     page.append(back, h('div', { class: 'dishes-hero' }, cover(id, dish)),
-      h('h2', { class: 'dishes-title' }, pick(dish.name, lang)), ...others.map(name => h('p', { class: 'dishes-other muted' }, name)),
+      markContent(h('h2', { class: 'dishes-title' }, pick(dish.name, lang)), pick(dish.name, lang), lang), ...others.map(name => h('p', { class: 'dishes-other muted' }, name)),
       work, h('div', { class: 'dishes-tabs', role: 'group', 'aria-label': `${t('ingredients')} / ${t('method')}` }, ...buttons.map(([, button]) => button)), body);
     if (plan.kind === 'saved' && dish.provenance) {
       stopWork = attachMenuWork(work, dish.provenance, (zh,en,uk) => word(lang,zh,en,uk));

@@ -45,7 +45,7 @@ export function shoppingCopy(list:ShoppingList,projection:TeamMealsProjection,la
    const id=item.ingredientRef,label=name('ingredient',id),ingredient=Object.hasOwn(projection.ingredients,id)?projection.ingredients[id]:undefined;
    lines.push(`${label} — ${t(group)}${ingredient?.role?` · ${t(ingredient.role)}`:''}`);
    for(const source of projection.collection.items.find(x=>x.ingredientRef===id)?.sources??[]){
-    const amounts=purchaseAmounts(projection.dishes,id,source,lang);
+    const amounts=purchaseAmounts(projection.dishes,id,source,lang,projection.localized);
     const original=amounts.original??displayQuantity(undefined,lang);
     const kitchen=amounts.kitchen?` · ${w('kitchen')}: ${amounts.kitchen}`:'';
     lines.push(`  ${t('sources')}: ${path(source)} · ${w('original')}: ${original}${kitchen} · ${w('planned')}: ${source.plannedServings??reason('missing-planned-servings')} · ${w('base')}: ${source.baseServings??reason('missing-base-servings')}`);

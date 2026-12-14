@@ -10,7 +10,7 @@ import type { PageCtx } from '../../types';
 import { getAuthSessionVersion, onAuthSessionChange } from '../../admin/token';
 import { canAccessFavorites } from '../../admin/local-access';
 import { onRoute } from '../../router';
-import { getKnowledgeApi, KnowledgeError, createAttempt, type RecipeDetail, type RecipeList, type Revision, type SourceIllustrationLinks } from '../../api/knowledge';
+import { getKnowledgeApi, KnowledgeError, createAttempt, machineText, withMachine, type I18n, type MachineLangs, type RecipeDetail, type RecipeList, type Revision, type SourceIllustrationLinks } from '../../api/knowledge';
 import { registerAuxiliaryEdits } from '../../view-models/reload-safety';
 import { words, button, field, input, select, multilingual, recipeLanguage, section, order, jsonEvidence, safeExternal, type Words } from './knowledge/ui';
 import { fresh, editable, dirty, pending, validate, removeStep, saveBody, canteenFormat, perServing, servingsHeld, type Draft } from './knowledge/model';
@@ -252,7 +252,8 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, s
         const externalCover = !localCover && item.cover?.kind === 'image' ? safeExternal(item.cover.url) : null;
         const cover = h('div', { class: 'kb-card-cover', 'data-asset-state': localCover || externalCover ? 'loading' : item.cover ? 'unavailable' : 'not-recorded' },
           h('span', {}, localCover || externalCover ? t('图片读取中', 'Loading image', 'Завантаження зображення') : item.cover ? t('图片未载入', 'Image unavailable', 'Зображення недоступне') : t('未录图片', 'No image recorded', 'Зображення не записано')));
-        const name = label(item.title, ctx.lang), description = label(item.description, ctx.lang);
+        // ADR-0013 §3: machine translations beside the saved title fill only languages it lacks, for display.
+        const name = label(withMachine(item.title, item.translations?.title), ctx.lang), description = label(item.description, ctx.lang);
         if(shared) {
           if(!item.cover)replace(cover,[...name][0]??'');
           const summary=[...(item.tags||[]),description].filter(Boolean).join(' · ');
@@ -487,6 +488,10 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     if(sourcesVisible&&draft.detail&&referenceVersion!==draft.detail.version)void loadReferences(draft.detail.version);
     releaseImages(true);
     const recipe = draft.recipe;
+    // ADR-0013 §3: hints come from the saved revision's machine translations and only while that text is unchanged.
+    const saved = draft.detail?.recipe, machine = draft.detail?.translations;
+    const hintFor = (current: I18n | undefined, before: I18n | undefined, langs: MachineLangs | undefined): I18n | undefined =>
+      current?.zh && current.zh === before?.zh ? machineText(langs) : undefined;
     const header = h('div', { class: 'kb-header' }, h('div', {}, h('a', { href: href() }, t('← 返回菜谱库', '← Back to library', '← До бібліотеки')), h('h2', {}, label(recipe.title, ctx.lang) || t(compact ? '新建菜谱' : '收藏新做法', 'New recipe', 'Новий рецепт')), h('small', {}, draft.detail ? `v${draft.detail.version}` : t('同名也会独立保存', 'A matching name still creates an independent recipe', 'Однакова назва також створює окремий рецепт'))));
     if (compact) editorCover(header);
     const language = draft.entryLanguage;
@@ -517,8 +522,8 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     servings.disabled = counted;
     const basis = counted ? [h('p', { class: 'kb-muted', 'data-testid': 'servings-basis' }, t('份数按每份记：填了食堂用量，份数就是 1。', 'Counted per serving: with canteen amounts, servings are 1.', 'Рахують на одну порцію: з кількостями для їдальні порцій — 1.'))] : held !== null ? [h('p', { class: 'kb-muted', 'data-testid': 'servings-basis' }, heldServings(held))] : [];
     const base = section(t('基本信息', 'Basics', 'Основне'),
-      multilingual(t('菜名（至少一种语言）', 'Title (at least one language)', 'Назва (хоча б однією мовою)'), recipe.title, value => { recipe.title = value; changed(); }, false, language),
-      multilingual(t('说明与备注', 'Description and notes', 'Опис і примітки'), recipe.description, value => { if (Object.keys(value).length) recipe.description = value; else delete recipe.description; changed(); }, true, language),
+      multilingual(t('菜名（至少一种语言）', 'Title (at least one language)', 'Назва (хоча б однією мовою)'), recipe.title, value => { recipe.title = value; changed(); }, false, language, hintFor(recipe.title, saved?.title, machine?.title)),
+      multilingual(t('说明与备注', 'Description and notes', 'Опис і примітки'), recipe.description, value => { if (Object.keys(value).length) recipe.description = value; else delete recipe.description; changed(); }, true, language, hintFor(recipe.description, saved?.description, machine?.description)),
       h('div', { class: 'kb-grid' }, field(t('标签（逗号分隔）', 'Tags (comma separated)', 'Мітки (через кому)'), input((recipe.tags || []).join(', '), value => { recipe.tags = [...new Set(value.split(/[,，]/).map(v => v.trim()).filter(Boolean))]; changed(); })), field(t('基础份数（未知可留空）', 'Base servings (blank if unknown)', 'Базові порції (порожньо, якщо невідомо)'), servings)), ...basis);
     if (compact) base.classList.add('kb-edit-basics');
     // A legacy recipe becomes format 3 on the save that first gives it canteen use or a lead time (ADR-0012 §1).
@@ -543,14 +548,19 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       if (amount?.kind === 'exact') quantity.append(field(t('数量（保留原精度）', 'Quantity (preserve precision)', 'Кількість (збереження точності)'), input(amount.value, value => { amount.value = value; changed(); })), field(t('单位', 'Unit', 'Одиниця'), input(amount.unit, value => { amount.unit = value; changed(); })));
       if (amount) quantity.append(field(t('用量原文', 'Original amount text', 'Оригінальний текст кількості'), input(amount.raw || '', value => { amount.raw = value; changed(); })));
       const position = order(recipe.ingredients!, index, () => changed(true), () => { recipe.ingredients!.splice(index, 1); changed(true); }, t, compact);
-      const name = multilingual(t('食材名称', 'Ingredient name', 'Назва інгредієнта'), row.name, value => { row.name = value; changed(); }, false, language);
+      const savedRow = saved?.ingredients?.find(item => item.id === row.id), rowMachine = machine?.ingredients?.[row.id];
+      const name = multilingual(t('食材名称', 'Ingredient name', 'Назва інгредієнта'), row.name, value => { row.name = value; changed(); }, false, language, hintFor(row.name, savedRow?.name, rowMachine?.name));
       const role = field(roleLabel, select(row.role || 'unspecified', [['unspecified', t('未分类', 'Unspecified', 'Не визначено')], ['main', t('食材', 'Ingredient', 'Інгредієнт')], ['seasoning', t('调料', 'Seasoning', 'Приправа')]], value => { row.role = value as typeof row.role; changed(); }));
       const raw = field(t('配料原文', 'Original ingredient text', 'Оригінальний текст інгредієнта'), input(row.rawText || '', value => { row.rawText = value; changed(); }, true));
       const prep = multilingual(prepLabel, row.preparation, value => {
         if (Object.keys(value).length) row.preparation = value; else delete row.preparation;
         if (compact && row.preparation) prep.parentElement?.removeAttribute('data-empty');
         changed();
-      }, true, language);
+      }, true, language, hintFor(row.preparation, savedRow?.preparation, rowMachine?.preparation));
+      // The recorded amount words have no language slot; show their machine translation beside them while unchanged.
+      const amountWords = row.amount?.raw ?? row.originalAmount, savedWords = savedRow?.amount?.raw ?? savedRow?.originalAmount;
+      const amountHint = language && language !== 'zh' && amountWords && amountWords === savedWords ? rowMachine?.amount?.[language]?.text : undefined;
+      if (amountHint) quantity.append(h('small', { class: 'kb-muted', lang: language, 'data-machine-amount': '' }, `${t('AI 译文', 'AI translation', 'Переклад ШІ')}: ${amountHint}`));
       const kitchen = kitchenFields(draft, ctx, changed, index, undefined, language);
       if (!table) {
         ingredients.append(h('div', { class: 'kb-row' }, h('strong', {}, `${index + 1}`), position, name, role, quantity, raw, prep, kitchen));
@@ -604,7 +614,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       }, t, compact);
       const technique = kitchenFields(draft, ctx, changed, undefined, index, language);
       steps.append(h('div', { class: compact ? 'kb-row kb-step-line' : 'kb-row' }, h('strong', {}, String(index + 1)), position,
-        multilingual(t('步骤说明', 'Step instructions', 'Опис кроку'), step.text, value => { step.text = value; changed(); }, true, language),
+        multilingual(t('步骤说明', 'Step instructions', 'Опис кроку'), step.text, value => { step.text = value; changed(); }, true, language, hintFor(step.text, saved?.steps?.find(item => item.id === step.id)?.text, machine?.steps?.[step.id]?.text)),
         compact ? h('details', {}, h('summary', {}, t('技法', 'Technique', 'Техніка')), technique) : technique));
     });
     steps.append(button(t('＋ 添加步骤', '＋ Add step', '＋ Додати крок'), () => { (recipe.steps ??= []).push({ id: crypto.randomUUID(), text: {} }); changed(true); }));

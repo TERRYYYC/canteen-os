@@ -67,10 +67,11 @@ function formatThree(stepIds, rowIds) {
 
 test('AC1/AC4: legacy revisions read byte-for-byte as before; a format 3 revision returns original, canteen quantity with source, and unknowns', async t => {
   const f = await fixture(t, { legacyRows: true });
-  // Old migrations are untouched: no migration was added or changed by this format.
+  // Old migrations are untouched: this format added or changed none; later additive migrations (007 translations) only append.
   const migrations = new DatabaseSync(f.dbPath, { readOnly: true });
   t.after(() => migrations.isOpen && migrations.close());
-  assert.deepEqual(migrations.prepare('SELECT version,name,sha256 FROM schema_migrations ORDER BY version').all().map(r => ({ ...r })), legacy.capturedWith.migrations);
+  const applied = migrations.prepare('SELECT version,name,sha256 FROM schema_migrations ORDER BY version').all().map(r => ({ ...r }));
+  assert.deepEqual(applied.slice(0, legacy.capturedWith.migrations.length), legacy.capturedWith.migrations);
   migrations.close();
 
   const goldenRead = async (upgraded = null) => {

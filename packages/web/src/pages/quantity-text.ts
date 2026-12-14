@@ -1,5 +1,6 @@
 /** Raw recorded quantities, shared without loading the full source-detail screen. */
-import type {AnyDish,Quantity} from '@canteenos/core';
+import type {AnyDish,LocalizedStrings,Quantity} from '@canteenos/core';
+import {localizedString} from '@canteenos/core';
 import {LANG_TAG,type Lang} from '../i18n';
 import {word} from './record-display';
 type Unit=Quantity['unit'];
@@ -7,6 +8,14 @@ type Unit=Quantity['unit'];
 export function recordedAmountText(value: string | undefined): string | undefined {
  const text=value?.trim();
  return text && text!=='未录用量' ? text : undefined;
+}
+/**
+ * The recorded original words in the page language when the dish's same-version translation still matches them
+ * (ADR-0013 §3); otherwise the recorded words. Logic that compares amounts keeps using the recorded text.
+ */
+export function localRecordedAmount(localized: LocalizedStrings | undefined, dishRef: string, componentIndex: number, value: string | undefined, lang: Lang): string | undefined {
+ const recorded=recordedAmountText(value);
+ return recorded===undefined ? undefined : localizedString({localized},dishRef,`/components/${componentIndex}/originalAmount`,recorded,lang);
 }
 /** Format 3 separates the original from the chef's quantity. Older recipes used qty for the original. */
 export function originalQuantity(component: NonNullable<AnyDish['components']>[number]): Quantity | undefined {

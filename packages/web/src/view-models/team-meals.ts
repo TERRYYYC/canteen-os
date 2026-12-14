@@ -1,7 +1,7 @@
 /** Fixed-input orchestration for team pages. Core owns all demand semantics; C1 owns writes. */
 import {
   applyShoppingDecision, collectIngredientReferences, createShoppingList, estimateShoppingList,
-  normalizeSelection, projectTeamMeals, reconcileShoppingList, TeamMealsError,
+  localizeProjection, normalizeSelection, projectTeamMeals, reconcileShoppingList, TeamMealsError,
 } from '@canteenos/core';
 import type {
   IngredientCollection, ReconciledShoppingList, ShoppingDecision, ShoppingEstimate,
@@ -115,8 +115,15 @@ export function createTeamMealsViewModel(api: TeamMealsApi): TeamMealsViewModel 
       dishes:catalog.dishes,ingredients:catalog.ingredients,techniques:catalog.techniques,
     });
     const identity=shoppingListVersion==='2'?'canonical':'snapshot';
-    const view=freeze({kind:'saved',mode,sourceRevision:revision,shoppingListVersion,
-      projection:derive(()=>projectTeamMeals(inputs,{sourceRevision:revision,selection},{emptyMenuPlanRefs,identity})),
+    let projection=derive(()=>projectTeamMeals(inputs,{sourceRevision:revision,selection},{emptyMenuPlanRefs,identity}));
+    // ADR-0013 §3: same-version packs only change a display copy; inputs, estimates, lists and keys keep the frozen text.
+    const knowledgeDishes=Object.keys(projection.dishes).filter(ref=>ref.startsWith('kb-'));
+    if (api.getTranslationPacks && knowledgeDishes.length) {
+      try { projection=localizeProjection(projection,await api.getTranslationPacks(revision,knowledgeDishes,{force})); }
+      catch (error) { if (error instanceof ApiError && error.code==='session_changed') throw error; }
+      guard();
+    }
+    const view=freeze({kind:'saved',mode,sourceRevision:revision,shoppingListVersion,projection,
       estimate:estimateShoppingList(inputs,selection,at,identity),
     }) as SavedTeamMealsView;
     snapshots.set(view,inputs);

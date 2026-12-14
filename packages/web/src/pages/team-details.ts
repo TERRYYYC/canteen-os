@@ -8,7 +8,7 @@ import { chefOnly } from './chef-only';
 import { pick, type Lang } from '../i18n';
 import { action, onDetached, text } from './team-ui';
 import {componentAmounts} from './purchase-amounts';
-import {displayQuantity,quantityText,unitName} from './quantity-text';
+import {displayQuantity,localRecordedAmount,quantityText,unitName} from './quantity-text';
 import {knowledgeCoverState,type KnowledgeCoverState} from './knowledge-cover-status';
 export {quantityText} from './quantity-text';
 const copy={
@@ -112,7 +112,7 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
     if(!dish.components?.length)el.append(h('p',{role:'status'},t('missing')));
     for(const [index,component] of (dish.components??[]).entries()){
       const ingredient=lookup(projection.ingredients,component.ingredientRef),prep=component.prep;
-      const {original,kitchen}=componentAmounts(dish,component,lang);
+      const {original,kitchen}=componentAmounts(dish,component,lang,localRecordedAmount(projection.localized,id,index,'originalAmount' in component?component.originalAmount:undefined,lang));
       const card=h('section',{class:'tm-card','data-component-index':index},h('h4',{},h('a',{href:options.href('ingredient',component.ingredientRef)},ingredient?pick(ingredient.name,lang):component.ingredientRef)),
         original?h('p',{},`${word(lang,'原方','Original','Оригінал')}: ${original}`):null,
         kitchen?h('p',{},`${word(lang,'食堂配方','Kitchen recipe','Рецепт кухні')}: ${kitchen}`):null,

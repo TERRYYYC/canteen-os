@@ -2,7 +2,8 @@ import { favoriteDouyinUrl } from '@canteenos/core';
 import { douyinWorkLink } from '../../douyin-work';
 import { contractErrorText } from '../../../admin/kit';
 import { onAuthSessionChange } from '../../../admin/token';
-import { getKnowledgeApi, KnowledgeError, type I18n, type Ingredient, type Recipe } from '../../../api/knowledge';
+import { displayRecipe, getKnowledgeApi, KnowledgeError, machineAmount, withMachine, type ContentTranslations, type I18n, type Ingredient, type Recipe } from '../../../api/knowledge';
+import { markContent } from '../../content-language';
 import { h, replace } from '../../../dom';
 import { pick } from '../../../i18n';
 import { onRoute } from '../../../router';
@@ -14,10 +15,10 @@ import { button, words, type Words } from './ui';
 import './inbox.css';
 import './catalog-table.css';
 
-type Summary = { candidateId:string; title:I18n; status:string; ingredientCount:number; stepCount:number; thumbnailAssetId?:string|null };
+type Summary = { candidateId:string; title:I18n; status:string; ingredientCount:number; stepCount:number; thumbnailAssetId?:string|null; translations?:Pick<ContentTranslations,'title'> };
 type DraftRow = { candidateSummary:Summary; douyinUrl?:string; platform?:string; contentId?:string; kind?:string; url?:string };
 type List = { items:DraftRow[]; nextCursor:string|null };
-type Candidate = { id:string; status:string; recipe:Recipe; recipeId?:string };
+type Candidate = { id:string; status:string; recipe:Recipe; recipeId?:string; translations?:ContentTranslations };
 const recipeHref = (id:string) => '#/admin/knowledge/'+encodeURIComponent(id);
 
 // A write may reach SQLite and disappear from needs_review before its response arrives.
@@ -129,12 +130,13 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
 
   function appendRow(item:Summary, workUrl?:string) {
     const id=item.candidateId;
-    const title=name(item.title);
+    // ADR-0013 §3: machine translations beside the candidate fill only the languages it lacks, for display.
+    const title=name(withMachine(item.title,item.translations?.title));
     const panel=h('div',{class:'kb-full-recipe',id:'candidate-'+id});
     const extra=h('tr',{hidden:true,class:'kb-catalog-extra'},h('td',{colspan:3},panel));
     const counts=t(`食材 ${item.ingredientCount} · 步骤 ${item.stepCount}`,`Ingredients ${item.ingredientCount} · Steps ${item.stepCount}`,`Інгредієнтів ${item.ingredientCount} · Кроків ${item.stepCount}`);
     const cover=h('span',{class:'kb-card-cover','data-asset-state':'not-recorded'},[...title][0]??'');
-    const row=h('details',{class:'kb-inbox-item'},h('summary',{'aria-controls':panel.id},cover,h('strong',{},title)));
+    const row=h('details',{class:'kb-inbox-item'},h('summary',{'aria-controls':panel.id},cover,markContent(h('strong',{},title),title,ctx.lang)));
     rows.append(h('tr',{},h('th',{scope:'row'},row),
       h('td',{},combined?counts:String(item.ingredientCount)),
       h('td',{},combined?h('span',{class:'kb-catalog-badge pending'},t('待整理','To organize','До опрацювання')):String(item.stepCount))),extra);
@@ -149,7 +151,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
         const {data}=await api.request<Candidate>('/favorites/candidates/'+id);
         if(!current()||!row.isConnected)return;
         if(data.id!==id)throw new Error('Candidate changed');
-        const recipe=data.recipe;
+        const recipe=displayRecipe(data.recipe,data.translations);
+        const shown=(text:string)=>markContent(h('span',{},text),text,ctx.lang);
         const action=data.recipeId?open(data.recipeId):data.status==='needs_review'
           ?button(t('存为菜谱','Save as recipe','Зберегти як рецепт'),()=>{
             if(!current()||!row.isConnected||pending.has(id))return;
@@ -163,9 +166,9 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
           h('div',{class:'kb-full-recipe-grid'},
             h('section',{},h('h4',{},t('食材','Ingredients','Інгредієнти')),
               h('ul',{class:'kb-recipe-ingredients'},...(recipe.ingredients??[]).map(r=>h('li',{class:'kb-recipe-ingredient'},
-                h('strong',{},name(r.name)),h('span',{},amount(r,t)),r.preparation&&h('small',{},name(r.preparation)))))),
+                markContent(h('strong',{},name(r.name)),name(r.name),ctx.lang),shown(machineAmount(r,data.translations,ctx.lang)??amount(r,t)),r.preparation&&markContent(h('small',{},name(r.preparation)),name(r.preparation),ctx.lang))))),
             h('section',{},h('h4',{},t('做法','Method','Приготування')),
-              h('ol',{class:'kb-recipe-steps'},...(recipe.steps??[]).map(r=>h('li',{class:'kb-recipe-step'},name(r.text)))))),
+              h('ol',{class:'kb-recipe-steps'},...(recipe.steps??[]).map(r=>markContent(h('li',{class:'kb-recipe-step'},name(r.text)),name(r.text),ctx.lang))))),
           h('div',{class:'kb-actions'},action));
       } catch(error) {
         if(current()&&row.isConnected)replace(panel,failure(error,()=>{loaded=false;void details();}));

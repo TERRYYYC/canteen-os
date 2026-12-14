@@ -145,3 +145,29 @@ export async function commitImmutableFiles(
   }
   throw fail('conflict');
 }
+
+/**
+ * Generated, replaceable files (ADR-0013 translation packs) in one commit: each file is created, replaced or removed
+ * only if it still has the blob seen when the change was computed; anything else is a 409, never an overwrite.
+ */
+export async function commitFileSet(
+  gh: Repository,
+  files: { path: string; bytes: Uint8Array | null; expectedSha: string | null }[],
+  { subject, role, endpoint }: { subject: string; role: Role; endpoint: string },
+): Promise<{ commit: string }> {
+  if (!files.length || new Set(files.map(f => f.path)).size !== files.length) throw fail('invalid_source');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const head = await gh.getHeadSha();
+    const current = await Promise.all(files.map(f => gh.getFile(f.path, head)));
+    if (current.some((file, index) => (file?.sha ?? null) !== files[index]!.expectedSha)) throw fail('conflict');
+    const entries = [];
+    for (const file of files) {
+      entries.push({ path: file.path, mode: '100644', type: 'blob', sha: file.bytes ? await gh.createBlob(bytesToBase64(file.bytes), 'base64') : null });
+    }
+    const base = await gh.getCommit(head);
+    const tree = await gh.createTree(base.treeSha, entries);
+    const commit = await gh.createCommit(commitMessage(`${subject} ${SKIP_CI}`, role, endpoint), tree, [head]);
+    if (await gh.updateRef(commit)) return { commit };
+  }
+  throw fail('conflict');
+}

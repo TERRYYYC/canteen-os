@@ -384,8 +384,14 @@ export class FavoritesRepository {
           AND (term.key IN ('zh','en','uk','text','raw','rawText'))
           AND instr(lower(term.value),lower(?))>0
       )`);
-      where.push('(' + matches.join(' OR ') + ')');
-      args.push(...matches.map(() => q));
+      // Machine translations of the latest candidate: its title, or with a scope any translated field (ADR-0013 §3).
+      // Candidate documents never change, so a translation written for this digest is still valid.
+      const translated = `EXISTS (SELECT 1 FROM content_translations ct JOIN content_translation_batches cb
+        ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
+        WHERE ct.subject_kind='candidate' AND ct.subject_id=c.id AND ct.subject_version=c.digest
+          ${query.scope ? '' : "AND ct.field='title'"} AND instr(kb_fold(ct.text), ?) > 0)`;
+      where.push('(' + [...matches, translated].join(' OR ') + ')');
+      args.push(...matches.map(() => q), q.normalize('NFKC').toLowerCase());
     }
     // Keep old no-search cursors valid; a search term is part of the filter only when present.
     const filter = hash({ folder,state,...(q ? { q } : {}),...(query.scope ? {scope:query.scope} : {}) });

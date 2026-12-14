@@ -3,7 +3,7 @@ import './plan.css';
 import { weekStartOfPlanId, datedPlanIdOfDate, type MealType, type AnyMenuPlan } from '@canteenos/core';
 import { getTeamMealsApi, type TeamMealsApi, type TeamCatalog } from '../../api/team-meals';
 import { ApiError, type Source } from '../../api/types';
-import { createAttempt, getKnowledgeApi, KnowledgeError, type Attempt, type I18n, type Materialization, type createKnowledgeApi } from '../../api/knowledge';
+import { createAttempt, getKnowledgeApi, KnowledgeError, withMachine, type Attempt, type I18n, type MachineLangs, type Materialization, type createKnowledgeApi } from '../../api/knowledge';
 import { apiMessage, contractErrorText } from '../../admin/kit';
 import { bindDraftStore } from '../../admin/store';
 import { h, replace } from '../../dom';
@@ -522,12 +522,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         return {items,truncated:!!after};
       };
       try{
-        const [recipes,inbox]=await Promise.all([all<{id:string;title?:I18n;version:number}>('/recipes',{}),
-          all<{candidateSummary?:{candidateId:string;title?:I18n;status:string}|null}>('/favorites/items',{state:'needs_review'})]);
+        const [recipes,inbox]=await Promise.all([all<{id:string;title?:I18n;version:number;translations?:{title?:MachineLangs}}>('/recipes',{}),
+          all<{candidateSummary?:{candidateId:string;title?:I18n;status:string;translations?:{title?:MachineLangs}}|null}>('/favorites/items',{state:'needs_review'})]);
         if(key!==api.sessionKey())return;
         choices={auth:key,truncated:recipes.truncated||inbox.truncated,
-          recipes:recipes.items.flatMap(recipe=>UUID.test(recipe.id)&&Number.isSafeInteger(recipe.version)&&recipe.version>0?[{value:recipeChoice(recipe.id,recipe.version),id:recipe.id,title:recipe.title??{},version:recipe.version}]:[]),
-          candidates:inbox.items.flatMap(({candidateSummary:candidate})=>candidate?.status==='needs_review'&&UUID.test(candidate.candidateId)?[{value:`candidate:${candidate.candidateId}`,id:candidate.candidateId,title:candidate.title??{}}]:[])};
+          // ADR-0013 §3: machine-translated titles help pick and filter by English or Ukrainian names; only refs are saved.
+          recipes:recipes.items.flatMap(recipe=>UUID.test(recipe.id)&&Number.isSafeInteger(recipe.version)&&recipe.version>0?[{value:recipeChoice(recipe.id,recipe.version),id:recipe.id,title:withMachine(recipe.title,recipe.translations?.title)??{},version:recipe.version}]:[]),
+          candidates:inbox.items.flatMap(({candidateSummary:candidate})=>candidate?.status==='needs_review'&&UUID.test(candidate.candidateId)?[{value:`candidate:${candidate.candidateId}`,id:candidate.candidateId,title:withMachine(candidate.title,candidate.translations?.title)??{}}]:[])};
         choicesError=undefined;
       }catch(error){failed=true;if(key===api.sessionKey())choicesError=error;}
       finally{choicesLoading=false;view.reads--;touch(view);handle.settleOperation(ticket,failed?'failed':'completed');repaint();}

@@ -49,7 +49,7 @@ import { LANG_TAG, pick, type Lang } from "../i18n";
 import { displayDate } from "../display-date";
 import { hrefOf } from "../router";
 import type { PageCtx } from "../types";
-import { displayQuantity, formatNumber, kitchenRecipeLabel, originalAmountText, originalQuantity, quantityParts, recordedAmountText } from "./quantity-text";
+import { displayQuantity, formatNumber, kitchenRecipeLabel, localRecordedAmount, originalAmountText, originalQuantity, quantityParts, recordedAmountText } from "./quantity-text";
 export { recordedAmountText };
 
 // ---------------------------------------------------------------------------
@@ -351,15 +351,17 @@ export interface FrozenMealRow {
 /** A frozen source can carry a scaled conversion of an old KB original. Match the exact
  * occurrence, then separate what the kitchen can prepare from what the recipe recorded. */
 export function prepAmounts(projection: TeamMealsProjection, row: FrozenMealRow, componentIndex: number,
-  component: NonNullable<AnyDish["components"]>[number]) {
+  component: NonNullable<AnyDish["components"]>[number], lang?: Lang) {
   const { dish, meal, menuPlanRef, mealIndex } = row;
   const source = projection.collection.items.flatMap(item => item.sources.filter(s =>
     (s.ingredientRef ?? item.ingredientRef) === component.ingredientRef &&
     s.menuPlanRef === menuPlanRef && s.mealIndex === mealIndex && s.componentIndex === componentIndex &&
     s.date === meal.date && s.mealType === meal.mealType && s.dishRef === meal.dishRef))[0];
   const kitchen = dish && hasKitchenQuantity(dish, component) ? component.qty : undefined;
-  const recorded = recordedAmountText(source?.originalAmount ?? ("originalAmount" in component ? component.originalAmount : undefined));
-  return { kitchen, scaled: kitchen ? source?.scaledQty : undefined, original: originalQuantity(component), recorded };
+  const recordedZh = recordedAmountText(source?.originalAmount ?? ("originalAmount" in component ? component.originalAmount : undefined));
+  // ADR-0013 §3: the same words in the page language when this dish's same-version translation matches them.
+  const recorded = lang ? localRecordedAmount(projection.localized, row.meal.dishRef, componentIndex, recordedZh, lang) : recordedZh;
+  return { kitchen, scaled: kitchen ? source?.scaledQty : undefined, original: originalQuantity(component), recorded, recordedZh };
 }
 
 const RAW_COPY = {
@@ -583,7 +585,7 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       if (options.ingredientRef && component.ingredientRef !== options.ingredientRef) continue;
       if (options.timing && options.timing !== "all" && component.prep?.timing !== options.timing) continue;
       const ingredient = ownRecord(projection.ingredients, component.ingredientRef), prep = component.prep;
-      const { kitchen, scaled, original, recorded } = prepAmounts(projection, row, componentIndex, component);
+      const { kitchen, scaled, original, recorded } = prepAmounts(projection, row, componentIndex, component, lang);
       const originalLabel = word(lang, "原方", "Original", "Оригінал");
       const numericOriginal = original?.value !== undefined && (!kitchen || "originalQty" in component);
       const originalText = numericOriginal ? originalAmountText(recorded, original, lang) : recorded;

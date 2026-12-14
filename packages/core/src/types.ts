@@ -474,6 +474,27 @@ export interface DishV3 {
 export type AnyDish = Dish | DishV3;
 
 // ---------------------------------------------------------------------------
+// translation-pack.schema.json（data/translations/<dishRef>.json，ADR-0013 §3）
+// ---------------------------------------------------------------------------
+
+/** 固定菜谱内一处可译文字：source 是所译中文，逐字等于固定文件里的显示文字 */
+export interface TranslationPackEntry {
+  path: string;
+  source: string;
+  en?: string;
+  uk?: string;
+}
+/** 一道固定菜谱版本的同版只读译文包；snapshotHash 不等于该菜 provenance.snapshotHash 就整包不用 */
+export interface TranslationPack {
+  schemaVersion: "1";
+  dishRef: string;
+  snapshotHash: string;
+  recipeId: string;
+  recipeVersion: number;
+  entries: TranslationPackEntry[];
+}
+
+// ---------------------------------------------------------------------------
 // chef-rules.schema.json（单文件 data/chef-rules.json，整体是数组）
 // ---------------------------------------------------------------------------
 

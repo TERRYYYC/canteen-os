@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+// Local, resumable AI translation job for recipe text (ADR-0013 §2.2, §3).
+//
+//   node scripts/translate-content.mjs collect   --kb <url> --job-dir <dir> [--job <id>] [--batch-size 80] [--revision <recipeId@v> ...]
+//   node scripts/translate-content.mjs translate --job-dir <dir> --command "<program reading a request on stdin, writing a response>"
+//   node scripts/translate-content.mjs apply     --kb <url> --job-dir <dir>
+//   node scripts/translate-content.mjs report    --kb <url> --job-dir <dir> [--revision ...]
+//   node scripts/translate-content.mjs status    --job-dir <dir>
+//
+// collect asks the KB which fields still lack an English or Ukrainian translation, merges identical source text
+// (same field, words and context) into one unit and writes request batches holding only that business text.
+// A translator (an AI agent writing batches/NNNN.response.json, or --command) answers each batch. apply checks every
+// translation (numbers, ratios, units, negation, uncertainty) and writes it through the KB API, which checks again
+// and refuses stale sources and fields a person filled in. Every step can be re-run; finished work is kept.
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkTranslation } from '../apps/api/translation-checks.mjs';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const LANGS = ['en', 'uk'];
+const RULES = [
+  'Translate Chinese recipe text into English (en) and Ukrainian (uk) for cooks in a canteen kitchen.',
+  'Keep every number exactly, including decimals, ranges, fractions, ratios and percentages; Ukrainian may write 0,5 for 0.5.',
+  'Keep metric units (克 → g / г, 千克 → kg / кг, 毫升 → ml / мл). Keep traditional units with their meaning: 斤 → jin (500 g) / цзінь (500 г), 两 as a weight → liang (50 g) / лян (50 г).',
+  'Keep negation and uncertainty: 未/没/不/无 (not recorded, not stated, unspecified), 约/左右/少许/适量/若干/待核/似 (about, a little, to taste, some, to be verified, looks like).',
+  'Never add quantities, servings, cut sizes or facts that the Chinese does not say. Keep quoted speech as a quote. Keep brand names in pinyin.',
+  'field tells what the text is: title (dish name), name (ingredient), preparation (how it is prepared), amount (the recorded amount words), text (a cooking step). context is the ingredient the text belongs to.',
+];
+
+function args(argv) {
+  const [command, ...rest] = argv, options = { revision: [] };
+  for (let i = 0; i < rest.length; i++) {
+    const key = rest[i];
+    if (!key.startsWith('--') || rest[i + 1] === undefined) throw new Error(`Unknown or incomplete option: ${key}`);
+    const name = key.slice(2), value = rest[++i];
+    if (name === 'revision') options.revision.push(value); else options[name] = value;
+  }
+  return { command, options };
+}
+const sha = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
+const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
+function writeJson(file, value) {
+  const scratch = `${file}.tmp`;
+  writeFileSync(scratch, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(scratch, file);
+}
+
+/** The nearest existing ancestor resolved through links, plus the part that does not exist yet. */
+function realTarget(path) {
+  let existing = path, rest = '';
+  while (!existsSync(existing)) { rest = join(basename(existing), rest); existing = dirname(existing); }
+  return join(realpathSync(existing), rest);
+}
+function jobDir(options) {
+  if (!options['job-dir']) throw new Error('--job-dir is required (outside the repository)');
+  const dir = resolve(options['job-dir']), repo = realpathSync(REPO), real = realTarget(dir);
+  // Checked before anything is created: the directory holds private recipe text and must never land in the repository.
+  if (real === repo || !relative(repo, real).startsWith('..')) throw new Error('The job directory must be outside the repository: it holds private recipe text');
+  mkdirSync(join(dir, 'batches'), { recursive: true, mode: 0o700 });
+  return dir;
+}
+function kbUrl(options) {
+  const url = options.kb;
+  if (!url || !/^http:\/\/127\.0\.0\.1:[0-9]{2,5}\/?$/.test(url)) throw new Error('--kb must be a loopback knowledge base, e.g. http://127.0.0.1:4391');
+  return url.replace(/\/$/, '');
+}
+async function kb(options, path, init = {}) {
+  const response = await fetch(`${kbUrl(options)}/api/v1${path}`, { ...init, headers: { 'X-KB-Client': 'agent', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers ?? {}) } });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(`KB ${init.method ?? 'GET'} ${path}: ${response.status} ${JSON.stringify(body?.error ?? body)}`);
+  return body;
+}
+const inventoryPath = (options, scope) => `/translations/inventory?${new URLSearchParams([['scope', scope], ...options.revision.map(r => ['revision', r])])}`;
+
+/** One translation unit per distinct (field, source, context); it lists every place that still needs it. */
+function unitsOf(inventory) {
+  const units = new Map();
+  for (const item of inventory.items) {
+    for (const field of item.fields) {
+      const missing = LANGS.filter(lang => field.status[lang] === 'missing');
+      if (!missing.length) continue;
+      const id = `u-${sha([field.field, field.source, field.context]).slice(0, 16)}`;
+      const unit = units.get(id) ?? { id, field: field.field, source: field.source, ...(field.context ? { context: field.context } : {}), places: [] };
+      unit.places.push({ subject: { kind: item.subject.kind, id: item.subject.id, version: item.subject.version }, target: field.target, field: field.field, sourceHash: field.sourceHash, missing });
+      units.set(id, unit);
+    }
+  }
+  return [...units.values()].sort((a, b) => a.field.localeCompare(b.field) || a.source.localeCompare(b.source, 'zh'));
+}
+
+async function collect(options) {
+  const dir = jobDir(options), stateFile = join(dir, 'state.json');
+  const state = existsSync(stateFile) ? readJson(stateFile) : { format: 'canteen-translation-job/1', job: options.job ?? `job-${new Date().toISOString().slice(0, 10)}-${sha(String(Date.now())).slice(0, 6)}`, batches: {}, createdAt: new Date().toISOString() };
+  if (options.job && options.job !== state.job) throw new Error(`This directory belongs to job ${state.job}`);
+  if (!/^[a-z0-9._-]{1,100}$/.test(state.job)) throw new Error('Job IDs use a-z, 0-9, dot, underscore and dash');
+  const size = Number(options['batch-size'] ?? 80);
+  if (!Number.isSafeInteger(size) || size < 1 || size > 400) throw new Error('--batch-size must be 1 to 400');
+  const inventory = await kb(options, inventoryPath(options, 'missing'));
+  const units = unitsOf(inventory);
+  // Units already waiting in an unapplied batch are not asked twice; rejected ones come back in a new batch.
+  const waiting = new Set(Object.values(state.batches).filter(b => !b.appliedAt).flatMap(b => b.units));
+  const fresh = units.filter(unit => !waiting.has(unit.id));
+  writeJson(join(dir, 'units.json'), { collectedAt: new Date().toISOString(), objectCount: inventory.objectCount, units });
+  let next = Object.keys(state.batches).length + 1;
+  for (let start = 0; start < fresh.length; start += size) {
+    const batch = String(next++).padStart(4, '0'), chosen = fresh.slice(start, start + size);
+    writeJson(join(dir, 'batches', `${batch}.request.json`), { format: 'canteen-translation-request/1', job: state.job, batch, targets: LANGS, rules: RULES,
+      units: chosen.map(({ id, field, source, context }) => ({ id, field, source, ...(context ? { context } : {}) })) });
+    state.batches[batch] = { units: chosen.map(unit => unit.id), requestedAt: new Date().toISOString() };
+  }
+  writeJson(stateFile, state);
+  console.log(JSON.stringify({ job: state.job, objects: inventory.objectCount, missingUnits: units.length, newUnits: fresh.length, batches: Object.keys(state.batches).length }));
+}
+
+function translate(options) {
+  const dir = jobDir(options), state = readJson(join(dir, 'state.json'));
+  if (!options.command) throw new Error('--command is required; or let an AI agent write batches/NNNN.response.json');
+  for (const [batch, info] of Object.entries(state.batches)) {
+    const responseFile = join(dir, 'batches', `${batch}.response.json`);
+    if (info.appliedAt || existsSync(responseFile)) continue;
+    const run = spawnSync('/bin/sh', ['-c', options.command], { input: readFileSync(join(dir, 'batches', `${batch}.request.json`)), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    if (run.status !== 0) { console.error(`batch ${batch}: translator exited ${run.status}; it can be re-run`); continue; }
+    writeJson(responseFile, JSON.parse(run.stdout));
+    console.log(`batch ${batch}: response written`);
+  }
+}
+
+async function apply(options) {
+  const dir = jobDir(options), stateFile = join(dir, 'state.json'), state = readJson(stateFile);
+  const units = new Map(readJson(join(dir, 'units.json')).units.map(unit => [unit.id, unit]));
+  const totals = {};
+  for (const [batch, info] of Object.entries(state.batches)) {
+    const responseFile = join(dir, 'batches', `${batch}.response.json`);
+    if (!existsSync(responseFile)) continue;
+    const response = readJson(responseFile), responseHash = sha(response);
+    if (info.appliedAt && info.responseHash === responseHash) continue;
+    if (response.format !== 'canteen-translation-response/1' || response.job !== state.job || response.batch !== batch || typeof response.generator !== 'string' || !response.generator.trim() || !Array.isArray(response.units)) {
+      throw new Error(`batch ${batch}: not a response for this job and batch`);
+    }
+    const entries = [], rejected = [], asked = new Set(info.units);
+    for (const answer of response.units) {
+      const unit = units.get(answer?.id);
+      if (!unit || !asked.has(unit.id)) { rejected.push({ id: answer?.id, reasons: ['not_requested'] }); continue; }
+      for (const lang of LANGS) {
+        const text = typeof answer[lang] === 'string' ? answer[lang].trim() : '';
+        const reasons = checkTranslation({ field: unit.field, source: unit.source, text, lang });
+        if (reasons.length) { rejected.push({ id: unit.id, lang, source: unit.source, text, reasons }); continue; }
+        for (const place of unit.places) if (place.missing.includes(lang)) entries.push({ subject: place.subject, target: place.target, field: place.field, lang, sourceHash: place.sourceHash, text });
+      }
+    }
+    const counts = {};
+    for (let start = 0, part = 0; start < entries.length; start += 400, part++) {
+      const chunk = entries.slice(start, start + 400);
+      const result = await kb(options, '/translations', { method: 'POST', body: JSON.stringify({ job: { id: state.job, batch, generator: response.generator.trim() }, entries: chunk }),
+        headers: { 'Idempotency-Key': `${state.job}:${batch}:${part}:${sha(chunk).slice(0, 16)}` } });
+      for (const [status, n] of Object.entries(result.counts)) counts[status] = (counts[status] ?? 0) + n;
+      result.results.filter(r => r.status === 'rejected').forEach(r => rejected.push({ id: 'kb', entry: chunk[r.index], reasons: r.reasons }));
+    }
+    writeJson(join(dir, 'batches', `${batch}.applied.json`), { appliedAt: new Date().toISOString(), generator: response.generator, counts, rejected });
+    Object.assign(info, { appliedAt: new Date().toISOString(), responseHash, counts, rejected: rejected.length });
+    writeJson(stateFile, state);
+    for (const [status, n] of Object.entries(counts)) totals[status] = (totals[status] ?? 0) + n;
+    console.log(`batch ${batch}: ${JSON.stringify(counts)}${rejected.length ? `, ${rejected.length} rejected (re-run collect to ask again)` : ''}`);
+  }
+  console.log(JSON.stringify({ applied: totals }));
+}
+
+async function report(options) {
+  const dir = jobDir(options), inventory = await kb(options, inventoryPath(options, 'all'));
+  const rows = new Map(), missing = [];
+  const add = (key, status) => { const row = rows.get(key) ?? { total: 0, document: 0, machine: 0, missing: 0, not_needed: 0 }; row.total++; row[status]++; rows.set(key, row); };
+  const objects = { candidate: 0, recipe: 0 };
+  for (const item of inventory.items) {
+    objects[item.subject.kind]++;
+    const group = `${item.subject.kind}/${item.subject.format}${item.subject.pinned ? '/pinned' : ''}`;
+    for (const field of item.fields) for (const lang of LANGS) {
+      add(JSON.stringify([group, field.field, lang]), field.status[lang]);
+      if (field.status[lang] === 'missing') missing.push({ subject: item.subject.id, kind: item.subject.kind, title: item.subject.title?.zh, field: field.field, lang, source: field.source });
+    }
+  }
+  const table = [...rows].map(([key, row]) => { const [group, field, lang] = JSON.parse(key); return { group, field, lang, ...row }; })
+    .sort((a, b) => a.group.localeCompare(b.group) || a.field.localeCompare(b.field) || a.lang.localeCompare(b.lang));
+  const state = existsSync(join(dir, 'state.json')) ? readJson(join(dir, 'state.json')) : null;
+  const result = { generatedAt: new Date().toISOString(), job: state?.job ?? null, objects, objectCount: inventory.objectCount, table, missing,
+    batches: state ? Object.entries(state.batches).map(([batch, b]) => ({ batch, units: b.units.length, applied: Boolean(b.appliedAt), counts: b.counts ?? null, rejected: b.rejected ?? 0 })) : [] };
+  writeJson(join(dir, 'coverage.json'), result);
+  const lines = [`# 英乌译文覆盖报告`, '', `作业 ${result.job ?? '—'} · ${result.generatedAt} · 对象 ${inventory.objectCount}（候选 ${objects.candidate}，菜谱 ${objects.recipe}）`, '',
+    '| 分组 | 字段 | 语言 | 总数 | 原有译文 | 机器译文 | 缺译 | 无需翻译 |', '|---|---|---|---:|---:|---:|---:|---:|',
+    ...table.map(r => `| ${r.group} | ${r.field} | ${r.lang} | ${r.total} | ${r.document} | ${r.machine} | ${r.missing} | ${r.not_needed} |`), '',
+    `缺译 ${missing.length} 处。`, ...missing.slice(0, 200).map(m => `- ${m.kind} ${m.subject.slice(0, 8)} ${m.title ?? ''} · ${m.field} · ${m.lang} · ${m.source}`)];
+  writeFileSync(join(dir, 'coverage.md'), `${lines.join('\n')}\n`, { mode: 0o600 });
+  console.log(JSON.stringify({ objects: inventory.objectCount, missing: missing.length, report: join(dir, 'coverage.md') }));
+}
+
+function status(options) {
+  const dir = jobDir(options), state = readJson(join(dir, 'state.json'));
+  const batches = Object.entries(state.batches).map(([batch, b]) => ({ batch, units: b.units.length,
+    response: existsSync(join(dir, 'batches', `${batch}.response.json`)), applied: Boolean(b.appliedAt), rejected: b.rejected ?? 0 }));
+  console.log(JSON.stringify({ job: state.job, batches }, null, 2));
+}
+
+const { command, options } = args(process.argv.slice(2));
+const commands = { collect, translate, apply, report, status };
+if (!Object.hasOwn(commands, command)) { console.error('commands: collect | translate | apply | report | status'); process.exit(2); }
+try { await commands[command](options); }
+catch (error) { console.error(error.message); process.exit(1); }

@@ -1,5 +1,6 @@
 /** Dual-format API for the new flow. Numeric legacy screens retain AdminApi's strict v2 boundary. */
-import type { AnyDish, AnyMenuPlan, AnyIngredient, ShoppingList } from '@canteenos/core';
+import type { AnyDish, AnyMenuPlan, AnyIngredient, ShoppingList, TranslationPack } from '@canteenos/core';
+import { isTranslationPack } from '@canteenos/core';
 import { ApiError } from './types';
 import type { ApiMode, Catalog, Source, WriteCondition, WriteResult } from './types';
 import { HttpTransport, conditionHeaders } from './transport';
@@ -29,6 +30,8 @@ export interface TeamMealsApi {
   listShoppingLists(opts?: ShoppingListIndexOptions): Promise<ShoppingListIndex>;
   getCatalog(opts?: ReadOptions): Promise<TeamCatalog>;
   getAsset(query: AssetQuery): Promise<RevisionAsset>;
+  /** Same-version translation packs for frozen KB dishes (ADR-0013 §3); display-only, optional for injected adapters. */
+  getTranslationPacks?(revision: string, dishRefs: readonly string[], opts?: { force?: boolean }): Promise<Record<string, TranslationPack>>;
   savePlan(id: string, plan: AnyMenuPlan, condition: WriteCondition): Promise<WriteResult>;
   saveDish(id: string, dish: AnyDish, condition: WriteCondition): Promise<WriteResult>;
   saveDishDraft(id: string, dish: AnyDish, condition: WriteCondition): Promise<WriteResult>;
@@ -182,6 +185,21 @@ class TeamHttpApi implements TeamMealsApi {
     const params = new URLSearchParams({revision:query.revision,owner:query.owner,pointer:query.pointer});
     const path = `/asset?${params}`;
     return this.cached(path, query.force, () => this.transport.asset(path,query.revision));
+  }
+  async getTranslationPacks(revision: string, dishRefs: readonly string[], opts: { force?: boolean } = {}): Promise<Record<string, TranslationPack>> {
+    requireRevision(revision);
+    const refs = [...new Set(dishRefs)].filter(ref => /^kb-[0-9a-f]{32}-v[1-9][0-9]*$/.test(ref)).sort();
+    const packs: Record<string, TranslationPack> = {};
+    for (let start = 0; start < refs.length; start += 60) {
+      const chunk = refs.slice(start, start + 60);
+      const path = `/translation-packs?${new URLSearchParams([['revision', revision], ...chunk.map(ref => ['dish', ref])])}`;
+      const body = await this.cached(path, opts.force, () => this.transport.request<{ commit: unknown; packs?: unknown }>({ method: 'GET', path }));
+      checkRevision(body.commit, revision);
+      if (body.packs && typeof body.packs === 'object') {
+        for (const [ref, pack] of Object.entries(body.packs as Record<string, unknown>)) if (chunk.includes(ref) && isTranslationPack(pack) && pack.dishRef === ref) packs[ref] = pack;
+      }
+    }
+    return packs;
   }
   private async write(path: string, content: unknown, condition: WriteCondition): Promise<WriteResult> {
     const result = await this.transport.request<WriteResult>({method:'POST',path,json:content,headers:conditionHeaders(condition)});
