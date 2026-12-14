@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { buildApp } from '../../apps/api/app.mjs';
 import { dishFingerprint, rowFingerprint, fieldFingerprint } from '../../apps/api/kitchen-locator.mjs';
+import { dishInput, inputDigest, inputSize } from '../../apps/api/kitchen-input.mjs';
 
 const GENERATOR = { name: 'kitchen-classify', version: '1', model: 'engineering-fixture', instructions: '0'.repeat(64) };
 async function fixture(t) {
@@ -293,4 +294,60 @@ test('a role an old job wrote from a cut input is judged again; the full answer 
     const read = await eligibility(app, detail);
     assert.deepEqual([read.status, read.meatSlotEligible], ['valid', false], label);
   }
+});
+
+// Sol's review of 17c1ae5 (finding 1) and Astra's boundary (catalog-17c1ae5.json, blockers.input): a job's version says
+// nothing about what it sent for one dish. From version 3 each item states the digest of the dish content it sent, and the
+// library checks it against the subject's own content. An older job counts only where it cannot have left anything out:
+// version 2 sent every step unless the input passed 40,000 characters (then none), and its name-conflict retry added hints
+// that were never recorded, so its later answers about a row that had a name conflict prove nothing.
+test('a job answer counts only where it provably sent the whole dish: by its digest from version 3, by what an older job could not have cut before', async t => {
+  const app = await fixture(t);
+  const V3 = { ...GENERATOR, version: '3' }, V2 = { ...GENERATOR, version: '2' };
+  const view = async detail => (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items.find(s => s.subject.recipeId === detail.id);
+  const answer = async (detail, generator, input) => { const v = await view(detail);
+    return ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator, items: [{ subject: v.subject, ...(input === undefined ? {} : { input }),
+      dish: { fingerprint: v.dish.fingerprint, basis: '工程夹具', course: 'side', composition: 'mixed', standalone: true, containsAnimalIngredients: true, animalBasis: '虾皮' },
+      rows: v.rows.map(r => ({ rowId: r.rowId, fingerprint: r.fingerprint, role: r.name.zh === '配料' ? 'seasoning' : 'main', roleBasis: '工程夹具',
+        animal: r.name.zh === '配料' ? 'flesh' : 'none', identity: { status: 'undetermined', reason: '工程夹具' } })) }] }), 201); };
+  const status = async detail => (await eligibility(app, await ok(await call(app, 'GET', `/recipes/${detail.id}`)))).status;
+  // 41 steps; the first two can carry filler, each step being at most 20,000 characters.
+  const fortyOne = (a, b) => [a, b, ...Array.from({ length: 38 }, (_, i) => `第${i + 3}步，翻拌。`), '配料是虾皮，只提鲜。'];
+  const roles = receipt => receipt.items[0].rows.map(r => r.role);
+
+  const dish = await save(app, { title: { zh: '工程夹具·四十一步' }, ingredients: [row('黄瓜'), row('配料')], steps: steps(...fortyOne('先洗黄瓜。', '切段。')) });
+  const whole = dishInput(await view(dish));
+  assert.deepEqual(roles(await answer(dish, V3)), ['stale', 'stale'], 'version 3 without saying what it sent: nothing written');
+  assert.deepEqual(roles(await answer(dish, V3, { digest: inputDigest({ ...whole, steps: [] }) })), ['stale', 'stale'], 'sent without its steps: nothing written');
+  assert.equal(await status(dish), 'missing');
+  assert.deepEqual(roles(await answer(dish, V3, { digest: inputDigest(whole) })), ['applied', 'applied'], 'sent whole');
+  assert.equal(await status(dish), 'valid');
+
+  // The size the job measured, before any hint: exactly 40,000 went whole, 40,001 went without steps.
+  const sized = async (title, target) => {
+    let detail = await save(app, { title: { zh: title }, ingredients: [row('黄瓜'), row('配料')], steps: steps(...fortyOne('翻', '翻')) });
+    const extra = target - inputSize(dishInput(await view(detail)));
+    detail = await edit(app, detail, recipe => { recipe.steps[0].text = { zh: '翻'.repeat(1 + Math.ceil(extra / 2)) }; recipe.steps[1].text = { zh: '翻'.repeat(1 + Math.floor(extra / 2)) }; return recipe; });
+    assert.equal(inputSize(dishInput(await view(detail))), target, title);
+    return detail;
+  };
+  const fits = await sized('工程夹具·恰好四万', 40000), over = await sized('工程夹具·四万零一', 40001);
+  assert.deepEqual(roles(await answer(fits, V2)), ['applied', 'applied'], 'version 2 sent 40,000 characters whole');
+  assert.equal(await status(fits), 'valid');
+  assert.deepEqual(roles(await answer(over, V2)), ['stale', 'stale'], 'version 2 sent 40,001 characters without steps');
+  assert.equal(await status(over), 'missing');
+
+  // One name for two identities in one batch: both rows are a name conflict, and the retry would re-ask them with a hint.
+  const pair = await save(app, { title: { zh: '工程夹具·同名两种' }, ingredients: [row('黄瓜'), row('配料')], steps: steps('拌匀。') });
+  const clash = async (generator, rows, input) => { const v = await view(pair);
+    return ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator, items: [{ subject: v.subject, ...(input ? { input: { digest: inputDigest(dishInput(v)) } } : {}),
+      rows: v.rows.filter(r => rows[r.name.zh]).map(r => ({ rowId: r.rowId, fingerprint: r.fingerprint, role: 'main', roleBasis: '工程夹具', identity: rows[r.name.zh] })) }] }), 201); };
+  const identity = (category, base, name) => ({ status: 'identified', category, base, standardName: { zh: name }, basis: '工程夹具' });
+  await clash(V3, { 黄瓜: identity('vegetable', '黄瓜', '黄瓜'), 配料: identity('seafood', '虾皮', '黄瓜') }, true);
+  assert.deepEqual((await view(pair)).rows.map(r => r.ingredient.reason), ['name-conflict', 'name-conflict']);
+  const retried = await clash(V2, { 配料: identity('seafood', '虾皮', '虾皮') });
+  assert.deepEqual([retried.items[0].rows[0].role, retried.items[0].rows[0].binding], ['stale', 'stale'], 'an older job after a name conflict may be its retry, cut by hints');
+  assert.equal((await view(pair)).rows[1].ingredient.reason, 'name-conflict', 'still the conflict, no proposal from it');
+  const proven = await clash(V3, { 配料: identity('seafood', '虾皮', '虾皮') }, true);
+  assert.deepEqual([proven.items[0].rows[0].role, proven.items[0].rows[0].binding], ['kept', 'proposed'], 'version 3 says what it sent: recorded (its role was already main)');
 });

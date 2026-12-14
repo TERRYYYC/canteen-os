@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { sourceText } from '../apps/api/kitchen-locator.mjs';
+import { MAX_BATCH_CHARS, MAX_DISH_CHARS, dishInput, inputDigest, inputSize } from '../apps/api/kitchen-input.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..');
@@ -29,9 +30,11 @@ const ajv = new Ajv2020({ strict: true, allErrors: true });
 addFormats(ajv);
 ajv.addSchema(schema);
 const checkBatch = ajv.compile({ $ref: `${schema.$id}#/$defs/batch` });
-// Version 2: every step is sent in full (18f1556 on). The knowledge base trusts a whole-dish judgment from version 2 on;
-// an older one only where the judged version fit inside the old cut of 30 steps of 240 characters.
-const GENERATOR = { name: 'kitchen-classify', version: '2' };
+// Version 3: a dish goes whole or not at all, and each item states the digest of the dish content it sent, which the
+// knowledge base checks against the subject itself (Sol's review of 17c1ae5, finding 1). Older versions count only where
+// they could not have left anything out (KITCHEN-CATALOG.md): version 2 sent no steps for a dish over the size limit, and
+// its name-conflict retry added hints that were never recorded; version 1 also cut steps at 30 of 240 characters.
+const GENERATOR = { name: 'kitchen-classify', version: '3' };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const pad = n => String(n).padStart(3, '0');
 const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);
@@ -88,19 +91,20 @@ const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
 const writeJson = (path, value) => writeFile(path, `${JSON.stringify(value, null, 1)}\n`, { mode: 0o600 });
 const clearError = folder => rm(join(folder, 'error.json'), { force: true });
 // What the model is sent, and what never leaves this machine: shown before a run starts and in every report.
-const SENT = '菜名、描述、各行名称/原话/预处理/rawText/食堂用量/厨房备注/切法、完整做法（整道菜过长时不发做法、不判整菜）；标准目录的标准名、身份属性（类别、基名、部位、形态、品种）与别名';
-// A dish judgment rests on every step (Sol's review of d62bdb2, finding 2): steps go in full, never cut. A dish whose
-// input is larger than this is not judged at all rather than judged on part of it; batches stay under a size budget.
-const MAX_DISH_CHARS = 40000, MAX_BATCH_CHARS = 80000;
+const SENT = '菜名、描述、各行名称/原话/预处理/rawText/食堂用量/厨房备注/切法、完整做法（整道菜过长时整道不发、不判，留给人工）；标准目录的标准名、身份属性（类别、基名、部位、形态、品种）与别名';
+// A dish judgment rests on every step (Sol's review of d62bdb2, finding 2): steps go in full, never cut. The input is built
+// in apps/api/kitchen-input.mjs, shared with the knowledge base; so are the size limits.
 const NOT_SENT = '来源网址、作者、原片、证据引文、审核记录、菜谱与行的 ID';
 
-// Plans from 18f1556 on store full inputs. An earlier plan stored inputs cut at 30 steps of 240 characters, so resuming it
-// must not post anything judged on that cut input (Sol's review of 510c615, finding 4). A batch whose request may already
-// have gone through first asks for its receipt by its original key, which never applies anything; every other unfinished
-// batch is set aside and taken again from the knowledge base with full input. Finished batches stay as they are.
-const PLAN_VERSION = 2;
+// Plans store the input each batch sends. A plan from an older job must not post anything judged on its input: plan version
+// 1 stored inputs cut at 30 steps of 240 characters, plan version 2 a dish too large to send whole as its rows without
+// steps (Sol's reviews of 510c615, finding 4, and 17c1ae5, finding 1). A batch whose request may already have gone through
+// first asks for its receipt by its original key, which never applies anything; every other unfinished batch is set aside
+// and taken again from the knowledge base, whole or not at all. Finished batches stay as they are.
+const PLAN_VERSION = 3;
 const subjectKey = subject => (subject.kind === 'recipe' ? `recipe:${subject.recipeId}` : `candidate:${subject.candidateId}`);
 async function upgradeLegacy(opts, state, statePath) {
+  const was = state.planVersion ?? 1, tooLong = [];
   const views = new Map((await allSubjects(opts, 'all')).map(view => [subjectKey(view.subject), view]));
   const rowGap = (view, row) => view.gaps.some(gap => gap.startsWith(`row:${row.rowId}.`));
   let retrieved = 0, rebuilt = 0;
@@ -112,46 +116,46 @@ async function upgradeLegacy(opts, state, statePath) {
       if (answer.ok) { await writeJson(join(folder, 'receipt.json'), JSON.parse(answer.text)); retrieved++; continue; }
       if (answer.status !== 409) throw new Error(`batch ${index + 1}: asking for its receipt → ${answer.status} ${answer.text.slice(0, 300)}`);
     }
-    if (existsSync(folder)) await rename(folder, join(opts.dir, 'batches', `${pad(index + 1)}-before-full-steps-${Date.now()}`));
-    state.batches[index] = batch.map(s => views.get(subjectKey(s.subject))).filter(Boolean).map(view => snapshot(view, rowGap));
+    if (existsSync(folder)) await rename(folder, join(opts.dir, 'batches', `${pad(index + 1)}-older-plan-${Date.now()}`));
+    const taken = batch.map(s => views.get(subjectKey(s.subject))).filter(Boolean).map(view => snapshot(view, rowGap));
+    tooLong.push(...taken.filter(s => s.tooLong));
+    state.batches[index] = taken.filter(s => !s.tooLong);
     rebuilt++;
   }
   // An unfinished name-conflict retry from the old plan is planned again (after the first pass) from what conflicts now.
   if (state.retry && state.retry.batches.some((_, index) => !existsSync(join(opts.dir, 'retry', 'batches', pad(index + 1), 'receipt.json')))) {
-    if (existsSync(join(opts.dir, 'retry'))) await rename(join(opts.dir, 'retry'), join(opts.dir, `retry-before-full-steps-${Date.now()}`));
+    if (existsSync(join(opts.dir, 'retry'))) await rename(join(opts.dir, 'retry'), join(opts.dir, `retry-older-plan-${Date.now()}`));
     delete state.retry;
   }
   state.planVersion = PLAN_VERSION;
+  state.tooLong = tooLong;
   await writeJson(statePath, state);
-  log(`plan ${state.id} was made before full steps: ${retrieved} batches retrieved by their key, ${rebuilt} rebuilt with full input`);
+  log(`plan ${state.id} was made by an older job (plan version ${was}): ${retrieved} batches retrieved by their key, ${rebuilt} rebuilt whole or not at all`);
 }
 
 // The snapshot of one subject that the batch answers for: which rows and dish fields are gaps, with fingerprints.
 function snapshot(view, rowGap, hint = () => null) {
-  // Only the allowed business fields (ADR-0013 §2.2). Kept in the plan so a resumed batch sends the same input.
-  const input = { title: sourceText(view.title), ...(view.description ? { description: sourceText(view.description) } : {}),
-      rows: view.rows.map(row => ({ name: sourceText(row.name), ...(row.original ? { original: row.original } : {}),
-        ...(row.preparation ? { preparation: sourceText(row.preparation) } : {}), ...(row.rawText ? { rawText: row.rawText.trim() } : {}),
-        ...(row.qty ? { canteenAmount: `${row.qty.value ?? ''} ${row.qty.unit}`.trim() } : {}), ...(row.kitchenPrep?.note ? { kitchenNote: sourceText(row.kitchenPrep.note) } : {}),
-        ...(row.kitchenPrep?.size ? { cut: row.kitchenPrep.size } : {}), ...(hint(view, row) ? { conflict: hint(view, row) } : {}) })),
-      steps: view.steps.map(step => sourceText(step.text)).filter(Boolean) };
-  const tooLong = JSON.stringify(input).length > MAX_DISH_CHARS;
-  if (tooLong) { delete input.steps; delete input.description; }
-  return { subject: view.subject, title: view.title, dishFingerprint: view.dish.fingerprint, dishGap: !tooLong && view.gaps.some(gap => gap.startsWith('dish.')),
-    ...(tooLong ? { tooLong: true } : {}), size: JSON.stringify(input).length,
-    rows: view.rows.map(row => ({ rowId: row.rowId, fingerprint: row.fingerprint, gap: rowGap(view, row) })), input };
+  // Only the allowed business fields (ADR-0013 §2.2), built where the knowledge base builds them to check what was sent.
+  // Kept in the plan so a resumed batch sends the same input.
+  const input = dishInput(view, hint), size = inputSize(input);
+  // Too large to send whole, hints included: not sent at all, rows included, rather than judged on part of it (Sol's review
+  // of 17c1ae5, finding 1). It stays open for a person.
+  if (size > MAX_DISH_CHARS) return { subject: view.subject, title: view.title, tooLong: true, size };
+  return { subject: view.subject, title: view.title, dishFingerprint: view.dish.fingerprint, dishGap: view.gaps.some(gap => gap.startsWith('dish.')), size,
+    rows: view.rows.map(row => ({ rowId: row.rowId, fingerprint: row.fingerprint, gap: rowGap(view, row) })), input, digest: inputDigest(input) };
 }
 function plan(views, opts, rowGap, hint) {
-  const batches = [];
+  const batches = [], tooLong = [];
   let current = [];
   for (const view of views) {
     const next = snapshot(view, rowGap, hint);
+    if (next.tooLong) { tooLong.push(next); continue; }
     const rows = current.reduce((sum, s) => sum + s.rows.length, 0), chars = current.reduce((sum, s) => sum + (s.size ?? 0), 0);
     if (current.length && (current.length >= opts.batchSize || rows + view.rows.length > opts.maxRows || chars + next.size > MAX_BATCH_CHARS)) { batches.push(current); current = []; }
     current.push(next);
   }
   if (current.length) batches.push(current);
-  return batches;
+  return { batches, tooLong };
 }
 
 function aiInput(subjects, registry) {
@@ -218,7 +222,8 @@ function request(subjects, output, generator) {
     const answer = bySubject.get(`s${si + 1}`);
     if (!answer) { missing.push(`s${si + 1}`); return; }
     const byRow = new Map((answer.rows ?? []).map(row => [row?.ref, row]));
-    const item = { subject: s.subject };
+    // What this answer rests on: the digest of the dish content sent, which the knowledge base checks against the subject.
+    const item = { subject: s.subject, input: { digest: s.digest } };
     if (s.dishGap) item.dish = { fingerprint: s.dishFingerprint, course: answer.course ?? null, composition: answer.composition ?? null, basis: answer.basis,
       standalone: answer.standalone ?? null, containsAnimalIngredients: answer.containsAnimalIngredients ?? null, ...(answer.animalBasis ? { animalBasis: answer.animalBasis } : {}) };
     const rows = [];
@@ -243,6 +248,8 @@ async function processBatch(opts, state, index, instructions) {
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const subjects = state.batches[index];
   if (existsSync(join(folder, 'receipt.json'))) return readJson(join(folder, 'receipt.json'));
+  // Every dish of a rebuilt batch may have been too large to send whole: nothing to ask, so no call.
+  if (!subjects.length) { const skipped = { skipped: 'nothing to send whole', items: [], counts: { rows: {} } }; await writeJson(join(folder, 'receipt.json'), skipped); return skipped; }
   const instructionsHash = sha256(instructions);
   let body = existsSync(join(folder, 'request.json')) ? await readJson(join(folder, 'request.json')) : null;
   if (!body) {
@@ -320,7 +327,9 @@ async function report(opts, run) {
     ...kinds.map(([kind, label]) => { const k = value.byKind[kind]; return `| ${label} | ${k.dishes} | ${k.rows} | ${k.binding.bound} | ${k.binding.proposed} | ${k.binding.unbound} | ${k.binding.none} |`; }), '',
     `实际发给模型：${SENT}。本次标准目录 ${registry.length} 条，别名 ${registry.reduce((n, item) => n + item.aliases.length, 0)} 个。不发送：${NOT_SENT}。`, '',
     ...(run ? ['## 本轮作业状态', '', ...passLine(`首轮（计划 ${run.plan}）`, run.first), ...(run.retry ? passLine('名称冲突重试', run.retry) : ['- 名称冲突重试：尚未规划']),
-      ...(run.tooLong?.length ? [`- 过长未整道送出（菜判断保持待定）：${run.tooLong.join('、')}`] : []), `- 模型费用：$${run.costUSD}`, ''] : []),
+      ...(run.tooLong?.length ? [`- 过长未送出（整道待人工）：${run.tooLong.join('、')}`] : []),
+      ...(run.retryTooLong?.length ? [`- 名称冲突重试加上提示后过长，未送出（整道待人工）：${run.retryTooLong.join('、')}`] : []),
+      `- 模型费用：$${run.costUSD}`, ''] : []),
     `标准食材映射：建议 ${value.proposals.groups} 组 / ${value.proposals.rows} 行（其中名称冲突 ${value.proposals.conflicts} 组），待师傅或管理员整批采纳；已采纳规则 ${value.adoptedRules} 条，标准食材 ${value.standardIngredients.total} 个；人工逐行决定 ${value.humanDecisions} 条。归类批次 ${value.batches} 个。`, '',
     `## 未决项（${value.pending.length} 道菜）`, ''];
   for (const item of value.pending) {
@@ -342,16 +351,17 @@ async function main() {
   if (!state) {
     const views = await allSubjects(opts, 'pending');
     const rowGap = (view, row) => view.gaps.some(gap => gap.startsWith(`row:${row.rowId}.`));
+    const planned = plan(views, opts, rowGap);
     state = { id: sha256(`${opts.api}${Date.now()}`).slice(0, 12), planVersion: PLAN_VERSION, startedAt: new Date().toISOString(), instructions: sha256(instructions),
-      collected: { subjects: views.length, rows: views.reduce((sum, v) => sum + v.rows.length, 0) }, batches: plan(views, opts, rowGap), cost: 0 };
+      collected: { subjects: views.length, rows: views.reduce((sum, v) => sum + v.rows.length, 0) }, batches: planned.batches, tooLong: planned.tooLong, cost: 0 };
     await writeJson(statePath, state);
     log(`collected ${views.length} subjects with gaps into ${state.batches.length} batches`);
   } else {
     log(`resuming plan ${state.id}: ${state.batches.length} batches`);
     if (state.planVersion !== PLAN_VERSION) await upgradeLegacy(opts, state, statePath);
   }
-  const tooLong = state.batches.flat().filter(s => s.tooLong).map(s => sourceText(s.title));
-  if (tooLong.length) log(`${tooLong.length} dishes are too large to send whole; their dish judgment stays open: ${tooLong.join('、')}`);
+  const tooLong = (state.tooLong ?? []).map(s => sourceText(s.title));
+  if (tooLong.length) log(`${tooLong.length} dishes are too large to send whole and are not sent: ${tooLong.join('、')}`);
   if (opts.generator === 'claude') {
     const open = state.batches.filter((_, index) => !existsSync(join(opts.dir, 'batches', pad(index + 1), 'receipt.json')));
     const dishes = open.reduce((sum, batch) => sum + batch.length, 0), registry = (await api(opts, 'GET', '/kitchen/registry')).items;
@@ -377,9 +387,11 @@ async function main() {
       const hint = (_view, row) => row.ingredient.reason !== 'name-conflict' ? null
         : `上次提议的标准名${row.ingredient.proposed ? `「${row.ingredient.proposed}」` : ''}与${row.ingredient.conflictWith?.length ? `现有标准食材「${row.ingredient.conflictWith.map(id => names.get(id)).join('、')}」的名称或别名`
           : row.ingredient.conflictWith ? '同批另一种身份的标准名' : '现有标准食材的名称或别名'}重复`;
-      state.retry = { batches: views.length ? plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap, hint) : [] };
+      const planned = views.length ? plan(views.map(view => ({ ...view, gaps: view.gaps.filter(g => !g.startsWith('dish.')) })), opts, rowGap, hint) : { batches: [], tooLong: [] };
+      state.retry = { batches: planned.batches, tooLong: planned.tooLong };
       await writeJson(statePath, state);
-      if (views.length) log(`retrying ${views.length} dishes with name conflicts`);
+      if (planned.tooLong.length) log(`name-conflict retry: ${planned.tooLong.length} dishes are too large to send whole and are not sent: ${planned.tooLong.map(s => sourceText(s.title)).join('、')}`);
+      if (planned.batches.length) log(`retrying ${planned.batches.flat().length} dishes with name conflicts`);
     } else if (state.retry.batches.length) log(`resuming the name-conflict retry: ${state.retry.batches.length} batches`);
     if (state.retry.batches.length) {
       const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches };
@@ -405,7 +417,7 @@ function status(opts, state) {
     return { batch, state: 'not-started' };
   });
   return { plan: state.id, first: pass(opts.dir, state.batches), retry: state.retry ? pass(join(opts.dir, 'retry'), state.retry.batches) : null, costUSD: Number((state.cost ?? 0).toFixed(2)),
-    tooLong: state.batches.flat().filter(s => s.tooLong).map(s => sourceText(s.title)) };
+    tooLong: (state.tooLong ?? []).map(s => sourceText(s.title)), retryTooLong: (state.retry?.tooLong ?? []).map(s => sourceText(s.title)) };
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
