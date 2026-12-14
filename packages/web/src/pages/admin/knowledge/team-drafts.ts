@@ -90,15 +90,21 @@ let update: (()=>void) | undefined;
 let draftPreviews:ReturnType<typeof createFoodPreviews>|undefined;
 // The sign-in now. Every save belongs to the one that asked for it.
 let signIn=0;
-function detach() {
+// Batches whose loop has not ended, on whatever page they started, and a batch cut by its page being left. Receipts of
+// finished saves leave with the page. A batch still saving when the page is left is the exception, whole: its receipts
+// stay until the person is back on this list, where they are told what was sent and what was not (B10).
+let saving=0,cutByLeaving=false;
+function detach(page?:string,rest?:string) {
   update=undefined;
   draftPreviews?.dispose();
   draftPreviews=undefined;
   // Receipts of finished saves leave with the page. A refused or unconfirmed one stays recoverable.
-  for (const [id,item] of transfers) if (CLOSED.has(item.outcome)) transfers.delete(id);
+  const keep=saving>0||cutByLeaving;
+  cutByLeaving=keep&&!(page==='admin'&&rest==='knowledge/drafts');
+  if(!keep)for(const [id,item] of transfers)if(CLOSED.has(item.outcome))transfers.delete(id);
 }
 onRoute(detach,false);
-onAuthSessionChange(() => { signIn++; pending.clear(); unreadable.clear(); transfers.clear(); detach(); });
+onAuthSessionChange(() => { signIn++;pending.clear();unreadable.clear();transfers.clear();detach();cutByLeaving=false; });
 /** Whether a node is inside another one, whatever the document gives for the keyboard position. */
 const within=(root:Node,node:Node)=>{for(let at:Node|null=node;at;at=at.parentNode)if(at===root)return true;return false;};
 
@@ -371,8 +377,9 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     // A row's save belongs to the list and the sign-in that asked for it, and goes out only while the person still has it
     // checked. A retry belongs to the page and the sign-in only: its receipt is not a row's, and it was asked for by hand.
     const asked={list,signIn}, live=()=>current()&&asked.signIn===signIn&&(!!only||asked.list===list);
-    running=true;sync();
-    for(const [at,{id,title,digest}] of queue.entries()){
+    running=true;sync();saving++;
+    // The loop outlives the page it started on whenever that page is left with a save out.
+    try{for(const [at,{id,title,digest}] of queue.entries()){
       if(!live()){
         // The page was left, which ends the batch: nothing more is sent from it. What was not sent is said to be that, for
         // whoever reads these receipts next. Nothing at all is kept across a sign-in.
@@ -394,7 +401,7 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       await transfer(id,live);
       // Nothing further can be confirmed without a connection. The rest stays selected for the next click.
       if(transfers.get(id)?.outcome==='unknown')break;
-    }
+    }}finally{saving--;}
     if(current()){running=false;paint();if(fromButton)receipts.querySelector<HTMLElement>('.kb-batch-summary')?.focus({preventScroll:true});}
   }
   /** Read the receipt first: a candidate that is already a recipe, or no longer waiting, is never written.

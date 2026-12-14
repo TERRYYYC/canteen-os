@@ -129,7 +129,12 @@ async function setup(kb, { localMode = '1', q = '' } = {}) {
   const search = async (term, field = 0) => { const input = all('input').filter(node => node.getAttribute('type') !== 'checkbox')[field]; input.value = term; input.dispatchEvent({ type: 'input' }); await submit(); };
   const open = async id => { const card = row(id).querySelector('.kb-inbox-item'); card.open = true; card.dispatchEvent({ type: 'toggle' }); await flush(); };
   const outcomes = () => all('.kb-batch-item').map(node => [node.getAttribute('data-candidate'), node.getAttribute('data-outcome')]);
-  return { m, kb, el, all, box, row, item, check, click, submit, search, open, outcomes, flush, mount, shared,
+  // A route change, as the router delivers it: every route listener first, then the page. The list's listener is where the
+  // receipts of finished saves leave. A redraw by `mount` alone is a language change, which is no route change.
+  const route = rest => { const where = `knowledge${rest === 'drafts' ? '/drafts' : ''}`; fixture.routeHooks.forEach(fn => fn('admin', where, undefined, undefined)); location.hash = `#/admin/${where}`; };
+  const leave = async () => { route(''); el.replaceChildren(); await flush(); };
+  const comeBack = () => { route('drafts'); return mount(); };
+  return { m, kb, el, all, box, row, item, check, click, submit, search, open, outcomes, flush, mount, shared, leave, comeBack,
     changeSession() { fixture.auth++; fixture.authHooks.forEach(fn => fn()); } };
 }
 
@@ -748,7 +753,7 @@ test('a search that hides a waiting row stops its save; the next page, which kee
   }
 });
 
-test('a save whose receipt read is still out when the person leaves the page is not sent, and the next page says so', async () => {
+test('a save whose receipt read is still out when the person leaves the page is not sent, and the page the person comes back to says so', async () => {
   let release;
   const held = new Promise(resolve => release = resolve);
   const kb = knowledge(drafts(1, 2, 3));
@@ -760,11 +765,64 @@ test('a save whose receipt read is still out when the person leaves the page is 
   h.click('存为菜谱（2）'); await h.flush();
   assert.deepEqual(writes(kb), [BEEF]);
   assert.deepEqual(reads(kb), [BEEF, BEANS], 'the receipt read of the second save is out');
-  await h.mount('drafts', 'en');          // the page is redrawn while that read is out
+  await h.leave();                       // the page is left, listeners first, while that read is out
   release(waitingDish()); await h.flush();
   assert.deepEqual(writes(kb), [BEEF], 'nothing is sent from the page that was left');
-  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'skipped']]);
   assert.equal(kb.candidates.get(BEANS)?.status ?? 'needs_review', 'needs_review');
+  await h.comeBack();                    // a route change once more, then the page
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'skipped']], 'the batch ends whole where the person is told: saved, and not sent');
+  await h.leave(); await h.comeBack();
+  assert.deepEqual(h.outcomes(), [], 'seen there, the receipts of finished saves leave with the page as any others');
+});
+
+test('a batch still saving when the person leaves the page keeps the receipt of the save sent, and says which row was not sent', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  // What hangs is the first save itself. The row behind it has not been asked for yet.
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  h.click('存为菜谱（2）'); await h.flush();
+  await h.leave();
+  release(json(kb.approve(BEEF))); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF], 'the row behind the save that was out is not sent from the page that was left');
+  await h.comeBack();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'skipped']]);
+});
+
+test('coming back before the save that was out answers: the batch still ends whole, on the page the person is on', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  h.click('存为菜谱（2）'); await h.flush();
+  await h.leave(); await h.comeBack();
+  release(json(kb.approve(BEEF))); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'skipped']], 'what was left of the batch reports to the page that is on');
+  assert.deepEqual(writes(kb), [BEEF]);
+  await h.leave(); await h.comeBack();
+  assert.deepEqual(h.outcomes(), [], 'seen on that page, the receipts leave with it as any others');
+});
+
+test('a batch cut by leaving the page leaves nothing for another sign-in', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  h.click('存为菜谱（2）'); await h.flush();
+  await h.leave();
+  h.changeSession();
+  release(json(kb.approve(BEEF))); await h.flush();
+  await h.comeBack();
+  assert.deepEqual(h.outcomes(), [], 'no receipt of the batch crosses into the next sign-in, the cut one included');
 });
 
 test('a receipt read that is still out at a session change sends nothing under either sign-in and leaves no receipt behind', async () => {
