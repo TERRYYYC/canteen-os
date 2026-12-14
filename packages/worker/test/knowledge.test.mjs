@@ -363,6 +363,28 @@ test('Mac team can find and save recipe drafts without opening private favorites
   assert.doesNotMatch(JSON.stringify(saved),/PRIVATE/);
 });
 
+test('Mac team receives the selected version and both receipt versions, and nothing private (ADR-0013 §6)',async()=>{
+  const digest='d'.repeat(64);
+  const summary={candidateId:id,digest,title:{zh:'白菜'},status:'needs_review',ingredientCount:2,stepCount:1};
+  const item={id,cardAlt:'PRIVATE',candidateSummary:{...summary,thumbnailAssetId:'PRIVATE',unresolvedCount:9}};
+  const candidate={id,digest,status:'needs_review',sourceItemId:'PRIVATE',captureId:'PRIVATE',recipe:{title:{zh:'白菜'},sources:[],assets:[]},
+    fieldEvidence:{quote:'PRIVATE'},unresolved:['PRIVATE'],illustrations:[{url:'PRIVATE'}]};
+  const approved={...candidate,status:'approved',reviewer:'PRIVATE',reviewNote:'PRIVATE',recipeId:id,recipeVersion:1,effectiveRecipeVersion:2};
+  const f=fixture(async req=>asJson(req.url.includes('/items?')?{items:[item],nextCursor:null}:req.method==='POST'?approved:candidate),{LOCAL_REPOSITORY:{}});
+  const buyer={role:'buyer'};
+  const list=await (await send(f,'GET','/knowledge/favorites/items?state=needs_review',buyer)).json();
+  assert.deepEqual(list.items[0].candidateSummary,summary);
+  const path='/knowledge/favorites/candidates/'+id;
+  const detail=await (await send(f,'GET',path,buyer)).json();
+  assert.deepEqual([detail.id,detail.digest,detail.status],[id,digest,'needs_review']);
+  const reply=await send(f,'POST',path+'/review',{...buyer,body:{decision:'approve',reviewer:'web',note:'',digest}});
+  assert.equal(reply.status,200);
+  const saved=await reply.json();
+  assert.deepEqual([saved.recipeId,saved.recipeVersion,saved.effectiveRecipeVersion,saved.digest],[id,1,2,digest]);
+  assert.equal(JSON.parse(await f.seen.at(-1).text()).digest,digest,'the selected version reaches the KB check');
+  for(const value of [list,detail,saved])assert.doesNotMatch(JSON.stringify(value),/PRIVATE/);
+});
+
 test('Mac recipe edits preserve exactly the hidden records from If-Match, including on replay',async()=>{
   const recipe={title:{zh:'白菜'},ingredients:[],steps:[],recipeFormatVersion:'3',assets:[{assetId:'PRIVATE'}],
     sources:[{sourceId:'PRIVATE',evidence:{text:'PRIVATE'}}],unknowns:[{kind:'other',text:'PRIVATE'}]};

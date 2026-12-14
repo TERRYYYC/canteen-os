@@ -339,7 +339,10 @@ test('standard ingredient yield and grams-per-piece sources are stored and read 
 test('an old single-amount candidate still reviews into a single-amount recipe with its flat unresolved list', async t => {
   const f = await fixture(t, { legacyRows: true });
   const pending = JSON.parse(legacy.golden.candidates[legacy.ids.pendingCandidate]);
-  assert.equal((await ok(f.app, 'GET', `/favorites/candidates/${pending.id}`)).body, legacy.golden.candidates[legacy.ids.pendingCandidate]);
+  // ADR-0013 §6 adds one field, the version a person selects; everything else still reads byte for byte.
+  const { digest, ...rest } = JSON.parse((await ok(f.app, 'GET', `/favorites/candidates/${pending.id}`)).body);
+  assert.match(digest, /^[0-9a-f]{64}$/);
+  assert.equal(JSON.stringify(rest), legacy.golden.candidates[legacy.ids.pendingCandidate]);
   const reviewed = (await ok(f.app, 'POST', `/favorites/candidates/${pending.id}/review`, { decision: 'approve', reviewer: '造的师傅乙', note: '造的' }, {}, 200)).json();
   const recipe = (await ok(f.app, 'GET', `/recipes/${reviewed.recipeId}/revisions/1`)).json().recipe;
   assert.equal(recipe.recipeFormatVersion, undefined);

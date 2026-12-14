@@ -43,11 +43,14 @@ export function teamView(endpoint: string, value: unknown, ok: boolean): unknown
     case "GET /knowledge/favorites/items":
       return { items: items(row => ({
         douyinUrl: favoriteDouyinUrl(fields(row)),
-        candidateSummary: pick(fields(row).candidateSummary, "candidateId", "title", "status", "ingredientCount", "stepCount"),
+        // digest names the exact version a person selects; a save checks it is still the latest (ADR-0013 §6).
+        candidateSummary: pick(fields(row).candidateSummary, "candidateId", "digest", "title", "status", "ingredientCount", "stepCount"),
       })), nextCursor: data.nextCursor };
     case "GET /knowledge/favorites/candidates/:id":
     case "POST /knowledge/favorites/candidates/:id/review":
-      return { ...pick(data, "id", "status", "recipeId", "recipeVersion"), recipe: recipe(data.recipe) };
+      // recipeVersion is the saved original, effectiveRecipeVersion the classified revision written in the same
+      // transaction; plans pin the effective one. Nothing else from the private candidate passes through.
+      return { ...pick(data, "id", "digest", "status", "recipeId", "recipeVersion", "effectiveRecipeVersion"), recipe: recipe(data.recipe) };
     default:
       throw fail("forbidden");
   }

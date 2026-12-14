@@ -71,25 +71,33 @@ export class KitchenCatalog {
     return { kind: 'recipe', subject: { kind: 'recipe', recipeId: id, version }, lineage: `recipe:${id}`, recipe: doc.recipe };
   }
 
-  latestRow(rowId, field, fingerprint) {
-    return this.repo.one('SELECT value,basis FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin=\'ai\' ORDER BY rowid DESC LIMIT 1', rowId, field, fingerprint);
+  // Where a row's results may come from: its own source, or the source it was saved from. Two dishes that happen to
+  // share a row id and words never borrow each other's results.
+  lineagesOf(target) {
+    if (target.subject.kind === 'candidate') return [target.lineage];
+    return [target.lineage, ...this.repo.all("SELECT DISTINCT source_item_id FROM favorite_candidates WHERE recipe_id=? AND status='approved'", target.subject.recipeId)
+      .map(row => `source:${row.source_item_id}`)];
   }
-  rowField(rowId, field, fingerprint, documentValue) {
-    const result = this.latestRow(rowId, field, fingerprint);
+  latestRow(rowId, field, fingerprint, lineages) {
+    return this.repo.one(`SELECT value,basis FROM kitchen_results WHERE row_id=? AND field=? AND fingerprint=? AND origin='ai' AND lineage IN (${lineages.map(() => '?').join(',')})
+      ORDER BY rowid DESC LIMIT 1`, rowId, field, fingerprint, ...lineages);
+  }
+  rowField(rowId, field, fingerprint, documentValue, lineages) {
+    const result = this.latestRow(rowId, field, fingerprint, lineages);
     const basis = result ? JSON.parse(result.basis) : undefined;
     if (documentValue) return result?.value === documentValue ? { value: documentValue, status: 'classified', origin: 'ai' } : { value: documentValue, status: 'kept', origin: null };
     if (result) return { value: result.value, status: result.value === null ? 'unknown' : 'recorded', origin: 'ai',
       ...(result.value === null && basis ? { reason: basis.outcome ?? 'unspecified', ...(basis.identity?.reason ? { note: basis.identity.reason } : basis.text ? { note: basis.text } : {}),
         ...(basis.conflictWith ? { proposed: basis.identity?.standardName?.zh, conflictWith: basis.conflictWith } : {}) } : {}) };
-    const old = this.repo.one('SELECT 1 FROM kitchen_results WHERE row_id=? AND field=? LIMIT 1', rowId, field);
+    const old = this.repo.one(`SELECT 1 FROM kitchen_results WHERE row_id=? AND field=? AND lineage IN (${lineages.map(() => '?').join(',')}) LIMIT 1`, rowId, field, ...lineages);
     return { value: null, status: old ? 'stale' : 'missing', origin: null };
   }
-  rowView(recipe, row) {
+  rowView(recipe, row, lineages) {
     const fingerprint = rowFingerprint(recipe, row);
     return { rowId: row.id, name: row.name, original: originalWords(row), ...(row.preparation ? { preparation: row.preparation } : {}),
       ...(typeof row.rawText === 'string' && row.rawText.trim() ? { rawText: row.rawText } : {}), fingerprint,
-      role: this.rowField(row.id, 'role', fingerprint, row.role && row.role !== 'unspecified' ? row.role : null),
-      ingredient: this.rowField(row.id, 'ingredient', fingerprint, row.ingredientId ?? null) };
+      role: this.rowField(row.id, 'role', fingerprint, row.role && row.role !== 'unspecified' ? row.role : null, lineages),
+      ingredient: this.rowField(row.id, 'ingredient', fingerprint, row.ingredientId ?? null, lineages) };
   }
   humanDish(lineage, field) {
     return this.repo.one('SELECT value,basis FROM kitchen_results WHERE lineage=? AND field=? AND origin=\'human\' AND row_id IS NULL ORDER BY rowid DESC LIMIT 1', lineage, field);
@@ -107,8 +115,8 @@ export class KitchenCatalog {
     return { fingerprint, course: this.dishField(target.lineage, 'course', fingerprint), composition: this.dishField(target.lineage, 'composition', fingerprint) };
   }
   view(target) {
-    const { recipe } = target, dish = this.dishView(target);
-    const rows = (recipe.ingredients ?? []).map(row => this.rowView(recipe, row));
+    const { recipe } = target, dish = this.dishView(target), lineages = this.lineagesOf(target);
+    const rows = (recipe.ingredients ?? []).map(row => this.rowView(recipe, row, lineages));
     const gaps = [...DISH_FIELDS.filter(field => GAP.has(dish[field].status)).map(field => `dish.${field}`),
       ...rows.flatMap(row => ROW_FIELDS.filter(field => GAP.has(row[field].status)).map(field => `row:${row.rowId}.${field}`))];
     return { subject: target.subject, lineage: target.lineage, ...(target.sourceItemId ? { sourceItemId: target.sourceItemId } : {}),
@@ -359,15 +367,15 @@ export class KitchenCatalog {
       this.insertResult({ ...ctx, batchId: result.batch_id }, target, null, field, result.value, fingerprint,
         { ...JSON.parse(result.basis), migratedFrom: { candidateId, digest } });
     }
-    const updates = new Map();
+    const updates = new Map(), lineages = this.lineagesOf(target);
     for (const row of target.recipe.ingredients ?? []) {
       const rowPrint = rowFingerprint(target.recipe, row), change = {};
       if (!row.role || row.role === 'unspecified') {
-        const role = this.latestRow(row.id, 'role', rowPrint)?.value;
+        const role = this.latestRow(row.id, 'role', rowPrint, lineages)?.value;
         if (role) change.role = role;
       }
       if (!row.ingredientId) {
-        const ingredientId = this.latestRow(row.id, 'ingredient', rowPrint)?.value;
+        const ingredientId = this.latestRow(row.id, 'ingredient', rowPrint, lineages)?.value;
         if (ingredientId && this.repo.one('SELECT 1 FROM ingredients WHERE id=?', ingredientId)) change.ingredientId = ingredientId;
       }
       if (Object.keys(change).length) updates.set(row.id, change);

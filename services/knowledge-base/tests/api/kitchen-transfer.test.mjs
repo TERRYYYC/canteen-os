@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { buildApp } from '../../apps/api/app.mjs';
+import { rowFingerprint } from '../../apps/api/kitchen-locator.mjs';
+
+const GENERATOR = { name: 'kitchen-classify', version: '1', model: 'engineering-fixture', instructions: '0'.repeat(64) };
+async function fixture(t) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-transfer-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  return app;
+}
+const call = (app, method, path, payload, headers = {}) => app.inject({ method, url: `/api/v1${path}`,
+  headers: { host: '127.0.0.1:4390', ...(method === 'GET' ? {} : { 'x-kb-client': 'agent', 'idempotency-key': randomUUID() }), ...headers },
+  ...(payload === undefined ? {} : { payload }) });
+async function ok(response, status = 200) { assert.equal(response.statusCode, status, response.body); return response.json(); }
+
+// A source with a candidate, through the real favorites flow.
+async function candidate(app, contentId, recipe) {
+  await ok(await call(app, 'POST', '/favorites/import/apply', { folder: '吃的', claimedCount: 1, rows: [{ index: '1', folder: '吃的', kind: 'note',
+    content_id: contentId, url: `https://www.douyin.com/note/${contentId}`, author: '工程夹具', card_alt: '菜', display_text: '菜' }] }), 201);
+  const item = (await ok(await call(app, 'GET', '/favorites/items'))).items.find(x => x.contentId === contentId);
+  return propose(app, item, recipe);
+}
+async function propose(app, item, recipe) {
+  const words = recipe.steps.map(s => s.text.zh).join('');
+  const capture = await ok(await call(app, 'POST', `/favorites/items/${item.id}/captures`, { method: 'manual_post', status: 'ready',
+    evidence: { sourceUrl: item.url, text: words, segments: [{ kind: 'post_text', locator: '正文', text: words }] } }), 201);
+  const quote = { locator: '正文', quote: words };
+  const response = await call(app, 'POST', `/favorites/items/${item.id}/candidates`, { captureId: capture.id, recipe,
+    fieldEvidence: { title: quote, ingredients: recipe.ingredients.map(() => quote), steps: recipe.steps.map(() => quote) }, imageCandidates: [] });
+  assert.ok([200, 201].includes(response.statusCode), response.body);
+  return { item, candidate: response.json() };
+}
+const dish = (title, names, rowId) => ({ title: { zh: title }, ingredients: names.map((zh, i) => ({ id: i === 0 && rowId ? rowId : randomUUID(), name: { zh }, amount: { kind: 'unknown' } })),
+  steps: [{ id: randomUUID(), text: { zh: `${title}的做法。` } }] });
+const approve = (app, id, body) => call(app, 'POST', `/favorites/candidates/${id}/review`, { decision: 'approve', reviewer: '工程测试', note: '', ...body }, { 'x-kb-client': 'web' });
+async function classifyRoles(app, subject, recipe) {
+  return ok(await call(app, 'POST', '/kitchen/batches', { batchVersion: '1', generator: GENERATOR, items: [{ subject, rows: recipe.ingredients.map((row, i) => ({
+    rowId: row.id, fingerprint: rowFingerprint(recipe, row), role: i === 0 ? 'main' : 'seasoning', roleBasis: '按本菜用途',
+    identity: { status: 'undetermined', reason: '工程夹具不判身份' } })) }] }), 201);
+}
+
+test('a saved candidate returns its source and effective versions, and a retry after v3 still points at v2', async t => {
+  const app = await fixture(t);
+  const { candidate: c } = await candidate(app, '7000000000000000201', dish('工程夹具·胡椒牛肉', ['牛里脊', '白胡椒粉']));
+  await classifyRoles(app, { kind: 'candidate', candidateId: c.id, digest: c.digest }, c.recipe);
+  const first = await ok(await approve(app, c.id, { digest: c.digest }));
+  assert.deepEqual([first.recipeVersion, first.effectiveRecipeVersion, first.digest], [1, 2, c.digest]);
+  // The first response is lost; someone edits the recipe to v3 before the client retries.
+  const v2 = await ok(await call(app, 'GET', `/recipes/${first.recipeId}`));
+  await ok(await call(app, 'PUT', `/recipes/${first.recipeId}`, { ...v2.recipe, title: { zh: '工程夹具·胡椒牛肉（改）' } }, { 'x-kb-client': 'web', 'if-match': '"v2"' }));
+  const retry = await ok(await approve(app, c.id, { digest: c.digest }));
+  assert.deepEqual([retry.recipeId, retry.recipeVersion, retry.effectiveRecipeVersion], [first.recipeId, 1, 2], 'the receipt never chases the latest');
+  const read = await ok(await call(app, 'GET', `/favorites/candidates/${c.id}`));
+  assert.deepEqual([read.recipeVersion, read.effectiveRecipeVersion, read.digest], [1, 2, c.digest]);
+  const summary = (await ok(await call(app, 'GET', '/favorites/items'))).items[0].candidateSummary;
+  assert.equal(summary.digest, c.digest, 'the list carries the version a person selects');
+
+  // Without classification there is no new revision: both versions are the original.
+  const plain = await candidate(app, '7000000000000000202', dish('工程夹具·清炒时蔬', ['油麦菜']));
+  const saved = await ok(await approve(app, plain.candidate.id, {}));
+  assert.deepEqual([saved.recipeVersion, saved.effectiveRecipeVersion], [1, 1]);
+  // A newer candidate after a successful save: the same request still replays its receipt.
+  await propose(app, plain.item, dish('工程夹具·清炒时蔬（新版）', ['油麦菜', '蒜']));
+  assert.deepEqual((await ok(await approve(app, plain.candidate.id, {}))).effectiveRecipeVersion, 1);
+});
+
+test('the first save checks the selected candidate is the latest and its digest matches', async t => {
+  const app = await fixture(t);
+  const old = await candidate(app, '7000000000000000203', dish('工程夹具·番茄炒蛋', ['番茄', '鸡蛋']));
+  const newer = await propose(app, old.item, dish('工程夹具·番茄炒蛋（新版）', ['番茄', '鸡蛋', '葱']));
+  const superseded = await approve(app, old.candidate.id, { digest: old.candidate.digest });
+  assert.equal(superseded.statusCode, 409, superseded.body);
+  assert.equal(superseded.json().error.code, 'CANDIDATE_SUPERSEDED');
+  assert.deepEqual(superseded.json().error.details, { currentCandidateId: newer.candidate.id, currentDigest: newer.candidate.digest });
+  const wrong = await approve(app, newer.candidate.id, { digest: old.candidate.digest });
+  assert.equal(wrong.statusCode, 409, wrong.body);
+  assert.equal(wrong.json().error.code, 'CANDIDATE_DIGEST_MISMATCH');
+  assert.equal((await approve(app, newer.candidate.id, { digest: 'x' })).statusCode, 400);
+  assert.equal((await ok(await approve(app, newer.candidate.id, { digest: newer.candidate.digest }))).status, 'approved');
+});
+
+test('a row result applies only within its own source or explicit save, never to another dish with the same row id', async t => {
+  const app = await fixture(t);
+  const shared = randomUUID();
+  const a = await candidate(app, '7000000000000000204', dish('工程夹具·同名菜', ['白胡椒粉'], shared));
+  const b = await candidate(app, '7000000000000000205', dish('工程夹具·同名菜', ['白胡椒粉'], shared));
+  assert.equal(rowFingerprint(a.candidate.recipe, a.candidate.recipe.ingredients[0]), rowFingerprint(b.candidate.recipe, b.candidate.recipe.ingredients[0]));
+  await classifyRoles(app, { kind: 'candidate', candidateId: a.candidate.id, digest: a.candidate.digest }, a.candidate.recipe);
+  const views = (await ok(await call(app, 'GET', '/kitchen/subjects?scope=all'))).items;
+  const role = id => views.find(v => v.subject.candidateId === id).rows[0].role.status;
+  assert.equal(role(a.candidate.id), 'recorded');
+  assert.equal(role(b.candidate.id), 'missing', 'another source with the same row id and words is not this result');
+  const saved = await ok(await approve(app, b.candidate.id, {}));
+  assert.deepEqual([saved.recipeVersion, saved.effectiveRecipeVersion], [1, 1], 'B is saved without A\'s role');
+});

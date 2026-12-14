@@ -68,6 +68,23 @@ created: 2026-12-14
 
 Worker 网关新增 `GET /knowledge/kitchen/catalog`、`GET|PUT /knowledge/recipes/:id/classification`，限师傅和管理员。
 
+## 4.1 转存回执（04、08）
+
+候选转存（`POST /api/v1/favorites/candidates/:id/review`）和候选详情（`GET /api/v1/favorites/candidates/:id`）都返回：
+
+| 字段 | 含义 |
+|---|---|
+| `digest` | 候选的不可变摘要，即用户所选的版本；列表 `candidateSummary.digest` 同值 |
+| `recipeVersion` | 转存时保存的原文版（候选原样） |
+| `effectiveRecipeVersion` | 同一事务里写出的整理版；没有整理结果时等于 `recipeVersion` |
+
+- 请求体可带 `digest`（04 请始终带上）。同一请求成功后再次提交（断线重试），先原样返回原回执，即使菜谱已被编辑到 v3、来源已有更新的候选。
+- 首次转存在同一事务核对：所选候选仍是该来源最新的，否则 `409 CANDIDATE_SUPERSEDED`，`details` 为 `{currentCandidateId, currentDigest}`；`digest` 与候选不符时 `409 CANDIDATE_DIGEST_MISMATCH`，`details` 为 `{currentDigest}`。
+- 固定菜谱用 `effectiveRecipeVersion`。只有旧回执缺少该字段时才用 `recipeVersion`；字段存在但不是不小于 `recipeVersion` 的正整数时应报错，不追最新。
+- 有效版取自转存事务写下的不可变写入回执（`kitchen-transfer-<candidateId>`），后续编辑不会改变它。
+- Mac 本机获准转存的采购账号经 Worker 白名单拿到 `digest`、`recipeVersion`、`effectiveRecipeVersion`，其余私有字段不透传。
+- 真实接口产出的样例：[`tests/fixtures/kitchen-catalog/transfer-receipts.json`](../tests/fixtures/kitchen-catalog/transfer-receipts.json)，由同目录 `make-samples.mjs` 重新生成。
+
 ## 5. 08 怎么读菜类
 
 `GET /knowledge/kitchen/catalog` 每项：
