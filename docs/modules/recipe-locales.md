@@ -34,7 +34,7 @@ created: 2026-12-14
 - `GET /api/v1/recipes`、`/recipes/:id`、`/recipes/:id/revisions/:v`、`/favorites/items`（`candidateSummary.translations`）、`/favorites/candidates/:id` 及保存响应带 `translations`。
 - 搜索：菜谱库按标题和食材名，待整理按标题（带 `scope` 时按全部已译字段）也匹配机器译文；乌语大小写不敏感。
 - `GET /api/v1/translations/inventory?scope=missing|all&revision=<id>@<v>`：本机作业用的字段盘点，只含业务文字，不含来源、媒体、原话和审核记录。
-- `POST /api/v1/translations`：只接受 `X-KB-Client: agent` 与 `Idempotency-Key`。逐条判定 `written / unchanged / stale / protected / not_needed / rejected / conflict / missing_*`。同键同内容重放，同键异内容 409。
+- `POST /api/v1/translations`：只接受 `X-KB-Client: agent` 与 `Idempotency-Key`。逐条判定 `written / unchanged / stale / protected / not_needed / rejected / conflict / missing_*`。同一请求键同内容原样重放，异内容 409。同一作业只把未停用批次里的译文算作已有答案：已停用的批次不再接受写入（409），可在新批次重新作答。
 - `POST /api/v1/translations/batches/:job/:batch/disable {reason}`：整批停用。
 
 Worker：
@@ -48,7 +48,7 @@ Worker：
 
 ## 页面
 
-菜单、菜品详情、备料（「要准备的」清单与详情卡）、采购表与「来源与数量参考」、复制给菜贩和复制完整记录、菜谱库、待整理及其展开、排菜选菜都按同一规则显示。原方用量原话按「菜品 + 行序号」取同版译文；数值比较仍用记录的中文，所以「80克」译成「80 g」后与结构化数值相同就只显示一次。发布页有「英乌译文」一栏，显示有几道固定菜谱有新译文，并可写入。
+菜单、菜品详情、备料（「要准备的」清单与详情卡）、采购表与「来源与数量参考」、复制给菜贩和复制完整记录、菜谱库、待整理及其展开、排菜（已排固定菜的名称与选菜）都按同一规则显示。原方用量原话按「菜品 + 行序号」取同版译文；数值比较仍用记录的中文，所以「80克」译成「80 g」后与结构化数值相同就只显示一次。发布页有「英乌译文」一栏，显示有几道固定菜谱有新译文，并可写入。
 
 ## 本机作业
 
@@ -60,7 +60,7 @@ node services/knowledge-base/scripts/translate-content.mjs apply  --kb http://12
 node services/knowledge-base/scripts/translate-content.mjs report --kb http://127.0.0.1:4391 --job-dir <目录>
 ```
 
-`collect` 按「字段 + 原文 + 上下文」合并相同文字，请求文件只有业务文字和翻译规则。`apply` 先本地核对数字、小数、区间、比例、百分号、公制单位、否定和不确定性，再经知识库写入；知识库再核一次并拒绝过期源文和人工已填的字段。被拒的条目下次 `collect` 重新出题。每一步都可重跑，已完成的批次不重复写。作业目录必须在仓库外。`report` 写 `coverage.json` 与 `coverage.md`，按对象类型、格式、字段和语言列出原有译文、机器译文、缺译与无需翻译的数量。
+`collect` 按「字段 + 原文 + 上下文」合并相同文字，请求文件只有业务文字、翻译规则和每个单元仍缺的语言（`need`）；每批的写回位置另存 `NNNN.units.json`，之后再盘点不改变它。`apply` 先本地核对数字、小数、区间、比例、百分号、公制单位、否定和不确定性，再经知识库写入；知识库再核一次并拒绝过期源文和人工已填的字段。被拒的条目下次 `collect` 重新出题，只问仍缺的语言。已应用批次的响应若被修改，作为修订作业 `<作业>.r<n>` 只写变化的文字，页面读取较新的一条，旧行保留。每一步都可重跑，已完成的批次不重复写。作业目录必须在仓库外。`report` 写 `coverage.json` 与 `coverage.md`，按对象类型、格式、字段和语言列出原有译文、机器译文、缺译与无需翻译的数量。
 
 ## 验证
 
