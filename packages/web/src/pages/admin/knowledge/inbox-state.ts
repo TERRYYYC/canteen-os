@@ -62,6 +62,13 @@ export async function writeInbox<T>(buffer: InboxBuffer, path?: string, value?: 
     else if (buffer.refresh !== refresh) buffer.refresh?.();
   }
 }
+/** A later read, not a resend, settled the retained attempt: its effect is already there, or it can no longer apply. */
+export function closeInboxAttempt(buffer: InboxBuffer, outcome: 'completed' | 'failed'): void {
+  const attempt = buffer.attempt;
+  if (!attempt || buffer.previousSession) return;
+  buffer.registration.settleOperation(attempt.ticket, outcome);
+  buffer.attempt = undefined; buffer.unknown = false; buffer.error = undefined; buffer.generation++;
+}
 onAuthSessionChange(() => {
   for (const buffer of buffers.values()) {
     // Retain only operation metadata when an old-session write has no definite result.

@@ -1,0 +1,592 @@
+import assert from 'node:assert/strict';
+import { test, after } from 'node:test';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { webcrypto } from 'node:crypto';
+import { Element } from './team-meals-pages-unload-dom.mjs';
+const here = dirname(fileURLToPath(import.meta.url)), require = createRequire(import.meta.url);
+const viteRequire = createRequire(require.resolve('vite/package.json'));
+const esbuild = await import(pathToFileURL(viteRequire.resolve('esbuild')));
+const dir = await mkdtemp(join(tmpdir(), 'knowledge-batch-'));
+after(() => rm(dir, { recursive: true, force: true }));
+const output = join(dir, 'knowledge-batch.mjs');
+const bundle = await esbuild.build({ stdin: { contents: `export {renderTeamDrafts} from './pages/admin/knowledge/team-drafts'; export {render} from './pages/admin/knowledge'; export {ensureKitchenAccess} from './admin/local-access'; export {inspectReloadSafety} from './view-models/reload-safety';`, loader: 'ts', resolveDir: join(here, '../src') }, bundle: true, write: false, format: 'esm', platform: 'browser', loader: { '.css': 'empty' }, define: { 'import.meta.env.VITE_LOCAL_MODE': 'globalThis.fixture.localMode', 'import.meta.env.VITE_WORKER_URL': '"/worker"' }, logLevel: 'silent', plugins: [{ name: 'auth-boundary', setup(build) {
+  build.onResolve({ filter: /(?:\/admin\/token|^\.\/token)$/ }, () => ({ path: 'token', namespace: 'test' }));
+  build.onResolve({ filter: /\/router$/ }, () => ({ path: 'router', namespace: 'test' }));
+  build.onResolve({ filter: /\/api\/team-meals$/ }, () => ({ path: 'team-meals', namespace: 'test' }));
+  build.onLoad({ filter: /.*/, namespace: 'test' }, args => ({ contents: args.path === 'token' ? `export const getToken=()=>globalThis.fixture.token; export const clearToken=()=>{}; export const renderLockScreen=()=>{}; export const peekToken=getToken; export const getAuthSessionVersion=()=>globalThis.fixture.auth; export const peekAuthSessionVersion=getAuthSessionVersion; export const stripTokenFromRest=x=>x; export const onAuthSessionChange=fn=>{globalThis.fixture.authHooks.push(fn);return()=>{};};` : args.path === 'team-meals' ? `export const getTeamMealsApi=()=>globalThis.fixture.teamApi;` : `export const onRoute=fn=>{globalThis.fixture.routeHooks.push(fn);return()=>{};}; export const hrefOf=(page,rest="")=>"#/"+page+(rest?"/"+rest:""); export const parseHash=hash=>{const [page,...rest]=hash.replace(/^#\\//,"").split("/");return {page,rest:rest.join("/")};};`, loader: 'js' }));
+} }] });
+await writeFile(output, bundle.outputFiles[0].text);
+
+// ADR-0011: the fixed record every save sends; no person reviews the source in the app.
+const SYSTEM_REVIEWER = 'CanteenOS：直接存为菜谱（复核在 app 外，ADR-0011）', SYSTEM_NOTE = 'app 里没有人审核来源；复核在 app 外进行。';
+const candidateId = n => String(n).padStart(8, '0') + '-0000-4000-8000-000000000000';
+const recipeId = n => ('2000000' + n).slice(-8) + '-0000-4000-8000-000000000000';
+const [BEEF, BEANS, EGG, NOODLES] = [1, 2, 3, 4].map(candidateId);
+const DISHES = [['牛肉烩菜', 'Braised beef', 'Тушкована яловичина'], ['西瓜酱豆', 'Beans in watermelon sauce', 'Квасоля в кавуновому соусі'], ['醋炒蛋', 'Vinegar eggs', 'Яйця з оцтом'], ['香菜炒牛肉', 'Coriander beef', 'Яловичина з кінзою'], ['肉丝炝锅面', 'Noodles with pork', 'Лапша зі свининою']];
+const titles = n => Object.fromEntries(['zh', 'en', 'uk'].map((lang, i) => [lang, DISHES[n - 1][i]]));
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+
+/** One SQLite knowledge base with only the calls the list uses. Writes land exactly like the KB review transaction. */
+function knowledge(rows, { pageSize = rows.length, saved = [] } = {}) {
+  const kb = { rows, saved, pageSize, calls: [], interceptor: undefined, candidates: new Map() };
+  // A row's digest is the version of the candidate it was listed from (ADR-0013 §6).
+  const candidate = id => {
+    if (!kb.candidates.has(id)) {
+      const digest = rows.find(row => row.candidateSummary.candidateId === id)?.candidateSummary.digest;
+      kb.candidates.set(id, { id, status: 'needs_review', ...(digest ? { digest } : {}), recipe: { title: titles(Number(id.slice(0, 8))), ingredients: [], steps: [] } });
+    }
+    return kb.candidates.get(id);
+  };
+  // A newer version of a candidate: what the service holds now, and what the next list read shows.
+  kb.revise = (id, digest) => { candidate(id).digest = digest; const row = kb.rows.find(row => row.candidateSummary.candidateId === id); if (row) row.candidateSummary.digest = digest; };
+  // `versions` is the receipt a save answers with: `recipeVersion` is the source text, `effectiveRecipeVersion` the version this save made usable.
+  kb.approve = (id, recipe = recipeId(Number(id.slice(0, 8))), list = true, versions = { recipeVersion: 1 }) => {
+    Object.assign(candidate(id), { status: 'approved', recipeId: recipe, ...versions });
+    if (list) for (const row of kb.rows) if (row.candidateSummary.candidateId === id) row.candidateSummary.status = 'approved';
+    return kb.candidates.get(id);
+  };
+  kb.fetch = async (raw, init = {}) => {
+    const url = new URL(raw, 'http://local.test'), method = init.method ?? 'GET';
+    const path = url.pathname.replace(/^\/worker\/knowledge/, ''), call = { path, query: url.searchParams, init, url };
+    kb.calls.push(call);
+    const hit = await kb.interceptor?.(call);
+    if (hit) return hit;
+    if (url.pathname.endsWith('/local/capabilities')) return json({ canManageKitchen: true, canAccessFavorites: false });
+    if (path === '/recipes') return json({ items: kb.saved, nextCursor: null });
+    if (path === '/favorites/items') {
+      const q = url.searchParams.get('q');
+      // The KB lists each source's latest candidate by its status; what is saved leaves `needs_review`.
+      const shown = kb.rows.filter(row => row.candidateSummary.status === 'needs_review' && (!q || row.candidateSummary.title.zh.includes(q)));
+      const later = url.searchParams.has('cursor');
+      return json({ items: later ? shown.slice(kb.pageSize) : shown.slice(0, kb.pageSize), nextCursor: !later && shown.length > kb.pageSize ? 'p2' : null });
+    }
+    const review = /^\/favorites\/candidates\/([^/]+)\/review$/.exec(path);
+    if (review) {
+      const current = candidate(review[1]);
+      // The first write checks the version the person chose. A newer one conflicts for this row only.
+      if (current.status === 'needs_review' && current.digest && JSON.parse(init.body).digest !== current.digest)
+        return json({ error: { code: 'CANDIDATE_CHANGED', message: '候选已有新版本。' } }, 409);
+      // Same decision, reviewer and note answers with the saved candidate, as the KB does; it never writes twice.
+      if (current.status !== 'needs_review') return current.status === 'approved' ? json(current) : json({ error: { code: 'ALREADY_REVIEWED', message: '此候选已有不同的审核决定。' } }, 409);
+      return json(kb.approve(review[1]));
+    }
+    const read = /^\/favorites\/candidates\/([^/]+)$/.exec(path);
+    if (read) return json(candidate(read[1]));
+    throw new Error(`unexpected ${url}`);
+  };
+  return kb;
+}
+const draftRow = n => ({ candidateSummary: { candidateId: candidateId(n), title: titles(n), status: 'needs_review', ingredientCount: 4, stepCount: 2 } });
+const drafts = (...numbers) => numbers.map(draftRow);
+const writes = kb => kb.calls.filter(call => call.init.method === 'POST').map(call => /^\/favorites\/candidates\/([^/]+)\/review$/.exec(call.path)[1]);
+const reads = kb => kb.calls.filter(call => call.init.method !== 'POST' && /^\/favorites\/candidates\/[^/]+$/.test(call.path)).map(call => call.path.split('/').at(-1));
+let serial = 0;
+// Both real entries are Mac local pages: the shared library (`''`) and its to-organize tab (`drafts`).
+async function setup(kb, { localMode = '1', q = '' } = {}) {
+  globalThis.fixture = { localMode, token: 'test-only-token', auth: 1, authHooks: [], routeHooks: [], calls: [], teamApi: { sessionKey: () => 1, getPlan: async () => null } };
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+  globalThis.window = { addEventListener() {}, confirm: () => true };
+  globalThis.location = { hash: '#/admin/knowledge/drafts' };
+  globalThis.document = { createElement: tag => new Element(tag), createTextNode: text => new Element('', String(text)), activeElement: null };
+  globalThis.fetch = (url, init = {}) => { fixture.calls.push({ url: String(url), init }); return kb.fetch(String(url), init); };
+  const m = await import(pathToFileURL(output).href + `?run=${++serial}`);
+  const body = new Element('body'), el = new Element('main'); body.append(el);
+  const shared = { q };
+  const flush = async () => { for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve)); };
+  // A mount is one rendered list. A second mount is a language redraw or a tab reopened in the same session.
+  const mount = async (rest = 'drafts', lang = 'zh') => { el.replaceChildren(); if (localMode === '1') await m.ensureKitchenAccess(); await m.render(el, { lang, planId: 'week-2026-50', setReloadCoverage() {} }, rest); await flush(); };
+  const all = selector => el.querySelectorAll(selector);
+  const box = id => el.querySelector(`input[type="checkbox"][data-candidate="${id}"]`);
+  const row = id => el.querySelector(`tr[data-candidate="${id}"]`);
+  const item = id => all('.kb-batch-item').find(node => node.getAttribute('data-candidate') === id);
+  const check = (id, on = true) => { const control = box(id); assert(control, `checkbox for ${id}`); assert.equal(control.disabled, false, `checkbox for ${id} can be changed`); control.checked = on; control.dispatchEvent({ type: 'change' }); };
+  const click = text => { const control = all('button').find(node => node.textContent === text); assert(control, `button ${text}`); assert.equal(control.disabled, false, `button ${text} is enabled`); control.click(); };
+  const submit = async () => { all('form')[0].dispatchEvent({ type: 'submit', preventDefault() {} }); await flush(); };
+  const search = async (term, field = 0) => { const input = all('input').filter(node => node.getAttribute('type') !== 'checkbox')[field]; input.value = term; input.dispatchEvent({ type: 'input' }); await submit(); };
+  const open = async id => { const card = row(id).querySelector('.kb-inbox-item'); card.open = true; card.dispatchEvent({ type: 'toggle' }); await flush(); };
+  const outcomes = () => all('.kb-batch-item').map(node => [node.getAttribute('data-candidate'), node.getAttribute('data-outcome')]);
+  return { m, kb, el, all, box, row, item, check, click, submit, search, open, outcomes, flush, mount, shared,
+    changeSession() { fixture.auth++; fixture.authHooks.forEach(fn => fn()); } };
+}
+
+test('select two and leave one: only the checked candidates are saved, each once, and the list stays where it is', async () => {
+  const h = await setup(knowledge(drafts(1, 2, 3)));
+  await h.mount();
+  const address = location.hash;
+  assert.match(h.el.textContent, /已选 0 条/);
+  assert.equal(h.all('button').find(node => node.textContent === '存为菜谱（0）').disabled, true, 'nothing to save yet');
+  h.check(BEEF); h.check(BEANS);
+  assert.match(h.el.textContent, /已选 2 条/);
+  assert.equal(h.box(EGG).checked, false, 'the third dish was not selected');
+  h.click('存为菜谱（2）'); await h.flush();
+  assert.deepEqual(writes(h.kb), [BEEF, BEANS], 'exactly the two checked candidates');
+  for (const call of h.kb.calls.filter(call => call.init.method === 'POST'))
+    assert.deepEqual(JSON.parse(call.init.body), { decision: 'approve', reviewer: SYSTEM_REVIEWER, note: SYSTEM_NOTE }, 'the same transaction and record as one save');
+  // Every write follows its own receipt read; nothing is written for the dish left alone.
+  assert.deepEqual(h.kb.calls.filter(call => /\/favorites\/candidates\/[^/]+(\/review)?$/.test(call.path)).map(call => call.init.method === 'POST' ? `write ${call.path.split('/').at(-2)}` : `read ${call.path.split('/').at(-1)}`),
+    [`read ${BEEF}`, `write ${BEEF}`, `read ${BEANS}`, `write ${BEANS}`]);
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'saved']], 'one receipt per selected recipe, in list order');
+  for (const id of [BEEF, BEANS]) {
+    assert.match(h.row(id).textContent, /已存为菜谱/, 'the row says so where it sits');
+    assert.equal(h.row(id).querySelector('a').getAttribute('href'), '#/admin/knowledge/' + recipeId(Number(id.slice(0, 8))) + '/revisions/1', 'the row opens the version that was saved');
+    assert.equal(h.row(id).querySelector('a').textContent, '已存为菜谱', 'the row status is the way in');
+    assert.equal(h.box(id).disabled, true, 'a saved row cannot be submitted again');
+  }
+  assert.deepEqual(h.all('tr[data-candidate]').map(node => node.getAttribute('data-candidate')), [BEEF, BEANS, EGG], 'no row is removed or reordered');
+  assert.equal(h.box(EGG).disabled, false, 'the dish left alone can still be chosen');
+  assert.equal(location.hash, address, 'a batch stays on the list instead of opening a recipe');
+  assert.equal(h.item(BEEF).querySelectorAll('button').length, 0, 'a saved recipe has nothing left to retry');
+});
+
+test('the batch controls and receipts are written in the interface language', async () => {
+  const words = {
+    en: ['Select all 3 shown', '2 selected', '0 selected', 'Clear selection', 'Save as recipes (2)', 'Saved as a recipe', 'Open this version', 'Not saved', 'Retry'],
+    uk: ['Вибрати всі 3 у списку', 'Вибрано 2', 'Вибрано 0', 'Скасувати вибір', 'Зберегти як рецепти (2)', 'Збережено як рецепт', 'Відкрити цю версію', 'Не збережено', 'Повторити'],
+  };
+  for (const [lang, [selectAll, two, none, clear, save, saved, open, notSaved, retry]] of Object.entries(words)) {
+    let refuse = true;
+    const kb = knowledge(drafts(1, 2, 3));
+    kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEANS + '/review') && refuse ? (refuse = false, json({ error: { code: 'FORBIDDEN', message: '当前角色不能写入' } }, 403)) : undefined;
+    const h = await setup(kb);
+    await h.mount('drafts', lang);
+    h.click(selectAll);
+    h.click(clear);
+    assert(h.el.textContent.includes(none), `${lang}: ${none}`);
+    h.check(BEEF); h.check(BEANS);
+    assert(h.el.textContent.includes(two), `${lang}: ${two}`);
+    h.click(save); await h.flush();
+    assert(h.item(BEEF).textContent.includes(saved) && h.item(BEEF).querySelector('a').textContent === open, `${lang}: saved receipt`);
+    assert(h.item(BEANS).textContent.includes(notSaved), `${lang}: refused receipt`);
+    assert.deepEqual(h.item(BEANS).querySelectorAll('button').map(node => node.textContent), [retry]);
+    assert(h.row(BEANS).textContent.includes(notSaved), `${lang}: the row says so in place`);
+  }
+});
+
+test('opening a preview or loading another page never submits and never changes the selection', async () => {
+  const h = await setup(knowledge(drafts(1, 2, 3, 4), { pageSize: 3 }));
+  await h.mount();
+  assert.equal(h.row(NOODLES), null, 'the fourth recipe waits on the next page');
+  h.check(BEEF);
+  await h.open(EGG);
+  assert.match(h.el.textContent, /原方没说几份/, 'the preview opened');
+  assert.equal(h.row(EGG).querySelector('.kb-batch-state').hidden, true, 'the preview is not a status line');
+  assert.equal(h.box(EGG).checked, false, 'opening a preview is not a selection');
+  assert.equal(h.box(BEEF).checked, true);
+  assert.equal(writes(h.kb).length, 0, 'reading a preview writes nothing');
+  h.click('继续加载'); await h.flush();
+  assert.ok(h.row(NOODLES), 'the next page is appended');
+  assert.equal(writes(h.kb).length, 0, 'paging writes nothing');
+  assert.equal(h.box(BEEF).checked, true, 'an earlier selection survives paging');
+  assert.equal(h.box(NOODLES).checked, false, 'newly loaded rows start unchecked');
+  h.click('全选当前显示的 4 条');
+  for (const id of [BEEF, BEANS, EGG, NOODLES]) assert.equal(h.box(id).checked, true, `select all covers ${id}`);
+  h.click('取消选择');
+  assert.match(h.el.textContent, /已选 0 条/, 'cancel clears every row');
+  for (const id of [BEEF, BEANS, EGG, NOODLES]) assert.equal(h.box(id).checked, false);
+  assert.equal(writes(h.kb).length, 0, 'selecting is not saving');
+  h.click('全选当前显示的 4 条');
+  h.click('存为菜谱（4）'); await h.flush();
+  assert.deepEqual(writes(h.kb), [BEEF, BEANS, EGG, NOODLES], 'only an explicit save writes, and only what was selected');
+});
+
+test('a changed search clears selections that are no longer shown, and nothing is submitted', async () => {
+  const h = await setup(knowledge(drafts(1, 2, 3)));
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  await h.search('醋');
+  assert.equal(h.all('.kb-inbox-item').length, 1, 'only the matching recipe is listed');
+  assert.match(h.el.textContent, /已选 0 条/, 'the hidden selections are gone');
+  assert.equal(h.el.querySelector(`tr[data-candidate="${BEEF}"]`), null);
+  assert.equal(writes(h.kb).length, 0);
+  assert.equal(h.all('button').find(node => node.textContent === '存为菜谱（0）').disabled, true);
+  h.check(EGG); h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(writes(h.kb), [EGG], 'the earlier selections cannot come back with a later save');
+});
+
+test('one refused save is retried alone; the others are saved once and never re-sent', async () => {
+  let refuse = true;
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEANS + '/review') && refuse ? (refuse = false, json({ error: { code: 'FORBIDDEN', message: '当前角色不能写入' } }, 403)) : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG], 'one refusal does not stop the others');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'failed'], [EGG, 'saved']]);
+  assert.match(h.row(BEANS).textContent, /没有存上/, 'the refused row says so in place');
+  assert.equal(h.box(BEANS).disabled, false, 'a refused recipe can be chosen again');
+  const retry = h.item(BEANS).querySelectorAll('button');
+  assert.deepEqual(retry.map(node => node.textContent), ['重试'], 'only the refused recipe offers a retry');
+  retry[0].click(); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG, BEANS], 'the retry sends that one recipe again');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'saved'], [EGG, 'saved']]);
+  assert.equal(h.item(BEANS).querySelector('a').getAttribute('href'), '#/admin/knowledge/' + recipeId(2) + '/revisions/1');
+  assert.equal(h.el.querySelectorAll('tr[data-candidate]').length, 3);
+});
+
+test('a recipe that already has another decision is reported as a conflict, is not retried and does not stop the rest', async () => {
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.candidates.set(BEANS, { id: BEANS, status: 'rejected', recipe: { title: titles(2), ingredients: [], steps: [] } });
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, EGG], 'the set-aside recipe is never written');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'conflict'], [EGG, 'saved']]);
+  assert.match(h.item(BEANS).textContent, /这条做法已变更/);
+  assert.equal(h.item(BEANS).querySelectorAll('button').length, 0, 'a conflict is not retried');
+  assert.equal(h.box(BEANS).disabled, true);
+  assert.equal(h.item(BEANS).querySelector('[role="alert"]') !== null, true);
+});
+
+test('a lost save response is checked against the receipt first: a landed save is confirmed without a second write', async () => {
+  const kb = knowledge(drafts(1, 2, 3));
+  // The request reaches SQLite; only its answer disappears.
+  kb.interceptor = call => { if (call.init.method === 'POST' && call.path.endsWith(BEANS + '/review')) { kb.approve(BEANS); return json({ error: { code: 'unavailable', message: 'Knowledge service unavailable' } }, 503); } };
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS], 'an unconfirmed result stops the queue');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'unknown']]);
+  assert.match(h.row(BEANS).textContent, /尚未确认/, 'the unconfirmed row says so in place');
+  assert.equal(h.box(EGG).checked, true, 'what was not reached stays selected');
+  assert.equal(h.m.inspectReloadSafety().reason, 'unknown', 'an unconfirmed save still protects the page');
+  assert.deepEqual(h.item(BEANS).querySelectorAll('button').map(node => node.textContent), ['确认或重试原请求']);
+  const before = reads(kb).length;
+  h.click('确认或重试原请求'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS], 'nothing is written twice');
+  assert.deepEqual(reads(kb).slice(before), [BEANS], 'only that recipe is checked');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'saved']]);
+  assert.equal(h.item(BEANS).querySelector('a').getAttribute('href'), '#/admin/knowledge/' + recipeId(2) + '/revisions/1');
+  assert.notEqual(h.m.inspectReloadSafety().reason, 'unknown', 'the receipt settles the page');
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG], 'the rest continues from what stayed selected');
+  assert.equal(h.el.querySelectorAll('tr[data-candidate]').length, 3);
+});
+
+test('when the receipt shows a lost save never landed, the same keyed request is replayed for that recipe only', async () => {
+  let lost = true;
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => { if (call.init.method === 'POST' && call.path.endsWith(BEANS + '/review') && lost) { lost = false; return json({ error: { code: 'unavailable', message: 'Knowledge service unavailable' } }, 503); } };
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'unknown']]);
+  h.click('确认或重试原请求'); await h.flush();
+  const sent = kb.calls.filter(call => call.init.method === 'POST' && call.path.endsWith(BEANS + '/review'));
+  assert.equal(sent.length, 2);
+  assert.equal(new Headers(sent[1].init.headers).get('Idempotency-Key'), new Headers(sent[0].init.headers).get('Idempotency-Key'), 'the original key is kept');
+  assert.equal(sent[1].init.body, sent[0].init.body);
+  assert.deepEqual(writes(kb), [BEEF, BEANS, BEANS], 'the first two recipes are not sent again');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'saved']]);
+  assert.equal(kb.candidates.get(BEANS).recipeId, recipeId(2), 'one recipe, not a duplicate');
+});
+
+test('a recipe saved from the plan page meanwhile is reported as already saved and is not submitted again', async () => {
+  const kb = knowledge(drafts(1, 2, 3));
+  const planRecipe = recipeId(92);
+  // The plan page saves 西瓜酱豆 while 牛肉烩菜 is being written.
+  kb.interceptor = call => { if (call.init.method === 'POST' && call.path.endsWith(BEEF + '/review')) kb.approve(BEANS, planRecipe); };
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, EGG], 'the recipe the plan page saved is not written again');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'already'], [EGG, 'saved']]);
+  assert.match(h.item(BEANS).textContent, /已经存过/);
+  assert.equal(h.item(BEANS).querySelector('a').getAttribute('href'), '#/admin/knowledge/' + planRecipe + '/revisions/1', 'the receipt opens the recipe the plan page made, at the version it reports');
+  assert.equal(kb.candidates.get(BEANS).recipeId, planRecipe);
+  assert.equal(h.box(BEANS).disabled, true);
+});
+
+test('a row whose own preview shows it was already saved cannot be selected or submitted', async () => {
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.approve(BEEF, undefined, false);     // saved elsewhere; this list was read before that
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  await h.open(BEEF);
+  assert.match(h.row(BEEF).textContent, /已存为菜谱/);
+  assert.equal(h.box(BEEF).disabled, true);
+  assert.equal(h.box(BEEF).checked, false, 'learning that it is saved drops it from the selection');
+  assert.match(h.el.textContent, /已选 0 条/);
+  assert.equal(h.el.querySelector('.kb-batch-bar').hidden, false, 'the other recipes can still be selected');
+  assert.equal(writes(kb).length, 0);
+  assert.equal(h.all('button').some(node => node.textContent === '存为菜谱'), false, 'the single save is not offered for a saved recipe');
+});
+
+test('a row saved by an earlier batch stays saved and cannot be chosen again when a later batch starts', async () => {
+  const h = await setup(knowledge(drafts(1, 2, 3, 4)));
+  await h.mount();
+  h.check(BEEF); h.check(BEANS); h.click('存为菜谱（2）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'saved']]);
+  // The next batch replaces the receipts of the one before. It does not undo what the list knows about its rows.
+  h.check(EGG); h.check(NOODLES); h.click('存为菜谱（2）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[EGG, 'saved'], [NOODLES, 'saved']], 'the panel shows the latest batch');
+  for (const id of [BEEF, BEANS]) {
+    assert.equal(h.box(id).disabled, true, `${id}: a row saved earlier cannot be chosen again`);
+    assert.match(h.row(id).textContent, /已存为菜谱/, `${id}: still says so where it sits`);
+    assert.equal(h.row(id).querySelector('a').getAttribute('href'), pinned(recipeId(Number(id.slice(0, 8))), 1), `${id}: still opens the version that was saved`);
+  }
+  assert.equal(writes(h.kb).length, 4, 'nothing is sent again for a saved row');
+});
+
+test('a batch started under one sign-in stops at the session change and leaves nothing for the next one', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF], 'the first save is in flight');
+  h.changeSession();                      // the person signs out and opens another link
+  release(json(kb.approve(BEEF))); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF], 'the rest is never sent under either sign-in');
+  await h.mount('drafts', 'en');
+  assert.equal(h.el.querySelector('.kb-batch-receipts'), null, 'the next sign-in sees no receipt from the old one');
+  assert.match(h.el.textContent, /0 selected/);
+  for (const id of [BEANS, EGG]) assert.equal(h.box(id).checked, false);
+  assert.equal(kb.candidates.get(BEEF).status, 'approved', 'the save that was already sent did land');
+  assert.equal(kb.candidates.get(BEANS)?.status ?? 'needs_review', 'needs_review', 'and the ones behind it were never written');
+  assert.equal(kb.candidates.get(EGG)?.status ?? 'needs_review', 'needs_review');
+});
+
+test('a redraw while a batch is running does not start the remaining saves again', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  h.click('存为菜谱（2）'); await h.flush();
+  const saveButton = () => h.all('button').find(node => /^(存为菜谱（\d+）|Save as recipes \(\d+\))$/.test(node.textContent));
+  assert.equal(saveButton().disabled, true, 'a running batch cannot be started twice');
+  h.check(EGG);                           // choosing the next batch is allowed meanwhile
+  assert.equal(saveButton().disabled, true);
+  await h.mount('drafts', 'en');          // the interface language changes: same list, same session
+  release(json(kb.approve(BEEF))); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF], 'the old list does not go on saving in the redrawn page');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved']], 'the finished save is still reported');
+  assert.equal(h.el.querySelector('.kb-batch-receipts').textContent.includes('Braised beef'), true);
+  assert.equal(h.box(BEANS).checked, false, 'what the old list had taken is not silently resubmitted');
+  assert.equal(kb.candidates.get(BEANS)?.status ?? 'needs_review', 'needs_review');
+});
+
+test('in the shared library only to-organize rows can be selected; saved recipes are never submitted', async () => {
+  const saved = { id: recipeId(31), title: { zh: '白菜汤', en: 'Cabbage soup' }, version: 2, updatedAt: '2026-12-14T00:00:00.000Z' };
+  const kb = knowledge(drafts(1, 2, 3), { saved: [saved] });
+  const h = await setup(kb, { localMode: '1', q: '' });
+  await h.mount('', 'zh');
+  assert.equal(h.all('th[scope="col"]').length, 3, 'the table keeps its three columns');
+  assert.equal(h.all('th[scope="row"]').length, 4, 'three to organize and one saved');
+  assert.equal(h.all('input[type="checkbox"]').length, 3, 'a saved recipe has no checkbox');
+  const savedRow = h.el.querySelector('a[data-recipe-id]').parentNode.parentNode;
+  assert.equal(savedRow.tagName, 'TR');
+  assert.equal(savedRow.querySelector('input[type="checkbox"]'), null);
+  const order = ['kb-catalog-search', 'kb-batch-bar', 'kb-catalog'];
+  const positions = order.map(name => h.all('div,table,form').findIndex(node => (node.getAttribute('class') ?? '').split(' ').includes(name)));
+  assert.ok(positions[0] < positions[1] && positions[1] < positions[2], 'the controls sit between the search and the table');
+  h.check(BEEF);
+  // A tag filters saved recipes only. The to-organize rows leave the table and take their selection with them.
+  await h.search('清汤', 1);
+  assert.equal(h.all('.kb-inbox-item').length, 0);
+  assert.equal(h.el.querySelector('.kb-batch-bar').hidden, true, 'no controls without a to-organize row');
+  assert.equal(writes(kb).length, 0);
+  await h.search('', 1);
+  assert.match(h.el.textContent, /已选 0 条/, 'the hidden selection did not come back');
+  h.click('全选当前显示的 3 条');
+  assert.match(h.el.textContent, /已选 3 条/, 'select all counts to-organize rows only');
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG], 'the saved recipe is never submitted');
+  assert.equal(h.all('a[data-recipe-id]').length, 1, 'the saved list is untouched');
+  assert.equal(h.all('th[scope="row"]').length, 4, 'saved rows stay, and the three new ones stay in place');
+  const settled = ['kb-catalog-search', 'kb-batch-bar', 'kb-batch-receipts', 'kb-catalog'].map(name => h.all('div,table,form,section').findIndex(node => (node.getAttribute('class') ?? '').split(' ').includes(name)));
+  assert.ok(settled[0] < settled[1] && settled[1] < settled[2] && settled[2] < settled[3], 'search, controls, receipts, then the rows');
+});
+
+// The version of a candidate is the digest its list row carried (ADR-0013 §6). The service checks it on the first write.
+const digestOf = n => String(n).repeat(64);
+const versioned = (...numbers) => drafts(...numbers).map((row, i) => { row.candidateSummary.digest = digestOf(i + 1); return row; });
+const savedRecord = digest => ({ decision: 'approve', reviewer: SYSTEM_REVIEWER, note: SYSTEM_NOTE, ...(digest ? { digest } : {}) });
+const bodies = kb => kb.calls.filter(call => call.init.method === 'POST').map(call => JSON.parse(call.init.body));
+const pinned = (id, version) => `#/admin/knowledge/${id}/revisions/${version}`;
+
+test('each save names the version of the row the person checked, exactly as the list gave it', async () => {
+  const kb = knowledge(versioned(1, 2, 3));
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(EGG);
+  h.click('存为菜谱（2）'); await h.flush();
+  assert.deepEqual(bodies(kb), [savedRecord(digestOf(1)), savedRecord(digestOf(3))], 'the single-save record plus the checked version, in list order');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [EGG, 'saved']]);
+  // The single save from an opened preview names the version that preview read.
+  await h.open(BEANS);
+  h.click('存为菜谱'); await h.flush();
+  assert.deepEqual(bodies(kb).at(-1), savedRecord(digestOf(2)));
+  assert.equal(location.hash, '#/admin/knowledge/' + recipeId(2), 'the single save still opens the recipe it made');
+});
+
+test('a candidate with a newer version conflicts for that row only; the others are saved and the row waits to be chosen again from a new list', async () => {
+  const kb = knowledge(versioned(1, 2, 3, 4));
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  kb.revise(BEANS, digestOf(9));               // 西瓜酱豆 gets a new version before its save is sent
+  h.click('存为菜谱（3）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG], 'the newer version does not stop the saves behind it');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'conflict'], [EGG, 'saved']], 'only that row conflicts; the other results stay');
+  assert.deepEqual(bodies(kb)[1], savedRecord(digestOf(2)), 'the save named the version that was checked, not the newer one');
+  assert.match(h.item(BEANS).textContent, /这条做法已变更，请重新搜索后再选/);
+  assert.equal(h.item(BEANS).querySelectorAll('button').length, 0, 'a newer version is not retried by itself');
+  assert.equal(h.box(BEANS).disabled, true, 'the row read from the old version cannot be chosen again');
+  assert.equal(kb.candidates.get(BEANS).status, 'needs_review', 'nothing was saved for it');
+  // A later batch never resends the old version, even once the conflict receipt has made room.
+  h.check(NOODLES); h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF, BEANS, EGG, NOODLES]);
+  assert.equal(h.box(BEANS).disabled, true, 'still waiting for a new list');
+  assert.match(h.row(BEANS).textContent, /已变更/);
+  // Reading the list again brings the new version. Choosing it again saves that version.
+  await h.search('');
+  assert.equal(h.box(BEANS).disabled, false, 'chosen again from the new list');
+  h.check(BEANS); h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(bodies(kb).at(-1), savedRecord(digestOf(9)), 'the new choice names the new version');
+  assert.equal(kb.candidates.get(BEANS).status, 'approved');
+  assert.equal(h.item(BEANS).querySelector('a').getAttribute('href'), pinned(recipeId(2), 1));
+});
+
+test('a receipt opens the version its save made usable, keeps the source version and never follows a later edit', async () => {
+  const kb = knowledge(drafts(1, 2, 3));
+  // v1 is the source text. The same save organizes it into v2, which is what can be cooked from now on.
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? json(kb.approve(BEEF, undefined, true, { recipeVersion: 1, effectiveRecipeVersion: 2 })) : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  h.click('存为菜谱（2）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'saved']]);
+  const link = h.item(BEEF).querySelector('a');
+  assert.equal(link.getAttribute('href'), pinned(recipeId(1), 2), 'the organized version, as a fixed version of the recipe');
+  assert.equal(link.textContent, '打开这一版');
+  assert.match(h.item(BEEF).textContent, /已存为菜谱 · 原文第 1 版，整理后第 2 版/, 'the source version stays visible beside it');
+  assert.equal(h.row(BEEF).querySelector('a').getAttribute('href'), pinned(recipeId(1), 2), 'the row status opens the same version');
+  // No organizing step: the usable version is still the source one.
+  assert.equal(h.item(BEANS).querySelector('a').getAttribute('href'), pinned(recipeId(2), 1));
+  assert.match(h.item(BEANS).textContent, /已存为菜谱 · 第 1 版/);
+  // Nothing asked which version is current, so a later edit cannot be picked up by accident.
+  assert.equal(kb.calls.some(call => /^\/recipes\/[^/]+$/.test(call.path)), false);
+});
+
+test('only an old receipt without the organized version falls back to the source version; a bad version is an error and opens nothing', async () => {
+  for (const bad of [0, -1, 1.5, '2']) {
+    let broken = true;
+    const kb = knowledge(drafts(1));
+    kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && broken ? (broken = false, json({ ...kb.approve(BEEF), effectiveRecipeVersion: bad })) : undefined;
+    const h = await setup(kb);
+    await h.mount();
+    h.check(BEEF); h.click('存为菜谱（1）'); await h.flush();
+    assert.deepEqual(h.outcomes(), [[BEEF, 'failed']], `${bad}: a receipt with a bad version is not reported as saved`);
+    assert.equal(h.item(BEEF).querySelector('a'), null, `${bad}: no version is opened, and never the current one`);
+    assert.match(h.item(BEEF).textContent, /回执没有可用的版本号/);
+    assert.equal(h.m.inspectReloadSafety().reason, 'clear', `${bad}: nothing is left unconfirmed`);
+    h.click('重试'); await h.flush();
+    assert.deepEqual(h.outcomes(), [[BEEF, 'already']], `${bad}: reading the receipt settles it`);
+    assert.equal(writes(kb).length, 1, `${bad}: the save is not sent twice`);
+    assert.equal(h.item(BEEF).querySelector('a').getAttribute('href'), pinned(recipeId(1), 1), `${bad}: an old receipt opens its source version`);
+  }
+});
+
+test('after a lost answer and a later edit to v3, the retry still opens the v2 this save made', async () => {
+  let lost = true;
+  const kb = knowledge(drafts(1, 2, 3));
+  // The save lands as source v1 organized into v2 and only its answer is lost. The recipe is then edited on to v3.
+  kb.interceptor = call => {
+    if (call.init.method === 'POST' && call.path.endsWith(BEANS + '/review') && lost) { lost = false; kb.approve(BEANS, undefined, true, { recipeVersion: 1, effectiveRecipeVersion: 2 }); return json({ error: { code: 'unavailable', message: 'Knowledge service unavailable' } }, 503); }
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  h.click('存为菜谱（2）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'unknown']]);
+  h.click('确认或重试原请求'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'saved']]);
+  assert.equal(h.item(BEANS).querySelector('a').getAttribute('href'), pinned(recipeId(2), 2), 'the version of this save, not v3');
+  assert.match(h.item(BEANS).textContent, /原文第 1 版，整理后第 2 版/);
+  assert.deepEqual(writes(kb), [BEEF, BEANS], 'nothing is written twice');
+  assert.equal(kb.calls.some(call => /^\/recipes\/[^/]+$/.test(call.path)), false);
+});
+
+test('a single save made while the person moved on reports both versions inline and opens the usable one in place', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  const address = location.hash;
+  await h.open(BEEF);
+  h.click('存为菜谱');
+  await h.search('醋');                     // the person moves on to another search before the answer arrives
+  release(json(kb.approve(BEEF, undefined, false, { recipeVersion: 1, effectiveRecipeVersion: 2 }))); await h.flush();
+  assert.equal(location.hash, address, 'the late answer does not pull the person away from the new search');
+  const line = h.el.querySelectorAll('.kb-full-video')[0].parentNode;
+  assert.match(line.textContent, /已存为菜谱 · 原文第 1 版，整理后第 2 版打开这一版/);
+  assert.equal(line.querySelector('a').getAttribute('href'), pinned(recipeId(1), 2));
+});
+
+test('the receipts appear under the controls, which stay where they are; a keyboard that started the batch lands on the summary', async () => {
+  const h = await setup(knowledge(drafts(1, 2, 3)));
+  await h.mount();
+  const order = ['kb-catalog-search', 'kb-batch-bar', 'kb-batch-receipts', 'kb-catalog'];
+  const positions = () => order.map(name => h.all('div,table,form,section').findIndex(node => (node.getAttribute('class') ?? '').split(' ').includes(name)));
+  h.check(BEEF); h.check(BEANS);
+  const button = h.all('button').find(node => node.textContent === '存为菜谱（2）');
+  document.activeElement = button;             // pressed with the keyboard
+  button.click(); await h.flush();
+  const at = positions();
+  assert.ok(at[0] < at[1] && at[1] < at[2] && at[2] < at[3], 'search, controls, receipts, then the rows');
+  assert.equal(document.activeElement.getAttribute('class'), 'kb-batch-summary', 'the button went grey, so the keyboard is on the summary of what happened');
+  assert.match(document.activeElement.textContent, /全部已存/);
+  // A repaint keeps the keyboard on the summary it was on; a batch started with the pointer does not move the keyboard.
+  h.check(EGG); h.click('存为菜谱（1）'); await h.flush();
+  assert.equal(document.activeElement.getAttribute('data-key'), 'summary');
+});
+
+test('a retry made from the keyboard ends on the receipt it produced', async () => {
+  let refuse = true;
+  const kb = knowledge(drafts(1, 2));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEANS + '/review') && refuse ? (refuse = false, json({ error: { code: 'FORBIDDEN', message: '当前角色不能写入' } }, 403)) : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEANS); h.click('存为菜谱（1）'); await h.flush();
+  const retry = h.item(BEANS).querySelector('button');
+  document.activeElement = retry;
+  retry.click(); await h.flush();
+  assert.equal(document.activeElement.getAttribute('data-key'), 'open:' + BEANS, 'the retry button is gone; the saved recipe is where the keyboard is');
+});
+
+test('the selection styles stay inside the knowledge scope and keep a touch-sized target', async () => {
+  const css = await readFile(join(here, '../src/pages/admin/knowledge/catalog-table.css'), 'utf8');
+  const start = css.indexOf('/* Batch selection');
+  assert(start >= 0, 'the batch styles are declared with the catalog table');
+  const rules = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, '');
+  // Split a selector list on its own commas, not on those inside :is().
+  const parts = selector => { const list = []; let depth = 0, last = 0; for (let i = 0; i < selector.length; i++) { if (selector[i] === '(') depth++; else if (selector[i] === ')') depth--; else if (selector[i] === ',' && !depth) { list.push(selector.slice(last, i)); last = i + 1; } } return [...list, selector.slice(last)]; };
+  for (const rule of rules.split('}')) {
+    const selector = rule.split('{')[0].trim();
+    if (!selector || selector.startsWith('@')) continue;
+    for (const part of parts(selector)) assert.match(part.trim(), /^\.kb\b/, `${part.trim()} only matches inside .kb`);
+  }
+  assert.match(rules, /\.kb-batch-pick\{[^}]*min-width:44px[^}]*min-height:44px/, 'the checkbox has a 44px target');
+  assert.match(rules, /\.kb-batch-bar :is\(button\)\{[^}]*min-height:44px/, 'the bar buttons have a 44px target');
+  assert.match(rules, /\.kb-batch-receipts a\{[^}]*min-height:44px/, 'the links in a receipt have a 44px target, like its buttons');
+  assert.match(rules, /\.kb a\.kb-catalog-badge::before\{[^}]*height:44px/, 'the row status keeps its size and still gives a finger 44px');
+  assert.match(rules, /@media\(max-width:700px\)\{[\s\S]*\.kb-batch-pick\{margin-left:-8px/, 'narrow screens get their own spacing');
+});

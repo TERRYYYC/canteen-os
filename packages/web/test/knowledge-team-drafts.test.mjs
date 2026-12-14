@@ -132,13 +132,15 @@ test('late results and late saves cannot replace a newer draft search',async()=>
   assert.equal(h.shared.q,'新');
   assert.equal(h.body.querySelectorAll('.kb-inbox-item').length,0);
   assert.equal(location.hash,'#/admin/knowledge/inbox');
-  assert.equal(h.body.querySelector('.kb-full-video').getAttribute('href'),'#/admin/knowledge/'+recipeId);
+  // The late save is still reachable, as the version it saved (ADR-0013 §6), not as whatever the recipe is now.
+  assert.equal(h.body.querySelector('.kb-full-video').getAttribute('href'),'#/admin/knowledge/'+recipeId+'/revisions/1');
 });
 
 test('the second team member opens a saved recipe when the candidate was just saved elsewhere',async()=>{
   const h=await setup(url=>url.pathname.endsWith('/'+id)?reply(approved):undefined);
   await h.mount();await h.open();
-  assert.equal(h.body.querySelector('.kb-full-video').getAttribute('href'),'#/admin/knowledge/'+recipeId);
+  assert.equal(h.body.querySelector('.kb-full-video').getAttribute('href'),'#/admin/knowledge/'+recipeId+'/revisions/1');
+  assert.equal(h.body.querySelector('.kb-full-video').textContent,'打开这一版');
   assert.ok(!h.body.querySelectorAll('button').some(button=>button.textContent==='存为菜谱'));
   assert.ok(!h.calls.some(call=>call.init.method==='POST'));
 });

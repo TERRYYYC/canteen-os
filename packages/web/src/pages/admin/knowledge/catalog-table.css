@@ -80,3 +80,40 @@
   .kb .kb-catalog-badge {padding:3px 3px;font-size:12px;text-align:center}
   .kb .kb-catalog .kb-recipe-ingredient {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 }
+
+/* Batch selection: one checkbox per to-organize row. Saved rows never carry one. */
+.kb .kb-batch-bar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:0 0 8px}
+.kb .kb-batch-bar :is(button){min-height:44px;padding:8px 14px}
+.kb .kb-batch-count{color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums;margin-right:auto}
+.kb .kb-batch-cell{display:flex;align-items:center;gap:4px}
+.kb .kb-batch-main{flex:1;min-width:0}
+.kb .kb-batch-pick{display:flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;flex:none;border-radius:8px;cursor:pointer}
+.kb .kb-batch-check{width:22px;height:22px;min-height:0;margin:0;padding:0;flex:none;accent-color:var(--accent);cursor:pointer}
+.kb .kb-batch-check:disabled{cursor:default;opacity:.45}
+.kb .kb-batch-state{display:block;margin:4px 0 2px 76px;font-size:13px}
+.kb .kb-catalog a.kb-catalog-badge{text-decoration:none}
+.kb .kb-catalog a.kb-catalog-badge:hover{text-decoration:underline;text-underline-offset:3px}
+/* Links into a saved version are used by touch too: the same 44px target as the buttons beside them,
+   without making a receipt line or a table row any taller. */
+.kb .kb-batch-receipts a{display:inline-flex;align-items:center;min-height:44px;margin:-10px 0 -10px -10px;padding:0 10px}
+.kb a.kb-catalog-badge{position:relative}
+.kb a.kb-catalog-badge::before{content:'';position:absolute;left:-6px;right:-6px;top:50%;height:44px;transform:translateY(-50%)}
+.kb .kb-batch-receipts{border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:0 0 14px;background:var(--surface)}
+.kb .kb-batch-summary{margin:0 0 4px;font-weight:600}
+.kb .kb-batch-list{list-style:none;margin:0;padding:0}
+.kb .kb-batch-item{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:8px 0;border-top:1px solid var(--line)}
+.kb .kb-batch-item:first-child{border-top:0}
+.kb .kb-batch-item>strong{min-width:0;overflow-wrap:anywhere}
+/* `auto`, not a zero basis: a long name must push its result onto the next line instead of squeezing it into a sliver. */
+.kb .kb-batch-result{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;flex:1 1 auto;min-width:0}
+.kb .kb-batch-result p{margin:0}
+.kb .kb-batch-item:is([data-outcome="conflict"],[data-outcome="failed"],[data-outcome="unknown"]) .kb-batch-result>p{color:var(--warn)}
+.kb .kb-batch-receipts button{min-height:44px}
+@media(max-width:700px){
+  .kb .kb-batch-cell{gap:0}
+  .kb .kb-batch-pick{margin-left:-8px}
+  .kb .kb-batch-state{margin-left:60px}
+  .kb .kb-batch-bar{gap:8px}
+  .kb .kb-batch-bar button{flex:1 1 auto}
+  .kb .kb-batch-receipts{padding:12px}
+}
