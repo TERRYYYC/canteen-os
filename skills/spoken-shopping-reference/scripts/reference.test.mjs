@@ -6,7 +6,7 @@
 import {test, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer as createNetServer} from 'node:net';
-import {mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -93,7 +93,7 @@ async function opened({ dinner = false } = {}) {
   const confirms = () => seen.filter(entry => entry.method === 'POST' && entry.url === `${BASE}/reference`);
   const stored = () => JSON.parse(repo.fileText(PATH));
   const close = () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
-  return {repo, env, list, created, seen, apiBase, run, confirms, stored, close};
+  return {repo, env, list, created, seen, apiBase, run, confirms, stored, kitchenFiles, close};
 }
 /** A scratch file name inside the test's own folder. */
 const scratchFile = name => path.join(scratch, name);
@@ -307,7 +307,8 @@ test('a filled sheet is typed by hand: the three columns travel by row identity,
     // Reordered on purpose: a copied or sorted sheet keeps its identity by row key and snapshots, not by position.
     const lamb = lines[lambIndex].replace('"","","keep"', '"3","kg","set"');
     const reordered = [lines[0], lamb, ...lines.slice(1).filter((_, index) => index + 1 !== lambIndex)].join('\n') + '\n';
-    writeFileSync(filled, reordered);
+    // A CSV travels with the JSON original it was exported with.
+    writeFileSync(filled, reordered); writeFileSync(scratchFile('filled.json'), readFileSync(scratchFile('sheet.json')));
     const out = scratchFile('typed.json');
     const r = await w.run(['preview', '--list', LIST, '--sheet', filled, '--out', out]);
     assert.equal(r.status, 0, r.stderr);
@@ -407,4 +408,44 @@ test('the readback names the scope and counts the untouched rows, for a list of 
   assert.throws(() => parseArgs(['confirm', '--list', LIST]), /缺少 --preview/);
   assert.throws(() => parseArgs(['template', '--list', LIST, '--out']), /后面要有内容/);
   assert.throws(() => confirmRows({format: 'shopping-reference-confirm-draft/1', listId: LIST, requestId: 'ref-00000001', previewDigest: 'f'.repeat(64), preview: {listId: LIST, ready: false, changes: [{status: 'needs-input', label: '羊腩', reasons: ['missing-unit'], row: 4}]}}), /还有 1 行没有补齐/);
+});
+
+test('a sheet is tied to the scope it was cut from: once the list is saved on another basis, the old sheet stops and nothing is judged', async () => {
+  const w = await opened({dinner: true});
+  try {
+    const {basis, inputs} = w.kitchenFiles, onlyLunch = {...basis, selection: basis.selection.filter(slot => slot.mealType === 'lunch')};
+    // The list is saved again on another basis through its own write, the way the page saves a scope.
+    const saveOn = async scope => {
+      const now = await call(worker, w.env, 'GET', `${BASE}/reference-template`, {headers: bearer('buyer')});
+      const answer = await call(worker, w.env, 'POST', BASE, {headers: {...bearer('buyer'), 'If-Match': now.body.template.expectedBlobSha}, body: core.createShoppingList(LIST, scope, inputs, '2')});
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    };
+    await saveOn(onlyLunch);
+    const json = scratchFile('scope.json'), csv = scratchFile('scope.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', json])).status, 0);
+    assert.equal((await w.run(['template', '--list', LIST, '--out', csv])).status, 0);
+    const blank = JSON.parse(readFileSync(json, 'utf8')), at = blank.items.findIndex(item => item.label.includes(LAMB));
+    writeFileSync(json, JSON.stringify({...blank, items: blank.items.map((item, index) => index === at ? {...item, operation: 'set', quantity: {value: 3, unit: 'kg'}} : item)}));
+    const lines = readFileSync(csv, 'utf8').trimEnd().split('\n'), lambIndex = lines.findIndex((line, index) => index > 0 && line.includes(LAMB));
+    writeFileSync(csv, lines.map((line, index) => index === lambIndex ? line.replace('"","","keep"', '"3","kg","set"') : line).join('\n') + '\n');
+    // The same dish is planned again as that day's dinner: the list is saved on both meals.
+    await saveOn(basis);
+    const judged = w.seen.filter(entry => entry.method === 'POST').length;
+    for (const [file, kind] of [[json, 'JSON'], [csv, 'CSV']]) {
+      const r = await w.run(['preview', '--list', LIST, '--sheet', file, '--out', scratchFile('x.json')]);
+      assert.equal(r.status, 4, `${kind} sheet cut from the lunch-only list: ${r.stdout}`);
+      assert.match(r.stderr, /清单的范围变了/);
+    }
+    assert.equal(w.seen.filter(entry => entry.method === 'POST').length, judged, 'nothing is judged, so nothing is written');
+    // A CSV travels with the JSON original it was exported with: the list, the scope and the saved state are in that file.
+    const nowCsv = scratchFile('scope-now.csv'), twin = scratchFile('scope-now.json');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', nowCsv])).status, 0);
+    assert.ok(fileExists(twin), 'exporting a CSV also writes its JSON original');
+    const nowLines = readFileSync(nowCsv, 'utf8').trimEnd().split('\n'), row = nowLines.findIndex((line, index) => index > 0 && line.includes(LAMB));
+    writeFileSync(nowCsv, nowLines.map((line, index) => index === row ? line.replace('"","","keep"', '"3","kg","set"') : line).join('\n') + '\n');
+    assert.equal((await w.run(['preview', '--list', LIST, '--sheet', nowCsv, '--out', scratchFile('now.json')])).status, 0, 'a sheet cut from the scope saved now goes through');
+    unlinkSync(twin);
+    const alone = await w.run(['preview', '--list', LIST, '--sheet', nowCsv, '--out', scratchFile('x.json')]);
+    assert.equal(alone.status, 4); assert.match(alone.stderr, /JSON 原件/);
+  } finally { await w.close(); }
 });

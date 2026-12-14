@@ -18,7 +18,7 @@
  * 退出码：0 完成；2 用法不对、--whole-row 没有对上被拦下的行，或没有钥匙；3 预览还有要补的行，没有可确认的内容；4 服务拒绝或连不上（确认被拒时没有写入）。
  */
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import {readFileSync, writeFileSync, existsSync} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as core from '../../../packages/core/dist/index.js';
@@ -190,10 +190,40 @@ async function template(context, options) {
   const sheet = result.template;
   const csv = options.out.endsWith('.csv');
   writeFileSync(options.out, csv ? core.referenceTemplateCsv(sheet) : `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
+  if (csv) {
+    // A CSV carries rows only. Its list, scope and saved state live in the JSON original beside it, the way the acceptance
+    // sample pairs its sheet with its JSON. A file of someone else's under that name is not replaced.
+    const twin = originalPath(options.out);
+    if (existsSync(twin) && !isDraftOf(JSON.parse(safeText(twin)), sheet.listId)) throw new Refused(`同名文件 ${twin} 已存在，而且不是这份清单的录入表原件。请换个文件名导出。`, 4);
+    writeFileSync(twin, `${JSON.stringify(sheet, null, 2)}\n`, { mode: 0o600 });
+  }
   console.log(`已导出 ${options.list} 的录入表：${sheet.items.length} 行，基于已保存的 ${sheet.expectedBlobSha.slice(0, 12)}。`);
   console.log(csv ? '只填「本次参考数值」「单位」「操作」三列：设定写数值、规范单位和 set；清除写 clear，数值和单位留空；其余行保持 keep。'
     : '只改每行的 operation 和 quantity：设定写 set 和 {value, unit}；清除写 clear 且不带 quantity；其余行保持 keep。');
+  if (csv) console.log(`同时写了同名 .json 原件：这份 CSV 的清单编号、范围和保存状态在里面，两者要放在一起用。`);
   console.log('这是输入草稿，不是清单：不要把它交给整份清单的保存接口。');
+}
+
+const canonicalJson = value => JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]])) : v);
+/**
+ * 录入表导出时的范围必须还是清单现在的范围。清单在那之后扩大或缩小过，同一行现在可能代表别的餐次：不悄悄换过去，
+ * 停下来说明前后范围，重新导出。只比基准，不比 blob：同一范围下清单保存过，行按标识还对得上，预览会按现在的清单裁决。
+ */
+function sameScopeOrStop(cut, saved) {
+  const slots = basis => JSON.stringify([...(basis?.selection ?? [])].map(canonicalJson).sort());
+  expect(cut?.selection && canonicalJson({ ...cut, selection: [] }) === canonicalJson({ ...saved, selection: [] }) && slots(cut) === slots(saved),
+    `录入表导出后清单的范围变了：导出时是 ${scopeText(cut?.selection ?? [])}，现在是 ${scopeText(saved.selection)}。请重新导出再填。`);
+}
+const isDraftOf = (value, listId) => value?.format === core.REFERENCE_DRAFT_FORMAT && value.listId === listId;
+const originalPath = file => file.replace(/\.csv$/i, '.json');
+const safeText = file => readFileSync(file, 'utf8');
+/** A CSV's own list, scope and saved state are in the JSON original it was exported with, beside it under the same name. */
+function originalOf(csv) {
+  const twin = originalPath(csv);
+  expect(existsSync(twin), `这份 CSV 没有同名的 JSON 原件（${twin}）。清单编号、范围和保存状态都在原件里：请把导出时一起导出的那份放在旁边，或改填 JSON。`);
+  let original;
+  try { original = JSON.parse(safeText(twin)); } catch { throw new Refused(`CSV 的 JSON 原件（${twin}）不是完好的 JSON。`, 4); }
+  return original;
 }
 
 /**
@@ -204,6 +234,7 @@ const rowKey = row => `${row?.ingredientRef}|${[...(row?.snapshotRefs ?? [])].so
 export function mergeSheet(fresh, sheet) {
   expect(sheet?.format === core.REFERENCE_DRAFT_FORMAT && sheet.listId === fresh.listId, '录入表不是这份清单的，请从导出的那份开始填。');
   expect(sheet.shoppingListVersion === fresh.shoppingListVersion, '录入表和清单的版本不一致，请重新导出。');
+  sameScopeOrStop(sheet.basis, fresh.basis);
   const filled = new Map();
   for (const row of sheet.items ?? []) {
     expect(!filled.has(rowKey(row)), `录入表里有一行出现了两次：第 ${row.row} 行 ${row.label}`);
@@ -219,7 +250,7 @@ export function mergeSheet(fresh, sheet) {
   const stray = [...filled.values()].find(row => !known.has(rowKey(row)));
   expect(!stray, `录入表的第 ${stray?.row} 行（${stray?.label}）不在这份清单里：行可能被拆分或合并过，请重新导出模板。`);
   expect(items.some(item => item.operation !== 'keep'), '录入表没有填任何一行：三列都是空白的。');
-  return { ...fresh, items };
+  return { ...fresh, basis: sheet.basis, items };
 }
 
 /** 预览：只读。听写、手填或两者一起交给服务端裁决，念给师傅听，并把确认要用的内容存进预览文件。 */
@@ -231,8 +262,17 @@ async function preview(context, options, transcript) {
   if (options.sheet) {
     const text = readFileSync(options.sheet, 'utf8');
     if (options.sheet.endsWith('.csv')) {
-      try { sheet = core.mergeReferenceCsv(fresh, text); }
+      const original = originalOf(options.sheet);
+      expect(isDraftOf(original, options.list) && original.shoppingListVersion === fresh.shoppingListVersion, 'CSV 的 JSON 原件不是这份清单的录入表，请把导出时一起导出的那份放在旁边，或重新导出。');
+      sameScopeOrStop(original.basis, fresh.basis);
+      try { sheet = core.mergeReferenceCsv({ ...fresh, basis: original.basis }, text); }
       catch (error) { throw new Refused(`录入表和导出的模板对不上：${error.message}`, 4); }
+      // The pair must be one export: every row of the CSV is a row of the original.
+      const known = new Set((original.items ?? []).map(rowKey));
+      for (const line of text.replace(/^\uFEFF/u, '').split('\n').slice(1)) {
+        const tail = /,"([^"]+)","([^"]*)"\s*$/.exec(line);
+        if (line.trim() && tail) expect(known.has(`${tail[1]}|${tail[2]}`), `CSV 和它的 JSON 原件不是同一次导出的：第 ${tail[1].slice(0, 24)}… 行在原件里没有。请重新导出。`);
+      }
     } else sheet = mergeSheet(fresh, JSON.parse(text));
   }
   expect(!transcript || transcript.length <= 4000, '原话太长了，请分几次说。');
