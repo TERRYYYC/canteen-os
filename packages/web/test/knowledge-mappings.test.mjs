@@ -63,7 +63,7 @@ function proposals({ adoption = () => null } = {}) {
   const handler = (url, init) => {
     if (url.endsWith('/kitchen/proposals')) { world.reads++; return json({ groups: world.groups,
       undetermined: { rows: [{ subject: { kind: 'recipe', recipeId: id }, title: { zh: '鸡汤' }, rowId: 'r9', name: { zh: '鸡肉' }, role: 'main', reason: 'part-unknown' }] },
-      suspectedSynonyms: [{ name: '葱', groups: [{ key: scallion.key, standardName: '葱' }, { key: 'base=大葱|part=|form=|variety=', standardName: '大葱' }] }],
+      suspectedSynonyms: [{ name: '葱', groups: [{ key: scallion.key, standardName: '葱', attributes: { category: 'vegetable', base: '葱' } }, { key: 'base=大葱|part=|form=|variety=', standardName: '大葱', attributes: { category: 'vegetable', base: '大葱', form: '段' } }] }],
       totals: { groups: world.groups.length, rows: world.groups.reduce((n, g) => n + g.rows.length, 0), conflicts: world.groups.filter(g => g.conflict).length } }); }
     if (url.endsWith('/kitchen/adoptions') && init.method === 'POST') {
       world.posts.push({ body: JSON.parse(init.body), key: new Headers(init.headers).get('Idempotency-Key') });
@@ -92,7 +92,7 @@ test('the mapping page shows what each proposal would merge, keeps conflicts out
   assert.match(h.all('[data-testid="mapping-counts"]')[0].textContent, /可采纳 1 组 · 名称冲突 1 组 · 已选 0 组（每批 1 至 200 组）· 本批之后还剩 1 组可采纳/);
   assert.ok(h.all('[data-testid="mapping-conflicts"]')[0].querySelector('[data-testid="mapping-group"]'), 'conflicts are listed in their own section');
   assert.match(h.all('[data-testid="mapping-undetermined"]')[0].textContent, /身份不明的行（1 行，不会合并）[\s\S]*鸡汤 — 鸡肉（肉禽没写部位）/);
-  assert.match(h.all('[data-testid="mapping-synonyms"]')[0].textContent, /疑似同义（1 个写法出现在不同身份里，不会自动合并）[\s\S]*「葱」：葱、大葱/);
+  assert.match(h.all('[data-testid="mapping-synonyms"]')[0].textContent, /疑似同义（1 个写法出现在不同身份里，不会自动合并）[\s\S]*「葱」：葱（基名 葱）、大葱（基名 大葱 · 形态 段）/);
   assert.equal(second.querySelector('input').disabled, true, 'a group with a name conflict cannot be picked');
   assert.ok(second.querySelector('[data-testid="mapping-conflict"]'));
   pick(h, ginger.key);
@@ -124,6 +124,8 @@ test('nothing is sent without a pick and an operator; a changed preview is read 
   pick(h, ginger.key);
   h.click('采纳所选 1 组'); await h.flush();
   assert.equal(world.posts.length, 2);
+  assert.equal(h.all('[role="alert"]').length, 0, 'an unconfirmed result is not called a failure: only the confirm prompt shows');
+  assert.ok(h.all('p').some(p => p.textContent === '采纳结果尚未确认。用原来的请求再确认一次，不会重复建档。'));
   h.click('确认采纳结果（使用同一请求）'); await h.flush();
   assert.equal(world.posts.length, 3);
   assert.equal(world.posts[2].key, world.posts[1].key, 'the same request key, so nothing is created twice');

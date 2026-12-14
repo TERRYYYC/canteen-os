@@ -532,3 +532,27 @@ test('a role a person set back to 未分类 is kept; only an AI role whose basis
   current = await read();
   assert.deepEqual([rowOf(current.recipe, '生姜').role, rowOf(current.recipe, '牛里脊').role], ['main', 'seasoning']);
 });
+
+// Round 6 on the page: two groups that merely share a standard name are a name conflict (listed there), not a
+// suspected synonym; a suspected synonym is a wording seen as a row name under another identity, shown with attributes.
+test('suspected synonyms are wordings shared across identities, not repeats of a name conflict', async t => {
+  const f = await fixture(t);
+  const steps = () => [{ id: randomUUID(), text: { zh: '拌匀。' } }];
+  const d = await saved(f.app, { title: { zh: '工程夹具·双蒜' }, ingredients: [row('大蒜'), row('蒜瓣')], steps: steps() });
+  const e = await saved(f.app, { title: { zh: '工程夹具·蒜泥' }, ingredients: [row('大蒜')], steps: steps() });
+  // From separate batches, as in real runs: within one batch the second claim on a name is already a row-level conflict.
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batch([
+    recipeItem(d, { rows: [rowResult(d.recipe, '大蒜', 'seasoning', identified('vegetable', '蒜', '大蒜')), rowResult(d.recipe, '蒜瓣', 'seasoning', identified('vegetable', '蒜', '大蒜'))] })])), 201);
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batch([
+    recipeItem(e, { rows: [rowResult(e.recipe, '大蒜', 'seasoning', identified('vegetable', '大蒜', '大蒜', { form: '瓣' }))] })])), 201);
+  const preview = await ok(await call(f.app, 'GET', '/kitchen/proposals'));
+  assert.equal(preview.groups.filter(group => group.conflict?.reason === 'same-name-other-identity').length, 2, 'the shared standard name is a conflict');
+  assert.equal(preview.suspectedSynonyms.some(item => item.name === '大蒜' && item.groups.every(group => group.standardName === '大蒜')), false, 'not repeated as a synonym');
+  const g = await saved(f.app, { title: { zh: '工程夹具·双葱·二' }, ingredients: [row('青葱'), row('韭葱')], steps: steps() });
+  const h = await saved(f.app, { title: { zh: '工程夹具·葱爆·二' }, ingredients: [row('青葱'), row('分葱')], steps: steps() });
+  await ok(await call(f.app, 'POST', '/kitchen/batches', batch([
+    recipeItem(g, { rows: [rowResult(g.recipe, '青葱', 'main', identified('vegetable', '韭葱', '韭葱')), rowResult(g.recipe, '韭葱', 'main', identified('vegetable', '韭葱', '韭葱'))] }),
+    recipeItem(h, { rows: [rowResult(h.recipe, '青葱', 'main', identified('vegetable', '分葱', '分葱')), rowResult(h.recipe, '分葱', 'main', identified('vegetable', '分葱', '分葱'))] })])), 201);
+  const shared = (await ok(await call(f.app, 'GET', '/kitchen/proposals'))).suspectedSynonyms.find(item => item.name === '青葱');
+  assert.deepEqual(shared.groups.map(group => [group.standardName, group.attributes.base]).sort(), [['分葱', '分葱'], ['韭葱', '韭葱']], 'listed with each identity\'s attributes');
+});

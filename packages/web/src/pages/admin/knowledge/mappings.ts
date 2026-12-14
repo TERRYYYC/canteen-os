@@ -18,7 +18,7 @@ type Row={subject:Subject;title:Localized;rowId:string;name:Localized;role:strin
 type Rule={name?:string;version?:string;model?:string};
 export type MappingGroup={key:string;standardName:string;attributes:{category:string;base:string;part?:string;form?:string;variety?:string};nameVariants:string[];dishes:number;rows:Row[];
  mergeEffect:{beforeLines:number;afterLines:number;standardName:string};rules?:Rule[];conflict?:{reason:'name-taken'|'same-name-other-identity';with:string[]};digest:string};
-type Preview={groups:MappingGroup[];undetermined?:{rows:(Row&{reason:string;note?:string})[]};suspectedSynonyms?:{name:string;groups:{key:string;standardName:string}[]}[];
+type Preview={groups:MappingGroup[];undetermined?:{rows:(Row&{reason:string;note?:string})[]};suspectedSynonyms?:{name:string;groups:{key:string;standardName:string;attributes?:MappingGroup['attributes']}[]}[];
  totals:{groups:number;rows:number;conflicts:number}};
 type Receipt={adoptionId:string;created:{ingredientId:string;name:string;key:string;rows:number}[];applied:unknown[];skipped:{rowId:string;reason:string}[]};
 
@@ -71,7 +71,7 @@ export async function renderMappings(root:HTMLElement,ctx:PageCtx,active:()=>boo
     s.notice=error.code==='PREVIEW_CHANGED'?t('有建议在预览后变了（例如菜谱换了版本或规则更新），本批一组都没有采纳。已重新读取，请再核对后确认。','Some proposals changed after the preview (a recipe got a new version or the rule changed). Nothing in this batch was adopted. They were read again; check and confirm again.','Деякі пропозиції змінилися після перегляду (нова редакція рецепта або оновлене правило). З цієї партії нічого не схвалено. Їх прочитано знову; перевірте й підтвердьте ще раз.')
      :t('有组的标准名与其他标准食材重复，本批一组都没有采纳。','A group’s standard name is already used by another standard ingredient; nothing in this batch was adopted.','Стандартну назву групи вже має інший інгредієнт; з цієї партії нічого не схвалено.');
     await load();
-   }else s.error=error;
+   }else if(!s.unknown)s.error=error; // an unconfirmed result may have succeeded: only the confirm prompt shows
   }finally{s.busy=false;paint();}
  }
  function card(group:MappingGroup):HTMLElement{
@@ -164,8 +164,11 @@ export async function renderMappings(root:HTMLElement,ctx:PageCtx,active:()=>boo
   apart.append(h('details',{'data-testid':'mapping-undetermined'},h('summary',{},t(`身份不明的行（${unclear.length} 行，不会合并）`,`Rows with an unclear identity (${unclear.length}; never merged)`,`Рядки з незрозумілою ідентичністю (${unclear.length}; не об’єднуються)`)),
    h('ul',{class:'kb-mapping-rows'},...unclear.map(row=>h('li',{},`${title(row.title,ctx.lang)} — ${title(row.name,ctx.lang)}（${why(row.reason)}）`)))));
   const similar=(preview.suspectedSynonyms??[]).filter(item=>matches([item.name,...item.groups.map(group=>group.standardName)]));
+  const traitsOf=(a?:MappingGroup['attributes'])=>a?[[t('基名','base','основа'),a.base],[t('部位','part','частина'),a.part],[t('形态','form','форма'),a.form],[t('品种','variety','сорт'),a.variety]]
+   .filter(([,value])=>value).map(([name,value])=>`${name} ${value}`).join(' · '):'';
+  const named=(group:{standardName:string;attributes?:MappingGroup['attributes']})=>{const traits=traitsOf(group.attributes);return traits?t(`${group.standardName}（${traits}）`,`${group.standardName} (${traits})`,`${group.standardName} (${traits})`):group.standardName;};
   apart.append(h('details',{'data-testid':'mapping-synonyms'},h('summary',{},t(`疑似同义（${similar.length} 个写法出现在不同身份里，不会自动合并）`,`Suspected synonyms (${similar.length} wordings appear under different identities; never merged automatically)`,`Можливі синоніми (${similar.length} написань у різних ідентичностях; не об’єднуються автоматично)`)),
-   h('ul',{class:'kb-mapping-rows'},...similar.map(item=>h('li',{},t(`「${item.name}」：${item.groups.map(group=>group.standardName).join('、')}`,`“${item.name}”: ${item.groups.map(group=>group.standardName).join(', ')}`,`«${item.name}»: ${item.groups.map(group=>group.standardName).join(', ')}`))))));
+   h('ul',{class:'kb-mapping-rows'},...similar.map(item=>h('li',{},t(`「${item.name}」：${item.groups.map(named).join('、')}`,`“${item.name}”: ${item.groups.map(named).join(', ')}`,`«${item.name}»: ${item.groups.map(named).join(', ')}`))))));
   sync();
  }
  function paint(){if(active()){renderMessages();renderLists();}}

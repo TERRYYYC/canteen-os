@@ -624,7 +624,10 @@ export class KitchenCatalog {
       const byName = new Map();
       for (const group of groups) for (const name of new Set([group.standardName, ...group.rows.map(row => sourceText(row.name))].map(normalizeName).filter(Boolean)))
         byName.set(name, [...(byName.get(name) ?? []), group]);
-      const suspectedSynonyms = [...byName.entries()].filter(([, list]) => list.length > 1).map(([name, list]) => ({ name, groups: list.map(group => ({ key: group.key, standardName: group.standardName })) }))
+      // Groups that merely share a standard name are a name conflict (listed with the conflicts), so a wording counts only
+      // if at least one of its groups knows it as a row's wording rather than its own standard name.
+      const suspectedSynonyms = [...byName.entries()].filter(([name, list]) => list.length > 1 && list.some(group => normalizeName(group.standardName) !== name))
+        .map(([name, list]) => ({ name, groups: list.map(group => ({ key: group.key, standardName: group.standardName, attributes: group.attributes })) }))
         .sort((a, b) => a.name.localeCompare(b.name));
       return { groups, previewDigest: hash(groups.map(group => group.digest)), undetermined: { rows: undetermined }, suspectedSynonyms,
         totals: { groups: groups.length, rows: groups.reduce((n, group) => n + group.rows.length, 0), conflicts: groups.filter(group => group.conflict).length,
