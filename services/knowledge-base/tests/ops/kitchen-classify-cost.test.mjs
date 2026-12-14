@@ -57,3 +57,17 @@ test('a cost the CLI does not report is recorded as unknown, never as 0', async 
   assert.equal(state.costUnknownCalls, 1);
   assert.match(await readFile(join(planDir, 'report.md'), 'utf8'), /1 次调用费用未知/);
 });
+
+// Sol's review of 890fdba (finding 3): the CLI printed its cost and then exited with an error; that cost was recorded as
+// unknown on each of the three attempts. A cost the call returned is kept before its exit status is handled.
+test('a cost the CLI printed before exiting with an error is kept, attempt by attempt', async t => {
+  const { base, planDir, costLog } = await library(t, ['工程夹具·丁']);
+  const fake = await fakeClaude({ FAKE_CLAUDE_EXIT: '1', FAKE_CLAUDE_COST: '0.0123' });
+  const code = await new Promise(resolve => execFile(process.execPath, [script, 'run', '--api', base, '--dir', planDir, '--yes', '--cost-log', costLog], { env: fake.env }, error => resolve(error ? error.code : 0)));
+  assert.equal(code, 1, 'the batch failed');
+  const kept = await lines(costLog);
+  assert.deepEqual(kept.map(line => [line.attempt, line.costUSD]), [[1, 0.0123], [2, 0.0123], [3, 0.0123]]);
+  const state = JSON.parse(await readFile(join(planDir, 'state.json'), 'utf8'));
+  assert.ok(Math.abs(state.cost - 0.0369) < 1e-9, String(state.cost));
+  assert.equal(state.costUnknownCalls ?? 0, 0);
+});

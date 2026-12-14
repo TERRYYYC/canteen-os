@@ -176,7 +176,8 @@ function run(command, args, input, { cwd, timeoutMs }) {
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     child.on('error', error => { clearTimeout(timer); reject(error); });
-    child.on('close', code => { clearTimeout(timer); code === 0 ? resolvePromise(stdout) : reject(new Error(`${command} exited ${code}: ${stderr.slice(0, 400)}`)); });
+    // The reply comes back whatever the exit status: a call that printed its cost and then failed still cost that.
+    child.on('close', code => { clearTimeout(timer); resolvePromise({ code, stdout, stderr }); });
     child.stdin.end(input);
   });
 }
@@ -194,14 +195,20 @@ async function generateClaude(input, instructions, opts, note, record) {
   try {
     const args = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--system-prompt', instructions, ...(opts.model ? ['--model', opts.model] : [])];
     const message = `${note ? `${note}\n\n` : ''}${JSON.stringify(input)}`;
-    let envelope;
-    try { envelope = JSON.parse(await run('claude', args, message, { cwd, timeoutMs: 15 * 60 * 1000 })); } catch (error) {
-      // The call ran but said nothing readable about its cost (a failure, a timeout, an unreadable reply): unknown.
+    let reply;
+    try { reply = await run('claude', args, message, { cwd, timeoutMs: 15 * 60 * 1000 }); } catch (error) {
+      // No reply at all (a timeout): the call ran and its cost is unknown. A CLI that cannot start (ENOENT) cost nothing.
       if (error.code !== 'ENOENT') await record({ model: opts.model ?? 'default', costUSD: null, error: String(error.message).slice(0, 200) });
       throw error;
     }
-    const meta = { model: Object.keys(envelope.modelUsage ?? {})[0] ?? opts.model ?? 'default', costUSD: typeof envelope.total_cost_usd === 'number' ? envelope.total_cost_usd : null, durationMs: envelope.duration_ms ?? null };
-    await record(meta);
+    let envelope = null;
+    try { envelope = JSON.parse(reply.stdout); } catch { /* unreadable: its cost is unknown */ }
+    // The cost the call returned is kept first, before its exit status or its answer is looked at (Sol's review of 890fdba).
+    const meta = { model: Object.keys(envelope?.modelUsage ?? {})[0] ?? opts.model ?? 'default', costUSD: typeof envelope?.total_cost_usd === 'number' ? envelope.total_cost_usd : null,
+      durationMs: envelope?.duration_ms ?? null };
+    await record(reply.code === 0 && envelope ? meta : { ...meta, error: reply.code === 0 ? 'unreadable reply' : `exited ${reply.code}` });
+    if (reply.code !== 0) throw new Error(`claude exited ${reply.code}: ${reply.stderr.slice(0, 400)}`);
+    if (!envelope) throw new Error('claude returned no readable reply');
     if (envelope.is_error || envelope.subtype !== 'success') throw new Error(`generator error: ${String(envelope.result).slice(0, 300)}`);
     return { output: extractJson(envelope.result), meta };
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -276,7 +283,8 @@ async function processBatch(opts, state, index, instructions) {
         const record = async meta => {
           if (meta.costUSD === null) state.costUnknownCalls = (state.costUnknownCalls ?? 0) + 1; else state.cost = (state.cost ?? 0) + meta.costUSD;
           await writeJson(join(opts.dir, 'state.json'), state);
-          if (opts.costLog) await appendFile(opts.costLog, `${JSON.stringify({ at: new Date().toISOString(), plan: state.id, batch: index + 1, attempt, model: meta.model, costUSD: meta.costUSD,
+          // One plan id for both passes, the pass named, so a run's cost includes its name-conflict retry (Sol's review of 890fdba).
+          if (opts.costLog) await appendFile(opts.costLog, `${JSON.stringify({ at: new Date().toISOString(), plan: opts.planId ?? state.id, pass: opts.pass ?? 'first', batch: index + 1, attempt, model: meta.model, costUSD: meta.costUSD,
             ...(meta.error ? { error: meta.error } : {}) })}\n`, { mode: 0o600 });
         };
         try {
@@ -390,6 +398,7 @@ async function main() {
     console.log(JSON.stringify({ scope }, null, 1));
     if (!opts.yes) { log('no model was called; rerun with --yes to start this plan'); process.exitCode = 2; return; }
   }
+  opts.planId = state.id;
   const first = await execute(opts, state, instructions);
   if (first.waiting.length) { log(`waiting for agent answers in:\n${first.waiting.join('\n')}`); await report(opts, status(opts, state)); return; }
   // Name conflicts often come from batches generated before a record existed: retry them once with the new registry.
@@ -412,7 +421,7 @@ async function main() {
     } else if (state.retry.batches.length) log(`resuming the name-conflict retry: ${state.retry.batches.length} batches`);
     if (state.retry.batches.length) {
       const retryState = { ...state, id: `${state.id}-retry`, batches: state.retry.batches };
-      second = await execute({ ...opts, dir: join(opts.dir, 'retry') }, retryState, instructions);
+      second = await execute({ ...opts, dir: join(opts.dir, 'retry'), pass: 'retry' }, retryState, instructions);
       state.cost = retryState.cost;
       state.costUnknownCalls = retryState.costUnknownCalls;
       await writeJson(statePath, state);

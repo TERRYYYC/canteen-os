@@ -76,7 +76,7 @@ async function judge() {
     runs++;
     const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
     const calls = (await readFile(costLog, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(line => line.plan === state.id);
-    paid.push({ run: runs, plan: state.id, batches: state.batches.length + (state.retry?.batches.length ?? 0), calls: calls.length,
+    paid.push({ run: runs, plan: state.id, batches: state.batches.length + (state.retry?.batches.length ?? 0), calls: calls.length, retryCalls: calls.filter(line => line.pass === 'retry').length,
       recordedCostUSD: Number(calls.reduce((sum, line) => sum + (line.costUSD ?? 0), 0).toFixed(4)), unknownCostCalls: calls.filter(line => line.costUSD === null).length });
     // The batch bodies exactly as the job posted them (subject, whole-dish answer, row answers, rule).
     for (const sub of ['batches', join('retry', 'batches')]) {

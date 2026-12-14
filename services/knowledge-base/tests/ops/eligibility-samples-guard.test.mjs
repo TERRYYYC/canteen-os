@@ -59,3 +59,19 @@ test('an interrupted live sample run keeps what its finished calls cost', async 
   assert.equal(kept[0].costUSD, 0.0123);
   assert.equal(existsSync(out), false, 'the run did not finish, so no samples were written');
 });
+
+// Sol's review of 890fdba (finding 3): a sample run with a name-conflict retry summed only the first pass; the retry's calls
+// were in the cost record but not in the samples. Every finished call of a run counts toward it. Fake CLI only.
+test('a live sample run counts every call it made, its name-conflict retries included', async t => {
+  const fake = await fakeClaude({ FAKE_CLAUDE_IDENTITY: 'conflict', FAKE_CLAUDE_COST: '0.0123' });
+  const work = await mkdtemp(join(tmpdir(), 'samples-retry-'));
+  t.after(async () => { for (const dir of [fake.bin, work]) await rm(dir, { recursive: true, force: true }); });
+  const out = join(work, 'eligibility-samples.json'), costs = join(work, 'eligibility-samples.costs.jsonl');
+  const result = await run(['--live'], { ...fake.env, KB_SAMPLES_OUT: out });
+  assert.equal(result.code, 0, result.stderr);
+  const kept = await lines(costs), samples = JSON.parse(await readFile(out, 'utf8'));
+  assert.ok(kept.some(line => line.pass === 'retry'), 'the run went through a name-conflict retry');
+  assert.equal(kept.length, await fake.calls(), 'one line per call');
+  assert.equal(samples.generator.paid.reduce((n, run) => n + run.calls, 0), kept.length, 'the samples count every call');
+  assert.equal(samples.generator.recordedCostUSD, Number((kept.length * 0.0123).toFixed(4)));
+});
