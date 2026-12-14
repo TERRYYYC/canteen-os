@@ -65,6 +65,24 @@ test('the page holds and saves the list without the receipts of confirmed refere
  assert.equal('referenceReceipts' in sent,false,'the document does not carry the receipts back');
  assert.deepEqual(item(sent,'tomato').reference,reference,'and the reference on the row is saved as it was');
 });
+test('a re-read of the saved list adopts what the list shows now on the same basis, keeps the review of that basis, and writes nothing into a document with unsaved edits',async()=>{
+ const {form,revisions}=setup();await created(form);
+ // A corrected name arrives under the same revision (the way a corrected translation does): the basis is the same.
+ const shown=()=>form.basis.projection.dishes['first-dish'].name,old=structuredClone(shown()),corrected={...old,uk:'Нове імʼя'};
+ revisions[A].dishes['first-dish'].name=corrected;
+ assert.equal(await form.refreshSaved(),true);
+ assert.deepEqual(shown(),corrected,'the same form shows the corrected name');
+ assert.equal(form.review,null,'nothing was reviewed on the way');
+ // A rebase was reviewed on another revision and saved; a re-read of that same basis keeps the review and takes what it shows now.
+ assert.ok(await form.rebase(request(B)));await form.save();
+ assert.equal(form.canRebase,true);
+ const review=structuredClone(form.review),reviewed=structuredClone(shown());revisions[B].dishes['first-dish'].name={...reviewed,uk:'Ще одне імʼя'};
+ assert.equal(await form.refreshSaved(),true);
+ assert.deepEqual(form.review,review);assert.deepEqual(shown(),{...reviewed,uk:'Ще одне імʼя'});
+ // Unsaved edits: the document is not re-read and the page keeps the basis it holds.
+ assert.equal(form.decide('tomato','buy',true),true);const held=structuredClone(shown());revisions[B].dishes['first-dish'].name={...reviewed,uk:'Третє імʼя'};
+ assert.equal(await form.refreshSaved(),false);assert.deepEqual(shown(),held);
+});
 test('creation in flight and unknown recovery keep decision barrier; source commit differs from basis',async()=>{
  const {form,writes,mode,calls}=setup();await form.create('team-shop',request());mode('unknown');await form.save();assert.equal(form.canDecide,false);assert.equal(form.decide('salt','available'),false);
  form.detach();await form.load('team-shop');assert.equal(form.session.getState().phase,'outcome-unknown');const n=calls.length;await form.reconcileUnknown();

@@ -101,10 +101,12 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
     const { state, record } = current(), live = editTicket(isCurrent), id = state.identity!.id;
     const loaded = await vm.loadList(id, { at, force: true });
     if (!live() || !loaded) return false;
-    // The saved list may have been re-based by someone else; its saved basis comes with it.
+    // The saved list comes with what it shows now, so it is always adopted. The saved list may have been
+    // re-based by someone else; its saved basis comes with it, and the review belongs to the basis it reviewed.
     const same = sameBasis(handleBasis(loaded.basis), handleBasis(record!.basis));
     const priorBasis = record!.basis, priorReview = record!.review;
-    if (!same) { record!.basis = loaded.basis; record!.review = null; }
+    record!.basis = loaded.basis;
+    if (!same) record!.review = null;
     const source = held(loaded.source);
     if (!session.replace(source.content, source, state.contextId)) {
       record!.basis = priorBasis; record!.review = priorReview; return false;
