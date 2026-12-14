@@ -338,7 +338,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     const got=saved.id===id?receiptOf(saved):null;
     // Saved, yet the receipt names no usable version: nothing is confirmed for the person until that receipt is read again.
     // A retry that only reads the list would spend the entry and, with the dish gone from it, the way on too.
-    if(!got){unreadable.set(id,undefined);if(current())update?.();return;}
+    // The entry is shown by whichever page of this sign-in is on, as a usable receipt is (B13).
+    if(!got){unreadable.set(id,undefined);update?.();return;}
     landed(id,got,origin,ticket);
   }
   /** Read the receipt of one single save again. It never sends. A usable receipt opens the version it names, as a fixed version. */

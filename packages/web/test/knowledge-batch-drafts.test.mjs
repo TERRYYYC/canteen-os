@@ -921,6 +921,23 @@ test('a single save that answers after the language changed shows its receipt on
   assert.equal(line.querySelector('a').getAttribute('href'), pinned(recipeId(1), 2));
 });
 
+test('a single save that answers after the language changed, with a receipt naming no usable version, leaves its entry on the page that is on', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  await h.open(BEEF);
+  h.click('存为菜谱');
+  await h.mount('drafts', 'en');            // the language is changed while the save is out
+  release(json(kb.approve(BEEF, undefined, false, { recipeVersion: 3, effectiveRecipeVersion: 2 }))); await h.flush();
+  assert.equal(location.hash, '#/admin/knowledge/drafts', 'nothing is opened for a receipt that names no usable version');
+  const entry = () => h.el.querySelector('.kb-inbox-recovery');
+  assert.match(entry()?.textContent ?? '', /The receipt names no usable version/, 'the page that is on shows the entry of the save that owns it, as it does a usable receipt');
+  assert.deepEqual(entry()?.querySelectorAll('button').map(node => node.textContent), ['Read this receipt again'], 'with its one way on');
+});
+
 test('a batch save that landed on a receipt naming no usable version leaves its row unconfirmed: not to be chosen again, its way on is the receipt', async () => {
   const kb = knowledge(drafts(1, 2, 3));
   kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? (kb.approve(BEEF), json({ ...kb.candidates.get(BEEF), recipeVersion: 3, effectiveRecipeVersion: 2 })) : undefined;
