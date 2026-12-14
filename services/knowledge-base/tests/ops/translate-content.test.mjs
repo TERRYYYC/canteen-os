@@ -65,6 +65,13 @@ test('the job collects only business text, rejects a wrong translation, asks for
   const retried = (await f.job('apply')).stdout;
   assert.match(retried, /"written":1/);
   assert.doesNotMatch(retried, /rejected/, 'the language already written is not checked again');
+  // A correction to an applied batch writes only the changed text, as a revision, and the newer text is shown.
+  const file = join(f.jobDir, 'batches', '0002.response.json'), corrected = JSON.parse(await readFile(file, 'utf8'));
+  corrected.units = corrected.units.map(unit => ({ ...unit, en: unit.en === 'Soup curry' ? 'Curry soup' : unit.en }));
+  await writeFile(file, JSON.stringify(corrected));
+  const revised = (await f.job('apply')).stdout;
+  assert.match(revised, /batch 0002 revision 1: \{"written":1\}/);
+  assert.equal((await f.call('GET', `/favorites/candidates/${f.candidateId}`)).json().translations.title.en.text, 'Curry soup');
   const reported = JSON.parse((await f.job('report')).stdout);
   assert.equal(reported.missing, 0);
   const coverage = JSON.parse(await readFile(join(f.jobDir, 'coverage.json'), 'utf8'));

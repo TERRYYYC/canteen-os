@@ -111,6 +111,8 @@ async function collect(options) {
       // `need` lists the languages still missing for this text; a translator may answer only those.
       units: chosen.map(({ id, field, source, context, places }) => ({ id, field, source, ...(context ? { context } : {}),
         need: LANGS.filter(lang => places.some(place => place.missing.includes(lang))) })) });
+    // Each batch keeps the places it was asked for, so a later collect cannot change what applying it writes.
+    writeJson(join(dir, 'batches', `${batch}.units.json`), { units: chosen });
     state.batches[batch] = { units: chosen.map(unit => unit.id), requestedAt: new Date().toISOString() };
   }
   writeJson(stateFile, state);
@@ -132,40 +134,52 @@ function translate(options) {
 
 async function apply(options) {
   const dir = jobDir(options), stateFile = join(dir, 'state.json'), state = readJson(stateFile);
-  const units = new Map(readJson(join(dir, 'units.json')).units.map(unit => [unit.id, unit]));
+  const latest = new Map(readJson(join(dir, 'units.json')).units.map(unit => [unit.id, unit]));
   const totals = {};
   for (const [batch, info] of Object.entries(state.batches)) {
     const responseFile = join(dir, 'batches', `${batch}.response.json`);
     if (!existsSync(responseFile)) continue;
     const response = readJson(responseFile), responseHash = sha(response);
     if (info.appliedAt && info.responseHash === responseHash) continue;
+    // A response edited after it was applied is a correction: only its changed texts are written, as a revision
+    // job of their own, and reads prefer the newer text. Earlier rows stay for the record.
+    const previousFile = join(dir, 'batches', `${batch}.applied-response.json`);
+    const previous = info.appliedAt && existsSync(previousFile) ? new Map(readJson(previousFile).units.map(unit => [unit.id, unit])) : null;
+    const revision = info.appliedAt ? (info.revisions ?? 0) + 1 : 0;
+    const jobId = revision ? `${state.job}.r${revision}` : state.job;
     if (response.format !== 'canteen-translation-response/1' || response.job !== state.job || response.batch !== batch || typeof response.generator !== 'string' || !response.generator.trim() || !Array.isArray(response.units)) {
       throw new Error(`batch ${batch}: not a response for this job and batch`);
     }
+    const own = join(dir, 'batches', `${batch}.units.json`);
+    const units = existsSync(own) ? new Map(readJson(own).units.map(unit => [unit.id, unit])) : latest;
     const entries = [], rejected = [], asked = new Set(info.units);
     for (const answer of response.units) {
       const unit = units.get(answer?.id);
       if (!unit || !asked.has(unit.id)) { rejected.push({ id: answer?.id, reasons: ['not_requested'] }); continue; }
-      for (const lang of LANGS.filter(lang => unit.places.some(place => place.missing.includes(lang)))) {
+      // A first answer fills what was missing; a correction replaces this job's own earlier text everywhere it went.
+      const wanted = lang => revision ? true : unit.places.some(place => place.missing.includes(lang));
+      for (const lang of LANGS.filter(wanted)) {
         const text = typeof answer[lang] === 'string' ? answer[lang].trim() : '';
+        if (previous && typeof previous.get(unit.id)?.[lang] === 'string' && previous.get(unit.id)[lang].trim() === text) continue;
         const reasons = checkTranslation({ field: unit.field, source: unit.source, text, lang });
         if (reasons.length) { rejected.push({ id: unit.id, lang, source: unit.source, text, reasons }); continue; }
-        for (const place of unit.places) if (place.missing.includes(lang)) entries.push({ subject: place.subject, target: place.target, field: place.field, lang, sourceHash: place.sourceHash, text });
+        for (const place of unit.places) if (revision || place.missing.includes(lang)) entries.push({ subject: place.subject, target: place.target, field: place.field, lang, sourceHash: place.sourceHash, text });
       }
     }
     const counts = {};
     for (let start = 0, part = 0; start < entries.length; start += 400, part++) {
       const chunk = entries.slice(start, start + 400);
-      const result = await kb(options, '/translations', { method: 'POST', body: JSON.stringify({ job: { id: state.job, batch, generator: response.generator.trim() }, entries: chunk }),
-        headers: { 'Idempotency-Key': `${state.job}:${batch}:${part}:${sha(chunk).slice(0, 16)}` } });
+      const result = await kb(options, '/translations', { method: 'POST', body: JSON.stringify({ job: { id: jobId, batch, generator: response.generator.trim() }, entries: chunk }),
+        headers: { 'Idempotency-Key': `${jobId}:${batch}:${part}:${sha(chunk).slice(0, 16)}` } });
       for (const [status, n] of Object.entries(result.counts)) counts[status] = (counts[status] ?? 0) + n;
       result.results.filter(r => r.status === 'rejected').forEach(r => rejected.push({ id: 'kb', entry: chunk[r.index], reasons: r.reasons }));
     }
-    writeJson(join(dir, 'batches', `${batch}.applied.json`), { appliedAt: new Date().toISOString(), generator: response.generator, counts, rejected });
-    Object.assign(info, { appliedAt: new Date().toISOString(), responseHash, counts, rejected: rejected.length });
+    writeJson(join(dir, 'batches', revision ? `${batch}.r${revision}.applied.json` : `${batch}.applied.json`), { appliedAt: new Date().toISOString(), job: jobId, generator: response.generator, counts, rejected });
+    writeJson(previousFile, response);
+    Object.assign(info, { appliedAt: new Date().toISOString(), responseHash, counts, rejected: rejected.length, ...(revision ? { revisions: revision } : {}) });
     writeJson(stateFile, state);
     for (const [status, n] of Object.entries(counts)) totals[status] = (totals[status] ?? 0) + n;
-    console.log(`batch ${batch}: ${JSON.stringify(counts)}${rejected.length ? `, ${rejected.length} rejected (re-run collect to ask again)` : ''}`);
+    console.log(`batch ${batch}${revision ? ` revision ${revision}` : ''}: ${JSON.stringify(counts)}${rejected.length ? `, ${rejected.length} rejected (re-run collect to ask again)` : ''}`);
   }
   console.log(JSON.stringify({ applied: totals }));
 }
