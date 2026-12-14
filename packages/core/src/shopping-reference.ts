@@ -458,11 +458,15 @@ function rowKeys(label: string): string[] {
 }
 interface IndexedRow { row: ReferenceTemplateRow; keys: string[] }
 interface Hit { hits: IndexedRow[]; name: string }
-/** Rows a clause names. The longest matching name wins; equal best names are a real choice between rows. */
-function findRows(part: string, rows: IndexedRow[]): Hit | undefined {
+/**
+ * Rows a clause names. The longest matching name wins; equal best names are a real choice between rows.
+ * `within` is the part of the clause a name is looked for in: when the clause says "古法羊腩煲的蒜", that is what
+ * stands after 的, so the dish's own name is not searched for a row of its own (羊腩 is not what was named).
+ */
+function findRows(part: string, rows: IndexedRow[], within: string = part): Hit | undefined {
   let best: IndexedRow[] = [], length = 0;
   for (const candidate of rows) {
-    const longest = candidate.keys.reduce((max, key) => part.includes(key) ? Math.max(max, key.length) : max, 0);
+    const longest = candidate.keys.reduce((max, key) => within.includes(key) ? Math.max(max, key.length) : max, 0);
     if (longest > length) { best = [candidate]; length = longest; }
     else if (longest && longest === length) best.push(candidate);
   }
@@ -472,6 +476,21 @@ function findRows(part: string, rows: IndexedRow[]): Hit | undefined {
   const named = dish && best.length > 1 ? best.filter(candidate => candidate.row.dish.includes(dish)) : [];
   if (named.length) best = named;
   return { hits: best, name: best[0]!.keys.find(key => key.length === length) ?? best[0]!.row.label };
+}
+/** What may stand before a name in a clause without being part of it: a pointing word or a filler ("这个羊腩", "刚才羊腩"). */
+const FILLER = /^(?:那个?|这个?|那|这|份|些|再|把|给|请|帮|我|我们|就|还|另外|然后|接着|最后|还有|和|跟|与|及|加|别的|其他的?|来|看看|说|一下|下|刚才|刚刚|刚|前面|上面|之前|后来|现在|啦|吧|啊|呢|呀|哦|嗯)+$/u;
+/**
+ * Whether the name found is only the end of a longer name the cook said: "黑胡椒盐" is not the row 盐. What stands
+ * before the name must be nothing, a pointing word or a filler, or the dish it is spoken of ("古法羊腩煲的羊腩").
+ * A name followed by 的 speaks of the row named before it ("刚才羊腩的…"), whatever stands before it. When in doubt
+ * this asks: an unknown name waits for the cook, and a row is never written on a guess.
+ */
+function insideLongerName(key: string, leftover: string): boolean {
+  const at = leftover.lastIndexOf(key);
+  if (at <= 0) return false;
+  if (leftover.slice(at + key.length).startsWith('的')) return false;
+  const before = leftover.slice(0, at);
+  return !/的$/u.test(before) && !FILLER.test(before);
 }
 interface Scope {
   /** A date or a meal was named. */
@@ -676,13 +695,17 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       const indexed = number ? rows[Number(number[1]) - 1] : undefined;
       const own = readScope(part, selection);
       // "第4行" names a row outright; anything else is read by its names.
-      const found: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label } : undefined) : findRows(part, rows);
-      const hit = found && pickedRow(found);
-      if (hit) stranger = undefined;
       const amount = parseQuantity(scan);
       const wantsAmount = amount.kind !== 'none';
       const clear = CLEAR.test(part) && !wantsAmount;
       const leftover = leftoverName(scan, amount.kind === 'number' ? amount.span : undefined);
+      // "古法羊腩煲的蒜" names the row after 的. The dish before it is not searched for a name of its own.
+      const dish = DISH_PHRASE.exec(leftover);
+      const found: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label } : undefined)
+        : findRows(part, rows, dish?.[2] ? dish[2] : part);
+      // A name is not read inside a longer one: "黑胡椒盐" is a name the list does not have, never the row 盐.
+      const hit = found && !insideLongerName(found.name, leftover) ? pickedRow(found) : undefined;
+      if (hit) stranger = undefined;
       // The clause names a row by its number or by a name, whether or not the list has it.
       const named = !!number || leftover !== '';
       // A clause's own date and meal are laid over the sentence's opening ones. With none of its own, a row it

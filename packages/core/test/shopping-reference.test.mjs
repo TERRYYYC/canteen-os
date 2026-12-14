@@ -450,6 +450,12 @@ test("Sol's second review, item 3: a name the list does not have ends the row na
   assert.deepEqual([refused.ready,refused.changes.some(change=>change.status==='ready'),refused.notes.some(note=>note.code==='keep'&&note.ingredientRef===radish)],[false,false,true]);
   const mixed=w.preview('羊腩参考三公斤，萝卜不参考两公斤');
   assert.deepEqual([mixed.ready,mixed.changes.map(change=>change.label)],[true,[LAMB]]);
+  // "黑胡椒盐" is one name, and the list has no such row: the row 盐 is not read inside a longer name.
+  const pepper=w.preview('黑胡椒盐参考三公斤'),plain=w.preview('盐参考三公斤');
+  assert.deepEqual([pepper.ready,pepper.changes[0].label,pepper.changes[0].reasons],[false,'黑胡椒盐',['unknown-ingredient']]);
+  assert.deepEqual([plain.ready,plain.changes[0].label,plain.changes[0].quantity],[true,'盐',{value:3,unit:'kg'}]);
+  // The dish a row is spoken of is not part of its name: "古法羊腩煲的羊腩" is still the lamb.
+  assert.equal(w.preview('古法羊腩煲的羊腩参考三公斤').changes[0].label,LAMB);
 });
 
 test("Sol's second review, item 3: a weekday said without a meal is judged by the slots the list has",()=>{
