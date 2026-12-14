@@ -94,6 +94,7 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   "POST /translate": ["chef", "admin"],
   "GET /translation-packs": ["chef", "buyer", "admin"],
   "GET /translation-packs/status": ["chef", "buyer", "admin"],
+  "GET /translation-packs/subjects": ["chef", "admin"],
   "POST /translation-packs": ["chef", "admin"],
   "POST /image/:kind/:id": ["chef", "admin"],
 };

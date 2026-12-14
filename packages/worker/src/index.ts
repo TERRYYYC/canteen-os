@@ -20,7 +20,7 @@ import { handleRollback } from "./endpoints/rollback.js";
 import { handleShoppingList } from "./endpoints/shopping-list.js";
 import { handleShoppingIndex } from "./endpoints/shopping-index.js";
 import { handleTranslate } from "./endpoints/translate.js";
-import { handleTranslationPacksRead, handleTranslationPacksStatus, handleTranslationPacksWrite } from "./endpoints/translation-packs.js";
+import { handleTranslationPackSubjects, handleTranslationPacksRead, handleTranslationPacksStatus, handleTranslationPacksWrite } from "./endpoints/translation-packs.js";
 import { handleKnowledge } from "./endpoints/knowledge.js";
 import { handleKnowledgeMaterialization, handleRecipeMaterialization } from "./endpoints/knowledge-materializations.js";
 import { KNOWLEDGE_ROUTES, KNOWLEDGE_JSON_MAX_BYTES, KNOWLEDGE_UPLOAD_MAX_BYTES } from "./knowledge-routes.js";
@@ -102,6 +102,7 @@ export const ROUTES: Route[] = [
   route("POST", "/translate", handleTranslate, "write"),
   route("GET", "/translation-packs", handleTranslationPacksRead, "read"),
   route("GET", "/translation-packs/status", handleTranslationPacksStatus, "read"),
+  route("GET", "/translation-packs/subjects", handleTranslationPackSubjects, "read"),
   route("POST", "/translation-packs", handleTranslationPacksWrite, "write"),
   route("POST", "/image/:kind/:id", handleImage, "write", true),
 ];

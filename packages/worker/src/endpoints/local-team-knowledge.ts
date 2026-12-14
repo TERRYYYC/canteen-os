@@ -14,7 +14,8 @@ function pick(value: unknown, ...keys: string[]): Fields {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ROW_FIELDS = ["name", "preparation", "amount", "kitchenNote", "size"];
+// The shared locator's row fields (kitchen-locator.mjs) a team member can see; rawText is source evidence, not shown.
+const ROW_FIELDS = ["name", "preparation", "original", "kitchenPrep.note", "kitchenPrep.size"];
 // ADR-0013 §3: machine translations beside the document. Only their known shape passes; anything else is dropped.
 function languages(value: unknown): Fields | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -50,8 +51,29 @@ const withTranslations = (target: Fields, source: unknown): Fields => {
   return value ? { ...target, translations: value } : target;
 };
 
+// ADR-0013 §6: rows and steps are projected field by field. rawText (the recorded source line) stays with the owner;
+// restorePrivateFields puts it back on save, so a team edit never drops it.
+const ROW_KEYS = ["id", "name", "ingredientId", "role", "amount", "preparation", "kitchenPrep", "originalAmount", "originalQty", "qty", "qtySource"];
+const AMOUNT_KEYS = ["kind", "value", "unit", "raw"];
+const KITCHEN_KEYS = ["techniqueId", "timing", "size", "note", "leadTime"];
+const STEP_KEYS = ["id", "text", "techniqueId"];
+function row(value: unknown): Fields {
+  const kept = pick(value, ...ROW_KEYS);
+  if (kept.amount !== undefined) kept.amount = pick(kept.amount, ...AMOUNT_KEYS);
+  if (kept.kitchenPrep !== undefined) kept.kitchenPrep = pick(kept.kitchenPrep, ...KITCHEN_KEYS);
+  return kept;
+}
 function recipe(value: unknown) {
-  return pick(value, "recipeFormatVersion", "title", "description", "tags", "baseServings", "ingredients", "steps");
+  const kept = pick(value, "recipeFormatVersion", "title", "description", "tags", "baseServings", "ingredients", "steps");
+  if (kept.ingredients !== undefined) {
+    if (!Array.isArray(kept.ingredients)) throw fail("upstream_error");
+    kept.ingredients = kept.ingredients.map(row);
+  }
+  if (kept.steps !== undefined) {
+    if (!Array.isArray(kept.steps)) throw fail("upstream_error");
+    kept.steps = kept.steps.map(step => pick(step, ...STEP_KEYS));
+  }
+  return kept;
 }
 
 // Only these responses leave the local KB as working recipes for a team member
@@ -146,7 +168,14 @@ export function restorePrivateFields(ctx: Ctx, value: unknown, version: number):
     // Match removeStep in the full editor. Preserve the asset and any video clip.
     return stepId !== undefined && !steps.has(stepId) ? { ...asset, role:"reference" } : value;
   });
-  const restored = { ...body, sources:saved.sources, assets };
+  // rawText was never shown to the team editor: each kept row gets its saved words back, a new row has none.
+  const savedRows = new Map((Array.isArray(saved.ingredients) ? saved.ingredients : []).map(item => [fields(item).id, fields(item)]));
+  const ingredients = Array.isArray(body.ingredients) ? body.ingredients.map(item => {
+    const { rawText: _ignored, ...rest } = fields(item);
+    const words = savedRows.get(rest.id)?.rawText;
+    return typeof words === "string" ? { ...rest, rawText: words } : rest;
+  }) : body.ingredients;
+  const restored = { ...body, ...(ingredients === undefined ? {} : { ingredients }), sources:saved.sources, assets };
   if (saved.unknowns === undefined) return JSON.stringify(restored);
   if (!Array.isArray(saved.unknowns)) throw fail("upstream_error");
   // An explicit [] is required when the last attached note leaves this version.

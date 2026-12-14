@@ -38,7 +38,21 @@ function targetPath(ctx: Ctx): string {
     seen.add(key);
   });
   if (sourceIllustrations && !seen.has("version")) throw fail("bad_path", { message: "必须指定固定菜谱版本" });
-  return `/api/v1${canonical.slice("/knowledge".length)}${ctx.url.searchParams.size ? `?${ctx.url.searchParams.toString()}` : ""}`;
+  return `/api/v1${canonical.slice("/knowledge".length)}`;
+}
+
+// ADR-0013 §3/§6: pages read machine translations beside the document; the KB adds them only on request. The Worker
+// asks for them here, for display reads only; callers cannot. The fixer (knowledge-materializations.ts) reads without
+// them, so a translation never enters a snapshot hash, and write receipts stay byte-identical.
+const TRANSLATED_READS = new Set([
+  "GET /knowledge/recipes", "GET /knowledge/recipes/:id", "GET /knowledge/recipes/:id/revisions/:version",
+  "GET /knowledge/favorites/items", "GET /knowledge/favorites/candidates/:id",
+  "GET /knowledge/ingredients/:id", "GET /knowledge/ingredients/:id/revisions/:version",
+]);
+function targetQuery(ctx: Ctx): string {
+  const query = new URLSearchParams(ctx.url.searchParams);
+  if (TRANSLATED_READS.has(ctx.endpoint)) query.set("translations", "1");
+  return query.size ? `?${query.toString()}` : "";
 }
 
 function requestHeaders(ctx: Ctx): Headers {
@@ -89,14 +103,16 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
     const operation = async (): Promise<Response> => {
       // __fetch belongs exclusively to the modeled GitHub API, never this service.
       const send = ctx.env.__knowledgeFetch ?? fetch;
-      const url = configured.replace(/\/$/, "") + path;
+      const base = configured.replace(/\/$/, "") + path;
+      const url = base + targetQuery(ctx);
       let body: BodyInit = new Uint8Array(ctx.rawBody ?? []).buffer;
       if (teamRecipe && ctx.endpoint === "PUT /knowledge/recipes/:id") {
         const match = headers.get("If-Match");
         if (!match) throw fail("precondition_required");
         const version = Number(match.slice(2,-1));
         if (!/^"v[1-9][0-9]*"$/.test(match) || !Number.isSafeInteger(version)) throw fail("invalid_precondition");
-        const previous = await send(`${url}/revisions/${version}`, {
+        // The editor's immutable baseline, read exactly as stored (no sidecar).
+        const previous = await send(`${base}/revisions/${version}`, {
           method:"GET", headers:{"X-KB-Client":"web"}, redirect:"manual", signal:controller.signal,
         });
         if (previous.status !== 200 || !/^application\/json(?:;|$)/i.test(previous.headers.get("Content-Type") ?? "")) {

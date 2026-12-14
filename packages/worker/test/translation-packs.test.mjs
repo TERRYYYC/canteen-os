@@ -17,20 +17,26 @@ const detail = { id: RECIPE, version: 1, recipe: { title: { zh: '汤咖喱' },
 const sidecar = {
   title: { en: { text: 'Soup curry', origin: 'machine' }, uk: { text: 'Суп-карі', origin: 'machine' } },
   ingredients: {
-    [ROW1]: { name: { en: { text: 'Chicken leg quarter', origin: 'machine' } }, amount: { en: { text: '100% (base of the original recipe)', origin: 'machine' }, uk: { text: '100% (основа оригінального рецепта)', origin: 'machine' } } },
-    [ROW2]: { amount: { uk: { text: '0,5% для маринування курки; ще 3 г до бульйону', origin: 'machine' } } },
+    [ROW1]: { name: { en: { text: 'Chicken leg quarter', origin: 'machine' } }, original: { en: { text: '100% (base of the original recipe)', origin: 'machine' }, uk: { text: '100% (основа оригінального рецепта)', origin: 'machine' } } },
+    [ROW2]: { original: { uk: { text: '0,5% для маринування курки; ще 3 г до бульйону', origin: 'machine' } } },
   },
   steps: { [STEP]: { text: { en: { text: 'Marinate the chicken legs, then pan-fry', origin: 'machine' } } } },
 };
 const { dishRef, files } = await recipeMaterializationFiles(structuredClone(detail));
 
+// The KB contract: the sidecar only when the Worker asks for it (translations=1).
 function fixture({ revision = { ...structuredClone(detail), translations: sidecar }, extra = {} } = {}) {
   const repo = new FakeRepo();
   repo.commit(Object.fromEntries([...files.map(file => [file.path, file.text]), ['data/techniques.json', '[]'], ...Object.entries(extra)]));
   const seen = [];
   const { env } = makeEnv(repo, { KNOWLEDGE_BASE_URL: 'http://127.0.0.1:4392', __knowledgeFetch: async input => {
     seen.push(String(input));
-    if (String(input).endsWith(`/api/v1/recipes/${RECIPE}/revisions/1`)) return new Response(JSON.stringify(revision), { headers: { 'Content-Type': 'application/json' } });
+    const url = new URL(String(input));
+    if (url.pathname === `/api/v1/recipes/${RECIPE}/revisions/1`) {
+      const { translations, ...stored } = revision;
+      const body = url.searchParams.get('translations') === '1' && translations ? { ...stored, translations } : stored;
+      return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+    }
     return new Response(JSON.stringify({ error: { code: 'REVISION_NOT_FOUND' } }), { status: 404, headers: { 'Content-Type': 'application/json' } });
   } });
   return { repo, env, seen };
@@ -43,7 +49,7 @@ test('team members read a pack built from the exact frozen revision; it lists on
   const read = await call(worker, f.env, 'GET', path, { headers: bearer('buyer') });
   assert.equal(read.status, 200, read.text);
   assert.equal(read.body.commit, f.repo.head);
-  assert.deepEqual(f.seen, [`http://127.0.0.1:4392/api/v1/recipes/${RECIPE}/revisions/1`], 'the frozen version, never the latest recipe');
+  assert.deepEqual(f.seen, [`http://127.0.0.1:4392/api/v1/recipes/${RECIPE}/revisions/1?translations=1`], 'the frozen version, never the latest recipe');
   const pack = read.body.packs[dishRef];
   assert.equal(pack.snapshotHash, JSON.parse(files.find(x => x.path === `data/dishes/${dishRef}.json`).text).provenance.snapshotHash);
   assert.deepEqual(pack.entries.map(e => e.path), ['/name', '/components/0/name', '/components/0/originalAmount', '/components/1/originalAmount', '/steps/0/text']);
@@ -99,7 +105,7 @@ test('a pack left behind by a removed frozen dish is removed; local buyers may r
 
 test('the team view passes only the known translation shape', () => {
   assert.deepEqual(teamTranslations({ title: { en: { text: 'Soup curry', origin: 'machine' }, fr: { text: 'x', origin: 'machine' } },
-    ingredients: { [ROW1]: { name: { uk: { text: 'Стегно', origin: 'machine', jobId: 'secret' } }, rawText: { en: { text: 'x', origin: 'machine' } } }, 'not-a-row': { name: { en: { text: 'x', origin: 'machine' } } } },
+    ingredients: { [ROW1]: { name: { uk: { text: 'Стегно', origin: 'machine', jobId: 'secret' } }, rawText: { en: { text: 'x', origin: 'machine' } }, amount: { en: { text: 'old key', origin: 'machine' } } }, 'not-a-row': { name: { en: { text: 'x', origin: 'machine' } } } },
     steps: { [STEP]: { text: { en: { text: 'Fry', origin: 'human' } } } }, evidence: 'private' }),
   { title: { en: { text: 'Soup curry', origin: 'machine' } }, ingredients: { [ROW1]: { name: { uk: { text: 'Стегно', origin: 'machine' } } } } });
   assert.equal(teamTranslations('nope'), undefined);
