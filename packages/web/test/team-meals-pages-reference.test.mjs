@@ -626,6 +626,29 @@ test('a confirm that was saved when its answer was lost keeps its retry through 
  w.cleanup();
 });
 
+test('on the page a refusal that names the saved list or a changed row says what the cook can do here, never the Skill’s "export the template again"',async()=>{
+ // Found in the real run of the fourth review. The service’s words for these two refusals are the Skill’s: its sheet is a
+ // file exported from the list, so "export the template again" is what it must do. The page has no such step. It reads the
+ // list again itself, and what is left for the cook is to preview again, or to fill the row in again as it stands now.
+ for(const [lang,code,said,notSaid] of [
+  ['zh','stale_template',/清单已经更新，请重新预览/,/导出模板/],
+  ['en','stale_template',/The list changed\. Preview once more/,/Export the template/],
+  ['uk','stale_template',/Список змінився\. Повторіть перегляд/,/Експортуйте шаблон/],
+  ['zh','row_changed',/这一行被拆分或合并过，请照现在的行重新填写/,/导出模板/],
+  ['en','row_changed',/This row was split or merged\. Fill it in again as it is now/,/Export the template/],
+  ['uk','row_changed',/Заповніть його знову за поточним списком/,/Експортуйте шаблон/],
+ ]){
+  const w=await withReference({lang}),el=await w.mount();
+  w.service.refuse('/reference/preview',409,code);
+  await typed(el,'transcript','番茄参考三公斤');await preview(el);
+  const words=textOf(el);
+  assert.match(words,said,`${lang} ${code}: the page says what to do here`);
+  assert.doesNotMatch(words,notSaid,`${lang} ${code}: nothing of exporting a template`);
+  assert.equal(action(el,'confirm').disabled,true);
+  w.cleanup();
+ }
+});
+
 test('after a saved confirm this page could not read back, words typed or cancelled do not end the saved answer or the reading back',async()=>{
  // Review round 2, item 1. The list was saved; only this page could not read it back.
  const w=await withReference({lang:'zh'}),el=await w.mount();
