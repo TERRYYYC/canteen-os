@@ -339,6 +339,55 @@ test('a dish turned down that the draw after a changed setting does not put on t
  }finally{f.cleanup();}
 });
 
+/** The page draws again from `seed`, so that a week under test is the same at every run. */
+const replayCode=async(f,el,seed)=>{const input=focus(el,'weekly-seed-input');input.value=seed;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();};
+/** Whether the seed drew the two free dishes of at least one meal the other way round from their keys: kept by key alone they change places. */
+const freeDishesTurnRound=week=>{const slots=[...new Set(week.map(item=>item.slot))];
+ return slots.some(slot=>{const pair=week.filter(item=>item.slot===slot&&item.role==='any');return pair.length===2&&pair[0].key>pair[1].key;});};
+const SEED='a1b2c3',placesOf=(list,skip)=>list.map((item,i)=>i===skip?null:[item.slot,item.role,item.key]);
+// Monday lunch already holds one planned dish, which fills a place of its own: 24 of the 25 places, and 19 of the 20, are suggested.
+const SOUP_AT='2026-12-16|lunch';
+
+test('four dishes and a soup: one swap changes that place alone, and the two free dishes of each meal keep their places; the code shown replays the week',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');await openWeekly(f,el);
+  by(el,'data-weekly-template','4').click();await f.flush();await generate(f,el);await replayCode(f,el,SEED);
+  const first=suggested(el);assert.equal(first.length,24);
+  assert.ok(freeDishesTurnRound(first),'the seed draws the free dishes of a meal the other way round from their keys');
+  const soup=first.find(item=>item.role==='soup'&&item.slot===SOUP_AT),at=first.indexOf(soup);
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  const after=suggested(el);assert.equal(after.length,24);assert.notEqual(after[at].key,soup.key);
+  // Every other place shows the dish it showed, in the order the seed drew them.
+  assert.deepEqual(placesOf(after,at),placesOf(first,at));
+  const shown=shownKeys(el);await replayShown(f,el);
+  assert.deepEqual(suggested(el),after);assert.deepEqual(shownKeys(el),shown);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
+test('three dishes and a soup, one soup swapped, then four dishes and a soup: the week shown is the clean four-dish draw of the seed, with only the swapped soup’s place drawn again where it lands; the code shown replays it',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);await replayCode(f,el,SEED);
+  const three=suggested(el);assert.equal(three.length,19);
+  const soup=three.find(item=>item.role==='soup'&&item.slot===SOUP_AT);
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  by(el,'data-weekly-template','4').click();await f.flush();
+  const after=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'],shown=shownKeys(el);assert.equal(after.length,24);
+  // The clean four-dish draw of the same seed, typed in.
+  await replayCode(f,el,SEED);
+  const clean=suggested(el);assert.equal(clean.length,24);
+  assert.ok(freeDishesTurnRound(clean),'the seed draws the free dishes of a meal the other way round from their keys');
+  const landed=clean.findIndex(item=>item.key===soup.key);
+  // Place by place the week shown is that draw; where the soup turned down before landed, another dish was drawn in its place.
+  assert.deepEqual(placesOf(after,landed),placesOf(clean,landed));
+  if(landed<0)assert.equal(code,SEED);
+  else{assert.notEqual(after[landed].key,soup.key);assert.match(code,new RegExp(`^${SEED}_[0-9a-z]{2}$`));}
+  await replayCode(f,el,code);
+  assert.deepEqual(suggested(el),after);assert.deepEqual(shownKeys(el),shown);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
 test('after 「换掉这些菜」 the code shown still draws the week shown: the refused dish leaves with the seed as it is',async()=>{
  const blocked=R('合成素菜 03').id;
  const f=await setup({materialize:async write=>write.path.endsWith(blocked)?Response.json(UNVERIFIABLE,{status:409}):undefined});

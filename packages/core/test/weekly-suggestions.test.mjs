@@ -21,7 +21,8 @@ const keysOf = result => result.slots.flatMap(slot => slot.items.map(item => ite
 const assigned = result => result.slots.map(slot => slot.items.map(item => `${item.role}:${item.key}`).join(","));
 /** A plan row at the version it fixed, with the judgment of that version when given. */
 const planRow = (date, mealType, dishRef, index, judgment) => { const { key, version } = plannedDish(dishRef); return { date, mealType, dishRef, key, index, ...(version ? { version } : {}), ...(judgment ? { judgment: { ...judgment, version } } : {}) }; };
-const pinOf = (slot, item) => ({ date: slot.date, mealType: slot.mealType, key: item.key, version: item.candidate.version, fingerprint: item.candidate.judgment.fingerprint, role: item.role });
+const pinOf = (slot, item) => ({ date: slot.date, mealType: slot.mealType, key: item.key, version: item.candidate.version, fingerprint: item.candidate.judgment.fingerprint, role: item.role,
+  at: slot.items.slice(0, slot.items.indexOf(item)).filter(other => other.role === item.role).length });
 let made = 0;
 /** One judged recipe for the eligibility cases; fields not given are a complete, standalone vegetable side. */
 const dish = (zh, j = {}, version = 1) => { const id = `7e000000-0000-4000-8000-${String(++made).padStart(12, "0")}`;
@@ -284,6 +285,27 @@ test("swap one: the other suggestions are kept, the turned-down dish leaves the 
   second.slots.forEach((slot, i) => slot.items.forEach(item => {
     if (i === 2 && item.role === "vegetable") assert.equal(item.source, "suggested");
     else assert.ok(first.slots[i].items.some(old => old.role === item.role && old.key === item.key) && item.source === "kept");
+  }));
+  assert.deepEqual(second.conflicts, []);
+});
+
+test("swap one in a meal with two free places: every kept dish goes back to the place it was shown at, whichever way its key sorts", () => {
+  const first = run({ template: FOUR });
+  assertWellFormed(first, FOUR);
+  // The seed's order of the two free dishes of a meal is not the order of their keys: kept by key alone, a meal's free
+  // dishes change places when one dish elsewhere is swapped.
+  const free = first.slots.map(slot => slot.items.filter(item => item.role === "any"));
+  assert.ok(free.some(pair => pair[0].key > pair[1].key) && free.some(pair => pair[0].key < pair[1].key), "the seed draws the free dishes both ways round");
+  const target = first.slots[0].items.find(item => item.role === "soup");
+  const keep = first.slots.flatMap(slot => slot.items.filter(item => item !== target).map(item => pinOf(slot, item)));
+  const second = run({ template: FOUR, keep, exclude: [target.key], seed: "next" });
+  assertWellFormed(second, FOUR);
+  assert.ok(!keysOf(second).includes(target.key));
+  second.slots.forEach((slot, i) => slot.items.forEach((item, at) => {
+    const old = first.slots[i].items[at];
+    assert.equal(item.role, old.role);
+    if (old === target) { assert.notEqual(item.key, old.key); assert.equal(item.source, "suggested"); }
+    else { assert.equal(item.key, old.key); assert.equal(item.source, "kept"); }
   }));
   assert.deepEqual(second.conflicts, []);
 });

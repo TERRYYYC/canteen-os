@@ -80,7 +80,11 @@ export interface WeeklyPlanRow {
   judgment?: DishJudgment;
 }
 /** A dish the chef keeps in one meal while the rest is drawn again, at the version it was shown. */
-export interface WeeklyPin { date: string; mealType: MealType; key: string; version: number; fingerprint?: string; role?: WeeklyRole }
+export interface WeeklyPin {
+  date: string; mealType: MealType; key: string; version: number; fingerprint?: string; role?: WeeklyRole;
+  /** The place this dish was shown at among the places of its role in that meal, counted from 0: a kept dish goes back there. */
+  at?: number;
+}
 export interface WeeklyInput {
   slots: readonly WeeklySlot[];
   template: WeeklyTemplate;
@@ -311,7 +315,13 @@ export function suggestWeeklyMenu(input: WeeklyInput): WeeklyResult {
     if (entry.fingerprint !== undefined && entry.fingerprint !== candidate.judgment!.fingerprint) return hold({ kind: "lock-judgment", pin: entry });
     const roles = rolesOf(candidate.judgment);
     const free = placesOf[slot]!.filter(place => !place.item);
-    const place = (entry.role && roles.includes(entry.role) ? free.find(p => p.role === entry.role) : undefined)
+    const fits = entry.role !== undefined && roles.includes(entry.role);
+    // A kept dish goes back to the place it was shown at when that place is free, so that a meal with two free places
+    // keeps the order the seed drew them in. One without that place, or whose place is taken, takes the first free place
+    // of its role.
+    const shownAt = fits ? placesOf[slot]!.filter(place => place.role === entry.role)[entry.at ?? -1] : undefined;
+    const place = (shownAt && !shownAt.item ? shownAt : undefined)
+      ?? (fits ? free.find(p => p.role === entry.role) : undefined)
       ?? roles.map(role => free.find(p => p.role === role)).find(Boolean);
     if (!place) return hold({ kind: "lock-no-room", pin: entry });
     place.item = { role: place.role, source, key: entry.key, candidate };

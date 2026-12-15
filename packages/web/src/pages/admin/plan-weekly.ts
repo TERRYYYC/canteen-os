@@ -232,8 +232,10 @@ async function replayCode(host:WeeklyHost,state:WeeklyState,code:string):Promise
 
 const fingerprint=(draft:AnyMenuPlan|null)=>JSON.stringify(draft?.meals.map(meal=>[meal.date,meal.mealType,meal.dishRef])??null);
 const templateOf=(state:WeeklyState)=>({dishes:state.dishes,soups:1,meat:state.meat,vegetable:state.vegetable});
-const pinOf=(slot:{date:string;mealType:MealType},item:WeeklyItem):WeeklyPin=>({date:slot.date,mealType:slot.mealType,key:item.key,version:item.candidate!.version,
-  ...(item.candidate?.judgment?{fingerprint:item.candidate.judgment.fingerprint}:{}),...(item.role!=='extra'?{role:item.role}:{})});
+/** The place a dish was shown at among the places of its role in its meal: a kept dish goes back there, and the two free dishes of a four-dish meal do not change places. */
+const placeShown=(slot:WeeklyResult['slots'][number],item:WeeklyItem)=>slot.items.slice(0,slot.items.indexOf(item)).filter(other=>other.role===item.role).length;
+const pinOf=(slot:WeeklyResult['slots'][number],item:WeeklyItem):WeeklyPin=>({date:slot.date,mealType:slot.mealType,key:item.key,version:item.candidate!.version,
+  ...(item.candidate?.judgment?{fingerprint:item.candidate.judgment.fingerprint}:{}),...(item.role!=='extra'?{role:item.role,at:placeShown(slot,item)}:{})});
 /** Suggested and kept places as pins at the version and judgment shown; locks stay in the lock list. */
 const pinsOf=(result:WeeklyResult|undefined)=>result?result.slots.flatMap(slot=>slot.items.filter(item=>(item.source==='suggested'||item.source==='kept')&&item.candidate).map(item=>pinOf(slot,item))):[];
 const placed=(result:WeeklyResult|undefined)=>result?result.slots.flatMap(slot=>slot.items.filter(item=>item.source!=='existing'&&item.candidate)):[];
@@ -651,7 +653,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   output.push(h('div',{class:'tm-weekly-actions tm-weekly-close'},cancel));
   return h('section',{class:'tm-card tm-weekly','data-weekly':'panel','aria-busy':busy?'true':undefined},...output);
 
-  function row(slot:{date:string;mealType:MealType},item:WeeklyItem):HTMLElement {
+  function row(slot:WeeklyResult['slots'][number],item:WeeklyItem):HTMLElement {
     const name=itemName(item),locked=item.source==='locked';
     const source=item.source==='existing'?L('已排','In plan','У плані'):locked?L('锁定','Locked','Закріплено'):L('建议','Suggested','Пропозиція');
     // The name keeps its own line width; the source and the two actions wrap below it together when space runs out.
