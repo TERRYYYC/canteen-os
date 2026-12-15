@@ -245,8 +245,12 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
       return { replayed: result.replayed, reread };
     },
     refreshSaved,
-    /** The saved list is read again into the document this controller holds, whichever page is bound to it now. */
-    refreshSavedDocument(): Promise<boolean> { return adoptSaved(documentTicket()); },
+    /**
+     * The saved list is read again into the document this controller holds, whichever page is bound to it now, only while
+     * that document is `id`: the list the caller's request was cut from. Another list held meanwhile is not read, and
+     * is not touched: false says so.
+     */
+    async refreshSavedDocument(id: string): Promise<boolean> { return session.getState().identity?.id === id ? adoptSaved(documentTicket()) : false; },
     /** False means wait for creation/rebase acknowledgement or the unresolved save/conflict. */
     decide(ingredientRef: string, decision: ShoppingDecision, bought?: boolean, contextId = session.getState().contextId): boolean {
       if (!canDecide()) return false;

@@ -157,10 +157,12 @@ export interface ReferencePanelState{
  saved:{count:number;replayed:boolean}|null;
  /** The service saved the request, but this page could not read the list back. Nothing more is confirmed until it is. */
  unread:{count:number;replayed:boolean}|null;
+ /** A confirm of this list was refused because the service holds a newer saved list, while no page held this list to read it again. The next page of this list reads it, and nothing more is confirmed until it has. */
+ older:boolean;
 }
 /** A confirm on its way or unanswered, with the revision of the draft it was cut from. */
 export interface ReferencePendingConfirm{confirm:ShoppingReferenceConfirm;revision:number}
-export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,previewError:null,saved:null,unread:null,manualOpen:false});
+export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,previewError:null,saved:null,unread:null,older:false,manualOpen:false});
 /** The scope of a list as its sheet states it: the revision and the slots, whatever order the slots are written in. */
 export const referenceScope=(basis:ShoppingBasis):string=>JSON.stringify([basis.sourceRevision,[...basis.selection].map(slot=>`${slot.menuPlanRef}|${slot.date}|${slot.mealType}`).sort()]);
 /** What the service is asked about a shared name: for each picked name, the number of its row on the sheet. */

@@ -368,15 +368,18 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // The preview was of the list this page held. It goes first: the repaint after the reread must keep the explanation.
    Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null});
    // The page shown reads the list again if it is a page of this list. A page that was left behind cannot: the list is
-   // read for the document the controller holds, under whichever page is bound to it now.
-   const reread=live()?form.refreshSaved(live):form.refreshSavedDocument();
-   if(!await reread||!requestHeld())return;
-   reference.template=null;reference.unread=null;
+   // read for the document the controller holds, under whichever page is bound to it now, and only while that document
+   // is this list's. The refusal is this list's own: another list held meanwhile is neither read nor touched, and this
+   // list is read by the next page that holds it.
+   const reread=live()?form.refreshSaved(live):form.refreshSavedDocument(routeId);
+   if(!await reread){if(requestHeld()&&!live())reference.older=true;return;}
+   if(!requestHeld())return;
+   reference.template=null;reference.unread=null;reference.older=false;
   }
-  /** The saved list is read again after a confirm this page could not read back. Until it is, nothing more is confirmed. */
+  /** The saved list is read again after a confirm this page could not read back, or after a refusal that found it older while no page held this list. Until it is, nothing more is confirmed. */
   async function rereadSaved(){
    if(!await form.refreshSaved(live)||!live())return;
-   reference.template=null;reference.unread=null;
+   reference.template=null;reference.unread=null;reference.older=false;
   }
   /** The row's own button only asks for a preview of the clearing; the confirm is the cook's, in the panel. */
   function askClear(ingredientRef:string){
@@ -403,7 +406,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     onConfirm:()=>void run(confirmReference,'c1',false,'reference'),
      // Cancel drops the draft. What the service did with the request that was sent, and the reading back it still
      // needs, are not the draft's.
-     onCancel:()=>{const {template,unread,saved}=reference;Object.assign(reference,createReferencePanelState(),{template,unread,saved});touch(view);paint();},
+     onCancel:()=>{const {template,unread,saved,older}=reference;Object.assign(reference,createReferencePanelState(),{template,unread,saved,older});touch(view);paint();},
      onRetry:()=>void run(()=>confirmReference(true),'c1',false,'reference'),
     onReread:()=>void run(rereadSaved,'read',false,'reference'),
    }));
@@ -606,9 +609,10 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   const unsub=form.session.subscribe(paint),stop=onDetached(el,()=>{view.listeners.delete(paint);unsub();disposeDetail();if(controller===form&&auth===api.sessionKey()&&form.session.getState().contextId===context)form.detach();});cleanup=()=>{view.listeners.delete(paint);unsub();stop();disposeDetail();};
   if(creating){paint();if(entry)await Promise.allSettled([loadIndex(),loadPlans()]);else await Promise.allSettled([loadIndex(),...(detailId&&!view.scope&&!rawPending(view)?[run(async()=>{await readScope();if(live()&&view.scope)view.baseline.scope=scopeKey(view.scope);},'read',true)]:[])]);}else{
    await load();
-   // A confirm the service answered while no page held this list is saved, and the list was not read back. This page holds
-   // the list now: it reads it itself, once, and nothing more is confirmed until it has.
-   if(live()&&!view.active&&reference.unread&&form.canReference)void run(rereadSaved,'read',false,'reference');
+   // A confirm the service answered while no page held this list is saved, and the list was not read back; so is a list
+   // a confirm of which was refused as older while another list was held. This page holds the list now: it reads it
+   // itself, once, and nothing more is confirmed until it has.
+   if(live()&&!view.active&&(reference.unread||reference.older)&&form.canReference)void run(rereadSaved,'read',false,'reference');
   }
   }finally{if(coverage)ctx.setReloadCoverage?.(coverage);}
  }

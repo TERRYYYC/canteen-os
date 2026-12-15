@@ -53,12 +53,13 @@ function referenceService({catalog=()=>inputs(A)}={}){
     const preview=core.previewReferenceChanges(body.template,body.transcript??undefined,{uses:core.referenceUses(projection),stored:list},body.picks);
     return json({ok:true,commit:saved.commit,preview,previewDigest:sha(core.referencePreviewBinding(preview))});
    }
-   // Judged as the Worker judges it: a request the saved list already knows is answered as a replay before any lock is looked at.
-   const binding=bindingOf(id,body);
-   if(core.classifyReferenceRequest(list,body.changes,body.requestId,binding)==='replay')return json({ok:true,commit:saved.commit,blobSha:saved.blobSha,unchanged:true,replayed:true,warnings:[]});
-   if(new Headers(init.headers).get('If-Match')!==saved.blobSha)return failure(409,'conflict');
-   if(sha(core.referenceConfirmBinding(list,body.changes,body.expectedBlobSha))!==body.previewDigest)return failure(400,'invalid_selection');
-   const next=land(list,sources,history,id,body);
+   // Judged as the Worker judges it, against the list as it is saved when the answer is made: a request the saved list
+   // already knows is answered as a replay before any lock is looked at, and one cut from an older list is a conflict.
+   const now=sources.get(id)??saved,binding=bindingOf(id,body);
+   if(core.classifyReferenceRequest(now.content,body.changes,body.requestId,binding)==='replay')return json({ok:true,commit:now.commit,blobSha:now.blobSha,unchanged:true,replayed:true,warnings:[]});
+   if(new Headers(init.headers).get('If-Match')!==now.blobSha)return failure(409,'conflict');
+   if(sha(core.referenceConfirmBinding(now.content,body.changes,body.expectedBlobSha))!==body.previewDigest)return failure(400,'invalid_selection');
+   const next=land(now.content,sources,history,id,body);
    return json({ok:true,commit:next.commit,blobSha:next.blobSha,unchanged:false,replayed:false,warnings:[]});
   };
   const reply=behavior?.(route);if(reply)return reply({...context,normal,list,body,id});
@@ -89,7 +90,12 @@ function referenceService({catalog=()=>inputs(A)}={}){
     return json({ok:true,commit:landed.commit,blobSha:landed.blobSha,unchanged:false,replayed:false,warnings:[]});
    }:null;
    return {release,get landed(){return landed;}};
-  }};
+  },
+  /**
+   * The next call to `route` is answered only when `release()` is called, and then as the service stands at that moment:
+   * the saved list may have been saved again by another window while the call was on its way.
+   */
+  holdAnswer(route){let release;const gate=new Promise(resolve=>{release=resolve;});behavior=r=>r===route?async({normal})=>{behavior=null;await gate;return normal();}:null;return {release};}};
 }
 
 /** A page whose three reference routes are served by the real core functions; `served` is what it was asked. */
@@ -1023,4 +1029,46 @@ test('the typed form stays open while the cook fills a row, and a missing unit o
   assert.equal(form().open,true,'open on the prefilled row');
   assert.deepEqual(values(),[tomato.ingredientRef,'3','']);
  }finally{w.cleanup();}
+});
+
+test('a confirm refused as a conflict while another list is held: the refusal is settled on the list it was cut from, that list is read again when a page of it returns, and the list held meanwhile is neither read nor touched',async()=>{
+ // Sol's fifth review, item P2. In the browser the confirm of list A is held, the cook opens list B and brings a preview
+ // of it to ready, another window saves A and then B, and the held confirm is let go: A is answered 409 conflict.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),other='team-shop-b';
+ w.sources.set(other,{content:core.createShoppingList(other,{sourceRevision:A,selection},inputs(A),'2'),commit:'e'.repeat(40),blobSha:'initial-b'});
+ const readsOf=id=>w.calls.filter(c=>c.path===`/source/shopping-list/${id}`).length;
+ const a=await w.mount();
+ await typed(a,'transcript','番茄参考三公斤');await preview(a);
+ const held=w.service.holdAnswer('/reference');
+ action(a,'confirm').click();await flush();
+ assert.equal(confirms(w).length,1,'the confirm of list A was sent');
+ w.leave();
+ const b=await w.mount(other),readsB=readsOf(other),readsA=readsOf('team-shop');
+ await typed(b,'transcript','番茄参考五公斤');await preview(b);
+ assert.equal(action(b,'confirm').disabled,false,'list B has a preview ready to confirm');
+ // Another window saves A, then B, and the confirm of A is answered after that.
+ for(const id of ['team-shop',other])w.sources.set(id,{...w.sources.get(id),commit:'f'.repeat(40),blobSha:`saved-elsewhere-${id}`});
+ held.release();await flush();
+ // The refusal is the request's own, and the list it was cut from is the only one it is about.
+ assert.equal(readsOf(other),readsB,'the list held meanwhile is not read for another list\'s refusal');
+ assert.ok(node(b,'data-reference-change',tomato.ingredientRef),'the preview of the list held meanwhile is still shown');
+ assert.equal(action(b,'confirm').disabled,false,'and it can still be confirmed');
+ assert.equal(readsOf('team-shop'),readsA,'and the refused list is not read while no page holds it');
+ assert.equal(confirms(w).length,1,'nothing was sent again');
+ assert.equal(w.sources.get('team-shop').blobSha,'saved-elsewhere-team-shop','and nothing of it was written over');
+ w.leave();
+ const back=await w.mount('team-shop');
+ assert.equal(readsOf('team-shop'),readsA+1,'back on the refused list, the page reads the saved list itself, once');
+ await flush();
+ assert.equal(readsOf('team-shop'),readsA+1,'and not again on every paint');
+ assert.equal(readsOf(other),readsB,'and still nothing of the other list');
+ assert.ok(node(back,'data-reference-error','true'),'the refusal is shown by the page of the list it was cut from');
+ assert.equal(action(back,'retry'),undefined,'a refusal is the service\'s answer to that request: it is over, and has no retry');
+ assert.equal(node(back,'data-reference-saved','true'),undefined,'nothing was saved by it');
+ // The page holds the list as another window saved it: a new draft is previewed against it and confirmed.
+ await typed(back,'transcript','番茄参考三公斤');await preview(back);
+ await click(back,action(back,'confirm'),'confirm');
+ assert.deepEqual([confirms(w).length,w.sources.get('team-shop').blobSha.startsWith('reference-'),w.sources.get(other).blobSha],[2,true,'saved-elsewhere-'+other]);
+ assert.equal(readsOf('team-shop'),readsA+2,'the list is read back after that confirm, as after any other');
+ w.cleanup();
 });
