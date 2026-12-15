@@ -1216,3 +1216,311 @@ test('the selection styles stay inside the knowledge scope and keep a touch-size
   assert.match(rules, /\.kb a\.kb-catalog-badge::before\{[^}]*height:44px/, 'the row status keeps its size and still gives a finger 44px');
   assert.match(rules, /@media\(max-width:700px\)\{[\s\S]*\.kb-batch-pick\{margin-left:-8px/, 'narrow screens get their own spacing');
 });
+
+// ---- the third review of 04 ----------------------------------------------------------------------------------------
+// One candidate, one reading of what it is now, wherever its row sits: what became of it in this sign-in is kept for every
+// list, the write that is not confirmed owns the way on, and a retry reads before it sends.
+
+const unavailable = () => json({ error: { code: 'unavailable', message: 'Knowledge service unavailable' } }, 503);
+const keys = kb => kb.calls.filter(call => call.init.method === 'POST').map(call => new Headers(call.init.headers).get('Idempotency-Key'));
+
+test('a single save that lost its answer owns the way on over an earlier refusal of the same dish in a batch, and its row is not a dish to organize', async () => {
+  let phase = 'batch', lost = true;
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => {
+    if (call.init.method !== 'POST') return undefined;
+    // The batch's write of the first dish is refused outright: nothing of it landed.
+    if (phase === 'batch' && call.path.endsWith(BEEF + '/review')) return json({ error: { code: 'FORBIDDEN', message: 'refused' } }, 403);
+    // Saved on its own afterwards: it lands, and only its answer is lost.
+    if (phase === 'single' && call.path.endsWith(BEEF + '/review') && lost) { lost = false; kb.approve(BEEF); return unavailable(); }
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'failed']]);
+  phase = 'single';
+  await h.open(BEEF);
+  h.click('存为菜谱'); await h.flush();
+  const entry = () => h.el.querySelector('.kb-inbox-recovery');
+  assert.match(entry()?.textContent ?? '', /保存结果尚未确认/, 'the write that is not confirmed now is the single one, and it has its own entry');
+  assert.deepEqual(entry().querySelectorAll('button').map(node => node.textContent), ['确认或重试原请求']);
+  assert.equal(h.item(BEEF).querySelectorAll('button').length, 0, 'the refused batch receipt says what became of it, and no longer offers a way on for a dish whose later save is the one not confirmed');
+  assert.equal(h.box(BEEF).disabled, true, 'its row cannot be checked into a batch while its save is not confirmed');
+  h.click('取消选择');
+  h.click(h.all('button').find(node => /^全选当前显示的/.test(node.textContent)).textContent);
+  assert.equal(h.box(BEEF).checked, false, '"select all" leaves it out');
+  const sent = keys(kb);
+  h.click('确认或重试原请求'); await h.flush();
+  assert.equal(location.hash, pinned(recipeId(1), 1), 'its own entry confirms it on its own receipt');
+  assert.equal(keys(kb).length, sent.length + 1);
+  assert.equal(keys(kb).at(-1), sent.at(-1), 'replayed under the key of its first attempt, so it lands no second time');
+  assert.equal(kb.candidates.get(BEEF).recipeId, recipeId(1));
+});
+
+test('a single save that lost its answer keeps its row out of the next batch on either list, with no batch receipt of that dish at all', async () => {
+  for (const rest of ['drafts', '']) {
+    let lost = true;
+    const kb = knowledge(drafts(1, 2, 3, 4));
+    // The answer is lost, and the service's own receipt does not say the dish became a recipe: nothing of it is confirmed.
+    kb.interceptor = call => { if (call.init.method === 'POST' && call.path.endsWith(BEANS + '/review') && lost) { lost = false; return unavailable(); } };
+    const h = await setup(kb);
+    await h.mount(rest);
+    await h.open(BEANS);
+    h.click('存为菜谱'); await h.flush();
+    assert.equal(h.box(BEANS).disabled, true, `${rest}: a dish whose single save is not confirmed cannot be checked, as one whose batch save is not`);
+    assert.match(h.row(BEANS).textContent, /尚未确认/, `${rest}: the row says so where it sits`);
+    assert.ok(h.el.querySelector('.kb-inbox-recovery'), `${rest}: and its entry is below the list`);
+    assert.match(h.row(BEANS).textContent, /尚未确认/, `${rest}: the row says so where it sits`);
+    h.check(BEEF);
+    h.click(h.all('button').find(node => /^全选当前显示的/.test(node.textContent)).textContent);
+    assert.equal(h.box(BEANS).checked, false, `${rest}: "select all" leaves it out`);
+    h.click('存为菜谱（3）'); await h.flush();
+    assert.deepEqual(writes(kb), [BEANS, BEEF, EGG, NOODLES], `${rest}: the unconfirmed save is not sent again inside another batch`);
+    h.click('确认或重试原请求'); await h.flush();
+    assert.equal(kb.candidates.get(BEANS).recipeId, recipeId(2), `${rest}: its own entry is what lands it`);
+    const again = kb.calls.filter(call => call.init.method === 'POST' && call.path.endsWith(BEANS + '/review')).map(call => new Headers(call.init.headers).get('Idempotency-Key'));
+    assert.equal(again.length, 2);
+    assert.equal(again[0], again[1], `${rest}: replayed under the key of its first attempt, so it lands no second time`);
+  }
+});
+
+test('a single save that lands after the language changed keeps its row saved on the list that is on, through the next batch', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  await h.open(BEEF);
+  h.click('存为菜谱');
+  await h.mount('drafts', 'en');            // the language is changed while the save is out, and the new list loads the dish
+  release(json(kb.approve(BEEF, undefined, false, { recipeVersion: 1, effectiveRecipeVersion: 2 }))); await h.flush();
+  const line = h.el.querySelectorAll('.kb-full-video')[0]?.parentNode;
+  assert.match(line.textContent, /Saved as a recipe · Source v1, organized v2Open this version/);
+  assert.equal(h.box(BEEF).disabled, true, 'what became of the dish is kept for the list that is on: its row is not a dish to organize');
+  assert.match(h.row(BEEF).textContent, /Saved as a recipe/);
+  h.check(BEANS);
+  h.click('Save as recipes (1)'); await h.flush();   // the next batch replaces the finished receipts
+  assert.deepEqual(h.outcomes(), [[BEANS, 'saved']]);
+  assert.equal(h.box(BEEF).disabled, true, 'replacing the receipts does not open a saved row again');
+  assert.deepEqual(writes(kb), [BEEF, BEANS], 'the saved dish is not sent again');
+});
+
+test('a batch save that lands after the language changed keeps its row saved on the list that is on, through the next batch', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  await h.mount('drafts', 'en');
+  assert.equal(h.box(BEEF).disabled, true, 'the list that is on knows the dish is out of the batch');
+  release(json(kb.approve(BEEF))); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved']]);
+  assert.equal(h.box(BEEF).disabled, true, 'and that it is saved');
+  h.check(BEANS);
+  h.click('Save as recipes (1)'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEANS, 'saved']], 'the next batch replaces the finished receipt of the one before');
+  assert.equal(h.box(BEEF).disabled, true, 'which does not open the saved row again');
+  assert.deepEqual(writes(kb), [BEEF, BEANS]);
+});
+
+test('the retry of a batch receipt that landed without a usable version only reads: a receipt read that fails sends nothing', async () => {
+  let unreadable = false;
+  const kb = knowledge(drafts(1, 2));
+  kb.interceptor = call => {
+    if (call.init.method === 'POST' && call.path.endsWith(BEEF + '/review')) { kb.approve(BEEF); return json({ ...kb.candidates.get(BEEF), recipeVersion: 3, effectiveRecipeVersion: 2 }); }
+    if (unreadable && call.init.method !== 'POST' && call.path.endsWith('/favorites/candidates/' + BEEF)) return unavailable();
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'failed']]);
+  unreadable = true;
+  h.click('重试'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF], 'a write that landed is never sent again from a retry that could not read its receipt');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'failed']], 'the receipt stays, as unconfirmed');
+  assert.match(h.item(BEEF).textContent, /尚未确认/);
+  assert.match(h.item(BEEF).textContent, /回执没有可用的版本号，未打开任何版本。未能完成操作，请重试。/, 'and says, on its own line, that the read did not go through');
+  assert.equal(h.box(BEEF).disabled, true);
+  const retry = h.item(BEEF).querySelector('button');
+  assert.equal(retry.disabled, false, 'its way on is not spent, and not left grey');
+  unreadable = false;
+  h.click('重试'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'already']], 'read again with nothing in the way, the receipt settles it');
+  assert.deepEqual(writes(kb), [BEEF], 'and the save is not sent a second time');
+});
+
+test('a lost batch save whose receipt cannot be read on its retry sends nothing: it waits for a readable receipt, whatever refused the read', async () => {
+  let lost = true, refused = false;
+  const kb = knowledge(drafts(1, 2));
+  kb.interceptor = call => {
+    if (call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && lost) { lost = false; kb.approve(BEEF); return unavailable(); }
+    if (refused && call.init.method !== 'POST' && call.path.endsWith('/favorites/candidates/' + BEEF)) return json({ error: { code: 'FORBIDDEN', message: 'refused' } }, 403);
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']]);
+  refused = true;
+  h.click('确认或重试原请求'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF], 'the retained request is replayed only once the receipt says the dish is still to organize');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']], 'until then nothing is settled');
+  assert.equal(h.box(BEEF).disabled, true);
+  refused = false;
+  h.click('确认或重试原请求'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved']], 'a readable receipt settles it without a second landing');
+  assert.deepEqual(writes(kb), [BEEF]);
+});
+
+test('a batch whose first save loses its answer after the person left ends with a receipt for every row: that one unconfirmed, the rest not sent', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  h.click('存为菜谱（3）'); await h.flush();
+  await h.leave();
+  release(unavailable()); await h.flush();  // it reached the base; only its answer is lost
+  await h.comeBack();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown'], [BEANS, 'skipped'], [EGG, 'skipped']], 'the batch ends whole where the person is told');
+  assert.deepEqual(writes(kb), [BEEF]);
+  h.changeSession();
+  await h.leave(); await h.comeBack();
+  assert.deepEqual(h.outcomes(), [], 'none of it crosses into another sign-in');
+});
+
+test('a batch whose first save loses its answer while the person stays leaves the rest selected, with no receipt for them', async () => {
+  let release, lost = true;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && lost ? (lost = false, held) : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  for (const id of [BEEF, BEANS, EGG]) h.check(id);
+  h.click('存为菜谱（3）'); await h.flush();
+  release(unavailable()); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']], 'the list that is still on says nothing was decided about the rest');
+  assert.match(h.el.textContent, /已选 2 条/, 'which stays selected for the next click');
+  assert.equal(h.all('button').find(node => node.textContent === '存为菜谱（2）').disabled, false);
+});
+
+test('a batch cut by leaving the page is told once on the shared library too: its finished receipts then leave with that page', async () => {
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') ? held : undefined;
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF); h.check(BEANS);
+  h.click('存为菜谱（2）'); await h.flush();
+  await h.leave();                          // left while the first save was out
+  release(json(kb.approve(BEEF))); await h.flush();
+  await h.mount('');                        // the shared library is where the person comes back
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'skipped']], 'the shared library says what was sent and what was not');
+  await h.leave(); await h.mount('');
+  assert.deepEqual(h.outcomes(), [], 'seen there, the receipts of finished saves leave with the page as any others');
+});
+
+test('a row kept as saved whose own receipt, read again, says the dish is back to organize can be saved again', async () => {
+  const kb = knowledge(drafts(1, 2, 3));
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved']]);
+  assert.equal(h.box(BEEF).disabled, true);
+  // The dish is opened for organizing again in the service; its own receipt says so from now on.
+  Object.assign(kb.candidates.get(BEEF), { status: 'needs_review', recipeId: undefined });
+  await h.open(BEEF); await h.flush();
+  assert.equal(h.box(BEEF).disabled, false, 'the row follows the receipt of its own candidate, not what an earlier save of this sign-in made of it');
+  h.click('存为菜谱'); await h.flush();
+  assert.equal(kb.candidates.get(BEEF).recipeId, recipeId(1));
+  assert.equal(location.hash, pinned(recipeId(1), 1));
+});
+
+test('a single save that landed without a usable version owns the way on over an earlier refusal of the same dish in a batch', async () => {
+  let phase = 'batch';
+  const kb = knowledge(drafts(1, 2, 3));
+  kb.interceptor = call => {
+    if (call.init.method !== 'POST' || !call.path.endsWith(BEEF + '/review')) return undefined;
+    if (phase === 'batch') return json({ error: { code: 'FORBIDDEN', message: 'refused' } }, 403);
+    kb.approve(BEEF);
+    return json({ ...kb.candidates.get(BEEF), recipeVersion: 3, effectiveRecipeVersion: 2 });
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'failed']]);
+  phase = 'single';
+  await h.open(BEEF);
+  h.click('存为菜谱'); await h.flush();
+  const entry = () => h.el.querySelector('.kb-inbox-recovery');
+  assert.match(entry()?.textContent ?? '', /回执没有可用的版本号/, 'the entry is the single save\'s, as its write is the one not confirmed');
+  assert.deepEqual(entry().querySelectorAll('button').map(node => node.textContent), ['重新读取这条回执']);
+  assert.equal(h.item(BEEF).querySelectorAll('button').length, 0, 'the refused batch receipt offers no way on of its own');
+  assert.equal(h.box(BEEF).disabled, true, 'and the row is not a dish to organize');
+  assert.deepEqual(writes(kb), [BEEF, BEEF]);
+});
+
+test('a receipt that is only read, saying its dish is still to organize, becomes one of a save that did not land: the row can be saved again', async () => {
+  let stage = 'land';
+  const kb = knowledge(drafts(1, 2));
+  kb.interceptor = call => {
+    if (call.init.method === 'POST' && call.path.endsWith(BEEF + '/review')) return stage === 'land' ? (stage = 'read', kb.approve(BEEF), json({ ...kb.candidates.get(BEEF), recipeVersion: 3, effectiveRecipeVersion: 2 })) : json(kb.approve(BEEF));
+    // The candidate's own receipt, read afterwards: the dish is waiting to be organized, and is no recipe.
+    if (stage === 'read' && call.init.method !== 'POST' && call.path.endsWith('/favorites/candidates/' + BEEF)) {
+      stage = 'again';
+      const own = kb.candidates.get(BEEF);
+      Object.assign(own, { status: 'needs_review', recipeId: undefined, recipeVersion: undefined, effectiveRecipeVersion: undefined });
+      return json(own);
+    }
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'failed']]);
+  h.click('重试'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF], 'that retry only read');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'failed']]);
+  assert.match(h.item(BEEF).textContent, /没有存上：读回这条做法：它还不是菜谱/, 'said as what the receipt says: nothing of that save is there');
+  assert.equal(h.box(BEEF).disabled, false, 'the row is a dish to organize again');
+  assert.equal(h.item(BEEF).querySelector('button').textContent, '重试', 'and its receipt is retried as any save that did not land');
+  h.click('重试'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved']], 'that retry is a new save, and it lands');
+  assert.equal(writes(kb).length, 2);
+  assert.notEqual(keys(kb)[0], keys(kb)[1], 'under a key of its own: the first write left nothing to replay');
+});
+
+test('a lost batch save whose receipt read answers with another candidate settles nothing and sends nothing', async () => {
+  let lost = true, foreign = false;
+  const kb = knowledge(drafts(1, 2));
+  kb.interceptor = call => {
+    if (call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && lost) { lost = false; kb.approve(BEEF); return unavailable(); }
+    // A well-formed receipt, of another candidate: it does not say this dish is still to organize.
+    if (foreign && call.init.method !== 'POST' && call.path.endsWith('/favorites/candidates/' + BEEF)) return json({ ...kb.candidates.get(BEEF), id: BEANS });
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']]);
+  foreign = true;
+  h.click('确认或重试原请求'); await h.flush();
+  assert.deepEqual(writes(kb), [BEEF], 'nothing is replayed on the word of another candidate\'s receipt');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']], 'and nothing is settled');
+  assert.equal(h.box(BEEF).disabled, true);
+  foreign = false;
+  h.click('确认或重试原请求'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved']], 'this candidate\'s own receipt settles it without a second landing');
+  assert.deepEqual(writes(kb), [BEEF]);
+});
