@@ -507,6 +507,64 @@ test('原确认那一版已不在历史可达范围：历史条目照常列出�
   assert.deepEqual((await exportAll(env)).body.records.map((record) => [record.recipeKey, record.status, record.name?.zh]), [[KEY_A, 'done', '现名咖喱']]);
 });
 
+test('仓库的一批回答：各条路径在各个提交上是什么，不在历史里的提交不出现，那一版没有的文件是 null', async () => {
+  const { repo, files, env, revision: r0 } = setup();
+  const renamed = { ...files, [`data/dishes/${kb(A, 1)}.json`]: JSON.stringify(knowledgeDish('改名咖喱', A, 1)), 'data/extra/new.json': '{}' };
+  const r1 = repo.commit(renamed);
+  repo.commit({ ...renamed, [planPath()]: JSON.stringify(swappedPlan()) });
+  // 历史被改写：另起一条不含 r0 的新线
+  const kept = repo.head;
+  repo.head = null;
+  const other = repo.commit({ ...files });
+  const client = new GitHubClient({ repo: REPO, branch: 'main', apiBase: API, token: 'pat-not-a-real-token', fetch: (input, init) => env.__fetch(input, init) });
+  const paths = [`data/dishes/${kb(A, 1)}.json`, 'data/extra/new.json', planPath()];
+  const out = await client.filesAt(kept, [r1, r0, r1, other, 'f'.repeat(40)], paths);
+  assert.deepEqual([...out.keys()].sort(), [r0, r1].sort(), '历史里的提交都在，别的线上的和不存在的不在');
+  assert.equal(out.get(r1).get(paths[0]), gitBlobSha(Buffer.from(renamed[paths[0]])), '那一版上的文件');
+  assert.equal(out.get(r0).get(paths[0]), gitBlobSha(Buffer.from(files[paths[0]])), '另一版上是另一份文件');
+  assert.equal(out.get(r1).get(paths[1]), gitBlobSha(Buffer.from('{}')), '多层的路径逐层找到');
+  assert.equal(out.get(r0).get(paths[1]), null, '那一版还没有这个文件');
+  assert.deepEqual([out.get(r0).get(paths[2]), out.get(r1).get(paths[2])], [seed.planBlob, seed.planBlob], '两版上计划文件相同');
+  // 那里不是普通文件（链接、带执行位的）：和没有这个文件一样是 null，和别处读仓库的规则相同
+  const listing = [{ path: 'data', mode: '040000', type: 'tree', sha: 'sub' }, { path: 'link', mode: '120000', type: 'blob', sha: 'l'.repeat(40) },
+    { path: 'run', mode: '100755', type: 'blob', sha: 'r'.repeat(40) }, { path: 'file', mode: '100644', type: 'blob', sha: 'f'.repeat(40) }];
+  const asked = [];
+  const stub = { isAncestor: async () => true, getCommit: async () => ({ treeSha: 'root' }), getTree: async (sha, recursive) => { asked.push([sha, recursive]); return listing; } };
+  const modes = await GitHubClient.prototype.filesAt.call(stub, 'h'.repeat(40), ['c'.repeat(40), 'c'.repeat(40)], ['link', 'run', 'file', 'data/file', 'data/link']);
+  assert.deepEqual([...modes].map(([commit, files]) => [commit[0], [...files]]), [['c', [['link', null], ['run', null], ['file', 'f'.repeat(40)], ['data/file', 'f'.repeat(40)], ['data/link', null]]]]);
+  assert.deepEqual(asked, [['root', false], ['sub', false]], '只逐层列不递归的树，同一个提交不重复问');
+});
+
+test('历史条目和导出逐条的「确认当时那一版」各一次批量问仓库，不逐条问可达：多年记录也是在一次请求里读完', async () => {
+  const { repo, files, env, revision: r0, planBlob } = setup();
+  // 三个不同版本上各确认一格：每一笔都在上一笔的提交之后
+  const first = await markFirst(env);                                   // 周一午餐 汤咖喱，依据 r0
+  const dinner = await write(env, change({ mealType: 'dinner', dishRef: kb(B, 1), ...(await seenAt(env)) }), { 'If-Match': first.body.blobSha });
+  assert.equal(dinner.status, 200, JSON.stringify(dinner.body));
+  const tuesday = await write(env, change({ date: '2026-12-15', ...(await seenAt(env)) }), { 'If-Match': dinner.body.blobSha });
+  assert.equal(tuesday.status, 200, JSON.stringify(tuesday.body));
+  const revisions = stored(repo).records.map((record) => record.planRevision);
+  assert.equal(new Set(revisions).size, 3, '三条记录依据三个不同的提交');
+  // 两道菜都改名并换出菜单，记录原样留下
+  repo.commit({ ...files, [planPath()]: JSON.stringify({ ...planV1(), meals: [meal('2026-12-14', 'lunch', 'tomato-egg-stir-fry')] }),
+    [`data/dishes/${kb(A, 1)}.json`]: JSON.stringify(knowledgeDish('现名咖喱', A, 1)), [`data/dishes/${kb(B, 1)}.json`]: JSON.stringify(knowledgeDish('现名羊腩', B, 1)),
+    [LOG]: repo.fileText(LOG) });
+  const asked = { filesAt: 0, isAncestor: 0, resolveCommit: 0, getTree: 0 };
+  // 只数端点自己问仓库的次数；filesAt 里面怎么问不在这里数。getTree 数到的是 head 那一棵（读记录文件用），每个请求一次。
+  env.LOCAL_REPOSITORY = new Proxy(env.LOCAL_REPOSITORY, { get(target, key) {
+    const value = target[key];
+    if (typeof value !== 'function') return value;
+    return (...args) => { if (key in asked) asked[key] += 1; return value.apply(target, args); };
+  } });
+  const view = await read(env);
+  assert.deepEqual(view.body.offMenu.map((item) => [item.record.date, item.record.mealType, item.name?.zh, item.planBlobSha]),
+    [['2026-12-14', 'lunch', '汤咖喱', planBlob], ['2026-12-14', 'dinner', '古法羊腩煲', planBlob], ['2026-12-15', 'lunch', '汤咖喱', planBlob]], '三条历史条目各是确认当时的名字，带着那一版计划的指纹');
+  assert.deepEqual(asked, { filesAt: 1, isAncestor: 0, resolveCommit: 0, getTree: 1 }, '视图把三个版本一次交给仓库，自己不逐条问可达');
+  assert.deepEqual((await exportAll(env)).body.records.map((record) => [record.date, record.mealType, record.name?.zh, record.planRevision]),
+    [['2026-12-14', 'lunch', '汤咖喱', r0], ['2026-12-14', 'dinner', '古法羊腩煲', revisions[1]], ['2026-12-15', 'lunch', '汤咖喱', revisions[2]]], '导出逐条是原确认的提交和当时的名字');
+  assert.deepEqual(asked, { filesAt: 2, isAncestor: 0, resolveCommit: 0, getTree: 2 }, '导出同样只多问一次：三条记录的版本一批带走');
+});
+
 test('更新引用重试时计划已被别人改掉：在新提交上重新核对，迟到的勾选不落盘', async () => {
   const { repo, files, env } = setup();
   const realFetch = env.__fetch;

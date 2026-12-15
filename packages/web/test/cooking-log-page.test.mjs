@@ -550,13 +550,13 @@ test('历史行的菜名是确认当时的那一个：离开菜单的两道菜�
   const { el } = await open(w);
   await until(() => el.querySelectorAll('[data-cooking-undo]').length === 2, '列出两条历史记录');
   const labels = () => [...el.querySelectorAll('.adm-cooking-off-row')].map(row => row.querySelector('span').textContent);
-  assert.deepEqual(labels(), ['午餐 · 12月14日 · 汤咖喱', '午餐 · 12月14日 · 番茄炒蛋'], '两行各是确认当时的名字，分得开');
+  assert.deepEqual(labels(), ['午餐 · 2026年12月14日 · 汤咖喱', '午餐 · 2026年12月14日 · 番茄炒蛋'], '两行各是确认当时的名字，分得开');
   assert.deepEqual([...el.querySelector('[data-cooking-board]').querySelectorAll('li')].map(li => li.querySelector('span').textContent), ['汤咖喱', '汤咖喱'], '次数榜照旧显示现名');
   el.querySelectorAll('.adm-cooking-off-row')[1].querySelector('[data-cooking-undo]').click();
   await until(() => w.posts.length === 1 && el.querySelectorAll('[data-cooking-undo]').length === 1, '撤销存好');
   assert.deepEqual(w.posts[0].body, { date: '2026-12-14', mealType: 'lunch', dishRef: TOMATO, planRevision: OLD, planBlobSha: PLAN_BLOB, status: 'undone' },
     '撤销的是番茄炒蛋那一条，带它自己的坐标');
-  assert.deepEqual(labels(), ['午餐 · 12月14日 · 汤咖喱'], '另一条仍列着、仍是原名');
+  assert.deepEqual(labels(), ['午餐 · 2026年12月14日 · 汤咖喱'], '另一条仍列着、仍是原名');
   assert.deepEqual([count(el, KEY_A), count(el, KEY_TOMATO)], ['1', null]);
 });
 
@@ -570,11 +570,34 @@ test('原确认的菜名本来就相同：历史行各自附上稳定身份，�
   const { el } = await open(w);
   await until(() => el.querySelectorAll('[data-cooking-undo]').length === 2, '列出两条历史记录');
   const labels = () => [...el.querySelectorAll('.adm-cooking-off-row')].map(row => row.querySelector('span').textContent);
-  assert.deepEqual(labels(), [`午餐 · 12月14日 · 汤咖喱 · ${KEY_A}`, `午餐 · 12月14日 · 汤咖喱 · ${KEY_TOMATO}`]);
+  assert.deepEqual(labels(), [`午餐 · 2026年12月14日 · 汤咖喱 · ${KEY_A}`, `午餐 · 2026年12月14日 · 汤咖喱 · ${KEY_TOMATO}`]);
   el.querySelectorAll('.adm-cooking-off-row')[1].querySelector('[data-cooking-undo]').click();
   await until(() => w.posts.length === 1 && el.querySelectorAll('[data-cooking-undo]').length === 1, '撤销存好');
   assert.equal(w.posts[0].body.dishRef, TOMATO);
-  assert.deepEqual(labels(), ['午餐 · 12月14日 · 汤咖喱'], '只剩一条之后不再需要附身份');
+  assert.deepEqual(labels(), ['午餐 · 2026年12月14日 · 汤咖喱'], '只剩一条之后不再需要附身份');
+});
+
+test('跨年的历史记录：同一份计划在 2026 和 2027 年的同月同日同餐确认了同一道菜，两行各带年份，分得出该撤销哪一条；撤销一行只改那一年的记录', async () => {
+  const w = worker();
+  // 计划跨年：2026-12-21 和 2027-12-21 的午餐都是汤咖喱，各确认过一次；现在的菜单把这两天都换走了
+  w.records = [done('2026-12-21', 'lunch', KEY_A, kbA), done('2027-12-21', 'lunch', KEY_A, kbA)];
+  w.blobSha = 'f'.repeat(40);
+  const rows = el => [...el.querySelectorAll('.adm-cooking-off-row')].map(row => row.querySelector('span').textContent);
+  // 另一种语言：年份照该语言的写法，两行也分得开
+  const other = await open(w, { lang: 'en' });
+  await until(() => other.el.querySelectorAll('[data-cooking-undo]').length === 2, '列出两条历史记录');
+  const inEnglish = rows(other.el);
+  assert.ok(inEnglish[0].includes('2026') && inEnglish[1].includes('2027') && inEnglish[0] !== inEnglish[1], inEnglish.join(' | '));
+  const { el } = await open(w);
+  await until(() => el.querySelectorAll('[data-cooking-undo]').length === 2, '列出两条历史记录');
+  assert.deepEqual(rows(el), ['午餐 · 2026年12月21日 · 汤咖喱', '午餐 · 2027年12月21日 · 汤咖喱'], '历史行写全年月日：只差年份的两条也分得开，不用附稳定身份');
+  assert.equal(count(el, KEY_A), '2');
+  el.querySelectorAll('.adm-cooking-off-row')[1].querySelector('[data-cooking-undo]').click();
+  await until(() => w.posts.length === 1 && el.querySelectorAll('[data-cooking-undo]').length === 1, '撤销存好');
+  assert.deepEqual(w.posts[0].body, { date: '2027-12-21', mealType: 'lunch', dishRef: kbA, planRevision: R, planBlobSha: PLAN_BLOB, status: 'undone' }, '撤销的是 2027 年那一条');
+  assert.deepEqual(w.records.map(r => [r.date, r.status]), [['2026-12-21', 'done'], ['2027-12-21', 'undone']], '2026 年那条原样，只改了 2027 年的');
+  assert.deepEqual(rows(el), ['午餐 · 2026年12月21日 · 汤咖喱']);
+  assert.equal(count(el, KEY_A), '1');
 });
 
 test('在旧版视图里撤销历史记录：带记录自己那版计划的坐标，不误报迟到，视图仍是旧版', async () => {

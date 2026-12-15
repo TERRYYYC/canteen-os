@@ -489,7 +489,8 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     return failure.code === 'bad_response' ? t('badResponse') : failure.code === 'too_large' ? t('tooLarge') : apiMessage(failure, lang);
   };
   const latest = (): { label: string; href: string } => ({ label: t('latest'), href: cookingLogHref(planId, monday || null, null) });
-  const where = (target: Target): string => `${mealName(target.mealType)} · ${displayDate(target.date, lang)}`;
+  /** 菜单外的目标是不在这版菜单里的历史记录，可能来自任何一年：写全年份，同月同日的两条分得开。 */
+  const where = (target: Target): string => `${mealName(target.mealType)} · ${displayDate(target.date, lang, target.onMenu ? {} : { year: true })}`;
   const reason = (failure: Failure): string => 'key' in failure ? text(lang, failure.key) : messageOf(failure.failure);
   const describe = (write: Write): string => `${write.stranded ? t('stranded', { n: write.stranded }) : ''}${where(write.target)}：${reason(write.failure!)}`;
   /**
@@ -634,7 +635,8 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     const offMenu = h('section', { class: 'adm-cooking-off-menu', 'data-cooking-off-menu': '', 'aria-labelledby': 'adm-cooking-off-title' },
       h('h3', { id: 'adm-cooking-off-title' }, t('offMenu')));
     // 历史行的菜名是确认当时显示的那一个（Worker 按原确认那一版解析），不跟着别人后来的改名走；没有就退回次数榜上的现名，再退回文件 id。
-    const offMenuLabels = view.offMenu.map((entry) => `${mealName(entry.record.mealType)} · ${displayDate(entry.record.date, lang)} · ${pick(entry.name, lang) || nameOf(entry.record.recipeKey, entry.record.refs[0]!.dishRef)}`);
+    // 日期写全年份：一份计划可以跨年，同月同日同餐的两条记录不带年份就一模一样。
+    const offMenuLabels = view.offMenu.map((entry) => `${mealName(entry.record.mealType)} · ${displayDate(entry.record.date, lang, { year: true })} · ${pick(entry.name, lang) || nameOf(entry.record.recipeKey, entry.record.refs[0]!.dishRef)}`);
     // 原确认的菜名本来就相同的几行，光看文字分不出该撤销哪一条：行尾各附上稳定身份。日期、餐次加稳定身份至多一条记录，附上之后一定分得开。
     const sameLabel = new Set(offMenuLabels.filter((text, at) => offMenuLabels.indexOf(text) !== at));
     for (const [at, { record, planBlobSha }] of view.offMenu.entries()) {

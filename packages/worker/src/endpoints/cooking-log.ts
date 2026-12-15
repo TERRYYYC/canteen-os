@@ -103,19 +103,20 @@ function createSnapshots(gh: Repository) {
   };
   const entry = async (revision: string, path: string): Promise<TreeEntry | undefined> =>
     (await tree(revision)).find((item) => item.path === path);
+  const dishAt = async (path: string, sha: string): Promise<AnyDish | null> => remember(sha, async () => {
+    try { return parseSource(await gh.getBlobText(sha), 'dish', path) as AnyDish; }
+    catch (error) {
+      // 单个菜谱文件坏了只让这一格读不到，不拖垮整张表。
+      if (error instanceof HttpError && error.errors.every((one) => one.code === 'invalid_source')) return null;
+      throw error;
+    }
+  });
   const dish = async (revision: string, dishRef: string): Promise<AnyDish | null> => {
-    const item = await entry(revision, dishFile(dishRef));
+    const path = dishFile(dishRef), item = await entry(revision, path);
     if (!item || item.type !== 'blob' || item.mode !== '100644') return null;
-    return remember(item.sha, async () => {
-      try { return parseSource(await gh.getBlobText(item.sha), 'dish', item.path) as AnyDish; }
-      catch (error) {
-        // 单个菜谱文件坏了只让这一格读不到，不拖垮整张表。
-        if (error instanceof HttpError && error.errors.every((one) => one.code === 'invalid_source')) return null;
-        throw error;
-      }
-    });
+    return dishAt(path, item.sha);
   };
-  return { tree, entry, dish, gh };
+  return { tree, entry, dish, dishAt, gh };
 }
 
 function parseLogText(text: string): CookingLog {
@@ -187,37 +188,38 @@ async function recordName(
 }
 
 /**
- * 一条记录所说的那一版计划还在不在历史可达范围内，在就是它的提交号，不在就是 null。一次请求里同一版只查一次：
- * 导出逐条记录都要问这一句，而同一版计划下确认的格子有很多。
+ * 记录所说的那些版本，一次问清：哪些版本还在 head 的历史里，那一版上各道菜的菜谱文件（和 beside 里点名的文件）各是哪个 blob。
+ * 逐条看历史行和导出行都要「确认当时那一版」，而多年记录有几千条：仓库适配器一批回答（本机适配器固定开几次 git），
+ * 逐条去问在 104 周、4,368 条记录上要两分钟，网页等不了。
  */
-function reachability(gh: Repository, head: string): (revision: string) => Promise<string | null> {
-  const known = new Map<string, Promise<string | null>>();
-  return (revision: string): Promise<string | null> => {
-    let pending = known.get(revision);
-    if (!pending) {
-      pending = resolveRevision(gh, head, revision).catch((error: unknown): string | null => {
-        if (error instanceof HttpError && error.errors.every((one) => one.code === 'revision_unavailable')) return null;
-        throw error;
-      });
-      known.set(revision, pending);
-    }
-    return pending;
+async function confirmationHistory(
+  snapshots: ReturnType<typeof createSnapshots>, gh: Repository, head: string, records: readonly CookingRecord[], beside: readonly string[] = [],
+): Promise<{
+  /** 一条记录所说的那一版上某个文件的 blob；那一版已不在历史里，或那一版上没有这个文件，是 null。 */
+  blob(record: CookingRecord, path: string): string | null;
+  /**
+   * 一条记录确认当时显示的菜名：按原确认那一版和它的各个固定引用依次找，不跟着别人后来的改名走——同餐两道菜被改成同名之后，
+   * 历史里仍分得出哪一条是哪一道。那一版已不在历史里，或者那一版上找不到这个引用，才退到 head 上的现名。
+   * 菜名只用于显示，读不到不影响次数。
+   */
+  name(record: CookingRecord): Promise<I18nString | null>;
+}> {
+  const revisions = [...new Set(records.map((record) => record.planRevision))];
+  const paths = [...new Set([...beside, ...records.flatMap((record) => record.refs.map((ref) => dishFile(ref.dishRef)))])];
+  const files = await gh.filesAt(head, revisions, paths);
+  return {
+    blob: (record, path) => files.get(record.planRevision)?.get(path) ?? null,
+    async name(record) {
+      const at = files.get(record.planRevision);
+      for (const ref of record.refs) {
+        const path = dishFile(ref.dishRef);
+        const blob = at?.get(path) ?? null;
+        const dish = (blob ? await snapshots.dishAt(path, blob) : null) ?? await snapshots.dish(head, ref.dishRef);
+        if (dish) return dish.name;
+      }
+      return null;
+    },
   };
-}
-
-/**
- * 一条记录确认当时显示的菜名：按原确认那一版计划（at，记录自己的 planRevision 解析出来的提交）和它的各个固定引用依次找。
- * 逐条看历史行和导出行用它，不跟着别人后来的改名走：同餐两道菜被改成同名之后，历史里仍分得出哪一条是哪一道。
- * 那一版已读不到（at 为 null），或者那一版上找不到这个引用，才退到 head 上的现名。菜名只用于显示，读不到不影响次数。
- */
-async function recordedName(
-  snapshots: ReturnType<typeof createSnapshots>, head: string, record: CookingRecord, at: string | null,
-): Promise<I18nString | null> {
-  for (const ref of record.refs) {
-    const dish = (at === null ? undefined : await snapshots.dish(at, ref.dishRef)) ?? await snapshots.dish(head, ref.dishRef);
-    if (dish) return dish.name;
-  }
-  return null;
 }
 
 /** 榜上每一道菜最近一次改动的那条记录：菜名取它的。 */
@@ -282,20 +284,25 @@ async function buildCells(snapshots: ReturnType<typeof createSnapshots>, revisio
 }
 
 /**
- * 记录里已不在这些格子中的：仍是 done 的才列出，并找出它那一版计划的 blobSha（那一版不可达时为 null）。
+ * 记录里已不在这些格子中的：仍是 done 的才列出，并找出它那一版计划的 blobSha（那一版不在历史里时为 null）。
  * 那一版已经读不到：记录照常列出，只是不能从这里撤销，菜名退到现名。
  */
 async function offMenuRecords(
-  snapshots: ReturnType<typeof createSnapshots>, reachable: ReturnType<typeof reachability>, head: string, planId: string,
+  snapshots: ReturnType<typeof createSnapshots>, gh: Repository, head: string, planId: string,
   records: readonly CookingRecord[], cells: ReadonlyMap<string, GridSlot>,
 ): Promise<OffMenuRecord[]> {
   const offMenu: OffMenuRecord[] = [];
   for (const record of records) {
     const onMenu = cells.has(cellKey(record.date, record.mealType, record.recipeKey, record.refs[0]!.dishRef));
     if (record.status !== 'done' || onMenu) continue;
-    const at = await reachable(record.planRevision);
-    const planBlobSha = at === null ? null : (await snapshots.entry(at, planFile(planId)))?.sha ?? null;
-    offMenu.push({ record, planBlobSha, name: await recordedName(snapshots, head, record, at) });
+    offMenu.push({ record, planBlobSha: null, name: null });
+  }
+  if (!offMenu.length) return offMenu;
+  const plan = planFile(planId);
+  const history = await confirmationHistory(snapshots, gh, head, offMenu.map((entry) => entry.record), [plan]);
+  for (const entry of offMenu) {
+    entry.planBlobSha = history.blob(entry.record, plan);
+    entry.name = await history.name(entry.record);
   }
   return offMenu;
 }
@@ -327,26 +334,27 @@ export async function handleCookingLogView(ctx: Ctx): Promise<unknown> {
     slots,
     log: { blobSha: own?.sha ?? null, records },
     leaderboard,
-    offMenu: await offMenuRecords(snapshots, reachability(gh, head), head, planId, records, cells),
+    offMenu: await offMenuRecords(snapshots, gh, head, planId, records, cells),
     skipped,
   };
 }
 
 /**
  * GET /cooking-logs：所有计划的逐次明细与次数榜。JSON 原样下载，CSV 由页面用同一个 core 函数从这份数据生成。
- * 逐条的菜名是确认当时显示的那一个（recordedName），不跟着后来的改名走；导出是原始依据，要能对回当时确认的是哪道菜。
+ * 逐条的菜名是确认当时显示的那一个，不跟着后来的改名走；导出是原始依据，要能对回当时确认的是哪道菜。
+ * 几千条记录问一次仓库（confirmationHistory）：页面下载这两个文件的请求有时限。
  */
 export async function handleCookingLogExport(ctx: Ctx): Promise<unknown> {
   const gh = githubClient(ctx);
   const head = await gh.getHeadSha();
   const snapshots = createSnapshots(gh);
-  const reachable = reachability(gh, head);
   const { stored, skipped } = await readLogs(snapshots, head, null);
   await snapshots.tree(head);
+  const all = stored.flatMap(({ planId, log }) => log.records.map((record) => ({ planId, record })));
+  const history = await confirmationHistory(snapshots, gh, head, all.map((row) => row.record));
   const rows = [];
-  for (const { planId, log } of stored) {
-    for (const record of log.records) rows.push({ ...record, planId, name: await recordedName(snapshots, head, record, await reachable(record.planRevision)) });
-  }  return { ok: true, ...cookingExport({ generatedAt: new Date(ctx.rt.now()).toISOString(), commit: head, rows }), skipped };
+  for (const { planId, record } of all) rows.push({ ...record, planId, name: await history.name(record) });
+  return { ok: true, ...cookingExport({ generatedAt: new Date(ctx.rt.now()).toISOString(), commit: head, rows }), skipped };
 }
 
 const field = (path: string, code: string, message: string): FieldError => ({ path, code, message });

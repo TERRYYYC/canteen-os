@@ -1,11 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { keepOriginal } from './mac-local/source-video.mjs';
 import { tmpdir } from 'node:os';
 import { LocalRepository } from './mac-local/local-repository.mjs';
+
+test('filesAt answers what each path was at each of a batch of commits, the same as git, in a number of git calls that does not grow with the commits', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'canteen-local-files-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  mkdirSync(join(dir, 'repository')); mkdirSync(join(dir, 'published')); symlinkSync('published', join(dir, 'current'));
+  const git = (...args) => execFileSync('git', ['-C', join(dir, 'repository'), ...args], {encoding:'utf8', stdio:['ignore','pipe','pipe']}).trim();
+  const write = (path, text) => { mkdirSync(join(dir, 'repository', path, '..'), {recursive:true}); writeFileSync(join(dir, 'repository', path), text); };
+  git('init', '-q', '-b', 'main'); git('config', 'user.name', 'test'); git('config', 'user.email', 'test@localhost');
+  write('data/dishes/curry.json', 'v1'); write('data/menu-plans/week.json', 'plan'); write('data/tool.json', 'runnable');
+  chmodSync(join(dir, 'repository', 'data', 'tool.json'), 0o755);
+  symlinkSync('menu-plans/week.json', join(dir, 'repository', 'data', 'link.json'));
+  // Every commit moves one cooking log; the dish changes twice; a file two levels down comes and goes.
+  for (let i = 0; i < 30; i++) {
+    if (i === 3 || i === 17) write('data/dishes/curry.json', `v${i}`);
+    if (i === 5) write('data/extra/nested/new.json', 'added');
+    if (i === 9) git('rm', '-q', 'data/extra/nested/new.json');
+    write(`data/cooking-logs/plan-${i}.json`, JSON.stringify({i}));
+    git('add', '-A');
+    git('commit', '-q', '-m', `confirm ${i}`);
+  }
+  const repo = new LocalRepository(dir, 'http://127.0.0.1:5180');
+  let calls = 0; const invoke = repo.git.bind(repo);
+  repo.git = (...args) => { calls++; return invoke(...args); };
+  const commits = Array.from({length: 30}, (_, i) => git('rev-parse', `HEAD~${29 - i}`));
+  const paths = ['data/dishes/curry.json', 'data/menu-plans/week.json', 'data/extra/nested/new.json', 'data/cooking-logs', 'data/nothing.json', 'data/link.json', 'data/tool.json'];
+  const out = repo.filesAt(git('rev-parse', 'HEAD'), [...commits, commits[0], 'a'.repeat(40), 'not-a-commit'], paths);
+  assert.equal(out.size, 30, 'every commit of the history is answered once; an unknown or malformed sha is left out');
+  // What git itself says is at that path, as a regular file
+  const at = (commit, path) => /^100644 blob ([0-9a-f]{40})\t/.exec(git('ls-tree', commit, '--', path))?.[1] ?? null;
+  for (const commit of commits) for (const path of paths) assert.equal(out.get(commit).get(path), at(commit, path), `${commit.slice(0, 7)} ${path}`);
+  assert.equal(out.get(commits[4]).get(paths[0]), git('rev-parse', `${commits[4]}:data/dishes/curry.json`));
+  assert.equal(out.get(commits[16]).get(paths[2]), null, 'the file removed at commit 9 is absent before it was added');
+  assert.deepEqual([out.get(commits[29]).get('data/link.json'), out.get(commits[29]).get('data/tool.json')], [null, null], 'a link or an executable is not a file here, as everywhere else the repository is read');
+  // One listing and one call per level of the deepest path (data/extra/nested/new.json is four levels): nothing per commit.
+  assert.equal(calls, 5, `git calls for 30 commits and 5 paths`);
+});
 
 test('a local save survives restart, rejects a stale parent and changes readers only after publication', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'canteen-local-repo-'));
