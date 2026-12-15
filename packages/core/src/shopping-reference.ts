@@ -382,7 +382,8 @@ function chineseNumber(text: string): number | undefined {
   return sum;
 }
 const CHINESE_NUMBER = /^[零〇一二两三四五六七八九十百千点半]+$/u;
-const NUMBER = /([0-9]+(?:\.[0-9]+)?|[零〇一二两三四五六七八九十百千点半]+)/gu;
+/** A number as heard: with a digit or without one in front of its point ("0.5", ".5"), or in words. */
+const NUMBER = /([0-9]+(?:\.[0-9]+)?|\.[0-9]+|[零〇一二两三四五六七八九十百千点半]+)/gu;
 const PERCENT = /百分之[零〇一二两三四五六七八九十点0-9]+|[0-9]+(?:\.[0-9]+)?\s*[%％]/u;
 const VAGUE = /适量|少许|些许|一点点|一些|若干|来点|来一点|一点|随便|看着放|酌情/u;
 /** A real unit with no number anywhere: "羊腩来公斤" is a slip to point out, not silence and not one unit. */
@@ -496,10 +497,14 @@ const CLOSING_REQUEST = /[要用备称放记填是为就还也都把将吧啊呢
 /** Nothing but the words of a request is left ("来", "给我来", "上"): the clause names no row. */
 const ONLY_REQUEST = /^[给帮请问我你他麻烦来要用备称拿放加记填上是为就还也都把将吧啊呢]+$/u;
 const CANCEL_ALL = /算了|都?不要改|全部取消|都取消|都?不用改/u;
-const KEEP = /不改|先不改|暂不改|不用改|不必改|别改|不要改|不动|先不动|保持/u;
-/** A request refused in the same breath ("不参考", "先不用设为"): it asks nothing of the row, whatever amount follows it. */
-const REFUSAL = /(?:不|别|不用|不要|不必|无需|不需要|先不|暂不)(?:参考|设为|设置|设成|设|填|换成|改为|改成)/u;
+const KEEP = /(?:(?:先|暂)?(?:不|别)|不用|不要|不必)(?:改|动)|保持/u;
+/** Taking a saved reference away, in the words a cook may use for it. */
 const CLEAR = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零/u;
+/**
+ * A request refused in the same breath: "不参考", "先不用设为", "先别清除", "不要清掉", and an amount refused right after
+ * the word that asks for it ("萝卜不要三公斤"). It asks nothing of the row, whatever follows it.
+ */
+const REFUSAL = /(?:不|别|不用|不要|不必|无需|不需要)(?:参考|设为|设置|设成|设|填|换成|改为|改成|清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零)|(?:不|别|不用|不要|不必|无需|不需要)(?:要|给|来|称|拿|备|放|加)?\s*(?=[0-9零〇一二两三四五六七八九十百千点.])/u;
 const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
 const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
 /** A purchase instruction or a purchase status said of a row: never what this list refers to. */
@@ -533,7 +538,7 @@ interface Hit { hits: IndexedRow[]; name: string }
  * `within` is the part of the clause a name is looked for in: when the clause says "古法羊腩煲的蒜", that is what
  * stands after 的, so the dish's own name is not searched for a row of its own (羊腩 is not what was named).
  */
-function findRows(part: string, rows: IndexedRow[], within: string = part): Hit | undefined {
+function findRows(part: string, rows: IndexedRow[], within: string = part, spokenDish?: string): Hit | undefined {
   let best: IndexedRow[] = [], length = 0;
   for (const candidate of rows) {
     const longest = candidate.keys.reduce((max, key) => within.includes(key) ? Math.max(max, key.length) : max, 0);
@@ -541,23 +546,40 @@ function findRows(part: string, rows: IndexedRow[], within: string = part): Hit 
     else if (longest && longest === length) best.push(candidate);
   }
   if (!best.length) return undefined;
-  // "土豆咖喱鸡的蒜" names the dish, which settles a bare name that two dishes share.
-  const dish = DISH_PHRASE.exec(part)?.[1];
-  const named = dish && best.length > 1 ? best.filter(candidate => candidate.row.dish.includes(dish)) : [];
-  if (named.length) best = named;
+  // "土豆咖喱鸡的蒜" names the dish, which settles a bare name that two dishes share. The dish is taken at its word:
+  // when it has no row of that name ("土豆咖喱鸡的萝卜", the radish being the lamb dish's), no other dish's row is taken
+  // instead. Words that only point ("刚才的萝卜") are not a dish, nor is a note of the row's own name ("带筋整块的羊腩").
+  const said = spokenDish?.replace(FILLER_START, '');
+  const dish = said && !FILLER.test(said.replaceAll('的', '')) && !best.some(entry => entry.keys.includes(said) || entry.row.label.includes(said)) ? said : undefined;
+  const named = dish ? best.filter(candidate => candidate.row.dish.includes(dish)) : best;
+  if (!named.length) return undefined;
+  best = named;
   return { hits: best, name: best[0]!.keys.find(key => key.length === length) ?? best[0]!.row.label };
 }
-/** What may stand before a name in a clause without being part of it: a pointing word or a filler ("这个羊腩", "刚才羊腩"). */
-const FILLER = /^(?:那个?|这个?|那|这|份|些|再|把|给|请|帮|我|我们|就|还|另外|然后|接着|最后|还有|和|跟|与|及|加|别的|其他的?|来|看看|说|一下|下|刚才|刚刚|刚|前面|上面|之前|后来|现在|啦|吧|啊|呢|呀|哦|嗯)+$/u;
+/** Words that only point or fill, or make a request of it ("这个羊腩", "刚才羊腩"). */
+const FILLER_WORDS = '那个?|这个?|那|这|份|些|再|把|给|请|帮|我|我们|就|还|另外|然后|接着|最后|还有|和|跟|与|及|加|别的|其他的?|来|看看|说|一下|下|刚才|刚刚|刚|前面|上面|之前|后来|现在|啦|吧|啊|呢|呀|哦|嗯';
+/** What may stand before a name in a clause without being part of it. */
+const FILLER = new RegExp(`^(?:${FILLER_WORDS})+$`, 'u');
+/** The same at the start of what was said before a name ("那个土豆咖喱鸡的萝卜"). */
+const FILLER_START = new RegExp(`^(?:${FILLER_WORDS})+`, 'u');
 /**
- * Whether the name found is only the end of a longer name the cook said: "黑胡椒盐" is not the row 盐. What stands
- * before the name must be nothing, a pointing word or a filler, or the dish it is spoken of ("古法羊腩煲的羊腩").
- * A name followed by 的 speaks of the row named before it ("刚才羊腩的…"), whatever stands before it. When in doubt
- * this asks: an unknown name waits for the cook, and a row is never written on a guess.
+ * What may stand after a name in what is left of a clause: the particle of a phrase ("羊腩的参考量"), a pointing word
+ * ("羊腩那个"), an adverb, a softening or a refusal ("羊腩先", "羊腩先别"). Anything else is the rest of a longer name.
  */
-function insideLongerName(key: string, leftover: string): boolean {
+const TRAILING = /(?:的话|这里|这边|(?:这|那)一?[行条个]|[的呀哦嗯啦嘛哈吧啊呢要先暂都也再还就不别用要必无没改动词来备称放记填是为都把将])+$/u;
+/**
+ * Whether the name found is only part of a longer name the cook said: "黑胡椒盐" is not the row 盐, and "萝卜叶" is not
+ * the row 萝卜. What stands before the name must be nothing, a pointing word or a filler, or the dish it is spoken of
+ * ("古法羊腩煲的羊腩"); what stands after it only `TRAILING`. A name followed by 的 speaks of the row named before it
+ * ("刚才羊腩的…"), whatever stands before it. The end of a name is not judged when its amount could not be read whole
+ * and its digits are still standing after it. When in doubt this asks: an unknown name waits for the cook, and a row is
+ * never written on a guess.
+ */
+function insideLongerName(key: string, leftover: string, judgedEnd = true): boolean {
   const at = leftover.lastIndexOf(key);
-  if (at <= 0) return false;
+  if (at < 0) return false;
+  if (judgedEnd && leftover.slice(at + key.length).replace(TRAILING, '')) return true;
+  if (at === 0) return false;
   if (leftover.slice(at + key.length).startsWith('的')) return false;
   const before = leftover.slice(0, at);
   return !/的$/u.test(before) && !FILLER.test(before);
@@ -806,9 +828,10 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       // "古法羊腩煲的蒜" names the row after 的. The dish before it is not searched for a name of its own.
       const dish = DISH_PHRASE.exec(leftover);
       const found: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label } : undefined)
-        : findRows(part, rows, dish?.[2] ? dish[2] : part);
-      // A name is not read inside a longer one: "黑胡椒盐" is a name the list does not have, never the row 盐.
-      const hit = found && !insideLongerName(found.name, leftover) ? pickedRow(found) : undefined;
+        : findRows(part, rows, dish?.[2] ? dish[2] : part, dish?.[1]);
+      // A name is not read inside a longer one: "黑胡椒盐" is a name the list does not have, never the row 盐; "萝卜叶"
+      // is never the row 萝卜. The end of a name is judged only when its amount was read whole, or none was asked.
+      const hit = found && !insideLongerName(found.name, leftover, amount.kind === 'number' || amount.kind === 'none') ? pickedRow(found) : undefined;
       if (hit) stranger = undefined;
       // The clause names a row by its number or by a name, whether or not the list has it.
       const named = !!number || leftover !== '';

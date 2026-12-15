@@ -639,6 +639,37 @@ test("Astra's third-review sheet, rows 1–2: a name the list does not have keep
   assert.deepEqual([oil.preview('油参考三公斤').ready,oil.preview('油参考三公斤').changes[0].label,oil.preview('上海青参考三公斤').changes[0].label],[true,'油','上海青']);
 });
 
+test("Sol's third review, item 2: a longer name and a dish that has no such row wait for the cook, a clearing said in the negative asks nothing, and .5 is half",()=>{
+  const w=world(),look=see(w),radish={ready:true,changes:[['萝卜','ready',[],{value:3,unit:'kg'},undefined]],notes:[]};
+  const stranger=name=>({ready:false,changes:[[name,'needs-input',['unknown-ingredient'],{value:3,unit:'kg'},undefined]],notes:[]});
+  // "萝卜叶" is one name the list does not have: the radish is not read at the start of it, with the amount or just before it.
+  for(const [text,name] of [['萝卜叶参考三公斤','萝卜叶'],['麻烦给萝卜叶参考三公斤','萝卜叶'],['萝卜叶，参考三公斤','萝卜叶'],['萝卜干参考三公斤','萝卜干']])assert.deepEqual(look(text),stranger(name),text);
+  // A dish of the list that has no row of that name: the same name in another dish is not taken instead.
+  for(const [text,name] of [['土豆咖喱鸡的萝卜参考三公斤','土豆咖喱鸡的萝卜'],['古法羊腩煲的盐参考三公斤','古法羊腩煲的盐']]){
+    assert.deepEqual(look(text),stranger(name),text);
+    assert.equal(w.preview(text).changes.some(change=>change.ingredientRef||change.candidates),false,`${text} names no row of the list`);
+  }
+  // The dish still names its own row and settles a name two dishes share; words that only point are not a dish.
+  const curryGarlic=w.template.items.find(item=>item.label==='蒜').ingredientRef;
+  assert.deepEqual(look('土豆咖喱鸡的洋葱参考三公斤'),{ready:true,changes:[['洋葱','ready',[],{value:3,unit:'kg'},undefined]],notes:[]});
+  assert.equal(w.preview('土豆咖喱鸡的蒜参考三公斤').changes[0].ingredientRef,curryGarlic);
+  assert.deepEqual([look('刚才的萝卜参考三公斤'),look('那个萝卜参考三公斤'),look('那个土豆咖喱鸡的洋葱参考三公斤').ready],[radish,radish,true]);
+  // A saved reference is left alone by a clearing said in the negative, in every way it can be said.
+  const lamb=w.row(LAMB).ingredientRef,saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0101',RECEIPT);
+  for(const text of ['羊腩先别清除','羊腩别清除本次参考量','羊腩不要清除','羊腩先不用清掉','羊腩先别动']){
+    const preview=w.preview(text,w.reopen(saved),saved);
+    assert.deepEqual([preview.ready,preview.changes,preview.notes.some(note=>note.code==='keep'&&note.ingredientRef===lamb)],[false,[],true],text);
+  }
+  // The amount after such a refusal is asked of no row; a clearing not said in the negative still clears.
+  assert.deepEqual(w.preview('羊腩先别清除，三公斤',w.reopen(saved),saved).changes.map(change=>[change.label,change.reasons,change.quantity]),[['',['missing-target'],{value:3,unit:'kg'}]]);
+  assert.equal(w.preview('羊腩先清除本次参考量',w.reopen(saved),saved).changes[0].operation,'clear');
+  // An amount refused in the same breath ("萝卜不要三公斤") is not an amount: it sets nothing.
+  assert.deepEqual(look('萝卜不要三公斤'),{ready:false,changes:[],notes:['keep']});
+  // ".5" is half a kilogram, read whole as "0.5" and as 零点五 are; a minus in front of it is still not positive.
+  for(const text of ['羊腩参考.5公斤','羊腩参考0.5公斤','羊腩参考零点五公斤'])assert.deepEqual(look(text),{ready:true,changes:[[LAMB,'ready',[],{value:0.5,unit:'kg'},undefined]],notes:[]},text);
+  assert.equal(look('羊腩参考-.5公斤').changes[0][1],'rejected');
+});
+
 test('a retried request replays; the same key with another value or another row is refused',()=>{
   const w=world(),set=w.request('set',{value:3,unit:'kg'}),clear=w.request('clear'),key='req-000001';
   const radish={ingredientRef:w.row('萝卜').ingredientRef,snapshotRefs:w.row('萝卜').snapshotRefs,operation:'set',quantity:{value:1,unit:'kg'}};
