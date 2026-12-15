@@ -813,9 +813,10 @@ test('a withdrawal said on its own right after a request takes that request back
     assert.deepEqual(ofSaved(text),{ready:false,changes:[],notes:[['keep','lamb']]},text);
   }
   // A withdrawal that names another row takes nothing back from the request before it: the request stands. Said the way
-  // the contract reads a row ("萝卜先不改") that row is kept by name; "别动萝卜" is not read as naming a row, as before.
+  // the contract reads a row ("萝卜先不改") that row is kept by name. "别动萝卜" names the row too: what is left of the clause
+  // once its name is taken out is a withdrawal on its own, so the row is kept by name as well.
   assert.deepEqual(ofSaved('羊腩五公斤，萝卜先不改'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'a withdrawal that names a row');
-  assert.deepEqual(ofSaved('羊腩五公斤，别动萝卜'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep',undefined]]},'别动萝卜');
+  assert.deepEqual(ofSaved('羊腩五公斤，别动萝卜'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'别动萝卜');
   // A request made after the withdrawal is its own.
   assert.deepEqual(ofSaved('羊腩五公斤，不要，萝卜三公斤'),{ready:true,changes:[['萝卜','set','ready',[],{value:3,unit:'kg'}]],notes:[['keep','lamb']]},'the request made after it');
   // With no request right before it there is nothing it can take back: with nothing asked it asks nothing, with a request
@@ -825,4 +826,28 @@ test('a withdrawal said on its own right after a request takes that request back
   // A row named between the request and the withdrawal: it is not said whether the row is the one kept or the request the one taken back.
   assert.deepEqual(ofSaved('萝卜三公斤，羊腩，不要'),{ready:false,changes:[['萝卜','set','needs-input',['unclear-request'],{value:3,unit:'kg'}]],notes:[]},'not said which');
   assert.deepEqual(ofSaved('萝卜三公斤，不要'),{ready:false,changes:[],notes:[['keep','radish']]},'the request right before it');
+  // Said of the row that was just asked for, wherever its name stands and whatever the words: that request is taken back all the same.
+  for(const text of ['羊腩五公斤，羊腩不要','羊腩五公斤，羊腩先别','羊腩五公斤，不要羊腩','羊腩五公斤，不要羊腩了','羊腩五公斤，羊腩不用了','羊腩五公斤，羊腩这个不要','羊腩五公斤，羊腩不要了','羊腩五公斤，先不要羊腩','羊腩五公斤，羊腩先不要','羊腩五公斤，羊腩保持'])
+    assert.deepEqual(ofSaved(text),{ready:false,changes:[],notes:[['keep','lamb']]},text);
+  // Opened with a word of its own, said again, or said as "不对", "不是" or "保持": the same.
+  for(const text of ['羊腩五公斤，还是不要了','羊腩五公斤，还是先别','羊腩五公斤，那就不要了','羊腩五公斤，不要了不要了','羊腩五公斤，不对','羊腩五公斤，不是','羊腩五公斤，保持'])
+    assert.deepEqual(ofSaved(text),{ready:false,changes:[],notes:[['keep','lamb']]},text);
+  // Said of a row asked for earlier, with another request right before it: that row's request is taken back and the row is named
+  // as kept, and the request right before it stands. Said of a row nothing was asked of, it is a keep of that row.
+  assert.deepEqual(ofSaved('萝卜三公斤，羊腩五公斤，萝卜不要'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'of a row asked for earlier');
+  assert.deepEqual(ofSaved('羊腩五公斤，萝卜不要'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'of a row nothing was asked of');
+  // A name the list does not have is not a row said of: the clause is not a withdrawal, and the request before it stands as before.
+  assert.deepEqual(ofSaved('羊腩五公斤，萝卜叶不要'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[]},'a longer name is not the row');
+  assert.deepEqual(ofSaved('羊腩五公斤，香菇粉不要'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[]},'an alias inside a longer name is not the row');
+  // Said of every request made, or of the whole draft ("取消", "重来", "当没说"): nothing is left to confirm, as with "算了".
+  // A count at the start only points at what is taken back ("这两个都不要", "三个不要").
+  for(const text of ['羊腩五公斤，萝卜三公斤，都不要','羊腩五公斤，萝卜三公斤，都不要了','羊腩五公斤，萝卜三公斤，全不要','羊腩五公斤，萝卜三公斤，全部不要','羊腩五公斤，萝卜三公斤，这两个都不要','羊腩五公斤，萝卜三公斤，都先别','羊腩五公斤，萝卜三公斤，取消','羊腩五公斤，萝卜三公斤，重来','羊腩五公斤，萝卜三公斤，当没说'])
+    assert.deepEqual(ofSaved(text),{ready:false,changes:[],notes:[['cancel',undefined]]},text);
+  // A count that points without "都" takes back the request right before it, as a bare withdrawal does.
+  assert.deepEqual(ofSaved('羊腩五公斤，萝卜三公斤，三个不要'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'a count that points');
+  // With a particle, a word of thanks, or said as "不算", "错了", "撤回": the request right before it is taken back.
+  for(const text of ['羊腩五公斤，撤回','羊腩五公斤，不算','羊腩五公斤，错了','羊腩五公斤，说错了','羊腩五公斤，刚才的不算','羊腩五公斤，不要啦','羊腩五公斤，谢谢不要'])
+    assert.deepEqual(ofSaved(text),{ready:false,changes:[],notes:[['keep','lamb']]},text);
+  // Said of two rows at once: both are kept by name and neither request is left.
+  assert.deepEqual(ofSaved('羊腩五公斤，萝卜三公斤，羊腩萝卜都不要'),{ready:false,changes:[],notes:[['keep','lamb'],['keep','radish']]},'of two rows');
 });
