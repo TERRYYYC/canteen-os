@@ -156,11 +156,6 @@ const placeOf=(result:WeeklyResult|undefined,where:{date:string;mealType:MealTyp
   const at=placeIn(result,where.date,where.mealType,shown=>shown===item);
   return at.slot<0||at.place<0?undefined:at;
 };
-/** The place a kept or suggested dish is at, found by what it is rather than by a line on the page. */
-const placeOfPin=(result:WeeklyResult|undefined,pin:WeeklyPin):Place|undefined=>{
-  const at=placeIn(result,pin.date,pin.mealType,shown=>shown.key===pin.key&&shown.candidate?.version===pin.version&&(shown.source==='suggested'||shown.source==='kept'));
-  return at.slot<0||at.place<0?undefined:at;
-};
 /** Puts a step at the end of the code shown: inside the steps of the current draw, or after the `_` that starts them. */
 function extendCode(state:WeeklyState,step:string):string{
   const code=state.code||state.seed;
@@ -179,9 +174,13 @@ function swapAt(host:WeeklyHost,state:WeeklyState,at:Place):boolean{
   state.code=extendCode(state,`${PLACE.charAt(at.slot)}${PLACE.charAt(at.place)}`);
   return swapPlace(host,state,at);
 }
+/** Forgets what was kept and what went wrong, for a whole new draw with `seed`. */
+function startDraw(state:WeeklyState,seed:string):void{
+  state.keep=[];state.seed=seed;state.failures=undefined;state.changed=undefined;state.stale=false;
+}
 /** Draws the whole week again with `seed`: nothing kept, the dishes turned down so far left out. */
 function drawWeek(host:WeeklyHost,state:WeeklyState,seed:string):void{
-  state.keep=[];state.seed=seed;state.failures=undefined;state.changed=undefined;state.stale=false;refresh(host,state);
+  startDraw(state,seed);refresh(host,state);
 }
 /** Lets the turned-down dishes back in. The week shown stays as it is. */
 function restoreDishes(host:WeeklyHost,state:WeeklyState):void{
@@ -193,7 +192,17 @@ async function replayCode(host:WeeklyHost,state:WeeklyState,code:string):Promise
   if(!steps||first?.kind!=='reroll')return;
   state.code=first.through;state.exclude=[];
   if(!state.pool){await generate(host,state,first.seed);if(!host.live()||!state.pool)return;}
-  else drawWeek(host,state,first.seed);
+  else{
+    // The first draw as the cook saw it, with nothing refused yet. What the Worker refused since goes out right
+    // after, the way it goes out when the page learns of it, and the rest stays where it was.
+    const refused=state.unfixable;state.unfixable=new Map();
+    startDraw(state,first.seed);compute(host,state);
+    state.unfixable=refused;
+    if(refused.size){state.keep=pinsOf(state.result).filter(pin=>!refused.has(idOf(pin.key,pin.version)));compute(host,state);}
+  }
+  // The checks the first draw calls for are over before the cook's steps run, as they were when the cook clicked.
+  while(state.verifying)await new Promise<void>(resolve=>setTimeout(resolve,0));
+  await verify(host,state);
   for(const step of steps.slice(1)){
     state.code=step.through;
     if(step.kind==='reroll')drawWeek(host,state,step.seed);
@@ -724,12 +733,10 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     const unknown=failures.filter(f=>uncertain(f.error)),refused=failures.filter(f=>!uncertain(f.error));
     const replace=action(L('换掉这些菜','Replace these dishes','Замінити ці страви'),()=>{
       if(!host.live()||busy)return;
-      state.failures=undefined;
-      // Each refused dish is swapped out in its turn, so the code carries them one by one.
-      for(const pin of pinsOf(state.result).filter(pin=>state.unfixable.has(idOf(pin.key,pin.version)))){
-        const at=placeOfPin(state.result,pin);if(!at||!swapAt(host,state,at))break;
-      }
-      host.repaint();
+      // The refused dishes leave with the seed as it is, as when the read-only check refuses them. The Worker's
+      // answer at fixing time is nothing a code could carry, so the code shown is left as it is.
+      state.keep=pinsOf(state.result).filter(pin=>!state.unfixable.has(idOf(pin.key,pin.version)));
+      state.failures=undefined;refresh(host,state);host.repaint();
     });
     replace.setAttribute('data-focus','weekly-replace-failed');replace.disabled=busy||!refused.length;
     return h('div',{class:'tm-error tm-weekly-failures',role:'alert','data-weekly-result':''},

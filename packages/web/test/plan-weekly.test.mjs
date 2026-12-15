@@ -228,6 +228,83 @@ test('the code shown after one swap replays the swapped week, every dish at its 
  }finally{f.cleanup();}
 });
 
+test('two swaps in one slot, a reroll after them and a restore all go into the code, and the code replays them as they happened',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  const first=suggested(el);
+  const soup=first.find(item=>item.role==='soup'&&item.slot==='2026-12-16|lunch');
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  // The dish drawn in place of the soup is swapped too: the same day and meal, its own line.
+  const drawn=suggested(el).find(item=>item.slot===soup.slot&&item.role===soup.role);
+  by(el,'data-weekly-swap',drawn.key).click();await f.flush();
+  const twice=suggested(el);
+  assert.notEqual(twice.find(item=>item.slot===soup.slot&&item.role===soup.role).key,drawn.key);
+  assert.ok(!twice.some(item=>item.key===soup.key||item.key===drawn.key));
+  const shown=()=>all(el,'data-weekly-key').map(x=>[x.attrs,x.textContent]);
+  const replay=async()=>{const code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
+   const input=focus(el,'weekly-seed-input');input.value=code;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();};
+  let before=shown();
+  await replay();
+  assert.match(by(el,'data-weekly-seed').attrs['data-weekly-seed'],/^[0-9a-f]{6}_[0-9a-z]{4}$/);
+  assert.deepEqual(shown(),before);
+  focus(el,'weekly-reroll').click();await f.flush();
+  // Dishes turned down stay out of the new version, and the code carries them into it.
+  assert.ok(!suggested(el).some(item=>item.key===soup.key||item.key===drawn.key));
+  assert.match(by(el,'data-weekly-seed').attrs['data-weekly-seed'],/^[0-9a-f]{6}_[0-9a-z]{4}-[0-9a-f]{6}$/);
+  before=shown();
+  await replay();
+  assert.deepEqual(shown(),before);
+  focus(el,'weekly-restore').click();await f.flush();
+  assert.equal(focus(el,'weekly-restore'),undefined);
+  assert.match(by(el,'data-weekly-seed').attrs['data-weekly-seed'],/R$/);
+  before=shown();
+  await replay();
+  assert.deepEqual(shown(),before);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
+test('after 「换掉这些菜」 the code shown still draws the week shown: the refused dish leaves with the seed as it is',async()=>{
+ const blocked=R('合成素菜 03').id;
+ const f=await setup({materialize:async write=>write.path.endsWith(blocked)?Response.json(UNVERIFIABLE,{status:409}):undefined});
+ try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);
+  let seed=0,first;
+  do{const input=focus(el,'weekly-seed-input');input.value=`s${++seed}`;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();first=suggested(el);}
+  while(!first.some(item=>item.key===recipeKey(blocked))&&seed<60);
+  focus(el,'weekly-adopt').click();await f.flush();
+  focus(el,'weekly-replace-failed').click();await f.flush();
+  const second=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
+  const input=focus(el,'weekly-seed-input');input.value=code;input.dispatch('input');
+  focus(el,'weekly-replay').click();await f.flush();
+  assert.deepEqual(suggested(el),second);
+  assert.ok(!suggested(el).some(item=>item.key===recipeKey(blocked)));
+ }finally{f.cleanup();}
+});
+
+test('a version the read-only check refused stays out, and a swap made after that still has a code that replays the week',async()=>{
+ const blocked=R('合成素菜 03').id;
+ const f=await setup({check:id=>id===blocked?Response.json(REFUSAL,{status:422}):undefined});
+ try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);
+  let seed=0,first;
+  do{const input=focus(el,'weekly-seed-input');input.value=`s${++seed}`;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();first=suggested(el);}
+  while(!f.kbReads.some(r=>r.includes(`/recipes/${blocked}/versions/1`))&&seed<60);
+  assert.ok(!first.some(item=>item.key===recipeKey(blocked)));
+  const soup=first.find(item=>item.role==='soup'&&item.slot==='2026-12-16|lunch');
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  const after=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
+  const input=focus(el,'weekly-seed-input');input.value=code;input.dispatch('input');
+  focus(el,'weekly-replay').click();await f.flush();
+  assert.deepEqual(suggested(el),after);
+  assert.ok(!suggested(el).some(item=>item.key===recipeKey(blocked)));
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
 test('adopt fixes each new version once, fills the draft in one change, then save and reopen keep the week without repeats',async()=>{
  const f=await setup();try{
   let el=await f.mount('en');
