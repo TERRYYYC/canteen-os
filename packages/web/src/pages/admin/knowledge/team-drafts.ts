@@ -109,9 +109,10 @@ let signIn=0;
 // finished saves leave with the page. A batch still saving when the page is left is the exception, whole: its receipts
 // stay until the person is back on a list that shows them, where they are told what was sent and what was not (B10).
 let saving=0,cutByLeaving=false;
-// The receipt of the single save that answered in place. It belongs to that save, so whichever page of this sign-in is on
-// shows it: a language change redraws the list while the save is still out (B13).
-let inline:{id:string;got:Receipt}|null=null;
+// The receipts of the single saves that answered in place, one per save: two that answer late do not take each other's place.
+// Each belongs to that save, so whichever page of this sign-in is on shows it: a language change redraws the list while the
+// save is still out (B13).
+const inline=new Map<string,Receipt>();
 function detach() {
   update=undefined;
   draftPreviews?.dispose();
@@ -121,10 +122,10 @@ function detach() {
   // shared library, whichever the person comes to.
   const keep=saving>0||cutByLeaving;
   cutByLeaving=keep;
-  if(!keep){for(const [id,item] of transfers)if(CLOSED.has(item.outcome))transfers.delete(id);inline=null;}
+  if(!keep){for(const [id,item] of transfers)if(CLOSED.has(item.outcome))transfers.delete(id);inline.clear();}
 }
 onRoute(detach,false);
-onAuthSessionChange(() => { signIn++;pending.clear();unreadable.clear();transfers.clear();became.clear();inline=null;detach();cutByLeaving=false; });
+onAuthSessionChange(() => { signIn++;pending.clear();unreadable.clear();transfers.clear();became.clear();inline.clear();detach();cutByLeaving=false; });
 /** Whether a node is inside another one, whatever the document gives for the keyboard position. */
 const within=(root:Node,node:Node)=>{for(let at:Node|null=node;at;at=at.parentNode)if(at===root)return true;return false;};
 
@@ -314,8 +315,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     // The keyboard is where the last repaint put it, or the person moved it: onto a control of the receipts, or away from them.
     if(active!==placed)anchor=key&&active&&within(receipts,active)?key:null;
     // A single save made while the person moved on keeps the same receipt line as a batch: both versions, and the usable one to open.
-    replace(receipts,inline?h('p',{role:'status'},said('saved',t),t(' · ',' · ',' · '),versions(inline.got.source,inline.got.effective),
-      h('a',{class:'kb-full-video','data-key':'open:'+inline.id,href:versionHref(inline.got.recipeId,inline.got.effective)},t('打开这一版','Open this version','Відкрити цю версію'))):null);
+    replace(receipts,...[...inline].map(([id,got])=>h('p',{role:'status'},said('saved',t),t(' · ',' · ',' · '),versions(got.source,got.effective),
+      h('a',{class:'kb-full-video','data-key':'open:'+id,href:versionHref(got.recipeId,got.effective)},t('打开这一版','Open this version','Відкрити цю версію')))));
     // A candidate in a batch has its own receipt below, with the same replay of the same request.
     for (const [id,title] of pending) {
       // The write that is not confirmed owns the entry. A batch receipt of this dish that still waits for its answer stands
@@ -352,7 +353,7 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     became.set(id,{outcome:'saved',...got});
     const row=liveRows.get(id);if(row)row.settled??={outcome:'saved',recipeId:got.recipeId,source:got.source,effective:got.effective};
     if(current()&&origin===generation&&ticket===lastSave&&!running)location.hash=versionHref(got.recipeId,got.effective);
-    else{inline={id,got};update?.();}
+    else{inline.set(id,got);update?.();}
   }
   async function save(id:string,title:I18n,digest?:string) {
     if(!current())return;
@@ -407,7 +408,7 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     // Retrying one receipt never interrupts a save of the same candidate that is still in flight.
     if(only&&(!earlier||BUSY.has(earlier.outcome)))return;
     // A new batch replaces the finished receipts of the one before. Unfinished ones stay until resolved.
-    if(!only){inline=null;for(const [id,item] of transfers)if(CLOSED.has(item.outcome))transfers.delete(id);}
+    if(!only){inline.clear();for(const [id,item] of transfers)if(CLOSED.has(item.outcome))transfers.delete(id);}
     // Each save names the version its row carries now: the one from the list, or a newer one its preview read.
     const queue=only?[{id:only,title:earlier?.title??{},digest:liveRows.get(only)?.digest??earlier?.digest}]
       :[...liveRows].filter(([id,row])=>selection.has(id)&&choosable(id,row)).map(([id,row])=>({id,title:row.title,digest:row.digest}));
@@ -491,9 +492,16 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
       if(own&&data!.status!=='needs_review'){settled('failed');done('conflict');return;}
       // A receipt that is only read, saying its dish is not a recipe: that save left nothing to confirm. It becomes the
       // receipt of a save that did not land, and the row is a dish to organize again. Another candidate's answer settles nothing.
-      if(item.landed){if(own){settled('failed');done('failed',undefined,NOT_A_RECIPE);}else paint();return;}
+      if(item.landed){
+        if(own){settled('failed');done('failed',undefined,NOT_A_RECIPE);return;}
+        // Another candidate's answer settles nothing: the receipt stays as it was, unconfirmed and with its way on, until a
+        // read of this dish's own receipt names the version to open, or the dish's state.
+        Object.assign(item,{outcome:'failed',error:NO_VERSION,readError:undefined});paint();return;
+      }
     } else {
-      if(failure instanceof KnowledgeError&&failure.status===404){settled('failed');done('conflict');return;}
+      // A candidate that is not there ends a save that was never sent, as one that can no longer be made as it was read. One
+      // whose write landed keeps its receipt: a read that came back with nothing settled nothing, and it is the only way on.
+      if(!item.landed&&failure instanceof KnowledgeError&&failure.status===404){settled('failed');done('conflict');return;}
       // A write that landed without a usable version is only read, and the retained request of one that was sent and not
       // confirmed goes out only once its receipt says the dish is still to organize. From a read that failed, neither sends.
       if(item.landed){Object.assign(item,{outcome:'failed',error:NO_VERSION,readError:failure});paint();return;}
