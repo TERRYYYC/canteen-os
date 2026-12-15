@@ -1136,3 +1136,95 @@ test('the reading back of a list that a page of it starts itself is the list doc
  assert.equal(readsOf(other),readsB,'the other list is not read for it');
  w.cleanup();
 });
+
+test('a list a refusal found older, when the reading back of it fails while the cook is on another list: the page the cook comes back to reads the list itself, and a new draft of it is previewed at the first try',async()=>{
+ // Sol's sixth review, item P2, on a reading back that does not arrive: in the browser the page gives the request up after
+ // thirty seconds, and the network may be down. The list the controller holds is still the older one.
+ const catalog=()=>inputs(A),service=referenceService({catalog}),real=service.serve;let failures=0;
+ const w=await setup({lang:'zh',serve:args=>failures&&args.call.method==='GET'&&args.url.pathname==='/source/shopping-list/team-shop'?(failures--,args.failure(503,'unavailable')):real(args)});
+ w.served=service.served;w.service=service;
+ const tomato=rowNamed('番茄'),other='team-shop-b';
+ w.sources.set(other,{content:core.createShoppingList(other,{sourceRevision:A,selection},inputs(A),'2'),commit:'e'.repeat(40),blobSha:'initial-b'});
+ const readsOf=id=>w.calls.filter(c=>c.path===`/source/shopping-list/${id}`).length;
+ const a=await w.mount(),readsA=readsOf('team-shop');
+ await typed(a,'transcript','番茄参考三公斤');await preview(a);
+ w.sources.set('team-shop',{content:setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:4,unit:'kg'}),commit:'f'.repeat(40),blobSha:'saved-elsewhere-team-shop'});
+ const held=w.hold(call=>call.path==='/source/shopping-list/team-shop');
+ action(a,'confirm').click();await flush();
+ assert.equal(readsOf('team-shop'),readsA+1,'the refused list is read again, and that reading is on its way');
+ w.leave();const b=await w.mount(other),readsB=readsOf(other);
+ failures=1;held.release();await flush();
+ assert.equal(readsOf(other),readsB,'the other list is not read for it');
+ assert.equal(node(b,'data-reference-reread','true'),undefined,'nothing of the refused list is said on the other list');
+ w.leave();
+ const back=await w.mount('team-shop');await flush();
+ // The page back on the list holds the older one still: it reads the list itself, once, and then holds it as it was saved.
+ assert.equal(readsOf('team-shop'),readsA+2,'the page that holds the refused list reads it itself');
+ const row=node(back,'data-reference',tomato.ingredientRef);
+ assert.ok(row,'the row is shown');assert.match(row.textContent,/本次参考 4 千克/,'the row shows what the other window saved');
+ assert.equal(node(back,'data-reference-reread','true'),undefined,'nothing is left for the cook to read again');
+ assert.doesNotMatch(back.textContent,/没能重新读取/);
+ await typed(back,'transcript','番茄参考三公斤');await preview(back);
+ assert.equal(action(back,'confirm').disabled,false,'a new draft is previewed against it at the first try');
+ w.cleanup();
+});
+
+test('a list a refusal found older, when the reading back of it fails with the cook back on the list: the page says it still holds the older one, the list is read again from it, and a new draft is confirmed at the first try',async()=>{
+ // Sol's sixth review, item P2, on a reading back that fails after the cook is back: the answer cannot be waited for
+ // any more, so the page offers to read the list again, and nothing is confirmed until it has been.
+ const catalog=()=>inputs(A),service=referenceService({catalog}),real=service.serve;let failures=0;
+ const w=await setup({lang:'zh',serve:args=>failures&&args.call.method==='GET'&&args.url.pathname==='/source/shopping-list/team-shop'?(failures--,args.failure(503,'unavailable')):real(args)});
+ w.served=service.served;w.service=service;
+ const tomato=rowNamed('番茄'),other='team-shop-b';
+ w.sources.set(other,{content:core.createShoppingList(other,{sourceRevision:A,selection},inputs(A),'2'),commit:'e'.repeat(40),blobSha:'initial-b'});
+ const readsOf=id=>w.calls.filter(c=>c.path===`/source/shopping-list/${id}`).length;
+ const a=await w.mount(),readsA=readsOf('team-shop');
+ await typed(a,'transcript','番茄参考三公斤');await preview(a);
+ w.sources.set('team-shop',{content:setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:4,unit:'kg'}),commit:'f'.repeat(40),blobSha:'saved-elsewhere-team-shop'});
+ const held=w.hold(call=>call.path==='/source/shopping-list/team-shop');
+ action(a,'confirm').click();await flush();
+ w.leave();await w.mount(other);const readsB=readsOf(other);w.leave();
+ const back=await w.mount('team-shop');await flush();
+ failures=1;held.release();await flush();
+ // The reading failed on the page shown: it says the list it holds is the older one, offers to read it, and confirms nothing.
+ assert.match(node(back,'data-reference-reread','true')?.textContent??'',/清单在别处改过，页面没能重新读取。读回之前不能再确认；请重新读取。/,'the page says what is so and what to do');
+ assert.doesNotMatch(back.textContent,/本次参考 4 千克/,'the page still shows the list as it read it before');
+ assert.equal(action(back,'confirm').disabled,true);
+ assert.equal(readsOf('team-shop'),readsA+1,'the page does not ask over and over by itself');
+ assert.equal(readsOf(other),readsB,'the other list is not read for it');
+ await click(back,action(back,'reread'),'read the list again');
+ assert.equal(node(back,'data-reference-reread','true'),undefined);
+ assert.match(back.textContent,/本次参考 4 千克/,'the row shows what the other window saved');
+ assert.equal(readsOf('team-shop'),readsA+2,'the list is read once more, from the page shown');
+ await typed(back,'transcript','番茄参考三公斤');await preview(back);
+ assert.equal(action(back,'confirm').disabled,false,'a new draft is previewed against it at the first try');
+ await click(back,action(back,'confirm'),'confirm');
+ assert.deepEqual([confirms(w).length,w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,readsOf(other),w.sources.get(other).blobSha],
+  [2,3,readsB,'initial-b']);
+ w.cleanup();
+});
+
+test('a list a refusal found older, when the reading back of it fails under the cook: the page says it still holds the older one, confirms nothing from it, and the list is read again from it',async()=>{
+ // Sol's sixth review, item P2, on a reading back that fails where the refusal was seen: the page does not wait for an
+ // answer that is not coming, and does not ask over and over by itself.
+ const catalog=()=>inputs(A),service=referenceService({catalog}),real=service.serve;let failures=0;
+ const w=await setup({lang:'zh',serve:args=>failures&&args.call.method==='GET'&&args.url.pathname==='/source/shopping-list/team-shop'?(failures--,args.failure(503,'unavailable')):real(args)});
+ w.served=service.served;w.service=service;
+ const tomato=rowNamed('番茄'),readsOf=id=>w.calls.filter(c=>c.path===`/source/shopping-list/${id}`).length;
+ const a=await w.mount(),readsA=readsOf('team-shop');
+ await typed(a,'transcript','番茄参考三公斤');await preview(a);
+ w.sources.set('team-shop',{content:setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:4,unit:'kg'}),commit:'f'.repeat(40),blobSha:'saved-elsewhere-team-shop'});
+ failures=1;action(a,'confirm').click();await flush();
+ assert.equal(readsOf('team-shop'),readsA+1,'the refused list is read again, and that reading fails');
+ assert.match(node(a,'data-reference-reread','true')?.textContent??'',/清单在别处改过，页面没能重新读取。读回之前不能再确认；请重新读取。/,'the page says what is so and what to do');
+ assert.doesNotMatch(a.textContent,/本次参考 4 千克/,'the page still shows the list as it read it before');
+ assert.equal(action(a,'confirm').disabled,true);
+ assert.equal(readsOf('team-shop'),readsA+1,'the page does not ask over and over by itself');
+ await click(a,action(a,'reread'),'read the list again');
+ assert.equal(node(a,'data-reference-reread','true'),undefined);
+ assert.match(a.textContent,/本次参考 4 千克/,'the row shows what the other window saved');
+ await typed(a,'transcript','番茄参考三公斤');await preview(a);
+ assert.equal(action(a,'confirm').disabled,false,'a new draft is previewed against it at the first try');
+ assert.equal(confirms(w).length,1,'nothing more was confirmed until the list was read');
+ w.cleanup();
+});

@@ -372,12 +372,17 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // its way, or none. A page of its own that was left meanwhile cannot make the answer void: the cook who is back on the
    // list by then gets it there. Another list held meanwhile is neither read nor touched, and when the answer finds one
    // held, this list is read by the next page that holds it.
-   const reread=form.refreshSavedDocument(routeId);
-   if(!await reread){if(requestHeld()&&!live())reference.older=true;return;}
+   let reread=false,failed=false;
+   try{reread=await form.refreshSavedDocument(routeId);}catch{failed=true;}
    if(!requestHeld())return;
-   reference.template=null;reference.unread=null;reference.older=false;
+   if(reread){reference.template=null;reference.unread=null;reference.older=false;return;}
+   // Not adopted. The list is still the older one when another list is held now, and when the reading itself failed
+   // (given up after its time, or the network down), whether the cook is away or on this very page: nothing is
+   // confirmed from the older one. The next page that holds this list reads it itself; a page of it that is shown
+   // now says so and offers to read it again.
+   if(!live()||failed)reference.older=true;
   }
-  /** The saved list is read again after a confirm this page could not read back, or after a refusal that found it older while no page held this list. Until it is, nothing more is confirmed. */
+  /** The saved list is read again after a confirm this page could not read back, or after a refusal that found it older while another list was held or the reading back of it failed. Until it is, nothing more is confirmed. */
   async function rereadSaved(){
    // Read for the list document, as after a refusal: a page of the list left while the answer is on its way does not make
    // it void. The cook back on the list by then gets it there; another list held meanwhile is neither read nor touched,

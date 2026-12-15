@@ -42,6 +42,7 @@ const words={
  noRow:['没有说是哪一行','No row was named','Не вказано, який рядок'],
  anotherRow:['另选一行','Choose another row','Обрати інший рядок'],
  notReread:['已保存，但页面没能重新读取清单。读回之前不能再确认；请重新读取。','Saved, but this page could not read the list back. Nothing more is confirmed until it is read; read it again.','Збережено, але сторінка не змогла повторно прочитати список. Нічого більше не підтверджується, доки він не буде прочитаний; прочитайте його знову.'],
+ notRereadOlder:['清单在别处改过，页面没能重新读取。读回之前不能再确认；请重新读取。','The list was changed elsewhere and this page could not read it again. Nothing more is confirmed until it is read; read it again.','Список було змінено в іншому місці, а ця сторінка не змогла прочитати його знову. Нічого більше не підтверджується, доки він не буде прочитаний; прочитайте його знову.'],
  reread:['重新读取清单','Read the list again','Прочитати список знову'],
  notSaved:['还没有保存这份清单；先保存清单，再口述或填写参考量。','This list is not saved yet. Save it before dictating or typing references.','Список ще не збережено. Збережіть його, а потім диктуйте або вводьте значення.'],
  manualInvalid:['手填要选一行；设为时要填正数和单位。','Choose a row; to set a value, give a positive number and a unit.','Виберіть рядок; щоб встановити значення, дайте додатне число й одиницю.'],
@@ -157,7 +158,7 @@ export interface ReferencePanelState{
  saved:{count:number;replayed:boolean}|null;
  /** The service saved the request, but this page could not read the list back. Nothing more is confirmed until it is. */
  unread:{count:number;replayed:boolean}|null;
- /** A confirm of this list was refused because the service holds a newer saved list, while no page held this list to read it again. The next page of this list reads it, and nothing more is confirmed until it has. */
+ /** A confirm of this list was refused because the service holds a newer saved list, and the list was not read again: no page held this list when the refusal came, or the reading back of it failed. The next page of this list reads it itself, or a page of it shown says so and offers to; nothing more is confirmed until it has. */
  older:boolean;
 }
 /** A confirm on its way or unanswered, with the revision of the draft it was cut from. */
@@ -265,8 +266,10 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  if(state.previewError)box.append(h('p',{class:'tm-error',role:'alert','data-reference-error':'true'},apiMessage(state.previewError,lang)));
  if(state.saved)box.append(h('p',{role:'status','data-reference-saved':'true'},savedText(state.saved.count,lang),state.saved.replayed?` ${t('replayed')}`:''));
  // The service saved the last confirm, but this page could not read the list back. The answer stands; the list is read again before anything more is confirmed.
- if(state.unread){
-  box.append(h('p',{role:'status','data-reference-reread':'true'},t('notReread')));
+ // So with a list a refusal found older, when the reading back of it is not on its way now: the page shown holds the
+ // older one still, and the cook can read it again from here. While the page reads it itself, nothing is said.
+ if(state.unread||(state.older&&!busy)){
+  box.append(h('p',{role:'status','data-reference-reread':'true'},state.unread?t('notReread'):t('notRereadOlder')));
   const reread=button(t('reread'),options.onReread,'reread');reread.disabled=busy;box.append(reread);
  }
 
