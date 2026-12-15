@@ -77,21 +77,24 @@ export class LocalRepository {
   compare(base, head) {
     return this.git(['rev-list', '--reverse', base+'..'+head, '--']).trim().split(/\s+/).filter(Boolean).map(ref => this.getCommit(ref));
   }
-  // What each path was at each of a batch of commits: the blob's sha, or null where that commit has no such file.
+  // What each path was at each of a batch of commits, each commit asked only for the paths named for it: the blob's sha, or
+  // null where that commit has no such file.
   // Only a regular file (mode 100644) counts, as everywhere the repository is read; a link, an executable or a
   // submodule at that path is null. A commit outside the history of ref is left out. One listing gives reachability and
   // every root tree; the trees below are read one level per git call, so the number of calls does not grow with the
   // commits asked about. Reading each commit on its own (ls-tree, merge-base) costs a process per commit, which is more
   // than a minute for a few thousand records.
-  filesAt(ref, commits, paths) {
+  filesAt(ref, wanted) {
     const history = new Map(this.git(['log', '--format=%H%x09%T', ref, '--']).trim().split('\n').map(row => row.split('\t')));
     const result = new Map();
     let level = [];
-    const wanted = [...new Set(paths)];
-    for (const sha of new Set(commits)) {
+    // Each commit asks only for the paths named for it: the pairs followed are the ones asked about, never every commit
+    // against every path. Crossing them costs memory the local Worker does not have at the supported size (21,000 commits
+    // and 1,800 dishes are 37.8 million pairs).
+    for (const [sha, paths] of wanted) {
       if (!/^[0-9a-f]{40}$/.test(sha) || !history.has(sha)) continue;
       result.set(sha, new Map());
-      for (const path of wanted) level.push({sha, path, tree:history.get(sha)});
+      for (const path of new Set(paths)) level.push({sha, path, tree:history.get(sha)});
     }
     const trees = new Map();
     for (let depth = 0; level.length; depth++) {

@@ -8,7 +8,7 @@ import { keepOriginal } from './mac-local/source-video.mjs';
 import { tmpdir } from 'node:os';
 import { LocalRepository } from './mac-local/local-repository.mjs';
 
-test('filesAt answers what each path was at each of a batch of commits, the same as git, in a number of git calls that does not grow with the commits', t => {
+test('filesAt answers, for each commit, the paths named for it, the same as git, in a number of git calls that does not grow with the commits', t => {
   const dir = mkdtempSync(join(tmpdir(), 'canteen-local-files-'));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
   mkdirSync(join(dir, 'repository')); mkdirSync(join(dir, 'published')); symlinkSync('published', join(dir, 'current'));
@@ -32,11 +32,14 @@ test('filesAt answers what each path was at each of a batch of commits, the same
   repo.git = (...args) => { calls++; return invoke(...args); };
   const commits = Array.from({length: 30}, (_, i) => git('rev-parse', `HEAD~${29 - i}`));
   const paths = ['data/dishes/curry.json', 'data/menu-plans/week.json', 'data/extra/nested/new.json', 'data/cooking-logs', 'data/nothing.json', 'data/link.json', 'data/tool.json'];
-  const out = repo.filesAt(git('rev-parse', 'HEAD'), [...commits, commits[0], 'a'.repeat(40), 'not-a-commit'], paths);
+  // Each commit names its own paths: odd commits all of them (one twice), even commits two of them in another order.
+  const wanted = new Map(commits.map((commit, i) => [commit, i % 2 ? [...paths, paths[0]] : [paths[2], paths[0]]]));
+  const out = repo.filesAt(git('rev-parse', 'HEAD'), new Map([...wanted, ['a'.repeat(40), paths], ['not-a-commit', paths]]));
   assert.equal(out.size, 30, 'every commit of the history is answered once; an unknown or malformed sha is left out');
   // What git itself says is at that path, as a regular file
   const at = (commit, path) => /^100644 blob ([0-9a-f]{40})\t/.exec(git('ls-tree', commit, '--', path))?.[1] ?? null;
-  for (const commit of commits) for (const path of paths) assert.equal(out.get(commit).get(path), at(commit, path), `${commit.slice(0, 7)} ${path}`);
+  for (const [commit, asked] of wanted) for (const path of asked) assert.equal(out.get(commit).get(path), at(commit, path), `${commit.slice(0, 7)} ${path}`);
+  assert.deepEqual([out.get(commits[4]).size, out.get(commits[29]).size], [2, paths.length], 'a commit is answered only for the paths named for it, each once');
   assert.equal(out.get(commits[4]).get(paths[0]), git('rev-parse', `${commits[4]}:data/dishes/curry.json`));
   assert.equal(out.get(commits[16]).get(paths[2]), null, 'the file removed at commit 9 is absent before it was added');
   assert.deepEqual([out.get(commits[29]).get('data/link.json'), out.get(commits[29]).get('data/tool.json')], [null, null], 'a link or an executable is not a file here, as everywhere else the repository is read');

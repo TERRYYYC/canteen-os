@@ -507,7 +507,7 @@ test('原确认那一版已不在历史可达范围：历史条目照常列出�
   assert.deepEqual((await exportAll(env)).body.records.map((record) => [record.recipeKey, record.status, record.name?.zh]), [[KEY_A, 'done', '现名咖喱']]);
 });
 
-test('仓库的一批回答：各条路径在各个提交上是什么，不在历史里的提交不出现，那一版没有的文件是 null', async () => {
+test('仓库的一批回答：各条路径在各个提交上是什么，每个提交只答它点名的路径；不在历史里的提交不出现，那一版没有的文件是 null', async () => {
   const { repo, files, env, revision: r0 } = setup();
   const renamed = { ...files, [`data/dishes/${kb(A, 1)}.json`]: JSON.stringify(knowledgeDish('改名咖喱', A, 1)), 'data/extra/new.json': '{}' };
   const r1 = repo.commit(renamed);
@@ -518,7 +518,7 @@ test('仓库的一批回答：各条路径在各个提交上是什么，不在�
   const other = repo.commit({ ...files });
   const client = new GitHubClient({ repo: REPO, branch: 'main', apiBase: API, token: 'pat-not-a-real-token', fetch: (input, init) => env.__fetch(input, init) });
   const paths = [`data/dishes/${kb(A, 1)}.json`, 'data/extra/new.json', planPath()];
-  const out = await client.filesAt(kept, [r1, r0, r1, other, 'f'.repeat(40)], paths);
+  const out = await client.filesAt(kept, new Map([[r1, paths], [r0, [...paths, paths[0]]], [other, paths], ['f'.repeat(40), paths]]));
   assert.deepEqual([...out.keys()].sort(), [r0, r1].sort(), '历史里的提交都在，别的线上的和不存在的不在');
   assert.equal(out.get(r1).get(paths[0]), gitBlobSha(Buffer.from(renamed[paths[0]])), '那一版上的文件');
   assert.equal(out.get(r0).get(paths[0]), gitBlobSha(Buffer.from(files[paths[0]])), '另一版上是另一份文件');
@@ -530,8 +530,9 @@ test('仓库的一批回答：各条路径在各个提交上是什么，不在�
     { path: 'run', mode: '100755', type: 'blob', sha: 'r'.repeat(40) }, { path: 'file', mode: '100644', type: 'blob', sha: 'f'.repeat(40) }];
   const asked = [];
   const stub = { isAncestor: async () => true, getCommit: async () => ({ treeSha: 'root' }), getTree: async (sha, recursive) => { asked.push([sha, recursive]); return listing; } };
-  const modes = await GitHubClient.prototype.filesAt.call(stub, 'h'.repeat(40), ['c'.repeat(40), 'c'.repeat(40)], ['link', 'run', 'file', 'data/file', 'data/link']);
-  assert.deepEqual([...modes].map(([commit, files]) => [commit[0], [...files]]), [['c', [['link', null], ['run', null], ['file', 'f'.repeat(40)], ['data/file', 'f'.repeat(40)], ['data/link', null]]]]);
+  const modes = await GitHubClient.prototype.filesAt.call(stub, 'h'.repeat(40), new Map([['c'.repeat(40), ['link', 'run', 'file', 'data/file', 'data/link', 'file']], ['d'.repeat(40), ['file']]]));
+  assert.deepEqual([...modes].map(([commit, files]) => [commit[0], [...files]]), [['c', [['link', null], ['run', null], ['file', 'f'.repeat(40)], ['data/file', 'f'.repeat(40)], ['data/link', null]]], ['d', [['file', 'f'.repeat(40)]]]],
+    '每个提交只答它点名的路径，点重的答一次');
   assert.deepEqual(asked, [['root', false], ['sub', false]], '只逐层列不递归的树，同一个提交不重复问');
 });
 
@@ -550,19 +551,59 @@ test('历史条目和导出逐条的「确认当时那一版」各一次批量�
     [`data/dishes/${kb(A, 1)}.json`]: JSON.stringify(knowledgeDish('现名咖喱', A, 1)), [`data/dishes/${kb(B, 1)}.json`]: JSON.stringify(knowledgeDish('现名羊腩', B, 1)),
     [LOG]: repo.fileText(LOG) });
   const asked = { filesAt: 0, isAncestor: 0, resolveCommit: 0, getTree: 0 };
+  const askedPaths = [];
   // 只数端点自己问仓库的次数；filesAt 里面怎么问不在这里数。getTree 数到的是 head 那一棵（读记录文件用），每个请求一次。
   env.LOCAL_REPOSITORY = new Proxy(env.LOCAL_REPOSITORY, { get(target, key) {
     const value = target[key];
     if (typeof value !== 'function') return value;
-    return (...args) => { if (key in asked) asked[key] += 1; return value.apply(target, args); };
+    return (...args) => { if (key in asked) asked[key] += 1; if (key === 'filesAt') askedPaths.push(args[1]); return value.apply(target, args); };
   } });
   const view = await read(env);
   assert.deepEqual(view.body.offMenu.map((item) => [item.record.date, item.record.mealType, item.name?.zh, item.planBlobSha]),
     [['2026-12-14', 'lunch', '汤咖喱', planBlob], ['2026-12-14', 'dinner', '古法羊腩煲', planBlob], ['2026-12-15', 'lunch', '汤咖喱', planBlob]], '三条历史条目各是确认当时的名字，带着那一版计划的指纹');
   assert.deepEqual(asked, { filesAt: 1, isAncestor: 0, resolveCommit: 0, getTree: 1 }, '视图把三个版本一次交给仓库，自己不逐条问可达');
+  const dishA = `data/dishes/${kb(A, 1)}.json`, dishB = `data/dishes/${kb(B, 1)}.json`;
+  assert.deepEqual(askedPaths, [new Map([[revisions[0], [planPath(), dishA]], [revisions[1], [planPath(), dishB]], [revisions[2], [planPath(), dishA]]])],
+    '每个版本只问它这一版确认过的菜和这份计划：不是三个版本各问两道菜');
   assert.deepEqual((await exportAll(env)).body.records.map((record) => [record.date, record.mealType, record.name?.zh, record.planRevision]),
     [['2026-12-14', 'lunch', '汤咖喱', r0], ['2026-12-14', 'dinner', '古法羊腩煲', revisions[1]], ['2026-12-15', 'lunch', '汤咖喱', revisions[2]]], '导出逐条是原确认的提交和当时的名字');
   assert.deepEqual(asked, { filesAt: 2, isAncestor: 0, resolveCommit: 0, getTree: 2 }, '导出同样只多问一次：三条记录的版本一批带走');
+  assert.deepEqual(askedPaths[1], new Map([[revisions[0], [dishA]], [revisions[1], [dishB]], [revisions[2], [dishA]]]), '导出同样：每个版本只问自己那一道菜，三对，不是六对');
+});
+
+test('同一版上确认的多道菜、一条记录带多个引用：这一版上要读的路径一次问齐，历史条目和导出逐条仍是确认当时的名字', async () => {
+  const plan = { schemaVersion: '3', name: { zh: '第 50 周菜单' }, meals: [
+    { date: '2026-12-14', mealType: 'lunch', dishRef: kb(A, 1), plannedServings: 20 },
+    { date: '2026-12-14', mealType: 'lunch', dishRef: kb(A, 2), plannedServings: 25 },
+    { date: '2026-12-14', mealType: 'dinner', dishRef: kb(B, 1) },
+  ] };
+  const { repo, files, env, revision: r0, planBlob } = setup(plan);
+  const first = await markFirst(env);                                    // 午餐两行并成一格，两个引用都记下，依据 r0
+  assert.deepEqual(stored(repo).records[0].refs.map((ref) => ref.dishRef), [kb(A, 1), kb(A, 2)]);
+  // 计划没变，晚餐这一笔仍以 r0 为依据：同一版上两条记录、三份菜谱
+  const dinner = await write(env, change({ mealType: 'dinner', dishRef: kb(B, 1) }), { 'If-Match': first.body.blobSha });
+  assert.equal(dinner.status, 200, JSON.stringify(dinner.body));
+  assert.deepEqual(stored(repo).records.map((record) => record.planRevision), [r0, r0], '两条记录依据同一版');
+  // 三份菜谱都改名并换出菜单，记录原样留下
+  repo.commit({ ...files, [planPath()]: JSON.stringify({ ...plan, meals: [meal('2026-12-14', 'lunch', 'tomato-egg-stir-fry')] }),
+    [`data/dishes/${kb(A, 1)}.json`]: JSON.stringify(knowledgeDish('现名咖喱一', A, 1)), [`data/dishes/${kb(A, 2)}.json`]: JSON.stringify(knowledgeDish('现名咖喱二', A, 2)),
+    [`data/dishes/${kb(B, 1)}.json`]: JSON.stringify(knowledgeDish('现名羊腩', B, 1)), [LOG]: repo.fileText(LOG) });
+  const asked = { filesAt: 0, isAncestor: 0, resolveCommit: 0, getTree: 0 };
+  const askedPaths = [];
+  env.LOCAL_REPOSITORY = new Proxy(env.LOCAL_REPOSITORY, { get(target, key) {
+    const value = target[key];
+    if (typeof value !== 'function') return value;
+    return (...args) => { if (key in asked) asked[key] += 1; if (key === 'filesAt') askedPaths.push(args[1]); return value.apply(target, args); };
+  } });
+  const curries = [`data/dishes/${kb(A, 1)}.json`, `data/dishes/${kb(A, 2)}.json`], lamb = `data/dishes/${kb(B, 1)}.json`;
+  const view = await read(env);
+  assert.deepEqual(view.body.offMenu.map((item) => [item.record.mealType, item.name?.zh, item.planBlobSha]),
+    [['lunch', '汤咖喱', planBlob], ['dinner', '古法羊腩煲', planBlob]], '两条历史条目各是确认当时的名字，带着那一版计划的指纹');
+  assert.deepEqual(askedPaths, [new Map([[r0, [planPath(), ...curries, lamb]]])], '同一版上两条记录的三份菜谱和这份计划一次问齐：漏了哪一份，哪一条就成了现名');
+  assert.deepEqual(asked, { filesAt: 1, isAncestor: 0, resolveCommit: 0, getTree: 1 }, '视图只问一次');
+  assert.deepEqual((await exportAll(env)).body.records.map((record) => [record.mealType, record.name?.zh]), [['lunch', '汤咖喱'], ['dinner', '古法羊腩煲']], '导出逐条是确认当时的名字');
+  assert.deepEqual(askedPaths[1], new Map([[r0, [...curries, lamb]]]), '导出同样一次问齐，不带计划文件');
+  assert.deepEqual(asked, { filesAt: 2, isAncestor: 0, resolveCommit: 0, getTree: 2 }, '导出只多问一次');
 });
 
 test('更新引用重试时计划已被别人改掉：在新提交上重新核对，迟到的勾选不落盘', async () => {

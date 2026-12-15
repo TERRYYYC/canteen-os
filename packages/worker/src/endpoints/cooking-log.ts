@@ -189,6 +189,9 @@ async function recordName(
 
 /**
  * 记录所说的那些版本，一次问清：哪些版本还在 head 的历史里，那一版上各道菜的菜谱文件（和 beside 里点名的文件）各是哪个 blob。
+ * 每个版本只问它这一版实际要读的路径：在这一版上确认过的各条记录的各个固定引用的菜谱（beside 的文件每个版本都附上）。
+ * 不把所有版本和所有菜谱交叉配对：合同上限内 21,000 个版本、1,800 道菜是 3,780 万对，本机 Worker 的堆撑不住，导出没有应答。
+ * 同一版确认过多道菜、一条记录带多个引用的，这一版上的路径都归齐，取名时依次找得到，一个不漏。
  * 逐条看历史行和导出行都要「确认当时那一版」，而多年记录有几千条：仓库适配器一批回答（本机适配器固定开几次 git），
  * 逐条去问在 104 周、4,368 条记录上要两分钟，网页等不了。
  */
@@ -204,9 +207,13 @@ async function confirmationHistory(
    */
   name(record: CookingRecord): Promise<I18nString | null>;
 }> {
-  const revisions = [...new Set(records.map((record) => record.planRevision))];
-  const paths = [...new Set([...beside, ...records.flatMap((record) => record.refs.map((ref) => dishFile(ref.dishRef)))])];
-  const files = await gh.filesAt(head, revisions, paths);
+  const wanted = new Map<string, Set<string>>();
+  for (const record of records) {
+    let paths = wanted.get(record.planRevision);
+    if (!paths) wanted.set(record.planRevision, (paths = new Set(beside)));
+    for (const ref of record.refs) paths.add(dishFile(ref.dishRef));
+  }
+  const files = await gh.filesAt(head, new Map([...wanted].map(([revision, paths]) => [revision, [...paths]])));
   return {
     blob: (record, path) => files.get(record.planRevision)?.get(path) ?? null,
     async name(record) {
