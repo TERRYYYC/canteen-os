@@ -76,12 +76,20 @@ export interface WeeklyState {
    * A replay, or the draw a changed setting starts, is running on a copy of the state: the week shown stays as it is
    * until it is done. `base` is the seed of the code's last whole draw, which a changed setting made meanwhile draws
    * from. `carried` is the dishes turned down that a draw still under way took from the week on the page, which a second
-   * change made before it finishes draws from too; a dish let back since is not on it.
+   * change made before it finishes draws from too; a dish let back since is not on it. `want` is the settings the cook
+   * chose with that change: until the week drawn for them is put on the page, the page keeps the settings its week was
+   * drawn with, and every step the cook makes meanwhile is made on that week.
    */
-  pending?:{turn:number;base:string;carried?:string[]};
+  pending?:{turn:number;base:string;carried?:string[];want?:Settings};
   seedInput:string;
   /** The cook's latest press. A replay or a redraw begun before a later press is left where that press put the week. */
   turn:number;
+  /**
+   * The code shown before the changed setting that drew the week shown, when the cook made steps after that draw
+   * which the draw started again: a code typed in that begins with it belongs to the line before, and its locks hold
+   * from the points they had on it (`was`). Nothing when no such draw is the origin of the week shown.
+   */
+  redrawn?:string;
   /** Why the code typed into the field was not used: longer than the field takes, neither a code nor a seed, or a check of a dish its steps drew did not finish. */
   codeFault?:'long'|'unreadable'|'unchecked';
   pool?:WeeklyCandidate[];
@@ -113,6 +121,9 @@ export interface WeeklyState {
   /** The latest team catalog could not be read after fixing: nothing reached the draft. */
   catalogFailed?:boolean;
 }
+/** The settings a week is drawn with. */
+type Settings=Pick<WeeklyState,'days'|'meals'|'dishes'|'meat'|'vegetable'>;
+const settingsOf=(state:Settings):Settings=>({days:state.days,meals:state.meals,dishes:state.dishes,meat:state.meat,vegetable:state.vegetable});
 /** A planned dish whose menu snapshot is not the one the Worker verifies for its version. */
 const MISMATCH=Symbol('snapshot-mismatch');
 
@@ -132,8 +143,12 @@ const STEPS='.',DRAW='~';
 const isCode=(typed:string)=>typed.includes(STEPS)||typed.includes(DRAW);
 /** Whether steps can be written after a code: after a seed the page drew itself, alone or with its steps. After another typed seed they cannot be told from the seed. */
 const native=(code:string)=>isCode(code)?readCode(code)!==undefined:NATIVE.test(code);
-/** A lock with the code shown when the cook made it: on a replay it holds from after the steps it was made after. */
-type Lock=WeeklyPin&{after:string};
+/**
+ * A lock with the point it holds from on a replay: after the step `after`, the code shown when the cook made it. A
+ * changed setting draws its week with every lock holding from the first dish of the draw it starts at, and `after`
+ * then becomes the step before that draw; `was` keeps the point the lock had before, for a code of the line before.
+ */
+type Lock=WeeklyPin&{after:string;was?:string};
 const idOf=(key:string,version:number)=>`${key}@${version}`;
 
 export function newSeed():string {
@@ -237,12 +252,20 @@ function drawWeek(host:WeeklyHost,state:WeeklyState,seed:string):void{
 function restoreDishes(host:WeeklyHost,state:WeeklyState):void{
   state.keep=pinsOf(state.result);state.exclude=[];refresh(host,state);
 }
-/** The last whole draw of a code: its seed and the code up to it. A changed setting draws from it again. */
-function lastDraw(code:string):{seed:string;through:string}|undefined {
-  const steps=readCode(code);
-  for(let i=(steps?.length??0)-1;i>=0;i--){const step=steps?.[i];if(step?.kind==='reroll')return step;}
-  return undefined;
+/**
+ * The last whole draw of a code: its seed, the code up to it, and the code before it (`start`), from whose end on the
+ * draw holds every lock. A changed setting draws from it again.
+ */
+function lastDraw(code:string):{seed:string;through:string;start:string}|undefined {
+  const steps=readCode(code);let last:{seed:string;through:string;start:string}|undefined,start='';
+  for(const step of steps??[]){if(step.kind==='reroll')last={seed:step.seed,through:step.through,start};start=step.through;}
+  return last;
 }
+/**
+ * The locks for the week a changed setting drew, which starts at the whole draw after `start`: on this line each holds
+ * from `start` on, and keeps the point it had before in `was` for the line before.
+ */
+const heldFrom=(start:string,locks:Lock[]):Lock[]=>locks.map(lock=>({...lock,after:start,...(lock.was===undefined?{was:lock.after}:{})}));
 /**
  * Where a dish the cook may draw again is on the week shown, on any meal of the plan; undefined when it is not on it.
  * Its line is one figure, as in the code.
@@ -266,7 +289,7 @@ async function settled(host:WeeklyHost,state:WeeklyState):Promise<boolean> {
 /**
  * Draws a whole draw of a code with the settings as they are now, the way a replay starts, and lets its checks finish.
  * False when nothing was drawn, or, for a replay, when a check did not finish: a step of a replay is made on a week
- * known to go on a menu, while the draw of a changed setting goes on and says which dishes are not checked yet.
+ * known to go on a menu, while the draw of a changed setting goes on, and the page then says that a check did not finish.
  */
 async function drawWhole(host:WeeklyHost,state:WeeklyState,first:{seed:string;through:string},replay=false):Promise<boolean> {
   state.code=first.through;state.exclude=[];
@@ -287,17 +310,18 @@ async function drawWhole(host:WeeklyHost,state:WeeklyState,first:{seed:string;th
 const copy=(state:WeeklyState):WeeklyState=>({...state,locks:state.locks.map(lock=>({...lock})),keep:[...state.keep],exclude:[...state.exclude],
   checks:new Map(state.checks),unfixable:new Map(state.unfixable),versions:new Map(state.versions),verifying:undefined,checkError:undefined,pending:undefined});
 /** What a run on a copy may put on the page. The checks under way and the count of presses stay the page's own. */
-const PUT=['code','seed','pool','versions','loading','error','result','basis','locks','keep','exclude','checks','unfixable','checkError','failures','changed','stale'] as const;
+const PUT=['code','seed','pool','versions','loading','error','result','basis','locks','keep','exclude','checks','unfixable','checkError','failures','changed','stale','redrawn'] as const;
 /**
  * Runs a replay, or the draw a changed setting starts, on a copy of the state, and puts the week it drew on the page
  * when no press or input has come since. One that could not be carried out, or was set aside by a later press,
  * leaves the week, the locks and the code as they are; one whose check did not finish is `unchecked`. `base`, the seed
  * of the code's last whole draw, is on the state while it runs: a changed setting made meanwhile draws from it, as it
- * does from the week on the page. `carried` is kept with it for a second change made before it is done.
+ * does from the week on the page. `carried` is kept with it for a second change made before it is done. The settings
+ * a changed setting chose (`want`) are put on the page with the week drawn for them, not before.
  */
-async function aside(host:WeeklyHost,state:WeeklyState,base:string,run:(work:WeeklyState)=>Promise<boolean>,carried:readonly string[]=[]):Promise<'drawn'|'failed'|'unchecked'|'set aside'> {
+async function aside(host:WeeklyHost,state:WeeklyState,base:string,run:(work:WeeklyState)=>Promise<boolean>,carried:readonly string[]=[],want?:Settings):Promise<'drawn'|'failed'|'unchecked'|'set aside'> {
   const turn=state.turn,work=copy(state);
-  state.pending={turn,base,carried:[...carried]};host.repaint();
+  state.pending={turn,base,carried:[...carried],...(want?{want}:{})};host.repaint();
   try{
     // The checks under way finish first: the copy starts from what they say.
     while(state.verifying){if(turn!==state.turn||!host.live())return 'set aside';await new Promise<void>(resolve=>setTimeout(resolve,0));}
@@ -310,7 +334,7 @@ async function aside(host:WeeklyHost,state:WeeklyState,base:string,run:(work:Wee
       if(work.error!==undefined&&!work.pool){Object.assign(state,{error:work.error});return 'failed';}
       return work.checkError===undefined?'failed':'unchecked';
     }
-    Object.assign(state,Object.fromEntries(PUT.map(key=>[key,work[key]])),{pending:undefined});
+    Object.assign(state,Object.fromEntries(PUT.map(key=>[key,work[key]])),{pending:undefined},want);
     return 'drawn';
   }finally{
     if(state.pending?.turn===turn)state.pending=undefined;
@@ -319,17 +343,19 @@ async function aside(host:WeeklyHost,state:WeeklyState,base:string,run:(work:Wee
 }
 /**
  * Draws the week a plan code stands for, step by step from its first seed, the way the cook's clicks went: each step
- * on the week as it stands once its checks are over. A lock holds from after the steps it was made after: made on a
- * dish that a swap drew at its place, it must not hold that place when an earlier swap draws it again. False when a
- * step could not be made, or a check of the week it stands on did not finish; nothing of the run reaches the page.
+ * on the week as it stands once its checks are over. A lock holds from after the step it was made after, when that is
+ * a step of this code, read whole: made on a dish that a swap drew at its place, it must not hold that place when an
+ * earlier swap draws it again. One made after anything the code does not have holds from the first dish on, as it does
+ * on any other week; the figures of another seed that begins like the code are not a step of it. `old`: the code is of
+ * the line before the changed setting that drew the week shown, and each lock holds from the point it had there.
+ * False when a step could not be made, or a check of the week it stands on did not finish; nothing reaches the page.
  */
-async function replayCode(host:WeeklyHost,state:WeeklyState,code:string,steps:CodeStep[]):Promise<boolean> {
+async function replayCode(host:WeeklyHost,state:WeeklyState,steps:CodeStep[],old:boolean):Promise<boolean> {
   const first=steps[0];
   if(!first||first.kind!=='reroll')return false;
-  // The locks as the cook made them are what the page keeps. For this run alone each holds from after the steps it was
-  // made after, and one made after steps this code does not have holds from the first draw on, as it does on any other week.
-  const made=state.locks;
-  const locks=made.map(lock=>code.startsWith(lock.after)?lock:{...lock,after:''});
+  // The locks as the cook made them are what the page keeps; for this run alone each holds from its point on the line drawn.
+  const made=state.locks,after=new Set(steps.map(step=>step.through));
+  const locks=made.map(lock=>{const at=old&&lock.was!==undefined?lock.was:lock.after;return {...lock,after:after.has(at)?at:''};});
   const holding=(through:string)=>locks.filter(lock=>through.startsWith(lock.after));
   state.locks=holding('');
   if(!await drawWhole(host,state,first,true))return false;
@@ -359,7 +385,7 @@ const holdsLock=(result:WeeklyResult|undefined,lock:Lock)=>result?.slots.find(sl
   (entry.source==='suggested'||entry.source==='kept')&&!!entry.candidate&&entry.key===lock.key&&entry.candidate.version===lock.version&&(lock.role===undefined||lock.role===entry.role)
   &&(lock.fingerprint===undefined||lock.fingerprint===entry.candidate.judgment?.fingerprint));
 const fingerprint=(draft:AnyMenuPlan|null)=>JSON.stringify(draft?.meals.map(meal=>[meal.date,meal.mealType,meal.dishRef])??null);
-const templateOf=(state:WeeklyState)=>({dishes:state.dishes,soups:1,meat:state.meat,vegetable:state.vegetable});
+const templateOf=(state:Settings)=>({dishes:state.dishes,soups:1,meat:state.meat,vegetable:state.vegetable});
 /** The place a dish was shown at among the places of its role in its meal: a kept dish goes back there, and the two free dishes of a four-dish meal do not change places. */
 const placeShown=(slot:WeeklyResult['slots'][number],item:WeeklyItem)=>slot.items.slice(0,slot.items.indexOf(item)).filter(other=>other.role===item.role).length;
 const pinOf=(slot:WeeklyResult['slots'][number],item:WeeklyItem):WeeklyPin=>({date:slot.date,mealType:slot.mealType,key:item.key,version:item.candidate!.version,
@@ -524,7 +550,8 @@ async function generate(host:WeeklyHost,state:WeeklyState,seed:string):Promise<v
   catch(error){state.error=error;state.pool=undefined;state.versions=new Map();state.result=undefined;}
   finally{state.loading=false;}
   if(!host.live())return;
-  // Fresh recipes, fresh checks: what the Worker says now decides.
+  // Fresh recipes, fresh checks: what the Worker says now decides. A new code is a line of its own.
+  state.redrawn=undefined;
   state.seed=seed;state.code=state.exclude.length&&native(state.code)?joined(state.code,seed):seed;state.keep=[];state.failures=undefined;state.changed=undefined;state.stale=false;state.checks.clear();state.unfixable.clear();
   if(state.pool)refresh(host,state);
   host.repaint();
@@ -663,21 +690,29 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   // last whole draw, the cook's steps left out. A dish the cook turned down that comes out in that draw is turned down
   // again where it landed, so the code shown draws this week again; one that does not come out is not held any more.
   // A second change while the checks of the first still run carries the dishes turned down on to its own draw.
-  const redraw=()=>{
+  // The settings chosen become the page's with the week drawn for them, not before: until then the page keeps the
+  // settings its week was drawn with, and the locks keep the points they were made at. `then` draws on from that week,
+  // as 「换一版」 and 「生成建议」 pressed meanwhile ask.
+  const redraw=(want:Settings,then?:(work:WeeklyState)=>void|Promise<void>)=>{
     state.failures=undefined;state.changed=undefined;state.stale=false;
     // The seed of the last whole draw: of the week on the page, or of the code still being drawn for it.
     const shown=state.pool?lastDraw(state.code||state.seed):undefined,base=shown?.seed??state.pending?.base;
     if(!base){
-      // A seed that is not a code draws its week again as it is, the dishes turned down left out and the locks holding from the first dish.
-      state.keep=[];state.locks=state.locks.map(lock=>({...lock,after:''}));if(state.pool)refresh(host,state);return;
+      // A seed that is not a code draws its week again as it is, the dishes turned down left out. Nothing is under
+      // way then: the settings chosen are the page's at once, and the week shown is drawn with them, every lock
+      // holding from its first dish.
+      Object.assign(state,want);state.keep=[];state.redrawn=undefined;state.locks=heldFrom('',state.locks);
+      if(state.pool)refresh(host,state);
+      if(then)void Promise.resolve(then(state));return;
     }
+    // The code before this draw, and what its locks hold from in the week drawn: the first dish of the whole draw it starts at.
+    const before=state.redrawn??state.code,start=shown?.start??'';
     // Only the dishes turned down that still count: those of the week on the page, and those a draw still under way
     // took from it before its week was put there. One let back since is on neither list.
     const dishes=[...new Set([...(state.pending?.carried??[]),...state.exclude])];
     // The draw starts at that seed alone: the steps before it were made on the settings as they were.
     void aside(host,state,base,async work=>{
-      // The cook's locks held while this draw was made, from its first dish.
-      work.locks=work.locks.map(lock=>({...lock,after:''}));
+      Object.assign(work,want);
       if(!await drawWhole(host,work,{seed:base,through:base}))return false;
       for(const key of dishes){
         // A dish the cook turned down that this draw puts on the week is turned down again where it landed, on the
@@ -685,33 +720,51 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
         await settled(host,work);
         const at=placeOfDish(work,key);if(at)swapAt(host,work,at);      }
       await settled(host,work);
+      work.locks=heldFrom(start,work.locks);work.redrawn=before===work.code?undefined:before;
+      if(then){await then(work);await settled(host,work);}
       return true;
-    },dishes);
+    },dishes,want);
   };
+  // The settings chosen whose week is still under way.
+  const chosenNow=()=>state.pending?.want;
+  // A step the cook made on the week shown while the week of a changed setting was under way was made with the
+  // settings that week was drawn with; that week is then drawn again for the settings chosen, from the week as the
+  // step left it, and every lock as the cook made it.
+  const again=()=>{const want=chosenNow();if(want)redraw(want);};
   const toggle=(label:string,pressed:boolean,attrs:Record<string,string>,fn:()=>void)=>{
     const button=act(label,()=>{if(!host.live()||busy)return;fn();host.repaint();});
     button.setAttribute('aria-pressed',String(pressed));for(const [k,v] of Object.entries(attrs))button.setAttribute(k,v);
     button.disabled=busy;return button;
   };
 
+  // The settings the controls show: those of the week shown, or, while the week of a changed setting is under way, the
+  // ones chosen. A changed setting is chosen from what the controls show, one change on top of another.
+  const chosen=chosenNow()??state;
   const weekday=new Intl.DateTimeFormat(lang==='zh'?'zh-CN':lang==='uk'?'uk-UA':'en-GB',{weekday:'short',timeZone:'UTC'});
   const dayButtons=h('div',{class:'tm-weekly-days',role:'group','aria-label':L('日期','Days','Дні')},...days.map(day=>toggle(
-    `${weekday.format(new Date(`${day}T12:00:00Z`))} ${Number(day.slice(8))}`,state.days.includes(day),{'data-weekly-day':day,'aria-label':day,'data-focus':`weekly-day-${day}`},
-    ()=>{state.days=state.days.includes(day)?state.days.filter(d=>d!==day):[...state.days,day].sort();state.locks=state.locks.filter(lock=>state.days.includes(lock.date));redraw();})));
-  const mealButtons=h('div',{class:'tm-weekly-meals',role:'group','aria-label':L('餐次','Meals','Прийоми їжі')},...MEALS.map(meal=>toggle(text(lang,meal),state.meals.includes(meal),{'data-weekly-meal':meal,'data-focus':`weekly-meal-${meal}`},
-    ()=>{state.meals=state.meals.includes(meal)?state.meals.filter(m=>m!==meal):MEALS.filter(m=>m===meal||state.meals.includes(m));state.locks=state.locks.filter(lock=>state.meals.includes(lock.mealType));redraw();})));
+    `${weekday.format(new Date(`${day}T12:00:00Z`))} ${Number(day.slice(8))}`,chosen.days.includes(day),{'data-weekly-day':day,'aria-label':day,'data-focus':`weekly-day-${day}`},
+    ()=>{const next=settingsOf(chosen);next.days=next.days.includes(day)?next.days.filter(d=>d!==day):[...next.days,day].sort();state.locks=state.locks.filter(lock=>next.days.includes(lock.date));redraw(next);})));
+  const mealButtons=h('div',{class:'tm-weekly-meals',role:'group','aria-label':L('餐次','Meals','Прийоми їжі')},...MEALS.map(meal=>toggle(text(lang,meal),chosen.meals.includes(meal),{'data-weekly-meal':meal,'data-focus':`weekly-meal-${meal}`},
+    ()=>{const next=settingsOf(chosen);next.meals=next.meals.includes(meal)?next.meals.filter(m=>m!==meal):MEALS.filter(m=>m===meal||next.meals.includes(m));state.locks=state.locks.filter(lock=>next.meals.includes(lock.mealType));redraw(next);})));
   const templates=h('div',{class:'tm-weekly-templates',role:'group','aria-label':L('每餐','Each meal','Кожен прийом')},
-    ...([3,4] as const).map(n=>toggle(n===3?L('三菜一汤','3 dishes + soup','3 страви + суп'):L('四菜一汤','4 dishes + soup','4 страви + суп'),state.dishes===n,{'data-weekly-template':String(n),'data-focus':`weekly-template-${n}`},
-      ()=>{state.dishes=n;redraw();})));
+    ...([3,4] as const).map(n=>toggle(n===3?L('三菜一汤','3 dishes + soup','3 страви + суп'):L('四菜一汤','4 dishes + soup','4 страви + суп'),chosen.dishes===n,{'data-weekly-template':String(n),'data-focus':`weekly-template-${n}`},
+      ()=>{const next=settingsOf(chosen);next.dishes=n;redraw(next);})));
   const count=(key:'meat'|'vegetable',label:string)=>{
-    const input=h('input',{type:'number',min:0,max:state.dishes,step:1,value:state[key],'data-focus':`weekly-${key}`,inputmode:'numeric'});
+    const input=h('input',{type:'number',min:0,max:chosen.dishes,step:1,value:chosen[key],'data-focus':`weekly-${key}`,inputmode:'numeric'});
     input.disabled=busy;
-    input.addEventListener('input',()=>{const n=Number(input.value);if(!host.live()||busy||!Number.isSafeInteger(n)||n<0)return;state[key]=n;state.turn++;redraw();host.repaint();});
+    input.addEventListener('input',()=>{const n=Number(input.value);if(!host.live()||busy||!Number.isSafeInteger(n)||n<0)return;const next=settingsOf(chosenNow()??state);next[key]=n;state.turn++;redraw(next);host.repaint();});
     return h('label',{class:'tm-field tm-weekly-count'},h('span',{},label),input);
   };
-  const invalidTemplate=!!validateWeeklyTemplate(templateOf(state));
-  const nothingChosen=!state.days.length||!state.meals.length;
-  const generateButton=act(L('生成建议','Suggest','Запропонувати'),()=>{if(host.live()&&!busy)void generate(host,state,newSeed());},true);
+  const invalidTemplate=!!validateWeeklyTemplate(templateOf(chosen));
+  const nothingChosen=!chosen.days.length||!chosen.meals.length;
+  const generateButton=act(L('生成建议','Suggest','Запропонувати'),()=>{
+    if(!host.live()||busy)return;
+    const want=chosenNow();
+    // Pressed while the week of a changed setting is under way: that week is drawn first, and the new week from it, so
+    // the dishes turned down are turned down where that week has them.
+    if(want){redraw(want,async work=>{await generate(host,work,newSeed());});return;}
+    void generate(host,state,newSeed());
+  },true);
   generateButton.setAttribute('data-focus','weekly-generate');generateButton.disabled=busy||invalidTemplate||nothingChosen||rerollLimited;
   // A plan code shown earlier draws the same week again from the same recipes, judgments and plan: its seed, then each
   // swap, restore and reroll the cook made after it.
@@ -724,16 +777,26 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     if(!host.live()||busy)return;
     const typed=state.seedInput;
     state.codeFault=undefined;
+    // Pressed while the week of a changed setting is under way: that draw is left where this press put the week, which
+    // is drawn from the code under the settings chosen, as the controls show them.
+    const want=chosenNow();if(want){Object.assign(state,want);state.pending=undefined;}
     // A string with `.` or `~` in it is a code, read whole or refused: no seed had them. Any other is a seed under
     // its own name, as the field took it before codes carried steps.
     const steps:CodeStep[]|undefined=typed.length>CODE_MAX?undefined:isCode(typed)?readCode(typed):SEED.test(typed)?[{kind:'reroll',seed:typed,through:typed}]:undefined;
     if(!steps)state.codeFault=typed.length>CODE_MAX?'long':'unreadable';
     else{
+      // A code that begins with the one shown before the changed setting that drew the week shown, and is not the
+      // week shown or one made on from it, is of the line before: its locks hold from the points they had there.
+      const related=(a:string,b:string)=>a.startsWith(b)||b.startsWith(a),before=state.redrawn;
+      const line=related(typed,state.code)&&!(before!==undefined&&before.startsWith(state.code)&&typed!==state.code&&related(typed,before));
+      const old=!line&&before!==undefined&&related(typed,before);
       const whole=lastDraw(typed)?.seed??typed;
-      void aside(host,state,whole,work=>replayCode(host,work,typed,steps)).then(outcome=>{
+      void aside(host,state,whole,work=>replayCode(host,work,steps,old)).then(outcome=>{
         // A code that reads but cannot be carried out on this week, or one a check of which did not finish: the week
         // stays, and the cook is told which of the two it was.
         if((outcome==='failed'||outcome==='unchecked')&&state.pending===undefined){state.codeFault=outcome==='unchecked'?'unchecked':'unreadable';host.repaint();}
+        // The week drawn is the line shown from now on: one of the line before has its locks at the points they had there, and any other leaves no line before it.
+        if(outcome==='drawn'&&!line){state.redrawn=undefined;if(old)state.locks=state.locks.map(lock=>lock.was===undefined?lock:{...lock,after:lock.was,was:undefined});host.repaint();}
       });
     }
     host.repaint();});
@@ -801,14 +864,19 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       if(!host.live()||busy)return;
       // Dishes turned down stay turned down, so the new draw joins the code after them; with none it starts a new code.
       // After a seed that is not the page's own nothing joins: the new draw starts a code of the page's own.
-      const seed=newSeed();state.code=state.exclude.length&&native(state.code)?joined(state.code,seed):seed;drawWeek(host,state,seed);host.repaint();});
+      const seed=newSeed(),next=(work:WeeklyState)=>{work.code=work.exclude.length&&native(work.code)?joined(work.code,seed):seed;drawWeek(host,work,seed);};
+      // Pressed while the week of a changed setting is under way: that week is drawn first, and the new version of it,
+      // so the dishes turned down are turned down where that week has them.
+      const want=chosenNow();if(want){redraw(want,next);return;}
+      next(state);host.repaint();});
     // Not while the checks of the week shown still run: a step is made on the week as it stands once they are over.
     reroll.setAttribute('data-focus','weekly-reroll');reroll.disabled=busy||!!state.verifying||rerollLimited;
     const rows=weeklyAdoption(result),total=rows.length;
     const unchecked=checkable(result).some(entry=>!state.checks.has(entry.id)&&!state.unfixable.has(entry.id));
     // A press like any other: a replay or a redraw begun before it is left where this press put the week, and the week
-    // adopted is the one shown when it was pressed.
-    const adoptButton=act(L(`采用到草稿（${total} 道）`,`Adopt into draft (${total})`,`Додати до чернетки (${total})`),()=>{if(host.live()&&!busy)void adopt(host,state);},true);
+    // adopted is the one shown when it was pressed. The week of a changed setting under way is left aside for good:
+    // the week shown is adopted as it was drawn, with the settings it was drawn with.
+    const adoptButton=act(L(`采用到草稿（${total} 道）`,`Adopt into draft (${total})`,`Додати до чернетки (${total})`),()=>{if(host.live()&&!busy){state.pending=undefined;void adopt(host,state);}},true);
     // A refused version is replaced first; an unconfirmed one may be adopted again, which only verifies it.
     const refused=!!state.failures?.some(failure=>!uncertain(failure.error));
     adoptButton.setAttribute('data-focus','weekly-adopt');adoptButton.disabled=busy||!total||refused||host.claimed()||!!state.verifying||!!state.checkError||unchecked;
@@ -847,6 +915,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       if(!host.live()||busy)return;
       if(locked){state.locks=state.locks.filter(pin=>!(pin.key===item.key&&pin.date===slot.date&&pin.mealType===slot.mealType));item.source='suggested';}
       else{state.locks=[...state.locks.filter(pin=>pin.key!==item.key),{...pinOf(slot,item),after:state.code}];item.source='locked';}
+      again();
       host.repaint();
     });
     lock.setAttribute('aria-pressed',String(locked));lock.setAttribute('data-weekly-lock',item.key);lock.setAttribute('data-focus',`weekly-lock-${item.key}`);
@@ -857,6 +926,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       const swap=act(L('换一道','Swap','Замінити'),()=>{
         if(!host.live()||busy)return;
         if(where)swapAt(host,state,where);
+        again();
         host.repaint();
       });
       swap.setAttribute('data-weekly-swap',item.key);swap.setAttribute('aria-label',`${L('换一道','Swap','Замінити')}: ${name}`);
@@ -912,7 +982,13 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       result.planRepeats.map(repeat=>`${itemName({role:'extra',source:'existing',key:repeat.key,row:repeat.rows[0]})} ×${repeat.rows.length}`).join(L('、',', ',', '))));
     if(state.exclude.length){
       // A draw still under way is set aside here, and the dishes it took from this week are not turned down again by the next change: they are let back.
-      const restore=act(L('恢复','Restore','Повернути'),()=>{if(!host.live()||busy)return;state.pending=undefined;state.code=extendCode(state,'R');restoreDishes(host,state);host.repaint();});
+      const restore=act(L('恢复','Restore','Повернути'),()=>{
+        if(!host.live()||busy)return;
+        const want=chosenNow();state.pending=undefined;state.code=extendCode(state,'R');restoreDishes(host,state);
+        // Made while the week of a changed setting was under way, the restore is made on the week the cook saw, with its
+        // settings; that week is then drawn again for the settings chosen, with nothing turned down.
+        if(want)redraw(want);
+        host.repaint();});
       // The page's own codes leave one figure for this; a code typed in at full length with turned-down dishes has none, and then the restore waits for a shorter code.
       restore.setAttribute('data-focus','weekly-restore');restore.disabled=busy||!!state.verifying||native(state.code)&&grown(state.code,'R').length>CODE_MAX;
       list.push(h('p',{class:'tm-plan-note'},L(`已换掉 ${state.exclude.length} 道，本次预览不再建议。`,`${state.exclude.length} turned down for this preview.`,`Відхилено для цього перегляду: ${state.exclude.length}.`),' ',restore));
@@ -930,13 +1006,13 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       :conflict.kind==='lock-judgment'?L(`锁定的「${name}」这一版的判断变了；这道菜先不排。`,`The judgment of locked “${name}” changed for this version; it is held back.`,`Оцінка закріпленої «${name}» для цієї версії змінилася; страву поки не додано.`)
       :L(`锁定的「${name}」现在不能用：${reasonText(conflict.reason)}。`,`Locked “${name}” cannot be used now: ${reasonText(conflict.reason)}.`,`Закріплену «${name}» зараз не можна використати: ${reasonText(conflict.reason)}.`);
     const same=(pin:WeeklyPin)=>pin.key===conflict.pin.key&&pin.date===conflict.pin.date&&pin.mealType===conflict.pin.mealType;
-    const unlock=act(L('解锁','Unlock','Відкріпити'),()=>{if(!host.live()||busy)return;state.locks=state.locks.filter(pin=>!same(pin));state.keep=pinsOf(state.result);refresh(host,state);host.repaint();});
+    const unlock=act(L('解锁','Unlock','Відкріпити'),()=>{if(!host.live()||busy)return;state.locks=state.locks.filter(pin=>!same(pin));state.keep=pinsOf(state.result);refresh(host,state);again();host.repaint();});
     unlock.setAttribute('data-weekly-unlock',conflict.pin.key);unlock.disabled=busy;
     const relockable=(conflict.kind==='lock-version'||conflict.kind==='lock-judgment')&&!!candidate?.judgment;
     const relock=relockable?act(conflict.kind==='lock-version'?L(`改用 v${candidate!.version}`,`Lock v${candidate!.version}`,`Закріпити v${candidate!.version}`):L('按新判断锁定','Lock as judged now','Закріпити за новою оцінкою'),()=>{
       if(!host.live()||busy)return;
       state.locks=state.locks.map(pin=>same(pin)?{...pin,version:candidate!.version,fingerprint:candidate!.judgment!.fingerprint}:pin);
-      state.keep=pinsOf(state.result);refresh(host,state);host.repaint();
+      state.keep=pinsOf(state.result);refresh(host,state);again();host.repaint();
     }):null;
     if(relock){relock.setAttribute('data-weekly-relock',conflict.pin.key);relock.disabled=busy;}
     return h('div',{class:'tm-error',role:'alert','data-weekly-conflict':conflict.kind},h('p',{},words),h('div',{class:'tm-weekly-actions'},unlock,relock));
@@ -957,7 +1033,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       // The refused dishes leave with the seed as it is, as when the read-only check refuses them. The Worker's
       // answer at fixing time is nothing a code could carry, so the code shown is left as it is.
       state.keep=pinsOf(state.result).filter(pin=>!state.unfixable.has(idOf(pin.key,pin.version)));
-      state.failures=undefined;refresh(host,state);host.repaint();
+      state.failures=undefined;refresh(host,state);again();host.repaint();
     });
     replace.setAttribute('data-focus','weekly-replace-failed');replace.disabled=busy||!refused.length;
     return h('div',{class:'tm-error tm-weekly-failures',role:'alert','data-weekly-result':''},
