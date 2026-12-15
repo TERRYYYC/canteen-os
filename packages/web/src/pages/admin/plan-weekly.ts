@@ -186,12 +186,24 @@ function drawWeek(host:WeeklyHost,state:WeeklyState,seed:string):void{
 function restoreDishes(host:WeeklyHost,state:WeeklyState):void{
   state.keep=pinsOf(state.result);state.exclude=[];refresh(host,state);
 }
-/** Draws the week a plan code stands for, step by step from its first seed, the way the cook's clicks went. */
-async function replayCode(host:WeeklyHost,state:WeeklyState,code:string):Promise<void>{
-  const steps=readCode(code),first=steps?.[0];
-  if(!steps||first?.kind!=='reroll')return;
+/** The last whole draw of a code: its seed and the code up to it. A changed setting draws from it again. */
+function lastDraw(code:string):{seed:string;through:string}|undefined {
+  const steps=readCode(code);
+  for(let i=(steps?.length??0)-1;i>=0;i--){const step=steps?.[i];if(step?.kind==='reroll')return step;}
+  return undefined;
+}
+/** Where a dish the cook may draw again is on the week shown; undefined when it is not on it. */
+function placeOfDish(state:WeeklyState,key:string):Place|undefined {
+  for(let slot=0;slot<(state.result?.slots.length??0)&&slot<PLACE.length;slot++){
+    const place=state.result?.slots[slot]?.items.findIndex(item=>item.key===key&&(item.source==='suggested'||item.source==='kept'))??-1;
+    if(place>=0&&place<PLACE.length)return {slot,place};
+  }
+  return undefined;
+}
+/** Draws a whole draw of a code with the settings as they are now, the way a replay starts. False when nothing was drawn. */
+async function drawWhole(host:WeeklyHost,state:WeeklyState,first:{seed:string;through:string}):Promise<boolean> {
   state.code=first.through;state.exclude=[];
-  if(!state.pool){await generate(host,state,first.seed);if(!host.live()||!state.pool)return;}
+  if(!state.pool){await generate(host,state,first.seed);return host.live()&&!!state.pool;}
   else{
     // The first draw as the cook saw it, with nothing refused yet. What the Worker refused since goes out right
     // after, the way it goes out when the page learns of it, and the rest stays where it was.
@@ -203,6 +215,12 @@ async function replayCode(host:WeeklyHost,state:WeeklyState,code:string):Promise
   // The checks the first draw calls for are over before the cook's steps run, as they were when the cook clicked.
   while(state.verifying)await new Promise<void>(resolve=>setTimeout(resolve,0));
   await verify(host,state);
+  return true;
+}
+/** Draws the week a plan code stands for, step by step from its first seed, the way the cook's clicks went. */
+async function replayCode(host:WeeklyHost,state:WeeklyState,code:string):Promise<void>{
+  const steps=readCode(code),first=steps?.[0];
+  if(!steps||first?.kind!=='reroll'||!await drawWhole(host,state,first))return;
   for(const step of steps.slice(1)){
     state.code=step.through;
     if(step.kind==='reroll')drawWeek(host,state,step.seed);
@@ -501,8 +519,24 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     conflict:L('人工荤素标注与用料依据矛盾，暂停自动排','a person’s meat or vegetable label contradicts the ingredients; automatic placement is paused','позначка «м’ясна / овочева» суперечить складникам; автоматичне додавання призупинено'),
     gone:L('不在菜谱库里','no longer in the library','немає в бібліотеці'),
     excluded:L('已换掉','turned down','відхилено')})[reason];
-  // A changed setting is a new draw with the same code: earlier swaps no longer hold.
-  const redraw=()=>{state.keep=[];state.failures=undefined;state.changed=undefined;state.stale=false;if(state.pool)refresh(host,state);};
+  // A changed setting (another template, other days, meals or counts) draws the whole week again from the seed of its
+  // last whole draw, the cook's steps left out. A dish the cook turned down that comes out in that draw is turned down
+  // again where it landed, so the code shown draws this week again; one that does not come out is not held any more.
+  // A second change while the checks of the first still run carries the dishes turned down on to its own draw.
+  let carried:string[]=[],changes=0;
+  const redraw=()=>{
+    carried=[...new Set([...carried,...state.exclude])];state.failures=undefined;state.changed=undefined;state.stale=false;
+    const last=state.pool?lastDraw(state.code||state.seed):undefined;
+    if(!last){state.keep=[];if(state.pool)refresh(host,state);return;}
+    const dishes=carried,change=++changes;
+    // The draw starts at that seed alone: the steps before it were made on the settings as they were.
+    void drawWhole(host,state,{seed:last.seed,through:last.seed}).then(drawn=>{
+      if(!drawn||change!==changes)return;
+      carried=[];
+      for(const key of dishes){const at=placeOfDish(state,key);if(at)swapAt(host,state,at);}
+      host.repaint();
+    });
+  };
   const toggle=(label:string,pressed:boolean,attrs:Record<string,string>,fn:()=>void)=>{
     const button=action(label,()=>{if(!host.live()||busy)return;fn();host.repaint();});
     button.setAttribute('aria-pressed',String(pressed));for(const [k,v] of Object.entries(attrs))button.setAttribute(k,v);

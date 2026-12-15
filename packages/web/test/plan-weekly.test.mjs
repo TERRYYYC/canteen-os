@@ -265,6 +265,80 @@ test('two swaps in one slot, a reroll after them and a restore all go into the c
  }finally{f.cleanup();}
 });
 
+/** Types the code the page shows now back in. */
+const replayShown=async(f,el)=>{const code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
+ const input=focus(el,'weekly-seed-input');input.value=code;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();};
+const shownKeys=el=>all(el,'data-weekly-key').map(x=>[x.attrs,x.textContent]);
+/** A fresh page with a generated week and its Wednesday lunch soup swapped; `seed` is the seed of that draw. */
+async function swappedSoup(){const f=await setup();const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
+ const soup=suggested(el).find(item=>item.role==='soup'&&item.slot==='2026-12-16|lunch');by(el,'data-weekly-swap',soup.key).click();await f.flush();
+ return {f,el,soup,seed:by(el,'data-weekly-seed').attrs['data-weekly-seed'].slice(0,6)};}
+
+test('a changed setting after one swap starts the code again at the seed of the last draw, turns the soup down again where it lands, and the code shown replays that week',async()=>{
+ for(const [setting,change,back] of [
+  ['another template',el=>by(el,'data-weekly-template','4').click(),el=>by(el,'data-weekly-template','3').click()],
+  ['a day switched off',el=>by(el,'data-weekly-day','2026-12-18').click(),el=>by(el,'data-weekly-day','2026-12-18').click()],
+ ]){
+  const {f,el,soup,seed}=await swappedSoup();try{
+   const before=suggested(el);
+   change(el);await f.flush();
+   const after=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'],shown=shownKeys(el);
+   // The soup came out in the new draw and was turned down again where it landed: one step after the same seed.
+   assert.match(code,new RegExp(`^${seed}_[0-9a-z]{2}$`),setting);
+   assert.ok(!after.some(item=>item.key===soup.key),setting);assert.ok(focus(el,'weekly-restore'),setting);
+   await replayShown(f,el);
+   assert.deepEqual(suggested(el),after,setting);assert.deepEqual(shownKeys(el),shown,setting);
+   // The setting as it was again: the week as it was.
+   back(el);await f.flush();
+   assert.equal(by(el,'data-weekly-seed').attrs['data-weekly-seed'],`${seed}_23`,setting);
+   assert.deepEqual(suggested(el),before,setting);
+   assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]],setting);
+  }finally{f.cleanup();}
+ }
+});
+
+test('two changes made one after the other, before the checks of the first have run, still turn the soup down again and leave a code that replays the week',async()=>{
+ const {f,el,soup,seed}=await swappedSoup();try{
+  by(el,'data-weekly-day','2026-12-18').click();by(el,'data-weekly-template','4').click();await f.flush();
+  const after=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
+  assert.match(code,new RegExp(`^${seed}_[0-9a-z]{2}$`));
+  assert.ok(!after.some(item=>item.key===soup.key));
+  await replayShown(f,el);
+  assert.deepEqual(suggested(el),after);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
+test('two dishes turned down before a changed setting both stay out of the new draw, each turned down again where it lands, and the code replays it',async()=>{
+ const {f,el,soup,seed}=await swappedSoup();try{
+  const drawn=suggested(el).find(item=>item.slot===soup.slot&&item.role===soup.role);
+  by(el,'data-weekly-swap',drawn.key).click();await f.flush();
+  by(el,'data-weekly-template','4').click();await f.flush();
+  const after=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
+  assert.match(code,new RegExp(`^${seed}_[0-9a-z]{4}$`));
+  assert.ok(!after.some(item=>item.key===soup.key||item.key===drawn.key));
+  await replayShown(f,el);
+  assert.deepEqual(suggested(el),after);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
+test('a dish turned down that the draw after a changed setting does not put on the week is not held any more: the code shown is that draw’s seed alone, and it replays the week',async()=>{
+ const {f,el,soup}=await swappedSoup();try{
+  focus(el,'weekly-reroll').click();await f.flush();
+  const rerolled=by(el,'data-weekly-seed').attrs['data-weekly-seed'],seed=rerolled.slice(rerolled.lastIndexOf('-')+1);
+  by(el,'data-weekly-template','4').click();await f.flush();
+  // The steps before the reroll were made on the other template: they are not carried over.
+  assert.equal(by(el,'data-weekly-seed').attrs['data-weekly-seed'],seed);
+  assert.equal(focus(el,'weekly-restore'),undefined);
+  assert.ok(!suggested(el).some(item=>item.key===soup.key));
+  const after=suggested(el),shown=shownKeys(el);
+  await replayShown(f,el);
+  assert.deepEqual(suggested(el),after);assert.deepEqual(shownKeys(el),shown);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
 test('after 「换掉这些菜」 the code shown still draws the week shown: the refused dish leaves with the seed as it is',async()=>{
  const blocked=R('合成素菜 03').id;
  const f=await setup({materialize:async write=>write.path.endsWith(blocked)?Response.json(UNVERIFIABLE,{status:409}):undefined});
