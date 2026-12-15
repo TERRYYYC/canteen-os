@@ -503,16 +503,22 @@ const CLEAR = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|�
 /** Words that refuse what follows them. */
 const NEGATION = '(?:不用|不要|不必|不需要|无需|不|别)';
 const NEGATION_WORD = new RegExp(NEGATION, 'u');
-/** An amount refused right after the word that asks for it ("萝卜不要三公斤"): it is not an amount, and sets nothing. */
-const REFUSED_AMOUNT = `${NEGATION}(?:要|给|来|称|拿|备|放|加)?\\s*(?=[0-9零〇一二两三四五六七八九十百千点.])`;
-/** The changes a refusal may be said of: a reference asked, an amount set, a saved one taken away. */
-const REFUSED_ACTIONS = '(?:参考|设为|设置|设成|设|填|换成|改为|改成|清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零)';
 /**
  * What may stand between a refusal and the action it refuses, and leave it that action's: a breath ("先别 清除"), a
  * softener, a polite word, and the object said with 把 or 将 ("不要把本次参考量清除", "先不用把参考量清掉"). These are the
  * words of a request only.
  */
 const REFUSAL_BRIDGE = '先|暂时|暂且|暂|现在|一会儿|等一会儿|等会儿|等一下|这会儿|再|也|还|都|帮忙|帮我|帮|替我|替|给我|把|将|它|的|本[次单]|这[次单]|参考量|参考|这|那|[次个行条份]';
+/** Words that ask for an amount. */
+const AMOUNT_ASKS = '要|给|来|称|拿|备|放|加';
+/**
+ * An amount refused right after it was asked for ("萝卜不要三公斤", "不要再来三公斤"): it is not an amount, and sets
+ * nothing. Only the words of a request may stand between the refusal and the amount, as between a refusal and the action
+ * it refuses: another name or another amount in between is not one refusal.
+ */
+const REFUSED_AMOUNT = `${NEGATION}(?:[\\s\\u0000]|${REFUSAL_BRIDGE}|${AMOUNT_ASKS})*(?=[0-9零〇一二两三四五六七八九十百千点.])`;
+/** The changes a refusal may be said of: a reference asked, an amount set, a saved one taken away. */
+const REFUSED_ACTIONS = '(?:参考|设为|设置|设成|设|填|换成|改为|改成|清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零)';
 const escapePattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 /**
  * A request refused in the same breath: "不参考", "先不用设为", "先别清除", "不要清掉". It asks nothing of the row,
@@ -528,6 +534,14 @@ const refusalsOf = (keys: readonly string[]): RegExp => new RegExp(
  */
 let refusalUnnamed: RegExp | undefined;
 const unnamedRefusals = (): RegExp => (refusalUnnamed ??= refusalsOf([]));
+/**
+ * An amount refused right after it was said ("羊腩五公斤不要", "羊腩五公斤先别来"): from the end of the amount to the end
+ * of the clause there is nothing but the words of a request and the refusal. Built the first time it is asked for, for
+ * the same reason as the unnamed refusals.
+ */
+let refusalAfterAmount: RegExp | undefined;
+const refusedAfterAmount = (scan: string, span: readonly [number, number] | undefined): boolean =>
+  !!span && (refusalAfterAmount ??= new RegExp(`^(?:[\\s\\u0000]|${REFUSAL_BRIDGE}|${AMOUNT_ASKS})*${NEGATION}(?:[\\s\\u0000]|${AMOUNT_ASKS}|了)*$`, 'u')).test(scan.slice(span[1]));
 const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
 const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
 /** A purchase instruction or a purchase status said of a row: never what this list refers to. */
@@ -907,7 +921,9 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       }
       // A refused request is a keep whatever amount follows the refusal; "先不改" is one only when no amount is asked.
       // The refusal is read up to the action it is said of, with what may stand between the two for the rows named.
-      const refusing = hit ? hit.hits.some(entry => entry.refusals.test(part)) : unnamedRefusals().test(part);
+      // It is also a refusal when it is said right after the amount ("羊腩五公斤不要").
+      const refusing = (hit ? hit.hits.some(entry => entry.refusals.test(part)) : unnamedRefusals().test(part))
+        || refusedAfterAmount(scan, amount.kind === 'number' ? amount.span : undefined);
       if (((KEEP.test(part) && !CLEAR.test(part)) || refusing) && (!wantsAmount || refusing)) {
         // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too.
         // It is not what a bare amount after it is for either.
@@ -948,10 +964,11 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       }
       const row = chosen.hits[0]!.row;
       // A negation and a change of this row are said in one clause, and it is not said which change the negation is of:
-      // "不要改清除", "不是参考三公斤". That is not read on a guess: the change waits for the cook, and nothing is cleared
-      // or set. A 不 or a 别 inside the row's own name, or the dish's, is no refusal.
+      // "不要改清除", "不是参考三公斤", "羊腩不是三公斤". That is not read on a guess: the change waits for the cook, and
+      // nothing is cleared or set. It is the same with no word of request as with one: an amount is said as plainly
+      // without it. A 不 or a 别 inside the row's own name, or the dish's, is no refusal.
       const outside = [...chosen.found.get(chosen.hits[0]!) ?? [], ...(dish?.[1] ? [dish[1]] : [])].reduce((text, key) => text.replace(key, ' '), part);
-      const unclear = !refusing && NEGATION_WORD.test(outside) && (clear || (wantsAmount && !!part.match(REQUEST_WORDS)));
+      const unclear = !refusing && NEGATION_WORD.test(outside);
       const judged = judge(row, { operation: clear ? 'clear' : 'set', amount },
         { stored: stored.get(row.ingredientRef) ?? null, uses: usesFor(row.ingredientRef), scope, origin: 'dictation', quote, ...(unclear ? { extra: ['unclear-request'] } : {}) });
       if (judged) changes.push(judged);

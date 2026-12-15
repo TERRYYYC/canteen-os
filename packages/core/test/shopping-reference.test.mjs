@@ -781,3 +781,23 @@ test('a receipt is kept with the list, not on the row: it outlives a later edit 
   assert.deepEqual([list.referenceReceipts[0].requestId,list.referenceReceipts.at(-1).requestId],['req-many-0020','req-many-0119']);
   assert.equal(new Set(list.referenceReceipts.map(receipt=>receipt.requestId)).size,100);
 });
+
+test('an amount said with a negation is never a change ready to confirm, with or without a request word: a refusal said of the amount keeps the saved one, and a negation not said of it waits for the cook',()=>{
+  const w=world();
+  const lamb=w.row(LAMB).ingredientRef,saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0105',RECEIPT);
+  const ofSaved=text=>{const preview=w.preview(text,w.reopen(saved),saved);return {ready:preview.ready,changes:preview.changes.map(change=>[change.label,change.operation,change.status,change.reasons,change.quantity]),kept:preview.notes.some(note=>note.code==='keep'&&note.ingredientRef===lamb)};};
+  // Without a negation the same words set the row, with a request word and without one.
+  for(const text of ['羊腩再来五公斤','羊腩五公斤','羊腩参考五公斤','羊腩改成五公斤'])assert.deepEqual(ofSaved(text),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],kept:false},text);
+  // A refusal said of the amount, before it or right after it, is a keep: the saved amount stands and nothing is set,
+  // whatever words of the request stand between the refusal and the amount.
+  for(const text of ['羊腩不要再来五公斤','羊腩先别再来五公斤','羊腩不要五公斤','羊腩别来五公斤','羊腩先不要再称五公斤','羊腩五公斤不要','羊腩五公斤先别来']){
+    assert.deepEqual(ofSaved(text),{ready:false,changes:[],kept:true},text);
+  }
+  // The same refusal in a clause of its own asks nothing of the row named before it.
+  assert.deepEqual(see(w)('羊腩，不要再来五公斤'),{ready:false,changes:[],notes:['keep']});
+  // A negation and an amount are said in one clause, and the refusal is not said of the amount: which is meant is not
+  // said, so the change waits for the cook. It is the same without a request word as with one.
+  for(const [text,label] of [['羊腩不是两公斤',LAMB],['羊腩两公斤不要改',LAMB],['羊腩两公斤先不改',LAMB],['羊腩不是改成两公斤',LAMB],['羊腩不是参考两公斤',LAMB]]){
+    assert.deepEqual(ofSaved(text),{ready:false,changes:[[label,'set','needs-input',['unclear-request'],{value:2,unit:'kg'}]],kept:false},text);
+  }
+});
