@@ -367,18 +367,23 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   async function refreshAfterConflict(){
    // The preview was of the list this page held. It goes first: the repaint after the reread must keep the explanation.
    Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null});
-   // The page shown reads the list again if it is a page of this list. A page that was left behind cannot: the list is
-   // read for the document the controller holds, under whichever page is bound to it now, and only while that document
-   // is this list's. The refusal is this list's own: another list held meanwhile is neither read nor touched, and this
-   // list is read by the next page that holds it.
-   const reread=live()?form.refreshSaved(live):form.refreshSavedDocument(routeId);
+   // The list is read for the document the controller holds, under whichever page is bound to it now, and only while that
+   // document is this list's: the page shown when the refusal came, the page the cook comes back to while the answer is on
+   // its way, or none. A page of its own that was left meanwhile cannot make the answer void: the cook who is back on the
+   // list by then gets it there. Another list held meanwhile is neither read nor touched, and when the answer finds one
+   // held, this list is read by the next page that holds it.
+   const reread=form.refreshSavedDocument(routeId);
    if(!await reread){if(requestHeld()&&!live())reference.older=true;return;}
    if(!requestHeld())return;
    reference.template=null;reference.unread=null;reference.older=false;
   }
   /** The saved list is read again after a confirm this page could not read back, or after a refusal that found it older while no page held this list. Until it is, nothing more is confirmed. */
   async function rereadSaved(){
-   if(!await form.refreshSaved(live)||!live())return;
+   // Read for the list document, as after a refusal: a page of the list left while the answer is on its way does not make
+   // it void. The cook back on the list by then gets it there; another list held meanwhile is neither read nor touched,
+   // and what is still to be read is read by the next page that holds this list.
+   if(!await form.refreshSavedDocument(routeId))return;
+   if(!requestHeld())return;
    reference.template=null;reference.unread=null;reference.older=false;
   }
   /** The row's own button only asks for a preview of the clearing; the confirm is the cook's, in the panel. */

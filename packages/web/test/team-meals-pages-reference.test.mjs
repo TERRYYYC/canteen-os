@@ -1072,3 +1072,67 @@ test('a confirm refused as a conflict while another list is held: the refusal is
  assert.equal(readsOf('team-shop'),readsA+2,'the list is read back after that confirm, as after any other');
  w.cleanup();
 });
+
+test('a confirm refused as a conflict starts the reading back of its list, and the cook leaves for another list and is back before that answer: the page shown then holds the list as it was saved, and a new draft of it is previewed at the first try',async()=>{
+ // Sol's sixth review, item P2. In the browser the confirm of list A is answered 409 and the page reads the list again.
+ // That answer is on its way when the cook opens list B and comes back to A, and it arrives after that.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),other='team-shop-b';
+ w.sources.set(other,{content:core.createShoppingList(other,{sourceRevision:A,selection},inputs(A),'2'),commit:'e'.repeat(40),blobSha:'initial-b'});
+ const readsOf=id=>w.calls.filter(c=>c.path===`/source/shopping-list/${id}`).length;
+ const a=await w.mount(),readsA=readsOf('team-shop');
+ await typed(a,'transcript','番茄参考三公斤');await preview(a);
+ // Another window saves A with 4 kg: the confirm is a conflict, and the page reads the list again.
+ w.sources.set('team-shop',{content:setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:4,unit:'kg'}),commit:'f'.repeat(40),blobSha:'saved-elsewhere-team-shop'});
+ const held=w.hold(call=>call.path==='/source/shopping-list/team-shop');
+ action(a,'confirm').click();await flush();
+ assert.equal(readsOf('team-shop'),readsA+1,'the refused list is read again, and that reading is on its way');
+ w.leave();
+ const b=await w.mount(other),readsB=readsOf(other);
+ w.leave();
+ const back=await w.mount('team-shop');
+ await flush();
+ held.release();await flush();
+ // The page back on the list holds it as it was saved by the other window: nothing of it needs to be read again first.
+ const row=node(back,'data-reference',tomato.ingredientRef);
+ assert.ok(row,'the row is shown');assert.match(row.textContent,/本次参考 4 千克/,'the row shows what the other window saved');
+ assert.equal(node(back,'data-reference-reread','true'),undefined,'nothing is left for the cook to read again');
+ assert.equal(readsOf('team-shop'),readsA+1,'the answer that was on its way is the one adopted');
+ // A new draft is cut from that list and confirmed at the first try; the other list is neither read nor touched.
+ await typed(back,'transcript','番茄参考三公斤');await preview(back);
+ assert.equal(action(back,'confirm').disabled,false,'a new draft is previewed against it at the first try');
+ await click(back,action(back,'confirm'),'confirm');
+ assert.deepEqual([confirms(w).length,w.sources.get('team-shop').blobSha.startsWith('reference-'),readsOf(other),w.sources.get(other).blobSha],[2,true,readsB,'initial-b']);
+ w.cleanup();
+});
+
+test('the reading back of a list that a page of it starts itself is the list document\'s too: the cook leaves for another list while it is on its way and is back before the answer, and the page shown then holds the list as it was saved',async()=>{
+ // Sol's sixth review, item P2, on the other reading back: the one a page starts itself after a refusal no page saw.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),other='team-shop-b';
+ w.sources.set(other,{content:core.createShoppingList(other,{sourceRevision:A,selection},inputs(A),'2'),commit:'e'.repeat(40),blobSha:'initial-b'});
+ const readsOf=id=>w.calls.filter(c=>c.path===`/source/shopping-list/${id}`).length;
+ const a=await w.mount(),readsA=readsOf('team-shop');
+ await typed(a,'transcript','番茄参考三公斤');await preview(a);
+ const held=w.service.holdAnswer('/reference');
+ action(a,'confirm').click();await flush();
+ w.leave();
+ await w.mount(other);const readsB=readsOf(other);
+ // Another window saves A with 4 kg, then B, and the confirm of A is answered after that: a conflict no page of A sees.
+ w.sources.set('team-shop',{content:setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:4,unit:'kg'}),commit:'f'.repeat(40),blobSha:'saved-elsewhere-team-shop'});
+ w.sources.set(other,{...w.sources.get(other),commit:'f'.repeat(40),blobSha:'saved-elsewhere-team-shop-b'});
+ held.release();await flush();
+ w.leave();
+ // Back on the refused list, the page reads it itself; that reading is on its way when the cook leaves again and comes back.
+ const onTheWay=w.hold(call=>call.path==='/source/shopping-list/team-shop');
+ const back=await w.mount('team-shop');
+ await flush();
+ assert.equal(readsOf('team-shop'),readsA+1,'the page of the refused list reads the list itself, once');
+ w.leave();await w.mount(other);w.leave();
+ const again=await w.mount('team-shop');
+ await flush();onTheWay.release();await flush();
+ const row=node(again,'data-reference',tomato.ingredientRef);
+ assert.ok(row,'the row is shown');assert.match(row.textContent,/本次参考 4 千克/,'the row shows what the other window saved');
+ assert.equal(node(again,'data-reference-reread','true'),undefined,'nothing is left for the cook to read again');
+ assert.equal(readsOf('team-shop'),readsA+1,'the answer that was on its way is the one adopted');
+ assert.equal(readsOf(other),readsB,'the other list is not read for it');
+ w.cleanup();
+});
