@@ -698,6 +698,126 @@ test('after a saved confirm this page could not read back, words typed or cancel
  w.cleanup();
 });
 
+/** The ingredient detail of the list's row: where the cook goes from the row's own link while a confirm is on its way. */
+const detailOf=row=>`team-shop/ingredient/${row.ingredientRef}`;
+/** How often the saved list itself was read. */
+const listReads=w=>w.calls.filter(c=>c.path==='/source/shopping-list/team-shop').length;
+
+test('a confirm whose answer was lost while the cook opened the ingredient detail: back on the list the request keeps its retry, is saved once, and a new draft is confirmed after',async()=>{
+ // Sol's fourth review, item 1. The confirm is on its way; the cook follows the row's link to the ingredient's detail, and
+ // the answer is lost there. The page that sent the confirm is gone; the request is the list's, and is settled there.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const held=w.service.hold('/reference',{lose:true});
+ action(el,'confirm').click();await flush();
+ assert.equal(confirms(w).length,1,'the confirm was sent');
+ await w.mount(detailOf(tomato));
+ held.release();await flush();
+ assert.ok(held.landed,'the confirm landed');
+ const back=await w.mount('team-shop'),row=()=>w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef);
+ assert.ok(action(back,'retry'),'the request without an answer keeps its retry');
+ assert.match(node(back,'data-reference-error','true').textContent,/结果还不确定/,'and says that its result is not known');
+ assert.deepEqual([action(back,'confirm').disabled,action(back,'cancel').disabled,confirms(w).length],[true,true,1],'and nothing else was sent');
+ await click(back,action(back,'retry'),'retry');
+ const [first,retry]=confirms(w);
+ assert.deepEqual([confirms(w).length,retry.body,retry.match],[2,first.body,first.match],'the retry is the request that was sent, word for word');
+ assert.match(textOf(back),/这次请求之前已经保存过，没有重复写入/);
+ assert.deepEqual([row().reference.quantity.value,row().reference.revision,w.sources.get('team-shop').content.referenceReceipts.length],[3,1,1],'written once');
+ await typed(back,'transcript','番茄参考五公斤');await preview(back);
+ assert.match(node(back,'data-reference-change',tomato.ingredientRef).textContent,/5 千克（原为 3 千克）/,'the page holds the list as it is saved now');
+ assert.equal(action(back,'confirm').disabled,false,'a new draft can be confirmed');
+ await click(back,action(back,'confirm'),'confirm');
+ assert.deepEqual([row().reference.quantity.value,w.sources.get('team-shop').content.referenceReceipts.length,confirms(w).length],[5,2,3]);
+ w.cleanup();
+});
+
+test('a confirm the service answered while the cook was on the ingredient detail: back on the list it is saved, read back, and ready for a new draft',async()=>{
+ // Sol's fourth review, item 1, the answer that arrives. The service saves and answers while the cook is on the detail
+ // of the same list. The answer is settled on the list's request, the list is read back into the document the controller
+ // holds, and the page shown afterwards holds the list as it is saved.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const held=w.service.hold('/reference');
+ action(el,'confirm').click();await flush();
+ await w.mount(detailOf(tomato));
+ held.release();await flush();
+ assert.ok(held.landed,'the confirm landed');
+ const back=await w.mount('team-shop'),row=()=>w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef);
+ const saved=node(back,'data-reference-saved','true');
+ assert.ok(saved,'the answer of the request is shown by the page that is shown now');
+ assert.match(saved.textContent,/已保存 1 行本次参考量/);
+ assert.equal(node(back,'data-reference-reread','true'),undefined,'the list was read back');
+ assert.equal(action(back,'retry'),undefined,'a request answered for good has no retry');
+ assert.equal(node(back,'data-reference-input','transcript').value,'','the draft that was confirmed is gone');
+ assert.deepEqual([row().reference.quantity.value,row().reference.revision,w.sources.get('team-shop').content.referenceReceipts.length,confirms(w).length],[3,1,1,1],'sent once, written once');
+ await typed(back,'transcript','番茄参考五公斤');await preview(back);
+ assert.match(node(back,'data-reference-change',tomato.ingredientRef).textContent,/5 千克（原为 3 千克）/,'the page holds the list as it is saved');
+ assert.equal(action(back,'confirm').disabled,false,'a new draft can be confirmed');
+ await click(back,action(back,'confirm'),'confirm');
+ assert.deepEqual([row().reference.quantity.value,w.sources.get('team-shop').content.referenceReceipts.length,confirms(w).length],[5,2,2]);
+ w.cleanup();
+});
+
+test('a confirm the service answered while no page held the list, the list page left behind and no page of the list opened yet: the list page that comes back reads the list itself, once',async()=>{
+ // Sol's fourth review, item 1, the other timing. In the browser the page left behind lets the list document go before
+ // the next page of this list opens it again, and the answer can arrive in between. That the request was saved is the
+ // request's own; reading the list back is for a page that holds the list. The list page that comes back reads it itself.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const held=w.service.hold('/reference');
+ action(el,'confirm').click();await flush();
+ const before=listReads(w);
+ w.leave();
+ held.release();await flush();
+ assert.ok(held.landed,'the confirm landed');
+ assert.equal(listReads(w),before,'no page holds the list, so nothing is read back for it');
+ const back=await w.mount('team-shop'),row=()=>w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef);
+ const saved=node(back,'data-reference-saved','true');
+ assert.ok(saved,'the answer of the request is shown by the page that is shown now');
+ assert.match(saved.textContent,/已保存 1 行本次参考量/);
+ assert.equal(node(back,'data-reference-reread','true'),undefined,'the list was read back');
+ assert.equal(listReads(w),before+1,'by this page, once');
+ await flush();
+ assert.equal(listReads(w),before+1,'and not again on every paint');
+ assert.equal(action(back,'retry'),undefined,'a request answered for good has no retry');
+ assert.deepEqual([row().reference.quantity.value,row().reference.revision,w.sources.get('team-shop').content.referenceReceipts.length,confirms(w).length],[3,1,1,1],'sent once, written once');
+ await typed(back,'transcript','番茄参考五公斤');await preview(back);
+ assert.match(node(back,'data-reference-change',tomato.ingredientRef).textContent,/5 千克（原为 3 千克）/,'the page holds the list as it is saved');
+ assert.equal(action(back,'confirm').disabled,false,'a new draft can be confirmed');
+ await click(back,action(back,'confirm'),'confirm');
+ assert.deepEqual([row().reference.quantity.value,w.sources.get('team-shop').content.referenceReceipts.length,confirms(w).length],[5,2,2]);
+ w.cleanup();
+});
+
+test('a confirm the service answered on the cook’s way to the ingredient detail and back: saved once, read back once by a page of this list, and ready for a new draft',async()=>{
+ // Sol's fourth review, item 1, as the browser meets it: the answer arrives while the way to the detail is still being
+ // rendered. Whichever page of this list holds the document at that moment, the answer is settled on the list’s request
+ // and the list is read back exactly once.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const held=w.service.hold('/reference');
+ action(el,'confirm').click();await flush();
+ const detail=w.begin(detailOf(tomato));
+ held.release();await flush();
+ assert.ok(held.landed,'the confirm landed');
+ await detail.promise;await flush();
+ const back=await w.mount('team-shop'),row=()=>w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef);
+ await flush();
+ const saved=node(back,'data-reference-saved','true');
+ assert.ok(saved,'the answer of the request is shown by the page that is shown now');
+ assert.match(saved.textContent,/已保存 1 行本次参考量/);
+ assert.equal(node(back,'data-reference-reread','true'),undefined,'the list was read back');
+ assert.equal(listReads(w),2,'read back once for this answer, beside the read the list was first opened with');
+ assert.equal(action(back,'retry'),undefined,'a request answered for good has no retry');
+ assert.deepEqual([row().reference.quantity.value,row().reference.revision,w.sources.get('team-shop').content.referenceReceipts.length,confirms(w).length],[3,1,1,1],'sent once, written once');
+ await typed(back,'transcript','番茄参考五公斤');await preview(back);
+ assert.match(node(back,'data-reference-change',tomato.ingredientRef).textContent,/5 千克（原为 3 千克）/,'the page holds the list as it is saved');
+ assert.equal(action(back,'confirm').disabled,false,'a new draft can be confirmed');
+ await click(back,action(back,'confirm'),'confirm');
+ assert.deepEqual([row().reference.quantity.value,w.sources.get('team-shop').content.referenceReceipts.length,confirms(w).length],[5,2,2]);
+ w.cleanup();
+});
+
 /** The page with the list's scope saved again, with the other meal of the later catalog. */
 const rebase=async(el,world)=>{
  world.current(B);

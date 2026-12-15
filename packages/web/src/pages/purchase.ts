@@ -96,6 +96,12 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   if(creating&&previous?.completed&&!rawPending(previous)&&!previous.active){previous.reload.dispose();views.delete(key);}
   const view=views.get(key)??createView(key,creating?`shop-${new Date().toISOString().slice(0,10)}-${crypto.randomUUID().slice(0,8)}`:routeId,initialPlan);views.set(key,view);coverage='tracked';
   const live=()=>ticket===epoch&&el.isConnected&&controller===form&&auth===api.sessionKey();
+  /**
+   * A confirm that was sent belongs to the list, held under the login session and the controller that sent it. Its answer
+   * is settled there whether or not this page is still the one shown: the cook may have gone to the list's own ingredient
+   * detail and back, which is another page of this same list. Another session, controller or view ends it.
+   */
+  const requestHeld=()=>controller===form&&auth===api.sessionKey()&&views.get(key)===view;
   let error:unknown=null,errorPanel='',notFound=false,remote:PurchaseConflict|null=null,disposeDetail=()=>{},context=0;
   let index:ShoppingListIndex|null=null,indexError:unknown=null,indexBusy=false;
   const planChoices=new Map<string,PlanChoice>();let plansFailed=false;
@@ -333,20 +339,23 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    try{
     // A retry goes as it was cut, under the lock it was cut from: the page may hold another saved list since, and the
     // service knows the request by its ID. A first confirm is checked against the list the page holds.
-    const outcome=await form.confirmReference(sent.confirm,live,retry);
-    if(!live())return;
+    // What the service answered is settled on the list's request. It is not this page's to keep or to drop: the cook may
+    // have left for the list's own detail while it was on its way, and the page shown then is told by the repaint.
+    const outcome=await form.confirmReference(sent.confirm,retry);
+    if(!requestHeld())return;
     reference.pending=null;
-    // Nothing was sent, or the list this page holds moved on before it could be.
+    // Nothing was sent: the list this controller holds was not the one the request was cut from.
     if(!outcome){reference.error=new ApiError(409,'stale_template','');Object.assign(reference,{preview:null,previewOf:null});return;}
     // The service saved what was sent. The draft goes only if the cook has not changed it since.
     if(sent.revision===reference.revision)Object.assign(reference,{transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,preview:null,previewOf:null,invalid:false});
     else Object.assign(reference,{preview:null,previewOf:null});
     reference.requestId=null;reference.error=null;reference.previewError=null;
     reference.saved={count:sent.confirm.changes.length,replayed:outcome.replayed};
-    // This page could not read the saved list back. The answer stands; nothing more is confirmed until it is read.
+    // No page held the list when the answer came, so the saved list was not read back. The answer stands; nothing more is
+    // confirmed until a page that holds the list reads it.
     reference.unread=outcome.reread?null:{count:reference.saved.count,replayed:outcome.replayed};
    }catch(e){
-    if(!live())return;
+    if(!requestHeld())return;
     // Without an answer the request may have landed: only this same request may be sent again, and the service knows it.
     const lost=!(e instanceof ApiError)||e.status===0;
     reference.error=lost?new ApiError(0,REFERENCE_OUTCOME_UNKNOWN,''):e;
@@ -358,7 +367,10 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   async function refreshAfterConflict(){
    // The preview was of the list this page held. It goes first: the repaint after the reread must keep the explanation.
    Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null});
-   if(!await form.refreshSaved(live)||!live())return;
+   // The page shown reads the list again if it is a page of this list. A page that was left behind cannot: the list is
+   // read for the document the controller holds, under whichever page is bound to it now.
+   const reread=live()?form.refreshSaved(live):form.refreshSavedDocument();
+   if(!await reread||!requestHeld())return;
    reference.template=null;reference.unread=null;
   }
   /** The saved list is read again after a confirm this page could not read back. Until it is, nothing more is confirmed. */
@@ -592,7 +604,12 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   async function load(){await run(async()=>{if(detail&&!detailsModule){const loaded=await import('./team-details');if(!live())return;detailsModule=loaded;}const result=await form.load(routeId,live);if(live())notFound=!result;},'read',true);}
   view.listeners.add(paint);
   const unsub=form.session.subscribe(paint),stop=onDetached(el,()=>{view.listeners.delete(paint);unsub();disposeDetail();if(controller===form&&auth===api.sessionKey()&&form.session.getState().contextId===context)form.detach();});cleanup=()=>{view.listeners.delete(paint);unsub();stop();disposeDetail();};
-  if(creating){paint();if(entry)await Promise.allSettled([loadIndex(),loadPlans()]);else await Promise.allSettled([loadIndex(),...(detailId&&!view.scope&&!rawPending(view)?[run(async()=>{await readScope();if(live()&&view.scope)view.baseline.scope=scopeKey(view.scope);},'read',true)]:[])]);}else await load();
+  if(creating){paint();if(entry)await Promise.allSettled([loadIndex(),loadPlans()]);else await Promise.allSettled([loadIndex(),...(detailId&&!view.scope&&!rawPending(view)?[run(async()=>{await readScope();if(live()&&view.scope)view.baseline.scope=scopeKey(view.scope);},'read',true)]:[])]);}else{
+   await load();
+   // A confirm the service answered while no page held this list is saved, and the list was not read back. This page holds
+   // the list now: it reads it itself, once, and nothing more is confirmed until it has.
+   if(live()&&!view.active&&reference.unread&&form.canReference)void run(rereadSaved,'read',false,'reference');
+  }
   }finally{if(coverage)ctx.setReloadCoverage?.(coverage);}
  }
  return Object.assign(renderPurchase,{readAuxiliary(key:string):PurchaseAuxiliaryState|null {

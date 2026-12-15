@@ -75,7 +75,9 @@ export async function setup({lang='en',patch,mac=false,serve,selection:slots=sel
  const priorGlobals=new Map(['HTMLElement','MutationObserver','window','location','document','localStorage','sessionStorage','navigator'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
  const restoreGlobals=()=>{for(const [key,descriptor] of priorGlobals){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];}};
  Object.defineProperty(globalThis,'navigator',{configurable:true,writable:true,value:{onLine:true}});
- globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:'#/purchase/team-shop'};
+ // What observes the document is remembered, as `begin` tells the observers of a replaced page element what the browser tells them.
+ const observers=new Set();
+ globalThis.HTMLElement=Element;globalThis.MutationObserver=class{constructor(callback){this.callback=callback;}observe(){observers.add(this);}disconnect(){observers.delete(this);}};globalThis.window={addEventListener(){}};globalThis.location={hash:'#/purchase/team-shop'};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
  const page=await import(`${pathToFileURL(file)}?case=${++serial}`),calls=[],writes=[],sources=new Map(),history=new Map(),gates=[];
@@ -103,8 +105,20 @@ export async function setup({lang='en',patch,mac=false,serve,selection:slots=sel
  }});
  const apis=[makeApi()];let render=page.createPurchaseRenderer(apis[0]);
  const start=(rest='team-shop',language=lang)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);return{el,promise:render(el,{rest,lang:language,planId:'team-week',route:'purchase',refreshLocalPublication:mac?async()=>{}:undefined})};};
+ const leave=()=>{document.body.replaceChildren();for(const observer of [...observers])observer.callback();};
  return{page,calls,writes,sources,
   async mount(rest,language){const x=start(rest,language);await x.promise;await flush();return x.el;},
+  /**
+   * The page element is taken away and what observed it is told, as the browser tells it: the page left behind detaches
+   * the list document, and no page is shown until the next mount or begin.
+   */
+  leave(){document.body.replaceChildren();for(const observer of [...observers])observer.callback();},
+  /**
+   * The page element is replaced as the browser replaces it on navigation: what observed the old one is told before the
+   * new page renders. Resolves when the new page is rendered; a request answered meanwhile finds the list as the browser
+   * would hold it at that moment.
+   */
+  begin(rest,language){leave();const el=new Element('main');document.body.append(el);return{el,promise:render(el,{rest,lang:language??lang,planId:'team-week',route:'purchase',refreshLocalPublication:mac?async()=>{}:undefined})};},
   /** A page reload: new API boundary and renderer, same remote storage. */
   fresh(){document.body.replaceChildren();apis.push(makeApi());render=page.createPurchaseRenderer(apis.at(-1));},
   hold(match){let release;const promise=new Promise(r=>release=r);const g={match,promise,release,claimed:false};gates.push(g);return g;},

@@ -98,14 +98,28 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
     };
   }
   /**
-   * Re-read the saved list and adopt it, only while this document is clean and idle. False when it is not,
-   * when the page moved on, or when a newer local edit arrived meanwhile.
+   * The list document this controller holds, apart from the page bound to it: the same list, unedited and idle, under the
+   * blob it was saved as when the ticket was cut. A page left for the list's own detail and back is another view of this
+   * same document. A list edited or saved again since is not, nor is a list no page holds at the moment.
    */
-  async function refreshSaved(isCurrent: () => boolean = () => true): Promise<boolean> {
+  function documentTicket() {
+    const start = session.getState(), id = start.identity?.id, generation = start.generation, blob = start.source?.blobSha;
+    return () => {
+      if (id === undefined || !canRebase()) return false;
+      const state = session.getState();
+      return state.identity?.id === id && state.generation === generation && state.source?.blobSha === blob;
+    };
+  }
+  /**
+   * Re-read the saved list and adopt it, only while this document is clean and idle and `unchanged()` still holds after
+   * the read: the page's own view, or only the document. False when it is not, when the page moved on, or when a newer
+   * local edit arrived meanwhile.
+   */
+  async function adoptSaved(unchanged: () => boolean): Promise<boolean> {
     if (!canRebase()) return false;
-    const { state, record } = current(), live = editTicket(isCurrent), id = state.identity!.id;
+    const { record } = current(), id = session.getState().identity!.id;
     const loaded = await vm.loadList(id, { at, force: true });
-    if (!live() || !loaded) return false;
+    if (!unchanged() || !loaded || !canRebase()) return false;
     // The saved list comes with what it shows now, so it is always adopted. The saved list may have been
     // re-based by someone else; its saved basis comes with it, and the review belongs to the basis it reviewed.
     const same = sameBasis(handleBasis(loaded.basis), handleBasis(record!.basis));
@@ -113,10 +127,19 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
     record!.basis = loaded.basis;
     if (!same) record!.review = null;
     const source = held(loaded.source);
-    if (!session.replace(source.content, source, state.contextId)) {
+    if (!session.replace(source.content, source)) {
       record!.basis = priorBasis; record!.review = priorReview; return false;
     }
     return true;
+  }
+  /**
+   * Re-read the saved list and adopt it, only while this document is clean and idle. False when it is not,
+   * when the page moved on, or when a newer local edit arrived meanwhile.
+   */
+  async function refreshSaved(isCurrent: () => boolean = () => true): Promise<boolean> {
+    if (!canRebase()) return false;
+    const live = editTicket(isCurrent);
+    return adoptSaved(live);
   }
   return {
     api, session,
@@ -198,26 +221,32 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
       return live() && result.preview.listId === id ? result : null;
     },
     /**
-     * Save one confirmed preview under the list's lock, then adopt what is saved now through the validated
-     * reader. null: not allowed at the moment (unsaved or busy document), the page moved on, or the answer was lost.
-     * Once the service has answered, a failure is only this page's: `reread` then says the saved list could not be
-     * read back, and the saved answer is kept.
+     * Save one confirmed preview under the list's lock. null: nothing was sent, because the document is not clean and
+     * idle, or because the list this controller holds is not the one the request was cut from.
+     * What the service answered is returned whatever page is shown now. A request that was sent is the list's: the page
+     * that sent it may have been left for the list's own detail and back, and its answer is not that page's to keep.
+     * `reread` says whether the saved list was read back into the document the request was cut from: the same list,
+     * unedited and idle, under the same saved blob, and held by a page at that moment. When it is false the answer
+     * stands, and only the reading back is left, for a page that holds the list.
      * A retry of the same request is the caller's: it keeps its own key, and the service answers a retry without writing again.
      * `again` is such a retry. The page may have read the list again since the request was cut and hold another blob:
      * that is not compared, for the service knows the request by its ID and judges it before any lock. A first confirm
      * is checked against the blob the page holds, as before.
      */
-    async confirmReference(confirm: ShoppingReferenceConfirm, isCurrent: () => boolean = () => true, again = false): Promise<{ replayed: boolean; reread: boolean } | null> {
+    async confirmReference(confirm: ShoppingReferenceConfirm, again = false): Promise<{ replayed: boolean; reread: boolean } | null> {
       if (!canRebase()) return null;
-      const { state } = current(), live = editTicket(isCurrent), id = state.identity!.id;
+      const { state } = current(), id = state.identity!.id;
       if (confirm.listId !== id || (!again && confirm.expectedBlobSha !== state.source!.blobSha)) return null;
+      // Cut before the request goes. What is read back afterwards is the document it was cut from, whichever page is bound
+      // to it now. Adopting the saved list is itself a change of this document, so it is judged before that, not after.
+      const unchanged = documentTicket();
       const result = await api.confirmShoppingReference(id, confirm, { ifMatch: confirm.expectedBlobSha });
-      // Judged before the re-read: adopting the saved list is itself a change of this document.
-      const here = live();
-      const reread = here && await refreshSaved(isCurrent).catch(() => false);
-      return here ? { replayed: result.replayed, reread } : null;
+      const reread = unchanged() && await adoptSaved(unchanged).catch(() => false);
+      return { replayed: result.replayed, reread };
     },
     refreshSaved,
+    /** The saved list is read again into the document this controller holds, whichever page is bound to it now. */
+    refreshSavedDocument(): Promise<boolean> { return adoptSaved(documentTicket()); },
     /** False means wait for creation/rebase acknowledgement or the unresolved save/conflict. */
     decide(ingredientRef: string, decision: ShoppingDecision, bought?: boolean, contextId = session.getState().contextId): boolean {
       if (!canDecide()) return false;
