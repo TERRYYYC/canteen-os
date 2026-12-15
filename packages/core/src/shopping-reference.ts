@@ -522,8 +522,12 @@ const escapePattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]
  */
 const refusalsOf = (keys: readonly string[]): RegExp => new RegExp(
   `${NEGATION}(?:(?:[\\s\\u0000]|${[REFUSAL_BRIDGE, ...keys.map(escapePattern)].join('|')}))*${REFUSED_ACTIONS}|${REFUSED_AMOUNT}`, 'u');
-/** The refusals of a clause that names no row of the list. */
-const REFUSAL = refusalsOf([]);
+/**
+ * The refusals of a clause that names no row of the list. Built the first time it is asked for: the page imports this
+ * module for its other exports, and a pattern built here, at the module's top level, is a call the page's bundle keeps.
+ */
+let refusalUnnamed: RegExp | undefined;
+const unnamedRefusals = (): RegExp => (refusalUnnamed ??= refusalsOf([]));
 const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
 const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
 /** A purchase instruction or a purchase status said of a row: never what this list refers to. */
@@ -903,7 +907,7 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       }
       // A refused request is a keep whatever amount follows the refusal; "先不改" is one only when no amount is asked.
       // The refusal is read up to the action it is said of, with what may stand between the two for the rows named.
-      const refusing = hit ? hit.hits.some(entry => entry.refusals.test(part)) : REFUSAL.test(part);
+      const refusing = hit ? hit.hits.some(entry => entry.refusals.test(part)) : unnamedRefusals().test(part);
       if (((KEEP.test(part) && !CLEAR.test(part)) || refusing) && (!wantsAmount || refusing)) {
         // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too.
         // It is not what a bare amount after it is for either.
