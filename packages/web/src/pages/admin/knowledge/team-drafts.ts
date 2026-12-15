@@ -499,9 +499,10 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
         Object.assign(item,{outcome:'failed',error:NO_VERSION,readError:undefined});paint();return;
       }
     } else {
-      // A candidate that is not there ends a save that was never sent, as one that can no longer be made as it was read. One
-      // whose write landed keeps its receipt: a read that came back with nothing settled nothing, and it is the only way on.
-      if(!item.landed&&failure instanceof KnowledgeError&&failure.status===404){settled('failed');done('conflict');return;}
+      // A candidate that is not there ends a save that was never sent, as one that can no longer be made as it was read. A
+      // write that was sent is not told of by a 404 of its receipt: the service keeps a candidate readable once a newer
+      // version of its dish exists, so that is one more read that failed, and the receipt and its retained request stay.
+      if(!item.landed&&!item.replay&&failure instanceof KnowledgeError&&failure.status===404){settled('failed');done('conflict');return;}
       // A write that landed without a usable version is only read, and the retained request of one that was sent and not
       // confirmed goes out only once its receipt says the dish is still to organize. From a read that failed, neither sends.
       if(item.landed){Object.assign(item,{outcome:'failed',error:NO_VERSION,readError:failure});paint();return;}

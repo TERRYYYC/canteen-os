@@ -1378,6 +1378,68 @@ test('a lost batch save whose receipt cannot be read on its retry sends nothing:
   assert.deepEqual(writes(kb), [BEEF]);
 });
 
+test('a lost batch save whose receipt read answers 404 on its retry is not called changed: nothing is sent, the receipt and its way on stay, and the next readable receipt settles it', async () => {
+  let lost = true, gone;
+  const kb = knowledge(drafts(1, 2));
+  kb.interceptor = call => {
+    // It reached the base and landed: the source text is version 1, and what this save made usable is version 2. Only its
+    // answer is lost.
+    if (call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && lost) { lost = false; kb.approve(BEEF, recipeId(1), true, { recipeVersion: 1, effectiveRecipeVersion: 2 }); return unavailable(); }
+    // The service's own word for a candidate that is not there, and a gateway's for anything it did not find. Neither says
+    // what became of the write that was sent: the service keeps a candidate readable once a newer version of its dish exists.
+    if (gone && call.init.method !== 'POST' && call.path.endsWith('/favorites/candidates/' + BEEF)) return json({ error: { code: gone, message: '没有这条候选。' } }, 404);
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']]);
+  for (const code of ['CANDIDATE_NOT_FOUND', 'not_found']) {
+    gone = code;
+    h.click('确认或重试原请求'); await h.flush();
+    assert.deepEqual(writes(kb), [BEEF], `${code}: a 404 of the receipt read sends nothing`);
+    assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']], `${code}: one 404 proves nothing of the write that was sent, so nothing is settled and the row stays unconfirmed`);
+    assert.match(h.item(BEEF).textContent, /尚未确认/);
+    assert.equal(h.box(BEEF).disabled, true);
+    const retry = h.item(BEEF).querySelector('button');
+    assert.equal(retry.textContent, '确认或重试原请求', 'its way on is still there');
+    assert.equal(retry.disabled, false, 'and not spent, nor left grey');
+  }
+  gone = undefined;
+  h.click('确认或重试原请求'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved']], 'a receipt that can be read says what became of that save, and nothing is sent again');
+  assert.deepEqual(writes(kb), [BEEF]);
+  assert.equal(h.item(BEEF).querySelector('a').getAttribute('href'), pinned(recipeId(1), 2), 'and opens the version that save made');
+});
+
+test('a lost batch save that never reached the base, whose receipt read answers 404 on its retry: nothing is sent, and the retained request is kept whole for the read that says the dish is still to organize', async () => {
+  let lost = true, gone = false;
+  const kb = knowledge(drafts(1, 2));
+  kb.interceptor = call => {
+    if (call.init.method === 'POST' && call.path.endsWith(BEEF + '/review') && lost) { lost = false; return unavailable(); }
+    if (gone && call.init.method !== 'POST' && call.path.endsWith('/favorites/candidates/' + BEEF)) return json({ error: { code: 'CANDIDATE_NOT_FOUND', message: '没有这条候选。' } }, 404);
+  };
+  const h = await setup(kb);
+  await h.mount();
+  h.check(BEEF);
+  h.click('存为菜谱（1）'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']]);
+  const sent = () => kb.calls.filter(call => call.init.method === 'POST' && call.path.endsWith(BEEF + '/review'));
+  assert.equal(sent().length, 1);
+  gone = true;
+  h.click('确认或重试原请求'); await h.flush();
+  assert.equal(sent().length, 1, 'a 404 of the receipt read sends nothing');
+  assert.deepEqual(h.outcomes(), [[BEEF, 'unknown']], 'and settles nothing: the receipt stays unconfirmed, with its way on');
+  assert.equal(h.item(BEEF).querySelector('button').disabled, false);
+  gone = false;
+  h.click('确认或重试原请求'); await h.flush();
+  assert.deepEqual(h.outcomes(), [[BEEF, 'saved']], 'the receipt says the dish is still to organize: the retained request goes out again, and lands');
+  const again = sent();
+  assert.equal(again.length, 2);
+  assert.equal(new Headers(again[1].init.headers).get('Idempotency-Key'), new Headers(again[0].init.headers).get('Idempotency-Key'), 'under the key of its first attempt, so the 404 spent nothing of it');
+  assert.equal(again[1].init.body, again[0].init.body, 'and as the body it was first sent with');
+});
+
 test('a batch whose first save loses its answer after the person left ends with a receipt for every row: that one unconfirmed, the rest not sent', async () => {
   let release;
   const held = new Promise(resolve => release = resolve);
