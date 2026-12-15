@@ -194,6 +194,27 @@ test('a missing unit waits: confirm stays closed until the row is typed, and the
  w.cleanup();
 });
 
+test('a negation and a change said in one clause wait for the cook, in the words of that language; the row can be typed instead from what was heard',async()=>{
+ // Sol's fourth review, item 2. The service judges the words; the page says why the row waits, in its own words in each
+ // language, and opens the typed row with the amount that was heard.
+ const said={zh:/既说了「不」或「别」，又说了要怎么改/,en:/says both "not" and how to change the row/,uk:/сказано і «ні», і як змінити значення/};
+ for(const [lang,words] of Object.entries(said)){
+  const w=await withReference({lang}),tomato=rowNamed('番茄'),el=await w.mount();
+  await typed(el,'transcript','番茄不是参考三公斤');await preview(el);
+  const row=node(el,'data-reference-change',tomato.ingredientRef);
+  assert.deepEqual([row.attrs['data-status'],action(el,'confirm').disabled,confirms(w).length],['needs-input',true,0],lang);
+  assert.match(row.textContent,words,`${lang}: the reason, in that language`);
+  await click(el,action(el,'type-instead',tomato.ingredientRef),'type instead');
+  assert.deepEqual(['row','value','unit','operation'].map(name=>node(el,'data-reference-input',name).value),[tomato.ingredientRef,'3','kg','set'],`${lang}: the typed row starts from what was heard`);
+  await click(el,action(el,'fill'),'fill');
+  assert.deepEqual([node(el,'data-reference-change',tomato.ingredientRef).attrs['data-status'],action(el,'confirm').disabled],['ready',false],`${lang}: the typed answer settles what the words left open`);
+  await click(el,action(el,'confirm'),'confirm');
+  assert.deepEqual([confirms(w)[0].body.changes,w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity],
+   [[{ingredientRef:tomato.ingredientRef,snapshotRefs:tomato.snapshotRefs,operation:'set',quantity:{value:3,unit:'kg'}}],{value:3,unit:'kg'}]);
+  w.cleanup();
+ }
+});
+
 test('a market unit is converted only when the cook accepts the suggestion; a shared name asks which row',async()=>{
  const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
  let el=await w.mount();

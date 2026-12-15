@@ -60,15 +60,15 @@ export interface ReferenceTemplate {
 export type ReferenceReasonCode =
   | 'ambiguous-row' | 'unknown-ingredient' | 'missing-target' | 'missing-unit' | 'unit-unconfirmed'
   | 'scope-mismatch' | 'ambiguous-day' | 'row-scope-wider' | 'duplicate-target'
-  | 'invalid-quantity' | 'vague-amount' | 'ambiguous-amount'
+  | 'invalid-quantity' | 'vague-amount' | 'ambiguous-amount' | 'unclear-request'
   | 'keep' | 'cancel' | 'unchanged' | 'recipe-quantity' | 'original-recipe' | 'purchase-status';
 /** Reasons in the order a preview always lists them. */
 const REASON_ORDER: ReferenceReasonCode[] = [
   'ambiguous-row', 'unknown-ingredient', 'scope-mismatch', 'ambiguous-day', 'row-scope-wider', 'missing-target',
-  'missing-unit', 'unit-unconfirmed', 'ambiguous-amount', 'invalid-quantity', 'vague-amount', 'duplicate-target',
+  'missing-unit', 'unit-unconfirmed', 'ambiguous-amount', 'unclear-request', 'invalid-quantity', 'vague-amount', 'duplicate-target',
 ];
 const NEEDS_INPUT: ReadonlySet<ReferenceReasonCode> = new Set([
-  'ambiguous-row', 'unknown-ingredient', 'missing-target', 'missing-unit', 'unit-unconfirmed', 'ambiguous-amount',
+  'ambiguous-row', 'unknown-ingredient', 'missing-target', 'missing-unit', 'unit-unconfirmed', 'ambiguous-amount', 'unclear-request',
   'scope-mismatch', 'ambiguous-day', 'row-scope-wider', 'duplicate-target',
 ]);
 const REJECTED: ReadonlySet<ReferenceReasonCode> = new Set(['invalid-quantity', 'vague-amount']);
@@ -500,11 +500,30 @@ const CANCEL_ALL = /算了|都?不要改|全部取消|都取消|都?不用改/u;
 const KEEP = /(?:(?:先|暂)?(?:不|别)|不用|不要|不必)(?:改|动)|保持/u;
 /** Taking a saved reference away, in the words a cook may use for it. */
 const CLEAR = /清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零/u;
+/** Words that refuse what follows them. */
+const NEGATION = '(?:不用|不要|不必|不需要|无需|不|别)';
+const NEGATION_WORD = new RegExp(NEGATION, 'u');
+/** An amount refused right after the word that asks for it ("萝卜不要三公斤"): it is not an amount, and sets nothing. */
+const REFUSED_AMOUNT = `${NEGATION}(?:要|给|来|称|拿|备|放|加)?\\s*(?=[0-9零〇一二两三四五六七八九十百千点.])`;
+/** The changes a refusal may be said of: a reference asked, an amount set, a saved one taken away. */
+const REFUSED_ACTIONS = '(?:参考|设为|设置|设成|设|填|换成|改为|改成|清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零)';
 /**
- * A request refused in the same breath: "不参考", "先不用设为", "先别清除", "不要清掉", and an amount refused right after
- * the word that asks for it ("萝卜不要三公斤"). It asks nothing of the row, whatever follows it.
+ * What may stand between a refusal and the action it refuses, and leave it that action's: a breath ("先别 清除"), a
+ * softener, a polite word, and the object said with 把 or 将 ("不要把本次参考量清除", "先不用把参考量清掉"). These are the
+ * words of a request only.
  */
-const REFUSAL = /(?:不|别|不用|不要|不必|无需|不需要)(?:参考|设为|设置|设成|设|填|换成|改为|改成|清除|清掉|清空|去掉|删掉|删除|撤掉|撤销|抹掉|归零)|(?:不|别|不用|不要|不必|无需|不需要)(?:要|给|来|称|拿|备|放|加)?\s*(?=[0-9零〇一二两三四五六七八九十百千点.])/u;
+const REFUSAL_BRIDGE = '先|暂时|暂且|暂|现在|一会儿|等一会儿|等会儿|等一下|这会儿|再|也|还|都|帮忙|帮我|帮|替我|替|给我|把|将|它|的|本[次单]|这[次单]|参考量|参考|这|那|[次个行条份]';
+const escapePattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+/**
+ * A request refused in the same breath: "不参考", "先不用设为", "先别清除", "不要清掉". It asks nothing of the row,
+ * whatever follows it. The refusal is read as far as the action it is said of, across what may stand between the two.
+ * For a clause that names a row, that row's own names may be the object in between ("不要把羊腩的参考量清除"). Another
+ * row's name or an amount in between is not: the clause then says more than this one refusal, and it is not read as one.
+ */
+const refusalsOf = (keys: readonly string[]): RegExp => new RegExp(
+  `${NEGATION}(?:(?:[\\s\\u0000]|${[REFUSAL_BRIDGE, ...keys.map(escapePattern)].join('|')}))*${REFUSED_ACTIONS}|${REFUSED_AMOUNT}`, 'u');
+/** The refusals of a clause that names no row of the list. */
+const REFUSAL = refusalsOf([]);
 const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
 const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
 /** A purchase instruction or a purchase status said of a row: never what this list refers to. */
@@ -531,8 +550,13 @@ function rowKeys(label: string): string[] {
   }
   return [...keys];
 }
-interface IndexedRow { row: ReferenceTemplateRow; keys: string[] }
-interface Hit { hits: IndexedRow[]; name: string }
+interface IndexedRow { row: ReferenceTemplateRow; keys: string[]; refusals: RegExp }
+interface Hit {
+  hits: IndexedRow[];
+  name: string;
+  /** The keys each row was found by, among those of the length that won: the clause is judged whole by them. */
+  found: ReadonlyMap<IndexedRow, readonly string[]>;
+}
 /**
  * Rows a clause names. The longest matching name wins; equal best names are a real choice between rows.
  * `within` is the part of the clause a name is looked for in: when the clause says "古法羊腩煲的蒜", that is what
@@ -554,7 +578,10 @@ function findRows(part: string, rows: IndexedRow[], within: string = part, spoke
   const named = dish ? best.filter(candidate => candidate.row.dish.includes(dish)) : best;
   if (!named.length) return undefined;
   best = named;
-  return { hits: best, name: best[0]!.keys.find(key => key.length === length) ?? best[0]!.row.label };
+  // The name as it was heard is a key that was found, never the row's first key of that length: "香菇粉" found
+  // 冬菇（厨师称香菇） by its alias 香菇, and it is the alias that has to stand whole in the clause.
+  const found = new Map<IndexedRow, readonly string[]>(best.map(entry => [entry, entry.keys.filter(key => key.length === length && within.includes(key))]));
+  return { hits: best, name: found.get(best[0]!)![0] ?? best[0]!.row.label, found };
 }
 /** Words that only point or fill, or make a request of it ("这个羊腩", "刚才羊腩"). */
 const FILLER_WORDS = '那个?|这个?|那|这|份|些|再|把|给|请|帮|我|我们|就|还|另外|然后|接着|最后|还有|和|跟|与|及|加|别的|其他的?|来|看看|说|一下|下|刚才|刚刚|刚|前面|上面|之前|后来|现在|啦|吧|啊|呢|呀|哦|嗯';
@@ -564,9 +591,10 @@ const FILLER = new RegExp(`^(?:${FILLER_WORDS})+$`, 'u');
 const FILLER_START = new RegExp(`^(?:${FILLER_WORDS})+`, 'u');
 /**
  * What may stand after a name in what is left of a clause: the particle of a phrase ("羊腩的参考量"), a pointing word
- * ("羊腩那个"), an adverb, a softening or a refusal ("羊腩先", "羊腩先别"). Anything else is the rest of a longer name.
+ * ("羊腩那个"), the row spoken of again as "it" ("羊腩把它的参考量…"), an adverb, a softening of more than one character
+ * ("羊腩暂时不要…", "羊腩等一会儿再…"), or a refusal ("羊腩先", "羊腩先别"). Anything else is the rest of a longer name.
  */
-const TRAILING = /(?:的话|这里|这边|(?:这|那)一?[行条个]|[的呀哦嗯啦嘛哈吧啊呢要先暂都也再还就不别用要必无没改动词来备称放记填是为都把将])+$/u;
+const TRAILING = /(?:的话|这里|这边|(?:这|那)一?[行条个]|暂时|暂且|现在|等一会儿|等会儿|等一下|这会儿|[的呀哦嗯啦嘛哈吧啊呢要先暂都也再还就不别用要必无没改动词来备称放记填是为都把将它])+$/u;
 /**
  * Whether the name found is only part of a longer name the cook said: "黑胡椒盐" is not the row 盐, and "萝卜叶" is not
  * the row 萝卜. What stands before the name must be nothing, a pointing word or a filler, or the dish it is spoken of
@@ -583,6 +611,19 @@ function insideLongerName(key: string, leftover: string, judgedEnd = true): bool
   if (leftover.slice(at + key.length).startsWith('的')) return false;
   const before = leftover.slice(0, at);
   return !/的$/u.test(before) && !FILLER.test(before);
+}
+/**
+ * Of the rows a clause names, those a name of which stands whole in it, each judged by a key it was found by
+ * (`judgedEnd` as for `insideLongerName`). A row found by an alias is judged by that alias: in "香菇粉" the alias
+ * 香菇 does not stand whole, so the row 冬菇（厨师称香菇） is not named. The name of what is left is the key that stood whole.
+ */
+function wholeRows(found: Hit, leftover: string, judgedEnd: boolean): Hit | undefined {
+  const whole: [IndexedRow, string][] = [];
+  for (const entry of found.hits) {
+    const key = found.found.get(entry)!.find(heard => !insideLongerName(heard, leftover, judgedEnd));
+    if (key) whole.push([entry, key]);
+  }
+  return whole.length ? { hits: whole.map(([entry]) => entry), name: whole[0]![1], found: found.found } : undefined;
 }
 interface Scope {
   /** A date or a meal was named. */
@@ -780,7 +821,7 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
   }
   const stored = new Map(context.stored.items.map(item => [item.ingredientRef, item.reference ?? null]));
   const usesFor = (ref: Id): ReferenceUse[] => own(context.uses, ref) ?? [];
-  const rows: IndexedRow[] = template.items.map(row => ({ row, keys: rowKeys(row.label) }));
+  const rows: IndexedRow[] = template.items.map(row => { const keys = rowKeys(row.label); return { row, keys, refusals: refusalsOf(keys) }; });
   const changes: ReferenceChange[] = [], notes: ReferenceNote[] = [];
   const cancelNote = (quote: string): void => { if (!notes.some(note => note.code === 'cancel')) notes.push({ code: 'cancel', quote }); };
   const selection = template.basis.selection;
@@ -790,7 +831,7 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
   const pickedRow = (hit: Hit): Hit => {
     if (hit.hits.length < 2) return hit;
     const chosen = hit.hits.find(entry => picks[hit.name] === entry.row.row);
-    return chosen ? { hits: [chosen], name: hit.name } : hit;
+    return chosen ? { hits: [chosen], name: hit.name, found: hit.found } : hit;
   };
   /** What is asked of no row at all is a change waiting for an answer, never only a note: the preview cannot be confirmed past it. */
   const unnamed = (label: string, amount: QuantityParse, clear: boolean, quote: string, scope?: Scope): void => {
@@ -827,11 +868,13 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       const leftover = leftoverName(scan, amount.kind === 'number' ? amount.span : undefined);
       // "古法羊腩煲的蒜" names the row after 的. The dish before it is not searched for a name of its own.
       const dish = DISH_PHRASE.exec(leftover);
-      const found: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label } : undefined)
+      const found: Hit | undefined = number ? (indexed ? { hits: [indexed], name: indexed.row.label, found: new Map<IndexedRow, readonly string[]>([[indexed, [indexed.row.label]]]) } : undefined)
         : findRows(part, rows, dish?.[2] ? dish[2] : part, dish?.[1]);
       // A name is not read inside a longer one: "黑胡椒盐" is a name the list does not have, never the row 盐; "萝卜叶"
-      // is never the row 萝卜. The end of a name is judged only when its amount was read whole, or none was asked.
-      const hit = found && !insideLongerName(found.name, leftover, amount.kind === 'number' || amount.kind === 'none') ? pickedRow(found) : undefined;
+      // is never the row 萝卜. Each row is judged by a name it was found by, an alias included. The end of a name is
+      // judged only when its amount was read whole, or none was asked.
+      const stood = found ? wholeRows(found, leftover, amount.kind === 'number' || amount.kind === 'none') : undefined;
+      const hit = stood ? pickedRow(stood) : undefined;
       if (hit) stranger = undefined;
       // The clause names a row by its number or by a name, whether or not the list has it.
       const named = !!number || leftover !== '';
@@ -859,7 +902,8 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
         continue;
       }
       // A refused request is a keep whatever amount follows the refusal; "先不改" is one only when no amount is asked.
-      const refusing = REFUSAL.test(part);
+      // The refusal is read up to the action it is said of, with what may stand between the two for the rows named.
+      const refusing = hit ? hit.hits.some(entry => entry.refusals.test(part)) : REFUSAL.test(part);
       if (((KEEP.test(part) && !CLEAR.test(part)) || refusing) && (!wantsAmount || refusing)) {
         // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too.
         // It is not what a bare amount after it is for either.
@@ -899,8 +943,13 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
         continue;
       }
       const row = chosen.hits[0]!.row;
+      // A negation and a change of this row are said in one clause, and it is not said which change the negation is of:
+      // "不要改清除", "不是参考三公斤". That is not read on a guess: the change waits for the cook, and nothing is cleared
+      // or set. A 不 or a 别 inside the row's own name, or the dish's, is no refusal.
+      const outside = [...chosen.found.get(chosen.hits[0]!) ?? [], ...(dish?.[1] ? [dish[1]] : [])].reduce((text, key) => text.replace(key, ' '), part);
+      const unclear = !refusing && NEGATION_WORD.test(outside) && (clear || (wantsAmount && !!part.match(REQUEST_WORDS)));
       const judged = judge(row, { operation: clear ? 'clear' : 'set', amount },
-        { stored: stored.get(row.ingredientRef) ?? null, uses: usesFor(row.ingredientRef), scope, origin: 'dictation', quote });
+        { stored: stored.get(row.ingredientRef) ?? null, uses: usesFor(row.ingredientRef), scope, origin: 'dictation', quote, ...(unclear ? { extra: ['unclear-request'] } : {}) });
       if (judged) changes.push(judged);
       else notes.push({ code: 'unchanged', ingredientRef: row.ingredientRef, quote });
     }

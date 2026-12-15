@@ -469,6 +469,32 @@ test('the words are judged clause by clause: what each clause names, the scope o
   assert.equal(heads(both),writesBefore,'a preview writes nothing, picked or not');
 });
 
+test("Sol's fourth review, item 2, through the route: a row found by an alias is judged whole by that alias, and a refusal said with a breath or an object in between asks nothing",async()=>{
+  const w=await opened(),writes=heads(w);
+  // The kitchen's word for 冬菇 is 香菇. "香菇粉" is not in the list, and is not read as that row by the alias inside it.
+  const sheet=(await w.get('buyer','/reference-template')).body.template,mushroom=rowOf(sheet,'冬菇（厨师称香菇）').ingredientRef;
+  const alias=await judged(w,'香菇参考三公斤');
+  assert.deepEqual([alias.ready,alias.changes.map(c=>[c.label,c.ingredientRef===mushroom,c.quantity])],[true,[['冬菇（厨师称香菇）',true,{value:3,unit:'kg'}]]]);
+  const powder=await judged(w,'香菇粉参考三公斤');
+  assert.deepEqual([powder.ready,powder.changes.map(c=>[c.label,c.status,c.reasons,c.ingredientRef])],[false,[['香菇粉','needs-input',['unknown-ingredient'],'']]]);
+  assert.equal(heads(w),writes,'previews write nothing');
+  // A reference of 4 kg is saved on the lamb. A refusal of its clearing, with a breath or with what it is said of between
+  // the negation and the clearing, leaves it alone, and has nothing to confirm.
+  const set=await drill(w,{text:'羊腩参考四公斤'}),lamb=rowOf(set.template,LAMB).ingredientRef;
+  const saved=await w.post('buyer','/reference',confirmBody(set.template,set.preview.body),locked(set.template.expectedBlobSha));
+  assert.equal(saved.status,200,JSON.stringify(saved.body));assert.equal(heads(w),writes+1);
+  for(const text of ['羊腩不要把本次参考量清除','羊腩先别 清除']){
+    const refused=await judged(w,text);
+    assert.deepEqual([refused.ready,refused.changes,refused.notes.map(n=>[n.code,n.ingredientRef])],[false,[],[['keep',lamb]]],text);
+  }
+  // A negation and a change with something else between them is the cook's to say again: it waits, and is never confirmed.
+  const {template,preview}=await drill(w,{text:'羊腩不要改清除参考量'}),waiting=preview.body.preview;
+  assert.deepEqual([waiting.ready,waiting.changes.map(c=>[c.label,c.status,c.reasons,c.ingredientRef])],[false,[[LAMB,'needs-input',['unclear-request'],lamb]]]);
+  const refused=await w.post('buyer','/reference',confirmBody(template,preview.body),locked(template.expectedBlobSha));
+  assert.equal(refused.status,400);
+  assert.deepEqual([w.stored().items.find(item=>item.ingredientRef===lamb).reference.quantity,heads(w)],[{value:4,unit:'kg'},writes+1],'the saved reference is as it was, and nothing more was written');
+});
+
 test('a weekday the list has more than once is the cook\'s to settle: asked for the date unless "every Monday" is said, and nothing is written meanwhile',async()=>{
   // The third-review table of dictation.md, row 6: 2026-12-14 and 2026-12-21 are both Mondays, and the first dish is both lunches.
   const w=await opened({mondays:true}),writes=heads(w);

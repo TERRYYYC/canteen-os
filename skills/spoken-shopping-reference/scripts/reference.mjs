@@ -51,6 +51,7 @@ const REASONS = {
   'row-scope-wider': '这一行还用于别的餐次；参考量是整行一个数，不分摊',
   'duplicate-target': '这一行被说了两次，留一个',
   'ambiguous-amount': '这一句里说了两个数，没说是哪一个；留一个再说',
+  'unclear-request': '这一句里既说了「不」或「别」，又说了要怎么改，没听懂是哪一件；请再说一次，或改用手填',
   'invalid-quantity': '这个数不能保存（负数、百分比，或没有数字）',
   'vague-amount': '「适量」不是确定数值，不作保存',
 };

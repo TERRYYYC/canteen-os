@@ -76,6 +76,7 @@ const reasons:Record<string,readonly[string,string,string]>={
  'row-scope-wider':['这一行还用于别的餐次；参考量是整行一个数，不分摊','This row is also used for other meals; a reference is one number for the whole row and is never split','Цей рядок використовується й в інших прийомах; довідкове значення — одне на весь рядок і не ділиться'],
  'duplicate-target':['这一行被说了两次，留一个','This row was given twice; keep one','Цей рядок вказано двічі; залиште один'],
  'ambiguous-amount':['这一句里说了两个数，没说是哪一个；留一个再说，或改用手填','Two amounts were said in one clause and it is not said which one; say one, or type the row','В одному реченні названо дві кількості, і не сказано яку; назвіть одну або введіть рядок'],
+ 'unclear-request':['这一句里既说了「不」或「别」，又说了要怎么改，没听懂是哪一件；请再说一次，或改用手填','This sentence says both "not" and how to change the row, and it is not clear which was meant; say it again, or type the row','У цьому реченні сказано і «ні», і як змінити значення, і незрозуміло, що саме; скажіть ще раз або введіть рядок'],
  'invalid-quantity':['这个数不能保存（负数、百分比，或没有数字）','This amount cannot be saved (negative, a percentage, or no number)','Цю кількість не можна зберегти (від’ємна, відсоток або без числа)'],
  'vague-amount':['「适量」不是确定数值，不作保存','“To taste” is not a definite amount and is not saved','«За смаком» — не точна кількість, не зберігається'],
 };
@@ -341,10 +342,11 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  if(change.quote)item.append(h('p',{class:'muted','data-reference-quote':'true'},`“${change.quote}”`));
  const fixes:HTMLElement[]=[];
  const button=(label:string,run:()=>void,name:string)=>{const node=action(label,run);node.setAttribute('data-reference-action',name);node.setAttribute('data-ref',change.ingredientRef);node.disabled=busy;return node;};
- // Without a canonical amount the row opens in the typed form, prefilled from what was said: a clove is not grams.
- const prefillRow=(row:string)=>{options.onManualOpen(true);options.onManual({row,value:change.amount===undefined?'':String(change.amount),unit:'',operation:change.operation});};
- const prefill=()=>prefillRow(change.ingredientRef);
- if(change.status==='needs-input'&&change.amount!==undefined&&!!change.ingredientRef)fixes.push(button(t('typeInstead'),prefill,'type-instead'));
+  // Without a canonical amount the row opens in the typed form, prefilled from what was said: a clove is not grams. An
+  // amount that was heard whole opens it prefilled too when only the words around it were not understood.
+  const prefillRow=(row:string)=>{options.onManualOpen(true);options.onManual({row,value:change.quantity?String(change.quantity.value):change.amount===undefined?'':String(change.amount),unit:change.quantity?.unit??'',operation:change.operation});};
+  const prefill=()=>prefillRow(change.ingredientRef);
+  if(change.status==='needs-input'&&!!change.ingredientRef&&(change.amount!==undefined||change.reasons.includes('unclear-request')))fixes.push(button(t('typeInstead'),prefill,'type-instead'));
  // Spoken for one meal of a merged row: taking it for the whole row is the cook's confirmation. It joins the draft as
  // that row's typed amount, so what is saved is exactly what was heard, or the suggestion the cook accepts.
  const wider=change.status==='needs-input'&&change.reasons.includes('row-scope-wider')&&!!change.ingredientRef;

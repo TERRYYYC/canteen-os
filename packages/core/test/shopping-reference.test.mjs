@@ -670,6 +670,40 @@ test("Sol's third review, item 2: a longer name and a dish that has no such row 
   assert.equal(look('羊腩参考-.5公斤').changes[0][1],'rejected');
 });
 
+test("Sol's fourth review, item 2: a row is judged whole by the name it was found by, an alias included, and a refusal reaches the action it is said of",()=>{
+  const w=world(),look=see(w),mushroom=w.row('冬菇（厨师称香菇）').ingredientRef;
+  const stranger=name=>({ready:false,changes:[[name,'needs-input',['unknown-ingredient'],{value:3,unit:'kg'},undefined]],notes:[]});
+  // The kitchen's word for 冬菇 is 香菇 (the row's note says so), and the row is still taken by it, alone and whole.
+  for(const text of ['香菇参考三公斤','麻烦给香菇参考三公斤']){
+    const preview=w.preview(text);
+    assert.deepEqual([preview.ready,preview.changes.length,preview.changes[0].label,preview.changes[0].ingredientRef===mushroom,preview.changes[0].quantity],[true,1,'冬菇（厨师称香菇）',true,{value:3,unit:'kg'}],text);
+  }
+  assert.equal(look('冬菇参考三公斤').ready,true);
+  // "香菇粉" is a name the list does not have. The row was found by the alias inside it, and it is the alias that has to stand whole.
+  for(const text of ['香菇粉参考三公斤','麻烦给香菇粉参考三公斤','香菇粉，参考三公斤']){
+    assert.deepEqual(look(text),stranger('香菇粉'),text);
+    assert.equal(w.preview(text).changes.some(change=>change.ingredientRef===mushroom||change.candidates),false,`${text} names no row of the list`);
+  }
+  // A saved reference is left alone by a refusal said with a breath in it, or with what it is said of between the two.
+  const lamb=w.row(LAMB).ingredientRef,saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0102',RECEIPT);
+  for(const text of ['羊腩不要把本次参考量清除','羊腩先别 清除','羊腩暂时不要清除','羊腩先不用把参考量清掉','羊腩别把它的参考量清掉','羊腩先别 清除 本次参考量','羊腩不要把羊腩的参考量清除','羊腩不要再清掉']){
+    const preview=w.preview(text,w.reopen(saved),saved);
+    assert.deepEqual([preview.ready,preview.changes,preview.notes.some(note=>note.code==='keep'&&note.ingredientRef===lamb)],[false,[],true],text);
+  }
+  // A polite word the name's end does not take still reads as the refusal it is: the row is kept, and asked nothing.
+  for(const text of ['羊腩别帮我清除','羊腩，别帮我清除'])assert.deepEqual(see(w)(text),{ready:false,changes:[],notes:['keep']},text);
+  // A refusal said of an amount reaches the amount: nothing is set.
+  for(const text of ['羊腩不要把参考量设为三公斤','羊腩先不用改成五公斤','羊腩先别把它的参考量换成两公斤','羊腩先别 把它 换成两公斤'])assert.deepEqual(look(text),{ready:false,changes:[],notes:['keep']},text);
+  // A negation and a change of this row are said in one clause with something else between them: which change the
+  // negation is of is not said, so the change waits for the cook. It is never cleared or set on a guess.
+  for(const [text,operation,quantity] of [['羊腩不要改清除参考量','clear',undefined],['羊腩不是要清除本次参考量','clear',undefined],['羊腩不是参考三公斤','set',{value:3,unit:'kg'}]]){
+    assert.deepEqual(look(text),{ready:false,changes:[[LAMB,'needs-input',['unclear-request'],quantity,undefined]],notes:[]},text);
+  }
+  // Without the negation the same words change the row, as before.
+  for(const text of ['羊腩清除本次参考量','羊腩把它的参考量清掉'])assert.equal(w.preview(text,w.reopen(saved),saved).changes[0].operation,'clear',text);
+  assert.equal(w.preview('羊腩参考五公斤',w.reopen(saved),saved).changes[0].operation,'set');
+});
+
 test('a retried request replays; the same key with another value or another row is refused',()=>{
   const w=world(),set=w.request('set',{value:3,unit:'kg'}),clear=w.request('clear'),key='req-000001';
   const radish={ingredientRef:w.row('萝卜').ingredientRef,snapshotRefs:w.row('萝卜').snapshotRefs,operation:'set',quantity:{value:1,unit:'kg'}};
