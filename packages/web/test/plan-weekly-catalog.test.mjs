@@ -1,12 +1,11 @@
-// 05 → 08 on 05's exact commit 17c1ae5 (merged into this branch). Nothing is relabelled in 08.
+// 05 → 08 on 05's exact reviewed commit 5b0308a (the second parent of 0a6a9c3, merged into this branch). Nothing is relabelled in 08.
 // 1. 05's real model output: eligibility-samples.json is 05's record of GET /knowledge/recipes/:id/revisions/:version/
 //    eligibility for synthetic recipes the local model judged through 05's job (make-eligibility-samples.mjs). 08's reader
 //    takes each answer as it stands, and as the catalog item 05 builds from the same judgment (part 2 checks that rule on
 //    05's knowledge base); 08's algorithm places them.
 // 2. 05's real knowledge base: 08 follows 05's own cursors over 05's 36-recipe library classified through 05's batches,
 //    reads every eligibility block, and reads an older judged version of a planned dish through 05's exact-version route.
-// 3. 05's round-7 role cases (cut inputs, a changed step, late answers) at 08's places, by Astra's method.
-// 4. 05's counterexample record (fixtures/05-counterexamples-replay.json), replayed step by step, at 08's places and shopping list.
+// 3. 05's counterexample record (fixtures/05-counterexamples-replay.json), replayed step by step, at 08's places and shopping list.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
@@ -15,7 +14,6 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
-import {DatabaseSync} from 'node:sqlite';
 import {test,after} from 'node:test';
 const here=dirname(fileURLToPath(import.meta.url)),require=createRequire(import.meta.url),vr=createRequire(require.resolve('vite/package.json')),esbuild=await import(pathToFileURL(vr.resolve('esbuild')));
 const kb=join(here,'../../../services/knowledge-base');
@@ -23,6 +21,8 @@ const {buildApp}=await import(pathToFileURL(join(kb,'apps/api/app.mjs')));
 const {dishFingerprint}=await import(pathToFileURL(join(kb,'apps/api/kitchen-locator.mjs')));
 const {suggestWeeklyMenu,collectIngredientReferences,createShoppingList}=await import(pathToFileURL(join(here,'../../core/dist/index.js')));
 const {recipeMaterializationFiles}=await import(pathToFileURL(join(here,'../../worker/dist/knowledge-materialization.js')));
+const kitchenInput=await import(pathToFileURL(join(kb,'apps/api/kitchen-input.mjs')));
+const {replayCase,placeFor,PLACES,groupsFor}=await import(pathToFileURL(join(here,'helpers/replay-05-record.mjs')));
 const library=JSON.parse(await readFile(join(kb,'tests/fixtures/kitchen-catalog/synthetic-library.json'),'utf8'));
 const samples=JSON.parse(await readFile(join(kb,'tests/fixtures/kitchen-catalog/eligibility-samples.json'),'utf8'));
 const dir=await mkdtemp(join(tmpdir(),'plan-weekly-catalog-'));after(()=>rm(dir,{recursive:true,force:true}));
@@ -221,206 +221,78 @@ test('05’s knowledge base: a person labels a side meat; pepper is the main, sh
  assert.deepEqual(withBeef.slots[0].items.map(item=>[item.key,item.role]),[[`recipe:${beef.id}`,'meat']],`beef as the main is still the meat dish (v${judgedBeef.version})`);
 });
 
-// Part 3. 05 round 7 (17c1ae5: c62c651) → 08 by Astra's method on 9b8d138 (verification/2026-12-14/kitchen/10-kitchen-
-// integration/catalog-9b8d138.json), with 05's own scenarios (05-ingredient-catalog/round7/catalog-recheck.mjs): each case
-// in its own knowledge base, answers synthetic as 05's job sends them, no model. 05's answer for the dish goes to 08's
-// readers, per exact version and from the catalog; the week holds only that dish (lunch 2026-12-14, three dishes and a soup,
-// at least one meat and one vegetable, seed engineering). The dish with cucumber adopted is frozen as the Worker freezes it
-// (readDependencies, then recipeMaterializationFiles) and its one meal listed for shopping (list v2). Astra's swap cases come
-// from 05's own record and are replayed in part 4.
-const R7_GENERATOR=version=>({name:'kitchen-classify',version,model:'engineering-fixture',instructions:'0'.repeat(64)});
-const ALL_GAPS=['meat','vegetable','any','soup'];
-async function roundSeven(t){
- const dataDir=await mkdtemp(join(tmpdir(),'kb-weekly-r7-'));
- const app=await buildApp({dataDir});
+// Part 3. 05's counterexample record (fixtures/05-counterexamples-replay.json, replayed by helpers/replay-05-record.mjs): each
+// case in its own knowledge base, every step compared with the record. At each read of a dish's current version, the dish
+// alone in one lunch (2026-12-14, three dishes and a soup, at least one meat and one vegetable, seed engineering: Astra's
+// method) goes where 05's answer puts it, the exact version and the catalog item reading alike; a version read after the
+// dish moved on is planned there and counts by its own judgment. The dish a case ends with, frozen as the Worker freezes it
+// (readDependencies, then recipeMaterializationFiles) and listed for shopping (list v2), gives one row per standard
+// ingredient with exactly the recipe rows bound to it, every unbound row on its own. plan-joint-stack.test.mjs runs the same
+// record through the production page and the real Worker.
+const counterexamples=JSON.parse(await readFile(join(here,'fixtures/05-counterexamples-replay.json'),'utf8'));
+async function recordLibrary(t){
+ const dataDir=await mkdtemp(join(tmpdir(),'kb-weekly-record-'));
+ let app=await buildApp({dataDir});
  t.after(async()=>{await app.close();await rm(dataDir,{recursive:true,force:true});});
  const call=async(method,path,body,client='web',extra={})=>{const response=await app.inject({method,url:`/api/v1${path}`,
   headers:{host:'127.0.0.1:4390',...(method==='GET'?{}:{'x-kb-client':client,'idempotency-key':randomUUID()}),...extra},...(body===undefined?{}:{payload:body})});
   assert.ok(response.statusCode<300,`${method} ${path} ${response.statusCode} ${response.body.slice(0,300)}`);return response.json();};
  const request=async path=>{const response=await app.inject({method:'GET',url:`/api/v1${path}`,headers:{host:'127.0.0.1:4390'}});
   if(response.statusCode!==200)throw new KnowledgeError(response.json().error?.message??'failed',response.statusCode,response.json().error?.code);return {data:response.json()};};
- const view=async id=>(await call('GET','/kitchen/subjects?scope=all')).items.find(s=>s.subject.recipeId===id);
  const detail=id=>call('GET',`/recipes/${id}`);
- const edit=async(id,change)=>{const d=await detail(id);return call('PUT',`/recipes/${id}`,change(structuredClone(d.recipe)),'web',{'if-match':`"v${d.version}"`});};
- const label=async id=>{const d=await detail(id);await call('PUT',`/recipes/${id}/classification`,{composition:'meat',note:'师傅原标签'},'web',{'if-match':`"v${d.version}"`});};
- // The answer as the job sends it for the dish as it was collected in `seen`, row by row in place.
- const answer=(seen,version,dish,rows)=>call('POST','/kitchen/batches',{batchVersion:'1',generator:R7_GENERATOR(version),items:[{subject:seen.subject,
-  ...(dish?{dish:{fingerprint:seen.dish.fingerprint,basis:'合成：按厨房备注与步骤',standalone:true,...dish}}:{}),
-  rows:seen.rows.map((r,i)=>({rowId:r.rowId,fingerprint:r.fingerprint,roleBasis:'合成',...rows[i]}))}]},'agent');
- // A batch the older job wrote before c62c651, kept as 05's own test keeps one (tests/api/kitchen-eligibility.test.mjs).
- const asOldJob=batchId=>{
-  const db=new DatabaseSync(app.kbConfig.dbPath);
-  const guard=db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='kitchen_batches_no_update'").get().sql;
-  db.exec('DROP TRIGGER kitchen_batches_no_update');
-  db.prepare('UPDATE kitchen_batches SET generator=? WHERE id=?').run(JSON.stringify(R7_GENERATOR('1')),batchId);
-  db.exec(guard);db.close();
- };
  // What 08 makes of the dish now: 05's answer for its current version, per exact version and from the catalog, and the week.
  const week=async id=>{
   const d=await detail(id),eligibility=await call('GET',`/recipes/${id}/revisions/${d.version}/eligibility`);
   const exact=await readVersionJudgment(request,id,d.version),listed=(await readKitchenCatalog(request)).find(c=>c.recipeId===id);
   const r=suggestWeeklyMenu({slots:lunch,template,candidates:[listed],plan:[],seed:'engineering'});
   return {version:d.version,roles:d.recipe.ingredients.map(row=>row.role??'unspecified'),ingredientIds:d.recipe.ingredients.map(row=>row.ingredientId??null),
-   eligibility,exact,listed,exactVsCatalog:listed.version===d.version&&isDeepStrictEqual(exact,listed.judgment?{judgment:listed.judgment}:{withheld:listed.withheld}),
+   eligibility,listed,exactVsCatalog:listed.version===d.version&&isDeepStrictEqual(exact,listed.judgment?{judgment:listed.judgment}:{withheld:listed.withheld}),
    assigned:rolesOf(r,listed.key),gaps:r.gaps.map(g=>g.role)};
  };
- // The Worker's freeze of one version and a one-meal plan listed for shopping: rows of the list, and which recipe rows feed each.
+ // The Worker's freeze of one version (readDependencies, then recipeMaterializationFiles) and its one meal listed for shopping.
  const shopping=async(id,version)=>{
-  const detail=await call('GET',`/recipes/${id}/revisions/${version}`),ingredients=[];
-  for(const ingredientId of [...new Set(detail.recipe.ingredients.map(row=>row.ingredientId).filter(Boolean))].sort()){
-   const current=await call('GET',`/ingredients/${ingredientId}`),revision=await call('GET',`/ingredients/${ingredientId}/revisions/${current.version}`);
-   ingredients.push({id:ingredientId,version:revision.version,ingredient:revision.ingredient,...(typeof revision.createdAt==='string'?{createdAt:revision.createdAt}:{})});
+  const revision=await call('GET',`/recipes/${id}/revisions/${version}`),ingredients=[];
+  for(const ingredientId of [...new Set(revision.recipe.ingredients.map(row=>row.ingredientId).filter(Boolean))].sort()){
+   const current=await call('GET',`/ingredients/${ingredientId}`),pinned=await call('GET',`/ingredients/${ingredientId}/revisions/${current.version}`);
+   ingredients.push({id:ingredientId,version:pinned.version,ingredient:pinned.ingredient,...(typeof pinned.createdAt==='string'?{createdAt:pinned.createdAt}:{})});
   }
-  const frozen=await recipeMaterializationFiles(detail,{ingredients,techniques:[]});
+  const frozen=await recipeMaterializationFiles(revision,{ingredients,techniques:[]});
   const inputs={menuPlans:{week:{meals:[{date:'2026-12-14',mealType:'lunch',dishRef:frozen.dishRef}]}},
    dishes:{[frozen.dishRef]:JSON.parse(frozen.files.find(file=>file.path===`data/dishes/${frozen.dishRef}.json`).text)},
    ingredients:Object.fromEntries(frozen.files.filter(file=>file.path.startsWith('data/ingredients/')).map(file=>[file.path.slice(17,-5),JSON.parse(file.text)])),techniques:[]};
   const selection=[{menuPlanRef:'week',date:'2026-12-14',mealType:'lunch'}];
   const list=createShoppingList('engineering',{sourceRevision:'0'.repeat(40),selection},inputs,'2'),{items,issues}=collectIngredientReferences(inputs,selection,'canonical');
   assert.deepEqual(list.items.map(item=>item.ingredientRef),items.map(item=>item.ingredientRef));
-  return {rows:list.items.length,items:items.map(item=>({ref:item.ingredientRef,positions:item.sources.map(s=>s.componentIndex+1)})),issues:issues.map(i=>i.code)};
+  return {revision,items:items.map(item=>({ref:item.ingredientRef,sources:item.sources.map(s=>`${s.dishRef}#${s.componentIndex+1}`)})).sort((x,y)=>x.ref.localeCompare(y.ref)),issues:issues.map(i=>i.code)};
  };
- return {call,request,view,detail,edit,label,answer,asOldJob,week,shopping};
+ return {call,request,detail,week,shopping,reopen:async()=>{await app.close();app=await buildApp({dataDir});},dbPath:()=>app.kbConfig.dbPath};
 }
-const r7brief=w=>{const e=w.eligibility;return `v${w.version} 05 ${e.status} ${e.course??'-'}/${e.composition??'-'} meat ${e.meatSlotEligible} fp ${String(e.basisFingerprint).slice(0,12)} roles ${w.roles.join('/')}`
- +` · 08 ${'judgment' in w.exact?'valid':w.exact.withheld} same ${w.exactVsCatalog} · placed ${w.assigned.join('/')||'none'} · gaps ${w.gaps.join('/')}`;};
+const shownList=(items,n)=>items.map(item=>`${[...n.values].find(([,v])=>item.ref===`kbci-${v.replaceAll('-','')}`)?.[0]??'unbound'} ← ${item.sources.map(s=>s.split('#')[1]).join(',')}`).join('; ');
 
-const thirtyOneSteps=[...Array.from({length:30},(_,i)=>`第${i+1}步，翻炒。`),'鲜虾只提鲜。'],longStep=[`${'翻炒均匀。'.repeat(48)}最后：鲜虾只提鲜。`];
-const R7_ROLE=[
- {name:'第 31 步才说鲜虾只提鲜，旧作业截断',steps:thirtyOneSteps,firstAI:'1'},
- {name:'同上，修复前写入的旧作业结果',steps:thirtyOneSteps,firstAI:'1',legacy:true},
- {name:'单步 249 字，最后 9 字说鲜虾只提鲜，旧作业截断',steps:longStep,firstAI:'1'},
- {name:'同上，修复前写入的旧作业结果',steps:longStep,firstAI:'1',legacy:true},
- {name:'第 31 步，人工指定调料',steps:thirtyOneSteps,firstAI:'1',human:true},
- {name:'先有完整回答，再改一步，把主料改为只提鲜',steps:['鲜虾作主料，与黄瓜同炒。'],firstAI:'2',changed:'黄瓜作主料，鲜虾只提鲜。'},
- {name:'采集后改一步，先发旧回答，再据新版重判',steps:['鲜虾作主料，与黄瓜同炒。'],firstAI:'2',late:'黄瓜作主料，鲜虾只提鲜。'},
- {name:'同一迟到场景，人工指定调料',steps:['鲜虾作主料，与黄瓜同炒。'],firstAI:'2',late:'黄瓜作主料，鲜虾只提鲜。',human:true},
-];
-test('05 17c1ae5, Astra’s role cases: shrimp first answered as the main, judged again with every step as seasoning; before that no answer made without the whole dish places it; after it the dish takes a free place, never the meat one, and a person’s seasoning is kept; the judged original of a changed step keeps its own meat place',async t=>{
- const dish=shrimp=>({course:'main',composition:shrimp==='main'?'meat':'mixed',containsAnimalIngredients:true,animalBasis:'鲜虾'});
- const rows=shrimp=>[{role:'main',animal:'none',identity:{status:'undetermined',reason:'合成'}},{role:shrimp,animal:'flesh',identity:{status:'undetermined',reason:'合成'}}];
- assert.equal(longStep[0].length,249);
- for(const s of R7_ROLE){
-  const k=await roundSeven(t);
-  const made=await k.call('POST','/recipes',{title:{zh:'工程测试·鲜虾炒黄瓜'},ingredients:[{id:randomUUID(),name:{zh:'黄瓜'},amount:{kind:'unknown'}},
-   {id:randomUUID(),name:{zh:'鲜虾'},amount:{kind:'unknown'},...(s.human?{role:'seasoning'}:{})}],steps:s.steps.map(zh=>({id:randomUUID(),text:{zh}}))});
-  await k.label(made.id);
-  const collected=await k.view(made.id);
-  if(s.late)await k.edit(made.id,recipe=>{recipe.steps[0].text={zh:s.late};return recipe;});
-  const first=await k.answer(collected,s.legacy?'2':s.firstAI,dish('main'),rows('main'));
-  if(s.legacy)k.asOldJob(first.batchId);
-  const judgedFirst=(await k.detail(made.id)).version;
-  if(s.changed)await k.edit(made.id,recipe=>{recipe.steps[0].text={zh:s.changed};return recipe;});
-  const before=await k.week(made.id);
-  t.diagnostic(`${s.name} · before · ${r7brief(before)}`);
-  assert.ok(!('judgment' in before.exact)&&before.exactVsCatalog,`${s.name}: no usable judgment before the full answer`);
-  assert.deepEqual([before.assigned,before.gaps],[[],ALL_GAPS],`${s.name}: no place before the full answer`);
-  await k.answer(await k.view(made.id),'2',dish('seasoning'),rows('seasoning'));
-  const after=await k.week(made.id);
-  t.diagnostic(`${s.name} · after · ${r7brief(after)}`);
-  assert.deepEqual([after.eligibility.status,after.eligibility.meatSlotEligible,after.roles[1]],['valid',false,'seasoning'],`${s.name}: shrimp seasons it`);
-  assert.equal(after.eligibility.composition,'meat','the person’s meat label is kept');
-  assert.ok(after.exactVsCatalog,s.name);
-  assert.deepEqual([after.assigned,after.gaps],[['any'],['meat','vegetable','soup']],`${s.name}: a free place; the meat place stays open`);
-  if(s.changed){
-   // The version the first full answer judged, with shrimp still the main there: a meat dish in its own right. Planned at
-   // that version it keeps the meat place while 05 lists the version judged again.
-   const original=await readVersionJudgment(k.request,made.id,judgedFirst);
-   assert.equal(original.judgment?.meatSlotEligible,true,`v${judgedFirst}: shrimp as the main`);
-   const row={date:'2026-12-14',mealType:'lunch',dishRef:`kb-${made.id.replaceAll('-','')}-v${judgedFirst}`,key:after.listed.key,index:0,version:judgedFirst,judgment:original.judgment};
-   const r=suggestWeeklyMenu({slots:lunch,template,candidates:[after.listed],plan:[row],seed:'engineering'});
-   const placed=r.slots[0].items.filter(item=>item.key===after.listed.key).map(item=>[item.source,item.role]);
-   t.diagnostic(`${s.name} · planned v${judgedFirst} · ${placed.map(p=>p.join(' ')).join('; ')} · gaps ${r.gaps.map(g=>g.role).join('/')}`);
-   assert.deepEqual(placed,[['existing','meat']],`planned v${judgedFirst} counts by its own judgment`);
-   assert.deepEqual(r.gaps.map(g=>g.role),['vegetable','any','soup']);
-  }
- }
-});
-
-// Part 4. 05's counterexample record (fixtures/05-counterexamples-replay.json: 05's round7/counterexamples-replay.json,
-// copied as written on the 05 head it names), replayed by its own `replay` notes as 05 replays it (counterexamples-replay.mjs):
-// one knowledge base per case, each step's answer compared with the record once library ids are put back as {{name}} and
-// fields ending in At dropped. At each read of a dish's current version 08 keeps to 05's answer: no usable judgment, no
-// place; the meat place only with meat-slot eligibility; the vegetable place only without animal ingredients. A version read
-// after the dish moved on is planned there and counts by its own judgment. The dish a case ends with takes a free place with
-// the meat place open, and frozen and listed for shopping it gives one row per standard ingredient with exactly the recipe
-// rows bound to it, every unbound row on its own.
-const counterexamples=JSON.parse(await readFile(join(here,'fixtures/05-counterexamples-replay.json'),'utf8'));
-function recordNames(){
- const values=new Map(),seen=new Map();
- const get=name=>{if(!values.has(name))throw new Error(`nothing made as ${name}`);return values.get(name);};
- return {values,seen,get,
-  set:(name,value)=>{if(value!=null)values.set(name,String(value));},
-  resolve:body=>JSON.parse(JSON.stringify(body).replace(/\{\{([^{}]+)\}\}/g,(_,name)=>get(name))),
-  tokenize:(value,strip=false)=>{
-   let text=JSON.stringify(value??null,(key,v)=>(strip&&/At$/.test(key)?undefined:v));
-   for(const [name,v] of [...values].sort((x,y)=>y[1].length-x[1].length))text=text.split(v).join(`{{${name}}}`);
-   return JSON.parse(text);
-  }};
-}
-async function recordStep(k,n,op){
- const recipe=name=>`/recipes/${n.get(name)}`;
- const subjectOf=async ref=>{const items=(await k.call('GET','/kitchen/subjects?scope=all')).items;
-  const found=ref.recipe?items.find(s=>s.subject.kind==='recipe'&&s.subject.recipeId===n.get(ref.recipe)):items.find(s=>s.subject.kind==='candidate'&&s.subject.candidateId===n.get(ref.candidate));
-  assert.ok(found,`no kitchen subject for ${JSON.stringify(ref)}`);return found;};
- switch(op.op){
-  case 'create':{const made=await k.call('POST','/recipes',n.resolve(op.body));n.set(op.as,made.id);return {version:made.version};}
-  case 'label':{const d=await k.detail(n.get(op.recipe));await k.call('PUT',`${recipe(op.recipe)}/classification`,op.body,'web',{'if-match':`"v${d.version}"`});return {version:(await k.detail(n.get(op.recipe))).version};}
-  case 'edit':{const d=await k.detail(n.get(op.recipe));await k.call('PUT',recipe(op.recipe),n.resolve(op.body),'web',{'if-match':`"v${d.version}"`});return {from:d.version,version:(await k.detail(n.get(op.recipe))).version};}
-  case 'source':{await k.call('POST','/favorites/import/apply',op.body,'agent');const item=(await k.call('GET','/favorites/items')).items.find(x=>x.contentId===op.body.rows[0].content_id);n.set(op.as,item.id);n.set(`${op.as}.url`,item.url);return {};}
-  case 'candidate':{const capture=await k.call('POST',`/favorites/items/${n.get(op.item)}/captures`,n.resolve(op.capture),'agent');n.set(`${op.as}.capture`,capture.id);
-   const made=await k.call('POST',`/favorites/items/${n.get(op.item)}/candidates`,n.resolve(op.candidate),'agent');n.set(op.as,made.id);n.set(`${op.as}.digest`,made.digest);return {};}
-  case 'collect':{const view=await subjectOf(op.subject);n.seen.set(op.as,view);return {subject:view.subject,dishFingerprint:view.dish?.fingerprint??null,rows:view.rows.map(r=>({rowId:r.rowId,fingerprint:r.fingerprint}))};}
-  case 'batch':{const receipt=await k.call('POST','/kitchen/batches',n.resolve(op.body),'agent');if(op.as)n.set(op.as,receipt.batchId);return receipt.items[0];}
-  case 'asOldJob':{k.asOldJob(n.get(op.batch));return {};}
-  case 'approve':{const saved=await k.call('POST',`/favorites/candidates/${n.get(op.candidate)}/review`,n.resolve(op.body),'web');n.set(op.as,saved.recipeId);return saved;}
-  case 'adoptAll':{const preview=await k.call('GET','/kitchen/proposals');
-   const adopted=await k.call('POST','/kitchen/adoptions',{groups:preview.groups.map(({key,digest})=>({key,digest})),operator:op.operator});
-   adopted.created.forEach((made,i)=>n.set(op.names[i],made.ingredientId));return {groups:preview.groups.length,created:adopted.created.length};}
-  case 'read':{
-   if(op.what==='eligibility')return k.call('GET',`${recipe(op.recipe)}/revisions/${op.version}/eligibility`);
-   if(op.what==='catalog')return (await k.call('GET','/kitchen/catalog?limit=100')).items.find(x=>x.recipeId===n.get(op.recipe))??null;
-   if(op.what==='recipe'){const d=await k.detail(n.get(op.recipe));return {version:d.version,rows:d.recipe.ingredients.map(r=>({id:r.id,role:r.role??'unspecified',ingredientId:r.ingredientId??null}))};}
-   if(op.what==='roles'){const v=await subjectOf(op.subject);return {subject:v.subject,rows:v.rows.map(r=>({rowId:r.rowId,role:r.role})),gaps:v.gaps};}
-   throw new Error(`unknown read ${op.what}`);}
-  default:throw new Error(`unknown step ${op.op}`);
- }
-}
-const byRef=items=>[...items].sort((x,y)=>x.ref.localeCompare(y.ref));
-for(const [key,c] of Object.entries(counterexamples.cases))test(`05 counterexample ${key}, recorded on ${counterexamples.head.slice(0,7)}: every step reads as 05 recorded it; nothing is placed without a usable judgment, a version read after the dish moved on counts by its own judgment, and the dish 05 ends with takes a free place with the meat place open and lists each standard ingredient once with exactly its rows`,async t=>{
- const k=await roundSeven(t),n=recordNames();
- for(const [step,op] of c.ops.entries()){
-  const label=`${key} step ${step} ${op.op}${op.what?` ${op.what}`:''}${op.note?` · ${op.note}`:''}`;
-  const answer=await recordStep(k,n,op);
-  assert.deepEqual(n.tokenize(answer,true),op.expect,label);
-  if(op.op!=='read'||op.what!=='eligibility')continue;
+for(const [key,c] of Object.entries(counterexamples.cases))test(`05 counterexample ${key}, recorded on ${counterexamples.head.slice(0,7)}: every step reads as 05 recorded it; at each current version the dish goes where 05's answer puts it, a version read after the dish moved on counts by its own judgment, and the final dish lists each standard ingredient once with exactly its rows`,async t=>{
+ const k=await recordLibrary(t);
+ const n=await replayCase(k,key,c,kitchenInput,async({step,op,answer,label,n})=>{
+  if(op.op!=='read'||op.what!=='eligibility')return;
   const id=n.get(op.recipe),current=(await k.detail(id)).version;
   if(op.version===current){
    const w=await k.week(id);
    assert.ok(w.exactVsCatalog,`${label}: the exact version and the catalog read alike`);
-   if(answer.status!=='valid')assert.deepEqual(w.assigned,[],`${label}: no usable judgment, no place`);
-   if(w.assigned.includes('meat'))assert.equal(answer.meatSlotEligible,true,`${label}: the meat place only with meat-slot eligibility`);
-   if(w.assigned.includes('vegetable'))assert.equal(answer.containsAnimalIngredients,false,`${label}: the vegetable place only without animal ingredients`);
-   t.diagnostic(`${key} · step ${step} · v${op.version} 05 ${answer.status} meat ${answer.meatSlotEligible} · 08 placed ${w.assigned.join('/')||'none'}`);
+   assert.deepEqual(w.assigned,placeFor(answer),`${label}: where 05's answer puts it`);
+   t.diagnostic(`${key} · step ${step} · v${op.version} 05 ${answer.status} ${answer.course??'-'}/${answer.composition??'-'} meat ${answer.meatSlotEligible} · 08 placed ${w.assigned.join('/')||'none'}`);
   }else if(answer.status==='valid'){
    const planned=await readVersionJudgment(k.request,id,op.version),listed=(await readKitchenCatalog(k.request)).find(x=>x.recipeId===id);
    const row={date:'2026-12-14',mealType:'lunch',dishRef:`kb-${id.replaceAll('-','')}-v${op.version}`,key:listed.key,index:0,version:op.version,judgment:planned.judgment};
    const placed=suggestWeeklyMenu({slots:lunch,template,candidates:[listed],plan:[row],seed:'engineering'}).slots[0].items.filter(item=>item.key===listed.key).map(item=>[item.source,item.role]);
-   if(answer.meatSlotEligible===true)assert.deepEqual(placed,[['existing','meat']],`${label}: planned at v${op.version} it keeps its meat place`);
-   else assert.ok(placed.length===1&&placed[0][0]==='existing'&&placed[0][1]!=='meat'&&(placed[0][1]!=='vegetable'||answer.containsAnimalIngredients===false),`${label}: planned at v${op.version}`);
+   assert.deepEqual(placed,placeFor(answer).map(role=>['existing',role]),`${label}: planned at v${op.version} it counts by its own judgment`);
    t.diagnostic(`${key} · step ${step} · planned v${op.version} (now v${current}) 05 ${answer.status} meat ${answer.meatSlotEligible} · 08 ${placed.map(p=>p.join(' ')).join('; ')}`);
   }
- }
+ });
  const id=n.get(c.ops.find(op=>op.final).recipe),w=await k.week(id),e=w.eligibility;
  assert.deepEqual(n.tokenize({version:w.version,roles:w.roles,ingredientIds:w.ingredientIds,status:e.status,course:e.course,composition:e.composition,standalone:e.standalone,containsAnimalIngredients:e.containsAnimalIngredients,meatSlotEligible:e.meatSlotEligible}),c.final,`${key}: the final the record names`);
- assert.deepEqual([e.status,e.meatSlotEligible,e.containsAnimalIngredients],['valid',false,true],`${key}: as the record says of every case`);
  assert.ok(w.exactVsCatalog,key);
- assert.deepEqual([w.assigned,w.gaps],[['any'],['meat','vegetable','soup']],`${key}: a free place; the meat place stays open, a person’s meat label granting nothing`);
- const rows=(await k.detail(id)).recipe.ingredients,groups=new Map();
- rows.forEach((row,i)=>{const ref=row.ingredientId?`kbci-${row.ingredientId.replaceAll('-','')}`:`kbri-${id.replaceAll('-','')}-${row.id.replaceAll('-','')}`;groups.set(ref,[...(groups.get(ref)??[]),i+1]);});
+ assert.deepEqual([w.assigned,w.gaps],[placeFor(e),PLACES.filter(p=>!placeFor(e).includes(p))],`${key}: where 05's answer puts it; a person's meat label grants nothing`);
  const list=await k.shopping(id,w.version);
- assert.deepEqual(byRef(list.items),byRef([...groups].map(([ref,positions])=>({ref,positions}))),`${key}: the list follows 05’s bindings`);
+ assert.deepEqual(list.items,groupsFor([{dishRef:`kb-${id.replaceAll('-','')}-v${w.version}`,recipeId:id,revision:list.revision}]),`${key}: the list follows 05's bindings`);
  assert.deepEqual(list.issues,[],key);
- const shown=ref=>[...n.values].find(([,v])=>ref===`kbci-${v.replaceAll('-','')}`)?.[0]??'unbound';
- t.diagnostic(`${key} · final v${w.version} 05 ${e.status} ${e.course}/${e.composition} meat ${e.meatSlotEligible} · 08 placed ${w.assigned.join('/')} gaps ${w.gaps.join('/')} · list ${list.items.map(item=>`${shown(item.ref)} ← row ${item.positions.join(',')}`).join('; ')}`);
+ t.diagnostic(`${key} · final v${w.version} 05 ${e.status} ${e.course??'-'}/${e.composition??'-'} meat ${e.meatSlotEligible} · 08 placed ${w.assigned.join('/')||'none'} gaps ${w.gaps.join('/')} · list ${shownList(list.items,n)}`);
 });

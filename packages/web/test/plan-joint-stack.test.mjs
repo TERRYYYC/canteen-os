@@ -1,6 +1,6 @@
 // 05 → 08 on real code end to end: the production plan page (plan.ts, with the weekly panel it loads) talks to the real
 // Worker (packages/worker/dist, menu repository faked as in the Worker tests), which talks to 05's real knowledge base at
-// 17c1ae5 (merged here). Checked: what the page sent, what the Worker fixed and what the plan saved.
+// 5b0308a, 05's reviewed commit merged here. Checked: what the page sent, what the Worker fixed and what the plan saved.
 // Adding a dish from the inbox: sources, candidates and their classification go through 05's own favorites and batch
 // flows (services/knowledge-base/tests/api/kitchen-transfer.test.mjs), for the chef and for the Mac purchase account
 // allowed to transfer (the Worker's local-team extension). v1 is saved and v2 classified in the same transaction; the
@@ -21,6 +21,11 @@ const here=dirname(fileURLToPath(import.meta.url)),root=join(here,'../../..'),kb
 const require=createRequire(import.meta.url),vr=createRequire(require.resolve('vite/package.json')),esbuild=await import(pathToFileURL(vr.resolve('esbuild')));
 const worker=(await import(pathToFileURL(join(root,'packages/worker/dist/index.js')))).default;
 const {GitHubClient}=await import(pathToFileURL(join(root,'packages/worker/dist/github.js')));
+const {collectIngredientReferences,createShoppingList}=await import(pathToFileURL(join(root,'packages/core/dist/index.js')));
+const {replayCase,placeFor,groupsFor}=await import(pathToFileURL(join(here,'helpers/replay-05-record.mjs')));
+const kitchenInput=await import(pathToFileURL(join(kb,'apps/api/kitchen-input.mjs')));
+// 05's counterexample record (fixtures/05-counterexamples-replay.json); read before any test registers.
+const counterexamples=JSON.parse(await readFile(join(here,'fixtures/05-counterexamples-replay.json'),'utf8'));
 const {FakeRepo,makeEnv,makeFetch,TOKENS,REPO,API}=await import(pathToFileURL(join(root,'packages/worker/test/helpers.mjs')));
 const {buildApp}=await import(pathToFileURL(join(kb,'apps/api/app.mjs')));
 const {rowFingerprint}=await import(pathToFileURL(join(kb,'apps/api/kitchen-locator.mjs')));
@@ -61,7 +66,7 @@ let serial=0;
 
 /** 05's knowledge base in process: 05's own helpers to make sources and candidates, and the Worker's knowledge-base fetch. */
 async function knowledgeBase(t){
- const dataDir=await mkdtemp(join(tmpdir(),'kb-add-joint-'));const app=await buildApp({dataDir});
+ const dataDir=await mkdtemp(join(tmpdir(),'kb-add-joint-'));let app=await buildApp({dataDir});
  t.after(async()=>{await app.close();await rm(dataDir,{recursive:true,force:true});});
  const call=async(method,path,payload,headers={})=>{const response=await app.inject({method,url:`/api/v1${path}`,
   headers:{host:'127.0.0.1:4390',...(method==='GET'?{}:{'x-kb-client':'agent','idempotency-key':randomUUID()}),...headers},...(payload===undefined?{}:{payload})});
@@ -91,7 +96,8 @@ async function knowledgeBase(t){
    rows:view.rows.map(r=>({rowId:r.rowId,fingerprint:r.fingerprint,roleBasis:'按本菜用途',identity:{status:'undetermined',reason:'本测试不判身份'},...rows[r.name.zh]}))}]});
   return call('GET',`/recipes/${detail.id}`);
  };
- return {call,source,propose,classify,judge,fetch};
+ // An upgrade (05's record restarts the base on the same data), and where its data lives for history the older job wrote.
+ return {call,source,propose,classify,judge,fetch,reopen:async()=>{await app.close();app=await buildApp({dataDir});},dbPath:()=>app.kbConfig.dbPath};
 }
 
 /** The plan page as `role`, over the real Worker and 05's knowledge base. `lose` drops one answer after the Worker handled it. */
@@ -762,4 +768,74 @@ test('05 since 9b8d138: a vegetable judgment from the older job that saw only 30
  const again=weeklyItems(el).filter(item=>item.key===key('longer'));
  t.diagnostic(`full input: ${again.map(item=>`${item.slot} ${item.source} ${item.role}`).join('; ')}`);
  assert.deepEqual(again.map(item=>[item.source,item.role]),[['suggested','any']],'counted as what it is: an open place, never the vegetable one');
+});
+
+// 05's counterexample record (fixtures/05-counterexamples-replay.json, 05's round-9 record on the reviewed 5b0308a), through
+// the production page and the real Worker, as Sol asks of 08 for 05's reviewed commit (cut inputs and long steps, late old
+// answers, the original's place, oversize recipes, old adoptions, adoptions in one batch). Each case is replayed into 05's
+// knowledge base step by step (helpers/replay-05-record.mjs). Week 51, Monday lunch generated with nothing planned: the dish
+// goes where 05's answer for its current version puts it and that version is checked read-only on the Worker; a dish with
+// no usable judgment is listed as such, never checked. Adopted and saved, the plan's purchase list (v2), built from the
+// files the Worker wrote, has one row per standard ingredient with exactly the recipe rows bound to it and every unbound row
+// on its own, and each frozen dish binds what its revision binds. A version 05 judged before the dish moved on is fixed and
+// planned in week 52 and counts there by its own judgment.
+const uuidOf=hex=>`${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+/** One saved plan's Monday lunch as the purchase list (v2) builds it from the files in the menu repository. */
+async function savedList(f,k,planId,date){
+ const plan=f.json(`data/menu-plans/${planId}.json`),dishes={},ingredients={},revisions=[];
+ for(const meal of plan.meals.filter(meal=>meal.date===date)){
+  const dish=f.json(`data/dishes/${meal.dishRef}.json`);dishes[meal.dishRef]=dish;
+  for(const component of dish.components??[])ingredients[component.ingredientRef]=f.json(`data/ingredients/${component.ingredientRef}.json`);
+  const [,hex,v]=meal.dishRef.match(/^kb-([0-9a-f]{32})-v(\d+)$/);
+  const revision=await k.call('GET',`/recipes/${uuidOf(hex)}/revisions/${v}`);
+  assert.deepEqual(dish.components.map(component=>component.canonicalIngredientId??null),revision.recipe.ingredients.map(row=>row.ingredientId??null),`${meal.dishRef}: frozen with the revision's bindings`);
+  revisions.push({dishRef:meal.dishRef,recipeId:uuidOf(hex),revision});
+ }
+ const inputs={menuPlans:{[planId]:plan},dishes,ingredients,techniques:[]},selection=[{menuPlanRef:planId,date,mealType:'lunch'}];
+ const list=createShoppingList('joint',{sourceRevision:'0'.repeat(40),selection},inputs,'2'),{items,issues}=collectIngredientReferences(inputs,selection,'canonical');
+ assert.deepEqual(list.items.map(item=>item.ingredientRef),items.map(item=>item.ingredientRef));
+ return {revisions,items:items.map(item=>({ref:item.ingredientRef,sources:item.sources.map(s=>`${s.dishRef}#${s.componentIndex+1}`)})).sort((x,y)=>x.ref.localeCompare(y.ref)),issues:issues.map(i=>i.code)};
+}
+for(const [key,c] of Object.entries(counterexamples.cases))test(`05 counterexample ${key} (${counterexamples.head.slice(0,7)}) through the production page and the real Worker: the dish goes where 05's answer puts it, checked on the Worker; adopted and saved, the purchase list follows 05's bindings; a version judged before the dish moved on counts by its own judgment when planned`,async t=>{
+ const k=await knowledgeBase(t);
+ const kbCall=(method,path,body,client,headers={})=>k.call(method,path,body,{...(method==='GET'?{}:{'x-kb-client':client}),...headers});
+ const n=await replayCase({call:kbCall,reopen:k.reopen,dbPath:k.dbPath},key,c,kitchenInput);
+ const finalOp=c.ops.find(op=>op.final),id=n.get(finalOp.recipe),detail=await k.call('GET',`/recipes/${id}`),version=detail.version;
+ const answer=await k.call('GET',`/recipes/${id}/revisions/${version}/eligibility`),want=placeFor(answer),title=detail.recipe.title.zh;
+ const f=await planPage(t,'chef',k);let el=await f.mount();
+ await mondayWeek(f,el);
+ const items=weeklyItems(el),mine=items.filter(item=>item.key===`recipe:${id}`);
+ t.diagnostic(`${key} · v${version} 05 ${answer.status} ${answer.course??'-'}/${answer.composition??'-'} meat ${answer.meatSlotEligible} · Monday: ${items.map(item=>`${item.role} ${item.key===`recipe:${id}`?'the dish':item.key}`).join('; ')||'nothing placed'}`);
+ assert.deepEqual(mine.map(item=>[item.slot,item.source,item.role]),want.map(role=>['2026-12-14|lunch','suggested',role]),`${key}: where 05's answer puts it`);
+ const checks=f.answers.filter(a=>a.method==='GET'&&a.path.includes(id));
+ if(!want.length){
+  assert.equal(checks.length,0,`${key}: no read-only check for a dish with no place`);
+  assert.ok(walk(el).some(x=>['missing','stale'].includes(x.attrs['data-weekly-reason'])&&x.textContent.includes(title)),`${key}: listed as having no usable judgment`);
+ }else{
+  assert.deepEqual(checks.map(a=>[a.status,a.body.recipeVersion]),[[200,version]],`${key}: v${version} checked read-only on the Worker`);
+  attr(el,'data-focus','weekly-adopt').click();await f.flush();
+  assert.equal(attr(el,'data-weekly','panel'),undefined,`${key}: adopted`);
+  save(el).click();await f.flush();
+  assert.ok(f.json(`data/menu-plans/${PLAN}.json`).meals.some(meal=>meal.date==='2026-12-14'&&meal.dishRef===dishRefOf(id,version)),`${key}: the plan saved v${version}`);
+  const list=await savedList(f,k,PLAN,'2026-12-14');
+  assert.deepEqual(list.items,groupsFor(list.revisions),`${key}: the purchase list follows 05's bindings`);
+  assert.deepEqual(list.issues,[],key);
+  const named=ref=>[...n.values].find(([,v])=>ref===`kbci-${v.replaceAll('-','')}`)?.[0]??'unbound';
+  t.diagnostic(`${key} · saved ${list.revisions.map(r=>r.dishRef===dishRefOf(id,version)?`the dish v${version}`:r.dishRef).join(', ')} · list ${list.items.map(item=>`${named(item.ref)} ← ${item.sources.map(s=>s.split('#')[1]).join(',')}`).join('; ')}`);
+ }
+ const originals=[...new Set(c.ops.filter(op=>op.op==='read'&&op.what==='eligibility'&&op.recipe===finalOp.recipe&&op.version<version&&op.expect.status==='valid').map(op=>op.version))];
+ for(const v of originals){
+  const own=await k.call('GET',`/recipes/${id}/revisions/${v}/eligibility`);
+  assert.equal((await f.worker('POST',`/knowledge-materializations/recipes/${id}`,{recipeVersion:v})).status,200,`v${v} fixed`);
+  el=await f.mount('week-2026-52');
+  input(el,'add-date','2026-12-21');input(el,'add-dish',dishRefOf(id,v),'change');press(addButton(el));await f.flush();
+  save(el).click();await f.flush();
+  attr(el,'data-focus','weekly-open').click();await f.flush();
+  attr(el,'data-focus','weekly-generate').click();await f.flush();
+  const placed=weeklyItems(el).filter(item=>item.key===`recipe:${id}`);
+  t.diagnostic(`${key} · week 52 with v${v} planned (05 ${own.status} meat ${own.meatSlotEligible}): ${placed.map(item=>`${item.slot} ${item.source} ${item.role}`).join('; ')}`);
+  assert.deepEqual(placed.map(item=>[item.slot,item.source,item.role]),placeFor(own).map(role=>['2026-12-21|lunch','existing',role]),`${key}: planned at v${v} it counts by its own judgment`);
+  const list=await savedList(f,k,'week-2026-52','2026-12-21');
+  assert.deepEqual(list.items,groupsFor(list.revisions),`${key}: v${v} lists by its own bindings`);
+ }
 });
