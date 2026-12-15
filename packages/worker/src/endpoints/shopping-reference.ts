@@ -55,6 +55,8 @@ const WORDS = {
   nothing_to_save: { zh: '这一行没有要保存的变化', en: 'This row has nothing to save', uk: 'У цьому рядку немає що зберігати' },
   too_long: { zh: '口述文本太长了，请分几次说', en: 'The transcript is too long. Dictate it in shorter parts', uk: 'Текст занадто довгий. Продиктуйте його коротшими частинами' },
   missing_list: { zh: '没找到这份清单', en: 'This list was not found', uk: 'Цей список не знайдено' },
+  keep_with_amount: { zh: '保持 keep 的行不要带数量：要设定就改成 set 并填数量，要清除就改成 clear 且不带数量', en: 'A row on keep carries no amount: to set one, change it to set and give the amount; to clear it, change it to clear with no amount', uk: 'Рядок зі станом keep не має кількості: щоб установити значення, змініть дію на set і дайте кількість; щоб прибрати його, змініть на clear без кількості' },
+  row_twice: { zh: '录入表里有一行出现了两次，留一个', en: 'A row of the list appears twice in the sheet; keep one', uk: 'Рядок списку зустрічається в таблиці двічі; залиште один' },
 } satisfies Record<string, Words>;
 /** Shown by the whole-list endpoint too, on the row that tried to bring a reference in. */
 export const REFERENCE_ONLY_MESSAGE = '本次参考量要在清单保存后口述或填写确认，不能随整份清单带入';
@@ -113,12 +115,22 @@ function readTemplate(value: unknown): ReferenceTemplate {
   if (typeof value.expectedBlobSha !== 'string' || !FULL_REVISION.test(value.expectedBlobSha)) throw malformed('/template/expectedBlobSha', 'expectedBlobSha');
   const basis = readBasis(value.basis, '/template/basis');
   if (!Array.isArray(value.items)) throw malformed('/template/items', 'items');
+  const filled = new Set<string>();
   const items = value.items.map((entry, index): ReferenceTemplate['items'][number] => {
     const at = (field: string) => `/template/items/${index}/${field}`;
     if (!object(entry) || typeof entry.ingredientRef !== 'string' || !ID.test(entry.ingredientRef)) throw malformed(at('ingredientRef'), 'ingredientRef');
     const snapshotRefs = readRefs(entry.snapshotRefs, at('snapshotRefs'));
     if (entry.operation !== 'keep' && entry.operation !== 'set' && entry.operation !== 'clear') throw malformed(at('operation'), 'operation');
     if (entry.quantity != null && !isQuantityShape(entry.quantity)) throw malformed(at('quantity'), 'quantity');
+    // The three fill columns are the caller's and are not judged for it here, with two exceptions. A row left on keep
+    // that carries an amount says two things: dropped, the amount would reach no row; kept, it would be a change nobody
+    // made. The sheet stops whole, as it does for the Skill. A clearing with an amount beside it is still the judge's
+    // to refuse, row by row.
+    if (entry.operation === 'keep' && entry.quantity != null) throw refusal('invalid_selection', [{ path: at('quantity'), words: WORDS.keep_with_amount }]);
+    // One row of the list is one line of the sheet. Filled twice, the later filling would quietly take the row.
+    const identity = `${entry.ingredientRef}|${sorted(snapshotRefs).join('|')}`;
+    if (filled.has(identity)) throw refusal('invalid_selection', [{ path: at('ingredientRef'), words: WORDS.row_twice }]);
+    filled.add(identity);
     return { row: index + 1, dish: '', label: '', original: '', ingredientRef: entry.ingredientRef, ...(snapshotRefs ? { snapshotRefs } : {}),
       operation: entry.operation, quantity: entry.quantity == null ? null : { value: entry.quantity.value, unit: entry.quantity.unit } };
   });

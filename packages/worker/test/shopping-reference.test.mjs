@@ -495,6 +495,44 @@ test("Sol's fourth review, item 2, through the route: a row found by an alias is
   assert.deepEqual([w.stored().items.find(item=>item.ingredientRef===lamb).reference.quantity,heads(w)],[{value:4,unit:'kg'},writes+1],'the saved reference is as it was, and nothing more was written');
 });
 
+test("Sol's fourth review, item 3: a sheet sent to the preview route with a contradiction in its fill columns is refused whole, before anything is merged",async()=>{
+  const w=await opened(),writes=heads(w);
+  const {template}=(await w.get('buyer','/reference-template')).body,fill=(row,operation,quantity)=>Object.assign(row,{operation,quantity});
+  // A row left on keep that carries an amount. The amount is not dropped for the cook, and the other row's set is not let through.
+  const kept=structuredClone(template);
+  fill(rowOf(kept,LAMB),'set',{value:3,unit:'kg'});rowOf(kept,'萝卜').quantity={value:2,unit:'kg'};
+  const first=await w.post('buyer','/reference/preview',{template:kept});
+  assert.deepEqual([first.status,first.body.ok,first.body.errors?.map(e=>[e.path,e.code])],[400,false,[[`/template/items/${template.items.indexOf(rowOf(template,'萝卜'))}/quantity`,'invalid_selection']]]);
+  assert.match(first.body.errors[0].message,/保持 keep 的行不要带数量/);
+  assert.match(first.body.errors[0].messages.en,/A row on keep carries no amount/);
+  // One row of the list filled twice: neither filling is kept.
+  const twice=structuredClone(template);
+  fill(rowOf(twice,LAMB),'set',{value:3,unit:'kg'});twice.items.push({...rowOf(twice,LAMB),quantity:{value:5,unit:'kg'}});
+  const second=await w.post('buyer','/reference/preview',{template:twice});
+  assert.deepEqual([second.status,second.body.ok,second.body.errors?.map(e=>[e.path,e.code]),second.body.errors[0].message],
+    [400,false,[[`/template/items/${twice.items.length-1}/ingredientRef`,'invalid_selection']],'录入表里有一行出现了两次，留一个']);
+  // The same row on keep twice is still one row filled twice.
+  const idle=structuredClone(template);idle.items.push({...rowOf(idle,LAMB)});
+  assert.equal((await w.post('buyer','/reference/preview',{template:idle})).status,400);
+  assert.equal(heads(w),writes,'a refused sheet writes nothing');
+  // The same key with other snapshots is another row, not this one twice. Filled, and not in the list, the list says so.
+  const other=structuredClone(template),member=Object.assign({...rowOf(other,LAMB),snapshotRefs:[...(rowOf(other,LAMB).snapshotRefs??[]),'kb-not-a-member']},{operation:'set',quantity:{value:5,unit:'kg'}});
+  other.items.push(member);
+  const foreign=await w.post('buyer','/reference/preview',{template:other});
+  assert.deepEqual([foreign.status,foreign.body.errors?.[0]?.code,foreign.body.errors?.[0]?.path],[409,'row_changed',`/template/items/${other.items.length-1}/ingredientRef`]);
+  // A clearing with an amount beside it is the judge's to refuse, row by row, as before: the other row's set is shown, and nothing is ready.
+  const cleared=structuredClone(template);
+  fill(rowOf(cleared,LAMB),'set',{value:3,unit:'kg'});fill(rowOf(cleared,'萝卜'),'clear',{value:2,unit:'kg'});
+  const third=await w.post('buyer','/reference/preview',{template:cleared});
+  assert.deepEqual([third.status,third.body.preview.ready,third.body.preview.changes.map(c=>[c.label,c.status,c.reasons])],
+    [200,false,[[LAMB,'ready',[]],['萝卜','rejected',['invalid-quantity']]]]);
+  // Two rows of one key that differ in their snapshots are two rows, as before.
+  const sheet=(await w.get('buyer','/reference-template')).body.template;
+  const sound=structuredClone(sheet);fill(rowOf(sound,LAMB),'set',{value:3,unit:'kg'});
+  const fourth=await w.post('buyer','/reference/preview',{template:sound});
+  assert.deepEqual([fourth.status,fourth.body.preview.ready,fourth.body.preview.changes.map(c=>[c.label,c.operation,c.quantity])],[200,true,[[LAMB,'set',{value:3,unit:'kg'}]]]);
+});
+
 test('a weekday the list has more than once is the cook\'s to settle: asked for the date unless "every Monday" is said, and nothing is written meanwhile',async()=>{
   // The third-review table of dictation.md, row 6: 2026-12-14 and 2026-12-21 are both Mondays, and the first dish is both lunches.
   const w=await opened({mondays:true}),writes=heads(w);
