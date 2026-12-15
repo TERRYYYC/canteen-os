@@ -70,6 +70,8 @@ export interface WeeklyState {
   meat:number;
   vegetable:number;
   seed:string;
+  /** The plan code shown: the seed of the last full draw, then each swap, restore and reroll since, as the cook replays it. */
+  code:string;
   seedInput:string;
   pool?:WeeklyCandidate[];
   /** 05's judgments of planned dishes at versions the catalog does not list now, by `key@version`. */
@@ -104,7 +106,7 @@ export interface WeeklyState {
 const MISMATCH=Symbol('snapshot-mismatch');
 
 const MEALS:MealType[]=['breakfast','lunch','dinner'];
-const SEED=/^[A-Za-z0-9_-]{1,32}$/;
+const SEED=/^[A-Za-z0-9_-]{1,64}$/;
 const idOf=(key:string,version:number)=>`${key}@${version}`;
 
 export function newSeed():string {
@@ -114,8 +116,91 @@ export function newSeed():string {
 /** Monday to Friday of the plan's days by default; every day when none of them is a weekday. */
 export function createWeeklyState(days:readonly string[]):WeeklyState {
   const weekdays=days.filter(day=>{const d=new Date(`${day}T12:00:00Z`).getUTCDay();return d>=1&&d<=5;});
-  return {days:weekdays.length?weekdays:[...days],meals:['lunch'],dishes:3,meat:1,vegetable:1,seed:newSeed(),seedInput:'',loading:false,
+  return {days:weekdays.length?weekdays:[...days],meals:['lunch'],dishes:3,meat:1,vegetable:1,seed:newSeed(),code:'',seedInput:'',loading:false,
     locks:[],keep:[],exclude:[],checks:new Map(),unfixable:new Map(),versions:new Map()};
+}
+const PLACE='0123456789abcdefghijklmnopqrstuvwxyz';
+type Place={slot:number;place:number};
+/**
+ * One step of a plan code. `reroll` draws the whole week with its seed, the dishes turned down so far left out; `swap`
+ * draws one place again with the other suggestions kept; `restore` lets the turned-down dishes back in and draws nothing.
+ * `through` is the code up to and including the step: a swap draws with it, so the same code draws the same dish again.
+ */
+type CodeStep={kind:'reroll';seed:string;through:string}|{kind:'swap';slot:number;place:number;through:string}|{kind:'restore';through:string};
+/** `seed[_swaps…R…][-seed[…]]`. A seed alone is the whole code, as it was before swaps were written into it. */
+function readCode(code:string):CodeStep[]|undefined {
+  if(!SEED.test(code))return undefined;
+  const steps:CodeStep[]=[];let from=0;
+  for(const segment of code.split('-')){
+    const parts=segment.split('_'),base=parts[0],ops=parts[1];
+    if(!base||!/^[A-Za-z0-9]+$/.test(base)||parts.length>2)return undefined;
+    steps.push({kind:'reroll',seed:base,through:code.slice(0,from+base.length)});
+    for(let i=0;ops&&i<ops.length;){
+      const mark=ops[i],next=ops[i+1];
+      if(mark==='R'){steps.push({kind:'restore',through:code.slice(0,from+base.length+1+i+1)});i+=1;continue;}
+      if(!mark||!next||!PLACE.includes(mark)||!PLACE.includes(next))return undefined;
+      steps.push({kind:'swap',slot:PLACE.indexOf(mark),place:PLACE.indexOf(next),through:code.slice(0,from+base.length+1+i+2)});i+=2;
+    }
+    from+=segment.length+1;
+  }
+  return steps;
+}
+/** The slot of a day and meal among the week's slots, and the line of the first dish `find` takes to it; -1 where either is not there. */
+function placeIn(result:WeeklyResult|undefined,date:string,mealType:MealType,find:(item:WeeklyItem)=>boolean):Place{
+  const slot=result?.slots.findIndex(entry=>entry.date===date&&entry.mealType===mealType)??-1;
+  const place=result?.slots[slot]?.items.findIndex(find)??-1;
+  return {slot,place};
+}
+/** The place a shown dish is at in the code: its day and meal among the week's slots, then its line within them. */
+const placeOf=(result:WeeklyResult|undefined,where:{date:string;mealType:MealType},item:WeeklyItem):Place|undefined=>{
+  const at=placeIn(result,where.date,where.mealType,shown=>shown===item);
+  return at.slot<0||at.place<0?undefined:at;
+};
+/** The place a kept or suggested dish is at, found by what it is rather than by a line on the page. */
+const placeOfPin=(result:WeeklyResult|undefined,pin:WeeklyPin):Place|undefined=>{
+  const at=placeIn(result,pin.date,pin.mealType,shown=>shown.key===pin.key&&shown.candidate?.version===pin.version&&(shown.source==='suggested'||shown.source==='kept'));
+  return at.slot<0||at.place<0?undefined:at;
+};
+/** Puts a step at the end of the code shown: inside the steps of the current draw, or after the `_` that starts them. */
+function extendCode(state:WeeklyState,step:string):string{
+  const code=state.code||state.seed;
+  return `${code}${code.lastIndexOf('_')>code.lastIndexOf('-')?'':'_'}${step}`;
+}
+/** Draws one place again: the other suggestions stay, the dish shown there is turned down for this preview. */
+function swapPlace(host:WeeklyHost,state:WeeklyState,at:Place):boolean{
+  const item=state.result?.slots[at.slot]?.items[at.place];
+  if(!item||!(item.source==='suggested'||item.source==='kept')||!item.candidate)return false;
+  state.keep=pinsOf(state.result).filter(pin=>!(pin.key===item.key));
+  state.exclude=[...new Set([...state.exclude,item.key])];state.seed=state.code;refresh(host,state);return true;
+}
+/** Turns the dish at `at` down and draws its place again. The swap is written into the code first: the code is what it draws with. */
+function swapAt(host:WeeklyHost,state:WeeklyState,at:Place):boolean{
+  if(at.slot<0||at.place<0||at.slot>=PLACE.length||at.place>=PLACE.length)return false;
+  state.code=extendCode(state,`${PLACE.charAt(at.slot)}${PLACE.charAt(at.place)}`);
+  return swapPlace(host,state,at);
+}
+/** Draws the whole week again with `seed`: nothing kept, the dishes turned down so far left out. */
+function drawWeek(host:WeeklyHost,state:WeeklyState,seed:string):void{
+  state.keep=[];state.seed=seed;state.failures=undefined;state.changed=undefined;state.stale=false;refresh(host,state);
+}
+/** Lets the turned-down dishes back in. The week shown stays as it is. */
+function restoreDishes(host:WeeklyHost,state:WeeklyState):void{
+  state.keep=pinsOf(state.result);state.exclude=[];refresh(host,state);
+}
+/** Draws the week a plan code stands for, step by step from its first seed, the way the cook's clicks went. */
+async function replayCode(host:WeeklyHost,state:WeeklyState,code:string):Promise<void>{
+  const steps=readCode(code),first=steps?.[0];
+  if(!steps||first?.kind!=='reroll')return;
+  state.code=first.through;state.exclude=[];
+  if(!state.pool){await generate(host,state,first.seed);if(!host.live()||!state.pool)return;}
+  else drawWeek(host,state,first.seed);
+  for(const step of steps.slice(1)){
+    state.code=step.through;
+    if(step.kind==='reroll')drawWeek(host,state,step.seed);
+    else if(step.kind==='restore')restoreDishes(host,state);
+    else if(!swapPlace(host,state,step))break;
+  }
+  host.repaint();
 }
 
 const fingerprint=(draft:AnyMenuPlan|null)=>JSON.stringify(draft?.meals.map(meal=>[meal.date,meal.mealType,meal.dishRef])??null);
@@ -283,7 +368,7 @@ async function generate(host:WeeklyHost,state:WeeklyState,seed:string):Promise<v
   finally{state.loading=false;}
   if(!host.live())return;
   // Fresh recipes, fresh checks: what the Worker says now decides.
-  state.seed=seed;state.keep=[];state.failures=undefined;state.changed=undefined;state.stale=false;state.checks.clear();state.unfixable.clear();
+  state.seed=seed;state.code=state.exclude.length?`${state.code}-${seed}`:seed;state.keep=[];state.failures=undefined;state.changed=undefined;state.stale=false;state.checks.clear();state.unfixable.clear();
   if(state.pool)refresh(host,state);
   host.repaint();
 }
@@ -434,15 +519,15 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   const nothingChosen=!state.days.length||!state.meals.length;
   const generateButton=action(L('生成建议','Suggest','Запропонувати'),()=>{if(host.live()&&!busy)void generate(host,state,newSeed());},true);
   generateButton.setAttribute('data-focus','weekly-generate');generateButton.disabled=busy||invalidTemplate||nothingChosen;
-  // A plan code shown earlier draws the same week again from the same recipes, judgments and plan.
-  const seedInput=h('input',{type:'text',value:state.seedInput,'data-focus':'weekly-seed-input',maxlength:32,autocomplete:'off','aria-label':L('方案编号','Plan code','Код варіанта')});
+  // A plan code shown earlier draws the same week again from the same recipes, judgments and plan: its seed, then each
+  // swap, restore and reroll the cook made after it.
+  const seedInput=h('input',{type:'text',value:state.seedInput,'data-focus':'weekly-seed-input',maxlength:64,autocomplete:'off','aria-label':L('方案编号','Plan code','Код варіанта')});
   seedInput.disabled=busy;
   seedInput.addEventListener('input',()=>{state.seedInput=seedInput.value.trim();});
   seedInput.addEventListener('keydown',event=>{if((event as KeyboardEvent).key==='Enter')event.preventDefault();});
   const replay=action(L('按编号重排','Use this code','Застосувати код'),()=>{
-    if(!host.live()||busy||!SEED.test(state.seedInput))return;
-    if(!state.pool){void generate(host,state,state.seedInput);return;}
-    state.keep=[];state.seed=state.seedInput;state.failures=undefined;state.changed=undefined;state.stale=false;refresh(host,state);host.repaint();});
+    if(!host.live()||busy||!readCode(state.seedInput))return;
+    void replayCode(host,state,state.seedInput);});
   replay.setAttribute('data-focus','weekly-replay');replay.disabled=busy||invalidTemplate||nothingChosen;
 
   const settings=h('div',{class:'tm-weekly-settings'},
@@ -478,7 +563,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       L(`建议 ${result.counts.suggested+result.counts.kept+result.counts.locked} 道 · 保留已排 ${result.counts.existing} 道 · 缺 ${result.gaps.length} 处`,
         `${result.counts.suggested+result.counts.kept+result.counts.locked} suggested · ${result.counts.existing} already planned · ${result.gaps.length} missing`,
         `Запропоновано: ${result.counts.suggested+result.counts.kept+result.counts.locked} · уже в плані: ${result.counts.existing} · бракує: ${result.gaps.length}`),
-      ' · ',h('span',{'data-weekly-seed':result.seed},`${L('方案编号','Plan code','Код варіанта')} ${result.seed}`)));
+      ' · ',h('span',{'data-weekly-seed':state.code||result.seed},`${L('方案编号','Plan code','Код варіанта')} ${state.code||result.seed}`)));
     if(state.verifying)output.push(h('p',{role:'status','data-weekly-verifying':state.verifying.reading?'reading':''},state.verifying.reading
       ?L(`正在读取已排菜那一版的判断 ${state.verifying.done}/${state.verifying.total}……`,`Reading the judgment of each planned version… ${state.verifying.done}/${state.verifying.total}`,`Читаємо оцінку кожної запланованої версії… ${state.verifying.done}/${state.verifying.total}`)
       :L(`正在核对能否排进菜单 ${state.verifying.done}/${state.verifying.total}……`,`Checking that the dishes can go on a menu… ${state.verifying.done}/${state.verifying.total}`,`Перевіряємо, чи можна додати страви в меню… ${state.verifying.done}/${state.verifying.total}`)));
@@ -491,7 +576,10 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       h('ul',{},...slot.items.map(item=>row(slot,item)),...slot.gaps.map(role=>h('li',{class:'tm-weekly-gap','data-weekly-gap':role},
         h('span',{class:'tm-weekly-role'},roleName(role)),gapText(role)))),
       ...uncountedNotes(slot)))));
-    const reroll=action(L('换一版','Another version','Інший варіант'),()=>{if(!host.live()||busy)return;state.keep=[];state.seed=newSeed();state.failures=undefined;state.changed=undefined;state.stale=false;refresh(host,state);host.repaint();});
+    const reroll=action(L('换一版','Another version','Інший варіант'),()=>{
+      if(!host.live()||busy)return;
+      // Dishes turned down stay turned down, so the new draw joins the code after them; with none it starts a new code.
+      const seed=newSeed();state.code=state.exclude.length?`${state.code}-${seed}`:seed;drawWeek(host,state,seed);host.repaint();});
     reroll.setAttribute('data-focus','weekly-reroll');reroll.disabled=busy;
     const rows=weeklyAdoption(result),total=rows.length;
     const unchecked=checkable(result).some(entry=>!state.checks.has(entry.id)&&!state.unfixable.has(entry.id));
@@ -542,8 +630,8 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     if(!locked){
       const swap=action(L('换一道','Swap','Замінити'),()=>{
         if(!host.live()||busy)return;
-        state.keep=pinsOf(state.result).filter(pin=>!(pin.key===item.key));
-        state.exclude=[...new Set([...state.exclude,item.key])];state.seed=newSeed();refresh(host,state);host.repaint();
+        const at=placeOf(state.result,slot,item);if(at)swapAt(host,state,at);
+        host.repaint();
       });
       swap.setAttribute('data-weekly-swap',item.key);swap.setAttribute('aria-label',`${L('换一道','Swap','Замінити')}: ${name}`);swap.disabled=busy;
       tools.append(swap);
@@ -595,7 +683,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     if(result.planRepeats.length)list.push(h('p',{class:'tm-plan-note'},L('计划里原有重复的菜，保持不动：','This plan already repeats, left as is: ','У плані вже повторюються (без змін): '),
       result.planRepeats.map(repeat=>`${itemName({role:'extra',source:'existing',key:repeat.key,row:repeat.rows[0]})} ×${repeat.rows.length}`).join(L('、',', ',', '))));
     if(state.exclude.length){
-      const restore=action(L('恢复','Restore','Повернути'),()=>{if(!host.live()||busy)return;state.keep=pinsOf(state.result);state.exclude=[];refresh(host,state);host.repaint();});
+      const restore=action(L('恢复','Restore','Повернути'),()=>{if(!host.live()||busy)return;state.code=extendCode(state,'R');restoreDishes(host,state);host.repaint();});
       restore.setAttribute('data-focus','weekly-restore');restore.disabled=busy;
       list.push(h('p',{class:'tm-plan-note'},L(`已换掉 ${state.exclude.length} 道，本次预览不再建议。`,`${state.exclude.length} turned down for this preview.`,`Відхилено для цього перегляду: ${state.exclude.length}.`),' ',restore));
     }
@@ -636,8 +724,12 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     const unknown=failures.filter(f=>uncertain(f.error)),refused=failures.filter(f=>!uncertain(f.error));
     const replace=action(L('换掉这些菜','Replace these dishes','Замінити ці страви'),()=>{
       if(!host.live()||busy)return;
-      state.keep=pinsOf(state.result).filter(pin=>!state.unfixable.has(idOf(pin.key,pin.version)));
-      state.failures=undefined;state.seed=newSeed();refresh(host,state);host.repaint();
+      state.failures=undefined;
+      // Each refused dish is swapped out in its turn, so the code carries them one by one.
+      for(const pin of pinsOf(state.result).filter(pin=>state.unfixable.has(idOf(pin.key,pin.version)))){
+        const at=placeOfPin(state.result,pin);if(!at||!swapAt(host,state,at))break;
+      }
+      host.repaint();
     });
     replace.setAttribute('data-focus','weekly-replace-failed');replace.disabled=busy||!refused.length;
     return h('div',{class:'tm-error tm-weekly-failures',role:'alert','data-weekly-result':''},

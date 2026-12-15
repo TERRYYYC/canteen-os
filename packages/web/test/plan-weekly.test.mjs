@@ -204,6 +204,30 @@ test('another version keeps locks; the seed shown replays the same week; cancel 
  }finally{f.cleanup();}
 });
 
+test('the code shown after one swap replays the swapped week, every dish at its version, and writes nothing',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  const first=suggested(el);
+  const soup=first.find(item=>item.role==='soup'&&item.slot==='2026-12-16|lunch');
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  const after=suggested(el);
+  // One place changed: the soup drawn in place of the first one. The other dishes are kept where they were.
+  const place=item=>item.slot===soup.slot&&item.role===soup.role;
+  assert.notEqual(after.find(place).key,soup.key);
+  assert.deepEqual(after.filter(item=>!place(item)).map(item=>[item.slot,item.role,item.key]),first.filter(item=>item!==soup).map(item=>[item.slot,item.role,item.key]));
+  const code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
+  const shown=all(el,'data-weekly-key').map(x=>[x.attrs,x.textContent]);
+  // The code the page shows now, typed straight back in.
+  const input=focus(el,'weekly-seed-input');input.value=code;input.dispatch('input');
+  focus(el,'weekly-replay').click();await f.flush();
+  assert.equal(by(el,'data-weekly-seed').attrs['data-weekly-seed'],code);
+  assert.deepEqual(suggested(el),after);
+  assert.deepEqual(all(el,'data-weekly-key').map(x=>[x.attrs,x.textContent]),shown);
+  assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
+ }finally{f.cleanup();}
+});
+
 test('adopt fixes each new version once, fills the draft in one change, then save and reopen keep the week without repeats',async()=>{
  const f=await setup();try{
   let el=await f.mount('en');
