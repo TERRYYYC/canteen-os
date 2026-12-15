@@ -852,7 +852,6 @@ test('a withdrawal said on its own right after a request takes that request back
   assert.deepEqual(ofSaved('羊腩五公斤，萝卜三公斤，羊腩萝卜都不要'),{ready:false,changes:[],notes:[['keep','lamb'],['keep','radish']]},'of two rows');
   // Said of rows joined by a word or a mark ("和", "、", "跟"), and of rows whose names are not of one length or are one
   // character: every row named is kept by name, none of their requests is left, and a request made of another row stands.
-  // A join before a longer name the list does not have makes no withdrawal, as "香菇粉" never did.
   const chicken=w.row('鸡腿肉').ingredientRef,salt=w.row('盐').ingredientRef,mushroom=w.row('冬菇（厨师称香菇）').ingredientRef;
   const byName=id=>id===lamb?'lamb':id===radish?'radish':id===chicken?'chicken':id===salt?'salt':id===mushroom?'mushroom':id;
   const ofRows=text=>{const p=w.preview(text,w.reopen(saved),saved);return {ready:p.ready,changes:p.changes.map(c=>[c.label,c.operation,c.status,c.reasons,c.quantity]),notes:p.notes.map(n=>[n.code,byName(n.ingredientRef)]).sort()};};
@@ -862,7 +861,8 @@ test('a withdrawal said on its own right after a request takes that request back
   assert.deepEqual(ofRows('萝卜三公斤，盐两公斤，萝卜、盐不要'),{ready:false,changes:[],notes:[['keep','radish'],['keep','salt']]},'a name of one character');
   assert.deepEqual(ofRows('羊腩五公斤，萝卜三公斤，香菇两公斤，羊腩和萝卜都不要'),{ready:true,changes:[['冬菇（厨师称香菇）','set','ready',[],{value:2,unit:'kg'}]],notes:[['keep','lamb'],['keep','radish']]},'a row not named keeps its request');
   assert.deepEqual(ofRows('羊腩五公斤，萝卜三公斤，羊腩和萝卜不要，香菇两公斤'),{ready:true,changes:[['冬菇（厨师称香菇）','set','ready',[],{value:2,unit:'kg'}]],notes:[['keep','lamb'],['keep','radish']]},'a request made after it is its own');
-  assert.deepEqual(ofRows('羊腩五公斤，萝卜和香菇粉不要'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[]},'a join before a longer name');
+  // A row of the list next to a name the list does not have is not read on a guess: nothing is confirmed until the cook says which rows ("萝卜叶不要" on its own is still no row).
+  assert.deepEqual(ofRows('羊腩五公斤，萝卜和香菇粉不要'),{ready:false,changes:[[LAMB,'set','needs-input',['unclear-request'],{value:5,unit:'kg'}]],notes:[]},'a join before a longer name');
   // The rows named in a clause of their own and the withdrawal said in the next one: still a name said between the requests
   // and the withdrawal, as "萝卜三公斤，羊腩，不要" is, and not read as meant for the rows just named.
   assert.deepEqual(ofRows('羊腩五公斤，萝卜三公斤，羊腩和萝卜，不要'),{ready:false,changes:[[LAMB,'set','needs-input',['unclear-request'],{value:5,unit:'kg'}],['萝卜','set','needs-input',['unclear-request'],{value:3,unit:'kg'}]],notes:[]},'the rows named in a clause of their own');
@@ -880,4 +880,38 @@ test('a withdrawal said on its own right after a request takes that request back
   // Said again with its amount and with a row named: that row's keep, as "萝卜不要三公斤" always was; a request of another
   // row for that amount stands.
   assert.deepEqual(ofSaved('羊腩五公斤，萝卜不要五公斤'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'with the row named');
+});
+
+test('a withdrawal is never passed over in silence: an amount said again, said twice or in words of its own, an amount in a clause of its own with the withdrawal behind it, and rows joined by "or", next to a name the list does not have, or joined by a word that does not join',()=>{
+  const w=world();
+  const lamb=w.row(LAMB).ingredientRef,radish=w.row('萝卜').ingredientRef;
+  const saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0108',RECEIPT);
+  const of=text=>{const p=w.preview(text,w.reopen(saved),saved);return {ready:p.ready,changes:p.changes.map(c=>[c.label,c.operation,c.status,c.reasons,c.quantity]),notes:p.notes.map(n=>[n.code,n.ingredientRef===lamb?'lamb':n.ingredientRef===radish?'radish':n.ingredientRef]).sort()};};
+  const nothing={ready:false,changes:[],notes:[['keep','lamb']]};
+  const unclear={ready:false,changes:[[LAMB,'set','needs-input',['unclear-request'],{value:5,unit:'kg'}],['萝卜','set','needs-input',['unclear-request'],{value:3,unit:'kg'}]],notes:[]};
+  // Said again with its amount and said twice in one clause, with another refusal on its own behind it, or with the amount
+  // first each time: the one request that asked for that amount is taken back, as it is when said once.
+  for(const text of ['羊腩五公斤，不要五公斤了不要五公斤','羊腩五公斤，不要五公斤不要五公斤','羊腩五公斤，五公斤不要五公斤不要','羊腩五公斤，不要五公斤了不要了','羊腩五公斤，五公斤不要了五公斤不要','羊腩五公斤，不要五公斤啦不要啦'])
+    assert.deepEqual(of(text),nothing,text);
+  // In words that are none of the shapes it is read by: the refusal still says again the amount of the request, and that request is taken back; it is never a keep with no row beside a request left ready.
+  // In words that keep the refusal from being read as one ("不要大概五公斤"): the clause is a name the list does not have and waits, so the request before it is not confirmed either.
+  assert.deepEqual(of('羊腩五公斤，别是五公斤'),nothing,'the amount first, the refusal behind it');
+  assert.equal(of('羊腩五公斤，不要大概五公斤').ready,false,'in words that are none of the shapes it is read by');
+  // Two amounts taken back in one clause: not read on a guess, and nothing of the sentence confirmed.
+  assert.deepEqual(of('羊腩五公斤，萝卜三公斤，不要五公斤不要三公斤'),unclear,'two amounts in one clause');
+  // The amount said again in a clause of its own, the withdrawal on its own right after it: read as one, and the request the bare amount repeated is not left beside the keep.
+  assert.deepEqual(of('羊腩五公斤，五公斤，不要'),nothing,'the amount in a clause of its own');
+  // Two rows joined by "or": both are kept by name, as with "和".
+  for(const text of ['羊腩五公斤，萝卜三公斤，羊腩或萝卜不要','羊腩五公斤，萝卜三公斤，萝卜或羊腩都不要'])
+    assert.deepEqual(of(text),{ready:false,changes:[],notes:[['keep','lamb'],['keep','radish']]},text);
+  // A row of the list named next to a name the list does not have, or rows joined by a word that does not join: it is not said which rows are meant, and nothing of the sentence is confirmed on a guess.
+  for(const text of ['羊腩五公斤，萝卜三公斤，萝卜和香菇粉不要','羊腩五公斤，萝卜三公斤，羊腩加萝卜不要'])
+    assert.deepEqual(of(text),unclear,text);
+  assert.deepEqual(of('羊腩五公斤，萝卜和香菇粉不要'),{ready:false,changes:[[LAMB,'set','needs-input',['unclear-request'],{value:5,unit:'kg'}]],notes:[]},'a row next to a name the list does not have');
+  // A name the list does not have, on its own, is still no row: the requests before it stand.
+  for(const text of ['羊腩五公斤，萝卜叶不要','羊腩五公斤，香菇粉不要'])
+    assert.deepEqual(of(text),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[]},text);
+  assert.deepEqual(of('羊腩五公斤，萝卜三公斤，萝卜叶不要'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}],['萝卜','set','ready',[],{value:3,unit:'kg'}]],notes:[]},'a longer name beside a request for the row its name starts with');
+  // A request made in the same sentence for a row kept a moment before is the cook's last word on that row: its keep is not left beside it.
+  assert.deepEqual(of('羊腩和萝卜不要，羊腩五公斤'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'a request behind the withdrawal');
 });

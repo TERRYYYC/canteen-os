@@ -558,29 +558,41 @@ const bareWithdrawal = (clause: string): boolean => (withdrawalAlone ??= new Reg
 /** A withdrawal said of every request made ("都不要了", "全不要"), and one said of the whole draft ("取消", "重来", "当没说"). */
 const WITHDRAWAL_EVERY = /都|全|全部|这两?个|那两?个|这些|俩/u, WITHDRAWAL_ALL = /取消|重来|重新来|重新说|当没说/u;
 /**
- * A clause that is nothing but an amount refused, naming no row ("不要五公斤", "别再来五公斤", "五公斤不要"): it says again
- * the amount of the request it takes back. From the start of the clause to the refusal, from the refusal to the amount and
- * from the amount to the refusal at its end, there is nothing but the words a request, or a withdrawal on its own, is made
- * of. Built the first time it is asked for, for the same reason as the unnamed refusals.
+ * The amounts of a clause that is nothing but refusals and the amounts they refuse, naming no row ("不要五公斤", "别再来五公斤",
+ * "五公斤不要", "不要五公斤了不要五公斤"): each says again the amount of the request it takes back, however it is written.
+ * From one refusal to the next there is nothing but one amount and the words a request, or a withdrawal on its own, is made
+ * of; words alone before the first refusal or behind the last amount are nothing ("都不要五公斤", "不要五公斤了不要了").
+ * `undefined` when the clause says anything else, which is read as it always was. Built the first time it is asked for,
+ * for the same reason as the unnamed refusals.
  */
-let amountRefusedAlone: readonly [RegExp, RegExp, RegExp, RegExp] | undefined;
-const refusedAmountAlone = (scan: string, span: readonly [number, number] | undefined): boolean => {
-  if (!span) return false;
-  const words = `(?:[\\s\\u0000]|${REFUSAL_BRIDGE}|${AMOUNT_ASKS}|${WITHDRAWAL_OPEN}|${WITHDRAWAL_END})*`;
-  amountRefusedAlone ??= [new RegExp(`^${words}${NEGATION}${words}$`, 'u'), /^(?:[\s\u0000]|了)*$/u,
-    new RegExp(`^${words}$`, 'u'), new RegExp(`^${words}${NEGATION}(?:[\\s\\u0000]|${AMOUNT_ASKS}|了)*$`, 'u')];
-  const [refusalFirst, afterRefused, amountFirst, refusalBehind] = amountRefusedAlone;
-  const before = scan.slice(0, span[0]), behind = scan.slice(span[1]);
-  return (refusalFirst.test(before) && afterRefused.test(behind)) || (amountFirst.test(before) && refusalBehind.test(behind));
+let amountWords: RegExp | undefined;
+const REFUSALS = new RegExp(NEGATION, 'gu');
+const amountsRefused = (scan: string): Quantity[] | undefined => {
+  amountWords ??= new RegExp(`^(?:[\\s\\u0000]|${REFUSAL_BRIDGE}|${AMOUNT_ASKS}|${WITHDRAWAL_OPEN}|${WITHDRAWAL_END})*$`, 'u');
+  const amounts: Quantity[] = [];
+  const segments = scan.split(REFUSALS);
+  // No refusal said, no amount refused: a clause of an amount alone asks for it.
+  if (segments.length < 2) return undefined;
+  for (const segment of segments) {
+    if (amountWords.test(segment)) continue;
+    const amount = parseQuantity(segment);
+    if (amount.kind !== 'number' || !amountWords.test(segment.slice(0, amount.span[0])) || !amountWords.test(segment.slice(amount.span[1]))) return undefined;
+    const quantity = readAmount(amount).quantity;
+    if (!quantity) return undefined;
+    amounts.push(quantity);
+  }
+  return amounts.length ? amounts : undefined;
 };
 /**
  * A count at the start of a clause that only points at what is taken back ("这两个都不要", "三个不要"): it is not an amount
  * asked for. The clause is read as a withdrawal with the count left out; "萝卜两个" still asks for two.
  */
 const COUNTING = /^(?:这|那)?[零〇一二两三四五六七八九十几]+个/u;
-/** Words that join the names of the rows a withdrawal is said of: "羊腩和萝卜都不要", "羊腩、萝卜不要". */
-const JOINED_NAMES = /和|跟|与|及|以及|还有|加上|并|、/gu;
+/** Words that join the names of the rows a withdrawal is said of: "羊腩和萝卜都不要", "羊腩、萝卜不要", "羊腩或萝卜不要". */
+const JOINED_NAMES = /和|跟|与|及|以及|还有|加上|并|或|、/gu;
 const WITHDRAWAL_WORD = new RegExp(`${NEGATION}|保持|错|不算|撤回|取消|重来|重新|当没说`, 'u');
+/** A withdrawal that points at rows of the list and cannot be read whole: it is never passed over as a name said on its own. */
+const UNREAD_WITHDRAWAL: unique symbol = Symbol('unread');
 /**
  * Every row a withdrawal names, when its clause names those rows and nothing else ("羊腩不要", "不要羊腩了", "别动萝卜",
  * "羊腩和萝卜都不要"). The rows are found one by one, not as the longest name of the clause (`findRows`): rows whose
@@ -588,8 +600,13 @@ const WITHDRAWAL_WORD = new RegExp(`${NEGATION}|保持|错|不算|撤回|取消|
  * names the list has are taken out of the clause, the longest first, and what is left must be a withdrawal said on its own,
  * with nothing between the names but a word joining them. A name is not judged whole for this, because what is left
  * decides: "萝卜叶不要" leaves 叶 and "别动香菇粉" leaves 粉.
+ *
+ * When what is left says something more, the clause points at rows and cannot be read whole: a row named whole next to
+ * something that is not a row of the list ("萝卜和香菇粉不要"), or two rows inside one piece, which is a word joining them
+ * that is not one of the joining words ("羊腩加萝卜不要"). Which rows are meant is not said then, and the sentence waits
+ * for the cook (`UNREAD_WITHDRAWAL`). One name the list does not have, on its own, is still no row, and nothing waits.
  */
-const rowsWithdrawn = (clause: string, names: readonly (readonly [string, IndexedRow])[]): readonly IndexedRow[] | undefined => {
+const rowsWithdrawn = (clause: string, names: readonly (readonly [string, IndexedRow])[]): readonly IndexedRow[] | typeof UNREAD_WITHDRAWAL | undefined => {
   if (!WITHDRAWAL_WORD.test(clause)) return undefined;
   const named = new Set<IndexedRow>();
   let rest = clause;
@@ -598,7 +615,18 @@ const rowsWithdrawn = (clause: string, names: readonly (readonly [string, Indexe
     rest = rest.split(key).join(' ');
     named.add(row);
   }
-  return named.size && bareWithdrawal(rest.replace(JOINED_NAMES, ' ')) ? [...named] : undefined;
+  if (!named.size) return undefined;
+  if (bareWithdrawal(rest.replace(JOINED_NAMES, ' '))) return [...named];
+  let whole = 0, other = 0;
+  for (const piece of clause.replace(JOINED_NAMES, '\u0000').split('\u0000')) {
+    const found = new Set<IndexedRow>();
+    let left = piece;
+    for (const [key, row] of names) if (left.includes(key)) { left = left.split(key).join(' '); found.add(row); }
+    if (found.size > 1) return UNREAD_WITHDRAWAL;
+    if (!left.trim() || bareWithdrawal(left)) whole++;
+    else other++;
+  }
+  return whole && other ? UNREAD_WITHDRAWAL : undefined;
 };
 /**
  * What a clause that takes back is said of: the rows it names; every request made, or the whole draft; the one request
@@ -935,6 +963,9 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
   // What the clause before asked, of the requests still in the draft; and a withdrawal said after a request that was not
   // made right before it. It is not said which request is withdrawn then, and nothing of the draft is confirmed on a guess.
   let askedSeen = new Set<ReferenceChange>(), waitsForCook = false;
+  // The amount of the clause right before, when that clause was a bare amount ("羊腩五公斤，五公斤"): a withdrawal on its
+  // own behind it says that amount again.
+  let bareBefore: Quantity | undefined;
 
   for (const raw of (transcript ?? '').normalize('NFKC').split(/(?<=[。！？;!?])/u)) {
     const sentence = raw.trim();
@@ -942,6 +973,7 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
     const quote = sentence.replace(/[。！？;!?]+$/u, '').trim();
     // A date or a meal stated in one clause holds for the clauses after it, and for this sentence only.
     let opening: Scope | undefined;
+    bareBefore = undefined;
     for (const part of quote.split(',').map(piece => piece.trim()).filter(Boolean)) {
       const scan = blankScope(part);
       const askedBefore = changes.filter(change => !askedSeen.has(change));
@@ -966,6 +998,9 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       if (hit) stranger = undefined;
       // The clause names a row by its number or by a name, whether or not the list has it.
       const named = !!number || leftover !== '';
+      // The clause before, when it was a bare amount; then what this clause is for the one after it.
+      const amountSaidAlone = bareBefore;
+      bareBefore = wantsAmount && amount.kind === 'number' && !hit && !named && !CLEAR.test(part) ? readAmount(amount).quantity : undefined;
       // A clause's own date and meal are laid over the sentence's opening ones. With none of its own, a row it
       // names takes the opening scope, and a bare amount takes the scope its row was named under.
       const scope = own.spoken ? combine(opening ?? own, own, selection)
@@ -995,18 +1030,38 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       const refusing = (hit ? hit.hits.some(entry => entry.refusals.test(part)) : unnamedRefusals().test(part))
         || refusedAfterAmount(scan, amount.kind === 'number' ? amount.span : undefined);
       // What a clause that takes back is said of, read once and judged against the draft below, whatever its words. An
-      // amount refused in a clause that is nothing else ("不要五公斤", "别再来五公斤") says again the amount of the request
-      // it takes back. A count that only points ("这两个都不要") is left out of the clause first, and is never that amount;
-      // a clause that asked for an amount otherwise, or that refused an action, is not read as a withdrawal of rows or of
-      // the request before it.
+      // amount refused in a clause that is nothing but refusals and amounts ("不要五公斤", "别再来五公斤", "不要五公斤了不要
+      // 五公斤") says again the amount of the request it takes back; so does one in words that are none of those shapes
+      // ("五公斤的话不要"), naming no row and no action: a refusal of an amount is never a keep beside a request left ready.
+      // A count that only points ("这两个都不要") is left out of the clause first, and is never that amount; a clause that
+      // asked for an amount otherwise, or that refused an action, is not read as a withdrawal of rows or of the request
+      // before it. A bare amount in the clause right before is an amount said again in a clause of its own: a withdrawal on
+      // its own behind it ("羊腩五公斤，五公斤，不要") takes back the request for that amount.
       const pointed = part.replace(COUNTING, '');
-      const again = pointed === part && refusing && wantsAmount && amount.kind === 'number' && refusedAmountAlone(scan, amount.span) ? readAmount(amount).quantity : undefined;
+      // A clause that names no row and is nothing but refusals and the amounts they refuse, whatever words it is said with
+      // and whether the refusals are ones the actions refused are read by: it is read here. The amounts, each said once
+      // however many times it is said.
+      const unnamedRefusal = pointed === part && refusing && !hit;
+      const refused = pointed === part && wantsAmount && !hit
+        ? [...new Map((amountsRefused(scan) ?? []).map(quantity => [canonical(quantity), quantity])).values()] : undefined;
+      // In words that are none of the shapes the amounts refused are read by, with no word of request or of an action: the refusal still says again an amount, and it is judged against the draft all the same.
+      const plain = unnamedRefusal && !part.match(REQUEST_WORDS) && !CLEAR.test(part) && !KEEP.test(part);
+      const again = refused?.length === 1 ? refused[0] : plain && amount.kind === 'number' ? readAmount(amount).quantity : undefined;
       const said = pointed === part ? (!wantsAmount && !refusing ? part : undefined) : (!clear ? pointed : undefined);
       const ofRows = said === undefined ? undefined : rowsWithdrawn(said, names);
       const withdrawal: Withdrawal | undefined = again ? { of: 'amount', quantity: again }
-        : ofRows ? { of: 'rows', rows: ofRows }
-        : said !== undefined && bareWithdrawal(said) ? (WITHDRAWAL_ALL.test(part) || WITHDRAWAL_EVERY.test(part) ? { of: 'all' } : { of: 'last' })
+        : ofRows && ofRows !== UNREAD_WITHDRAWAL ? { of: 'rows', rows: ofRows }
+        : said !== undefined && bareWithdrawal(said) ? (WITHDRAWAL_ALL.test(part) || WITHDRAWAL_EVERY.test(part) ? { of: 'all' }
+          : amountSaidAlone ? { of: 'amount', quantity: amountSaidAlone } : { of: 'last' })
         : undefined;
+      // A withdrawal that points at rows of the list and cannot be read whole ("萝卜和香菇粉不要", "羊腩加萝卜不要"), or that
+      // takes back two amounts in one clause ("不要五公斤不要三公斤"): which are meant is not said, and nothing of the draft
+      // is confirmed on a guess. With nothing asked there is nothing it could take back wrongly, so nothing waits.
+      if (ofRows === UNREAD_WITHDRAWAL || (refused && new Set(refused.map(canonical)).size > 1)) {
+        if (changes.length) waitsForCook = true;
+        target = undefined;
+        continue;
+      }
       if (withdrawal) {
         // Said of rows ("羊腩五公斤，羊腩不要", "羊腩五公斤，萝卜不要"): their requests are taken back and the rows named as
         // kept, whatever else was asked: the rows are said, so nothing is guessed. Said of every request ("都不要了") or of
@@ -1029,9 +1084,10 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
           const same = withdrawal.of === 'amount'
             ? changes.filter(change => change.quantity && canonical(change.quantity) === canonical(withdrawal.quantity))
             : askedBefore;
-          if (same.length === 1) {
+          // The requests of one row for one amount are one request, made once or said again in a clause of its own.
+          if (new Set(same.map(change => `${change.ingredientRef}|${change.quantity ? canonical(change.quantity) : ''}`)).size === 1) {
             const withdrawn = same[0]!;
-            changes.splice(changes.indexOf(withdrawn), 1);
+            for (const change of [...same]) changes.splice(changes.indexOf(change), 1);
             notes.push({ code: 'keep', ...(withdrawn.ingredientRef ? { ingredientRef: withdrawn.ingredientRef } : {}), quote });
           } else if (changes.length) waitsForCook = true;
           else if (withdrawal.of === 'amount') notes.push({ code: 'keep', quote });
@@ -1044,6 +1100,9 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
         // It is not what a bare amount after it is for either.
         const kept = hit && hit.hits.length === 1 ? hit.hits[0]!.row.ingredientRef : undefined;
         for (let index = changes.length - 1; index >= 0; index--) if (kept && changes[index]!.ingredientRef === kept) changes.splice(index, 1);
+        // A refusal of an amount in a shape that is read by none of the above ("不要五公斤和三公斤"), naming no row and no
+        // action: it is not said which request it takes back, and none is left ready on a guess.
+        if (kept === undefined && plain && wantsAmount && amount.kind !== 'vague' && changes.length) waitsForCook = true;
         notes.push({ code: 'keep', ...(kept ? { ingredientRef: kept } : {}), quote });
         target = undefined;
         continue;
@@ -1086,8 +1145,13 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       const unclear = !refusing && NEGATION_WORD.test(outside);
       const judged = judge(row, { operation: clear ? 'clear' : 'set', amount },
         { stored: stored.get(row.ingredientRef) ?? null, uses: usesFor(row.ingredientRef), scope, origin: 'dictation', quote, ...(unclear ? { extra: ['unclear-request'] } : {}) });
-      if (judged) changes.push(judged);
-      else notes.push({ code: 'unchanged', ingredientRef: row.ingredientRef, quote });
+      if (judged) {
+        changes.push(judged);
+        // A request made for a row this sentence kept a moment before ("羊腩和萝卜不要，羊腩五公斤") is the cook's last word
+        // on it: the keep said before is not left beside it.
+        const kept = notes.findIndex(note => note.code === 'keep' && note.ingredientRef === row.ingredientRef && note.quote === quote);
+        if (kept >= 0) notes.splice(kept, 1);
+      } else notes.push({ code: 'unchanged', ingredientRef: row.ingredientRef, quote });
     }
   }
 
