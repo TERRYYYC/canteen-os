@@ -72,6 +72,8 @@ export interface WeeklyState {
   seed:string;
   /** The plan code shown: the seed of the last full draw, then each swap, restore and reroll since, as the cook replays it. */
   code:string;
+  /** A replay, or the draw a changed setting starts, is running on a copy of the state: the week shown stays as it is until it is done. `base` is the seed of the code's last whole draw, which a changed setting made meanwhile draws from. */
+  pending?:{turn:number;base:string};
   seedInput:string;
   /** The cook's latest press. A replay or a redraw begun before a later press is left where that press put the week. */
   turn:number;
@@ -87,7 +89,7 @@ export interface WeeklyState {
   result?:WeeklyResult;
   /** The draft rows the result was computed from. */
   basis?:string;
-  locks:WeeklyPin[];
+  locks:Lock[];
   keep:WeeklyPin[];
   exclude:string[];
   /** Read-only checks of placed versions, by `key@version`. */
@@ -112,13 +114,23 @@ export interface WeeklyState {
 const MISMATCH=Symbol('snapshot-mismatch');
 
 const MEALS:MealType[]=['breakfast','lunch','dinner'];
-const SEED=/^[A-Za-z0-9_-]{1,64}$/;
+/** What the code field takes. Besides a code it takes a seed as it took one before codes carried steps. */
+const SEED=/^[A-Za-z0-9_.~-]{1,64}$/;
 /** What the code field takes, and so the most a code shown is. */
 const CODE_MAX=64;
 /** A seed the page draws itself: six lower-case hexadecimal figures. Anything else typed into the field is a seed as the field took it before codes carried steps. */
 const NATIVE=/^[0-9a-f]{6}$/;
-/** Whether steps can be written after a code: only after a seed the page drew itself, as a seed with `_` or `-` in it cannot be told from its steps. */
-const native=(code:string)=>NATIVE.test(code.split('-')[0]!.split('_')[0]!);
+/**
+ * The figure before the steps of a draw, and the figure before another whole draw. Neither could be in a seed before
+ * codes carried steps, which were `[A-Za-z0-9_-]`: a code is never also a seed the field took then, and a typed
+ * string without them is one whole seed, as `abcdef_03` and `abcdef-oldtrial` were.
+ */
+const STEPS='.',DRAW='~';
+const isCode=(typed:string)=>typed.includes(STEPS)||typed.includes(DRAW);
+/** Whether steps can be written after a code: after a seed the page drew itself, alone or with its steps. After another typed seed they cannot be told from the seed. */
+const native=(code:string)=>isCode(code)?readCode(code)!==undefined:NATIVE.test(code);
+/** A lock with the code shown when the cook made it: on a replay it holds from after the steps it was made after. */
+type Lock=WeeklyPin&{after:string};
 const idOf=(key:string,version:number)=>`${key}@${version}`;
 
 export function newSeed():string {
@@ -139,14 +151,17 @@ type Place={slot:number;place:number};
  * `through` is the code up to and including the step: a swap draws with it, so the same code draws the same dish again.
  */
 type CodeStep={kind:'reroll';seed:string;through:string}|{kind:'swap';slot:number;place:number;through:string}|{kind:'restore';through:string};
-/** `seed[_swaps…R…][-seed[…]]`, from a seed the page drew itself. A seed alone is the whole code, as it was before swaps were written into it.
- * A string that does not start with such a seed is no code: typed in, it draws one whole week under its own name, as before. */
+/**
+ * `seed[.swaps…R…][~seed[.swaps…R…]]…`, every seed the page's own. `~` starts another whole draw, whose turned-down
+ * dishes stay turned down. A string without `.` or `~` is no code: typed in, it draws one whole week under its own
+ * name, as the field took it before codes carried steps.
+ */
 function readCode(code:string):CodeStep[]|undefined {
-  if(!SEED.test(code))return undefined;
+  if(!SEED.test(code)||!isCode(code))return undefined;
   const steps:CodeStep[]=[];let from=0;
-  for(const segment of code.split('-')){
-    const parts=segment.split('_'),base=parts[0],ops=parts[1];
-    if(!base||!NATIVE.test(base)||parts.length>2)return undefined;
+  for(const segment of code.split(DRAW)){
+    const parts=segment.split(STEPS),base=parts[0],ops=parts[1];
+    if(parts.length>2||!base||!NATIVE.test(base))return undefined;
     steps.push({kind:'reroll',seed:base,through:code.slice(0,from+base.length)});
     for(let i=0;ops&&i<ops.length;){
       const mark=ops[i],next=ops[i+1];
@@ -175,14 +190,20 @@ const placeOf=(result:WeeklyResult|undefined,where:{date:string;mealType:MealTyp
   const at=placeIn(result,where.date,where.mealType,shown=>shown===item);
   return at.slot<0||at.place<0?undefined:at;
 };
-/** The code with a step at its end: inside the steps of the current draw, or after the `_` that starts them. */
-const grown=(code:string,step:string)=>`${code}${code.lastIndexOf('_')>code.lastIndexOf('-')?'':'_'}${step}`;
+/** The code with more steps of its last draw at its end: after its `.`, or after one that starts them. */
+const grown=(code:string,step:string)=>`${code}${code.lastIndexOf(STEPS)>code.lastIndexOf(DRAW)?'':STEPS}${step}`;
+/** The code with another whole draw at its end. */
+const joined=(code:string,seed:string)=>`${code}${DRAW}${seed}`;
 /** Puts a step at the end of the code shown. */
 const extendCode=(state:WeeklyState,step:string)=>grown(state.code||state.seed,step);
-/** Whether a step fits after a code. The field takes `CODE_MAX` figures and one is left for a restore, so the cook can always let the turned-down dishes back in. */
-const fits=(code:string,step:string)=>grown(code,step).length<CODE_MAX;
-/** Whether a reroll that carries the turned-down dishes fits after a code: `-` and a seed, and the one left for a restore. */
-const rerollFits=(code:string)=>grown(code,'-000000').length<CODE_MAX;
+/**
+ * Whether a step fits after a code: with the step, and the restore that may follow it, the code stays within what the
+ * field takes, so the cook can always let the turned-down dishes back in. Another whole draw starts its steps over,
+ * where a restore needs the `.` too.
+ */
+const fits=(code:string,step:string)=>grown(grown(code,step),'R').length<=CODE_MAX;
+/** Whether another whole draw with its six-figure seed fits after a code. */
+const rerollFits=(code:string)=>grown(joined(code,'000000'),'R').length<=CODE_MAX;
 /** The figures of a swap in the code: its meal and its line. A meal from 36 on is written with `S` and two, so every swap the page shows can be written. */
 const swapStep=(at:Place)=>at.slot<PLACE.length?`${PLACE.charAt(at.slot)}${PLACE.charAt(at.place)}`:`S${PLACE.charAt(Math.floor(at.slot/PLACE.length))}${PLACE.charAt(at.slot%PLACE.length)}${PLACE.charAt(at.place)}`;
 /** Draws one place again: the other suggestions stay, the dish shown there is turned down for this preview. */
@@ -219,18 +240,34 @@ function lastDraw(code:string):{seed:string;through:string}|undefined {
   for(let i=(steps?.length??0)-1;i>=0;i--){const step=steps?.[i];if(step?.kind==='reroll')return step;}
   return undefined;
 }
-/** Where a dish the cook may draw again is on the week shown; undefined when it is not on it. */
+/**
+ * Where a dish the cook may draw again is on the week shown, on any meal of the plan; undefined when it is not on it.
+ * Its line is one figure, as in the code.
+ */
 function placeOfDish(state:WeeklyState,key:string):Place|undefined {
-  for(let slot=0;slot<(state.result?.slots.length??0)&&slot<PLACE.length;slot++){
+  for(let slot=0;slot<(state.result?.slots.length??0);slot++){
     const place=state.result?.slots[slot]?.items.findIndex(item=>item.key===key&&(item.source==='suggested'||item.source==='kept'))??-1;
     if(place>=0&&place<PLACE.length)return {slot,place};
   }
   return undefined;
 }
-/** Draws a whole draw of a code with the settings as they are now, the way a replay starts. False when nothing was drawn. */
+/** Marks on the week shown the dishes the cook locked, as pressing 「锁定」 did; the week does not move. */
+const markLocks=(state:WeeklyState)=>{for(const lock of state.locks){
+  const item=state.result?.slots.find(slot=>slot.date===lock.date&&slot.mealType===lock.mealType)?.items.find(entry=>entry.key===lock.key&&(entry.source==='suggested'||entry.source==='kept'));
+  if(item)item.source='locked';
+}};
+/** Waits for the checks under way to be over and makes those the week shown still calls for: the week is then the one the cook saw between two presses. */
+async function settled(host:WeeklyHost,state:WeeklyState):Promise<void> {
+  while(state.verifying)await new Promise<void>(resolve=>setTimeout(resolve,0));
+  if(host.live())await verify(host,state);
+}
+/**
+ * Draws a whole draw of a code with the settings as they are now, the way a replay starts, and lets its checks finish.
+ * False when nothing was drawn.
+ */
 async function drawWhole(host:WeeklyHost,state:WeeklyState,first:{seed:string;through:string}):Promise<boolean> {
   state.code=first.through;state.exclude=[];
-  if(!state.pool){await generate(host,state,first.seed);return host.live()&&!!state.pool;}
+  if(!state.pool){await generate(host,state,first.seed);if(!host.live()||!state.pool)return false;}
   else{
     // The first draw as the cook saw it, with nothing refused yet. What the Worker refused since goes out right
     // after, the way it goes out when the page learns of it, and the rest stays where it was.
@@ -239,48 +276,70 @@ async function drawWhole(host:WeeklyHost,state:WeeklyState,first:{seed:string;th
     state.unfixable=refused;
     if(refused.size){state.keep=pinsOf(state.result).filter(pin=>!refused.has(idOf(pin.key,pin.version)));compute(host,state);}
   }
-  // The checks the first draw calls for are over before the cook's steps run, as they were when the cook clicked.
-  while(state.verifying)await new Promise<void>(resolve=>setTimeout(resolve,0));
-  await verify(host,state);
-  return true;
+  // The checks of the first draw are over before the cook's steps run, as they were when the cook clicked.
+  await settled(host,state);
+  return host.live();
 }
-/** Draws the week a plan code stands for, step by step from its first seed, the way the cook's clicks went. */
-async function replayCode(host:WeeklyHost,state:WeeklyState,code:string):Promise<void>{
-  const steps=readCode(code),first=steps?.[0];
-  if(!steps||first?.kind!=='reroll')return;
-  const turn=state.turn;
-  // A lock on a place this code draws again was made after that draw. It waits until the draw has put its dish there:
-  // applied from the start, it would hold the place and send the first draw's dish on to the next place of its role.
-  const swaps=steps.filter((step):step is Extract<CodeStep,{kind:'swap'}>=>step.kind==='swap');
-  let waiting=swaps.length?state.locks.filter(lock=>{
-    const at=placeIn(state.result,lock.date,lock.mealType,shown=>shown.source==='locked'&&shown.key===lock.key);
-    return swaps.some(step=>step.slot===at.slot&&step.place===at.place);
-  }):[];
-  if(waiting.length)state.locks=state.locks.filter(lock=>!waiting.includes(lock));
+/** The state for one run on a copy: its own lists and maps, and no checks under way. */
+const copy=(state:WeeklyState):WeeklyState=>({...state,carried:[...state.carried],locks:state.locks.map(lock=>({...lock})),keep:[...state.keep],exclude:[...state.exclude],
+  checks:new Map(state.checks),unfixable:new Map(state.unfixable),versions:new Map(state.versions),verifying:undefined,checkError:undefined,pending:undefined});
+/** What a run on a copy may put on the page. The checks under way and the count of presses stay the page's own. */
+const PUT=['code','seed','carried','pool','versions','loading','error','result','basis','locks','keep','exclude','checks','unfixable','checkError','failures','changed','stale'] as const;
+/**
+ * Runs a replay, or the draw a changed setting starts, on a copy of the state, and puts the week it drew on the page
+ * when no press or input has come since. One that could not be carried out, or was set aside by a later press,
+ * leaves the week, the locks and the code as they are. `base`, the seed of the code's last whole draw, is on the
+ * state while it runs: a changed setting made meanwhile draws from it, as it does from the week on the page.
+ */
+async function aside(host:WeeklyHost,state:WeeklyState,base:string,run:(work:WeeklyState)=>Promise<boolean>):Promise<'drawn'|'failed'|'set aside'> {
+  const turn=state.turn,work=copy(state);
+  state.pending={turn,base};host.repaint();
   try{
-    // The cook pressed something else while this replay waited: that press stands, and this one is left where it is.
-    if(!await drawWhole(host,state,first)||turn!==state.turn)return;
-    for(const step of steps.slice(1)){
-      state.code=step.through;
-      if(step.kind==='reroll')drawWeek(host,state,step.seed);
-      else if(step.kind==='restore')restoreDishes(host,state);
-      else{
-        if(!swapPlace(host,state,step))break;
-        // The dish drawn again there is the locked one: the lock goes back on it where it is.
-        const due=waiting.filter(lock=>{
-          const at=placeIn(state.result,lock.date,lock.mealType,shown=>shown.key===lock.key&&(shown.source==='suggested'||shown.source==='kept'));
-          return at.slot===step.slot&&at.place===step.place;
-        });
-        if(due.length){state.locks=[...state.locks,...due];waiting=waiting.filter(lock=>!due.includes(lock));compute(host,state);}
-      }
+    // The checks under way finish first: the copy starts from what they say.
+    while(state.verifying){if(turn!==state.turn||!host.live())return 'set aside';await new Promise<void>(resolve=>setTimeout(resolve,0));}
+    if(turn!==state.turn||!host.live())return 'set aside';
+    const drawn=await run(work);
+    if(turn!==state.turn||!host.live())return 'set aside';
+    if(!drawn){
+      // Nothing could be read for the page: said there, and the week stays as it is.
+      if(work.error!==undefined&&!work.pool)Object.assign(state,{error:work.error});
+      return 'failed';
     }
+    Object.assign(state,Object.fromEntries(PUT.map(key=>[key,work[key]])),{pending:undefined});
+    return 'drawn';
   }finally{
-    // Locks a replay that stopped early did not reach go back on as they are; the rest of the week stays where it is.
-    if(waiting.length&&state.result){state.locks=[...state.locks,...waiting];state.keep=pinsOf(state.result);compute(host,state);}
-    host.repaint();
+    if(state.pending?.turn===turn)state.pending=undefined;
+    if(host.live())host.repaint();
   }
 }
-
+/**
+ * Draws the week a plan code stands for, step by step from its first seed, the way the cook's clicks went: each step
+ * on the week as it stands once its checks are over. A lock holds from after the steps it was made after: made on a
+ * dish that a swap drew at its place, it must not hold that place when an earlier swap draws it again. False when a
+ * step could not be made; nothing of the run reaches the page.
+ */
+async function replayCode(host:WeeklyHost,state:WeeklyState,code:string,steps:CodeStep[]):Promise<boolean> {
+  const first=steps[0];
+  if(!first||first.kind!=='reroll')return false;
+  // A lock made after steps this code does not have holds from the first draw on, as it does on any other week.
+  const locks=state.locks.map(lock=>code.startsWith(lock.after)?lock:{...lock,after:''});
+  const holding=(through:string)=>locks.filter(lock=>through.startsWith(lock.after));
+  state.locks=holding('');
+  if(!await drawWhole(host,state,first))return false;
+  for(const step of steps.slice(1)){
+    if(!host.live())return false;
+    state.locks=holding(state.code);
+    state.code=step.through;
+    if(step.kind==='reroll')drawWeek(host,state,step.seed);
+    else if(step.kind==='restore')restoreDishes(host,state);
+    else if(!swapPlace(host,state,step))return false;
+    await settled(host,state);
+  }
+  // The locks made after the last step hold from here on, as they did when the cook made them: the week stays where it is.
+  state.locks=locks;
+  markLocks(state);
+  return host.live();
+}
 const fingerprint=(draft:AnyMenuPlan|null)=>JSON.stringify(draft?.meals.map(meal=>[meal.date,meal.mealType,meal.dishRef])??null);
 const templateOf=(state:WeeklyState)=>({dishes:state.dishes,soups:1,meat:state.meat,vegetable:state.vegetable});
 /** The place a dish was shown at among the places of its role in its meal: a kept dish goes back there, and the two free dishes of a four-dish meal do not change places. */
@@ -448,7 +507,7 @@ async function generate(host:WeeklyHost,state:WeeklyState,seed:string):Promise<v
   finally{state.loading=false;}
   if(!host.live())return;
   // Fresh recipes, fresh checks: what the Worker says now decides.
-  state.seed=seed;state.code=state.exclude.length&&native(state.code)?`${state.code}-${seed}`:seed;state.keep=[];state.failures=undefined;state.changed=undefined;state.stale=false;state.checks.clear();state.unfixable.clear();
+  state.seed=seed;state.code=state.exclude.length&&native(state.code)?joined(state.code,seed):seed;state.keep=[];state.failures=undefined;state.changed=undefined;state.stale=false;state.checks.clear();state.unfixable.clear();
   if(state.pool)refresh(host,state);
   host.repaint();
 }
@@ -588,15 +647,25 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   // A second change while the checks of the first still run carries the dishes turned down on to its own draw.
   const redraw=()=>{
     state.carried=[...new Set([...state.carried,...state.exclude])];state.failures=undefined;state.changed=undefined;state.stale=false;
-    const last=state.pool?lastDraw(state.code||state.seed):undefined;
-    if(!last){state.keep=[];if(state.pool)refresh(host,state);return;}
-    const dishes=state.carried,turn=state.turn;
+    // The seed of the last whole draw: of the week on the page, or of the code still being drawn for it.
+    const shown=state.pool?lastDraw(state.code||state.seed):undefined,base=shown?.seed??state.pending?.base;
+    if(!base){
+      // A seed that is not a code draws its week again as it is, the dishes turned down left out and the locks holding from the first dish.
+      state.keep=[];state.locks=state.locks.map(lock=>({...lock,after:''}));if(state.pool)refresh(host,state);return;
+    }
+    const dishes=state.carried;
     // The draw starts at that seed alone: the steps before it were made on the settings as they were.
-    void drawWhole(host,state,{seed:last.seed,through:last.seed}).then(drawn=>{
-      if(!drawn||turn!==state.turn)return;
-      state.carried=[];
-      for(const key of dishes){const at=placeOfDish(state,key);if(at)swapAt(host,state,at);}
-      host.repaint();
+    void aside(host,state,base,async work=>{
+      // The cook's locks held while this draw was made, from its first dish.
+      work.locks=work.locks.map(lock=>({...lock,after:''}));
+      if(!await drawWhole(host,work,{seed:base,through:base}))return false;
+      for(const key of dishes){
+        // A dish the cook turned down that this draw puts on the week is turned down again where it landed, on the
+        // week as it stands once its checks are over. One the code has no room for is not held any more.
+        await settled(host,work);
+        const at=placeOfDish(work,key);if(at)swapAt(host,work,at);      }
+      await settled(host,work);
+      return true;
     });
   };
   const toggle=(label:string,pressed:boolean,attrs:Record<string,string>,fn:()=>void)=>{
@@ -617,7 +686,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   const count=(key:'meat'|'vegetable',label:string)=>{
     const input=h('input',{type:'number',min:0,max:state.dishes,step:1,value:state[key],'data-focus':`weekly-${key}`,inputmode:'numeric'});
     input.disabled=busy;
-    input.addEventListener('input',()=>{const n=Number(input.value);if(!host.live()||busy||!Number.isSafeInteger(n)||n<0)return;state[key]=n;redraw();host.repaint();});
+    input.addEventListener('input',()=>{const n=Number(input.value);if(!host.live()||busy||!Number.isSafeInteger(n)||n<0)return;state[key]=n;state.turn++;redraw();host.repaint();});
     return h('label',{class:'tm-field tm-weekly-count'},h('span',{},label),input);
   };
   const invalidTemplate=!!validateWeeklyTemplate(templateOf(state));
@@ -635,11 +704,17 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     if(!host.live()||busy)return;
     const typed=state.seedInput;
     state.codeFault=undefined;
-    if(readCode(typed))void replayCode(host,state,typed);
-    else if(typed.length>CODE_MAX)state.codeFault='long';
-    // A seed with other figures than the page's own draws one whole week under its name, as the field took it before codes carried steps.
-    else if(SEED.test(typed)&&!native(typed))void drawWhole(host,state,{seed:typed,through:typed});
-    else state.codeFault='unreadable';
+    // A string with `.` or `~` in it is a code, read whole or refused: no seed had them. Any other is a seed under
+    // its own name, as the field took it before codes carried steps.
+    const steps:CodeStep[]|undefined=typed.length>CODE_MAX?undefined:isCode(typed)?readCode(typed):SEED.test(typed)?[{kind:'reroll',seed:typed,through:typed}]:undefined;
+    if(!steps)state.codeFault=typed.length>CODE_MAX?'long':'unreadable';
+    else{
+      const whole=lastDraw(typed)?.seed??typed;
+      void aside(host,state,whole,work=>replayCode(host,work,typed,steps)).then(outcome=>{
+        // A code that reads but cannot be carried out on this week: the week stays, and the cook is told.
+        if(outcome==='failed'&&state.pending===undefined){state.codeFault='unreadable';host.repaint();}
+      });
+    }
     host.repaint();});
   replay.setAttribute('data-focus','weekly-replay');replay.disabled=busy||invalidTemplate||nothingChosen;
 
@@ -662,6 +737,8 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     settings,
   ];
   if(state.loading)output.push(h('p',{role:'status'},L('正在读取已存菜谱和菜类……','Reading saved recipes and dish classes…','Читаємо збережені рецепти й види страв…')));
+  // A replay or the draw of a changed setting runs on a copy: the week shown stays as it is until it is done or a later press sets it aside.
+  if(state.pending)output.push(h('p',{role:'status','data-weekly-verifying':''},L('正在重新排这一周……','Drawing the week again…','Малюємо тиждень заново…')));
   if(state.error){
     const known=state.error instanceof KnowledgeError?state.error:undefined;
     output.push(h('div',{class:'tm-error',role:'alert'},
@@ -701,8 +778,9 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       if(!host.live()||busy)return;
       // Dishes turned down stay turned down, so the new draw joins the code after them; with none it starts a new code.
       // After a seed that is not the page's own nothing joins: the new draw starts a code of the page's own.
-      const seed=newSeed();state.code=state.exclude.length&&native(state.code)?`${state.code}-${seed}`:seed;drawWeek(host,state,seed);host.repaint();});
-    reroll.setAttribute('data-focus','weekly-reroll');reroll.disabled=busy||rerollLimited;
+      const seed=newSeed();state.code=state.exclude.length&&native(state.code)?joined(state.code,seed):seed;drawWeek(host,state,seed);host.repaint();});
+    // Not while the checks of the week shown still run: a step is made on the week as it stands once they are over.
+    reroll.setAttribute('data-focus','weekly-reroll');reroll.disabled=busy||!!state.verifying||rerollLimited;
     const rows=weeklyAdoption(result),total=rows.length;
     const unchecked=checkable(result).some(entry=>!state.checks.has(entry.id)&&!state.unfixable.has(entry.id));
     const adoptButton=action(L(`采用到草稿（${total} 道）`,`Adopt into draft (${total})`,`Додати до чернетки (${total})`),()=>{if(host.live()&&!busy)void adopt(host,state);},true);
@@ -743,7 +821,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     const lock=act(locked?L('已锁定','Locked','Закріплено'):L('锁定','Lock','Закріпити'),()=>{
       if(!host.live()||busy)return;
       if(locked){state.locks=state.locks.filter(pin=>!(pin.key===item.key&&pin.date===slot.date&&pin.mealType===slot.mealType));item.source='suggested';}
-      else{state.locks=[...state.locks.filter(pin=>pin.key!==item.key),pinOf(slot,item)];item.source='locked';}
+      else{state.locks=[...state.locks.filter(pin=>pin.key!==item.key),{...pinOf(slot,item),after:state.code}];item.source='locked';}
       host.repaint();
     });
     lock.setAttribute('aria-pressed',String(locked));lock.setAttribute('data-weekly-lock',item.key);lock.setAttribute('data-focus',`weekly-lock-${item.key}`);
@@ -758,7 +836,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       });
       swap.setAttribute('data-weekly-swap',item.key);swap.setAttribute('aria-label',`${L('换一道','Swap','Замінити')}: ${name}`);
       // A swap the code shown cannot take, or one on a week drawn from a seed that is not the page's own, is not offered rather than pressed for nothing.
-      swap.disabled=busy||!!where&&(!fits(codeNow,swapStep(where))||!native(codeNow));
+      swap.disabled=busy||!!state.verifying||!!where&&(!fits(codeNow,swapStep(where))||!native(codeNow));
       tools.append(swap);
     }
     return li;
@@ -810,7 +888,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     if(state.exclude.length){
       const restore=act(L('恢复','Restore','Повернути'),()=>{if(!host.live()||busy)return;state.code=extendCode(state,'R');restoreDishes(host,state);host.repaint();});
       // The page's own codes leave one figure for this; a code typed in at full length with turned-down dishes has none, and then the restore waits for a shorter code.
-      restore.setAttribute('data-focus','weekly-restore');restore.disabled=busy||native(state.code)&&grown(state.code,'R').length>CODE_MAX;
+      restore.setAttribute('data-focus','weekly-restore');restore.disabled=busy||!!state.verifying||native(state.code)&&grown(state.code,'R').length>CODE_MAX;
       list.push(h('p',{class:'tm-plan-note'},L(`已换掉 ${state.exclude.length} 道，本次预览不再建议。`,`${state.exclude.length} turned down for this preview.`,`Відхилено для цього перегляду: ${state.exclude.length}.`),' ',restore));
     }
     return list;

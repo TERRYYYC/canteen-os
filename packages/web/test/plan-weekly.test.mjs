@@ -246,12 +246,12 @@ test('two swaps in one slot, a reroll after them and a restore all go into the c
    const input=focus(el,'weekly-seed-input');input.value=code;input.dispatch('input');focus(el,'weekly-replay').click();await f.flush();};
   let before=shown();
   await replay();
-  assert.match(by(el,'data-weekly-seed').attrs['data-weekly-seed'],/^[0-9a-f]{6}_[0-9a-z]{4}$/);
+  assert.match(by(el,'data-weekly-seed').attrs['data-weekly-seed'],/^[0-9a-f]{6}\.[0-9a-z]{4}$/);
   assert.deepEqual(shown(),before);
   focus(el,'weekly-reroll').click();await f.flush();
   // Dishes turned down stay out of the new version, and the code carries them into it.
   assert.ok(!suggested(el).some(item=>item.key===soup.key||item.key===drawn.key));
-  assert.match(by(el,'data-weekly-seed').attrs['data-weekly-seed'],/^[0-9a-f]{6}_[0-9a-z]{4}-[0-9a-f]{6}$/);
+  assert.match(by(el,'data-weekly-seed').attrs['data-weekly-seed'],/^[0-9a-f]{6}\.[0-9a-z]{4}~[0-9a-f]{6}$/);
   before=shown();
   await replay();
   assert.deepEqual(shown(),before);
@@ -284,13 +284,13 @@ test('a changed setting after one swap starts the code again at the seed of the 
    change(el);await f.flush();
    const after=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'],shown=shownKeys(el);
    // The soup came out in the new draw and was turned down again where it landed: one step after the same seed.
-   assert.match(code,new RegExp(`^${seed}_[0-9a-z]{2}$`),setting);
+   assert.match(code,new RegExp(`^${seed}\\.[0-9a-z]{2}$`),setting);
    assert.ok(!after.some(item=>item.key===soup.key),setting);assert.ok(focus(el,'weekly-restore'),setting);
    await replayShown(f,el);
    assert.deepEqual(suggested(el),after,setting);assert.deepEqual(shownKeys(el),shown,setting);
    // The setting as it was again: the week as it was.
    back(el);await f.flush();
-   assert.equal(by(el,'data-weekly-seed').attrs['data-weekly-seed'],`${seed}_23`,setting);
+   assert.equal(by(el,'data-weekly-seed').attrs['data-weekly-seed'],`${seed}.23`,setting);
    assert.deepEqual(suggested(el),before,setting);
    assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]],setting);
   }finally{f.cleanup();}
@@ -301,7 +301,7 @@ test('two changes made one after the other, before the checks of the first have 
  const {f,el,soup,seed}=await swappedSoup();try{
   by(el,'data-weekly-day','2026-12-18').click();by(el,'data-weekly-template','4').click();await f.flush();
   const after=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
-  assert.match(code,new RegExp(`^${seed}_[0-9a-z]{2}$`));
+  assert.match(code,new RegExp(`^${seed}\\.[0-9a-z]{2}$`));
   assert.ok(!after.some(item=>item.key===soup.key));
   await replayShown(f,el);
   assert.deepEqual(suggested(el),after);
@@ -311,12 +311,13 @@ test('two changes made one after the other, before the checks of the first have 
 
 test('two dishes turned down before a changed setting both stay out of the new draw, each turned down again where it lands, and the code replays it',async()=>{
  const {f,el,soup,seed}=await swappedSoup();try{
-  const drawn=suggested(el).find(item=>item.slot===soup.slot&&item.role===soup.role);
-  by(el,'data-weekly-swap',drawn.key).click();await f.flush();
+  // Thursday's soup as the seed drew it: the new draw puts it on the week again, as it does Wednesday's.
+  const other=suggested(el).find(item=>item.slot==='2026-12-17|lunch'&&item.role==='soup');
+  by(el,'data-weekly-swap',other.key).click();await f.flush();
   by(el,'data-weekly-template','4').click();await f.flush();
   const after=suggested(el),code=by(el,'data-weekly-seed').attrs['data-weekly-seed'];
-  assert.match(code,new RegExp(`^${seed}_[0-9a-z]{4}$`));
-  assert.ok(!after.some(item=>item.key===soup.key||item.key===drawn.key));
+  assert.match(code,new RegExp(`^${seed}\\.[0-9a-z]{4}$`));
+  assert.ok(!after.some(item=>item.key===soup.key||item.key===other.key));
   await replayShown(f,el);
   assert.deepEqual(suggested(el),after);
   assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
@@ -326,7 +327,7 @@ test('two dishes turned down before a changed setting both stay out of the new d
 test('a dish turned down that the draw after a changed setting does not put on the week is not held any more: the code shown is that draw’s seed alone, and it replays the week',async()=>{
  const {f,el,soup}=await swappedSoup();try{
   focus(el,'weekly-reroll').click();await f.flush();
-  const rerolled=by(el,'data-weekly-seed').attrs['data-weekly-seed'],seed=rerolled.slice(rerolled.lastIndexOf('-')+1);
+  const rerolled=by(el,'data-weekly-seed').attrs['data-weekly-seed'],seed=rerolled.slice(rerolled.lastIndexOf('~')+1);
   by(el,'data-weekly-template','4').click();await f.flush();
   // The steps before the reroll were made on the other template: they are not carried over.
   assert.equal(by(el,'data-weekly-seed').attrs['data-weekly-seed'],seed);
@@ -381,7 +382,7 @@ test('three dishes and a soup, one soup swapped, then four dishes and a soup: th
   // Place by place the week shown is that draw; where the soup turned down before landed, another dish was drawn in its place.
   assert.deepEqual(placesOf(after,landed),placesOf(clean,landed));
   if(landed<0)assert.equal(code,SEED);
-  else{assert.notEqual(after[landed].key,soup.key);assert.match(code,new RegExp(`^${SEED}_[0-9a-z]{2}$`));}
+  else{assert.notEqual(after[landed].key,soup.key);assert.match(code,new RegExp(`^${SEED}\\.[0-9a-z]{2}$`));}
   await replayCode(f,el,code);
   assert.deepEqual(suggested(el),after);assert.deepEqual(shownKeys(el),shown);
   assert.deepEqual([f.teamWrites,f.kbWrites],[[],[]]);
@@ -1174,7 +1175,7 @@ test('a soup swapped and then locked: the code shown brings the week back with t
   const atSoup=item=>item.slot===soup.slot&&item.role==='soup';
   assert.equal(suggested(el).find(atSoup).source,'locked','the swapped-in soup is locked');
   const before=lines(suggested(el)),code=codeShown(el);
-  assert.match(code,/^[0-9a-f]{6}_[0-9a-z]{2}$/);
+  assert.match(code,/^[0-9a-f]{6}\.[0-9a-z]{2}$/);
   typeIn(el,code);await f.flush();
   assert.equal(codeShown(el),code);
   assert.equal(suggested(el).find(atSoup).source,'locked','still locked after the replay');
@@ -1184,24 +1185,47 @@ test('a soup swapped and then locked: the code shown brings the week back with t
 });
 
 test('an earlier replay still waiting for its checks does not undo the version drawn after it',async()=>{
- let armed=false,arrived,release;
- const pending=new Promise(resolve=>{arrived=resolve;}),gate=new Promise(resolve=>{release=resolve;});
- const f=await setup({check:async()=>{if(armed){armed=false;arrived();await gate;}return undefined;}});try{
-  let el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
+ const hold=heldCheck();
+ const f=await setup({check:hold.check});try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
   const soup=suggested(el).find(item=>item.role==='soup');
   by(el,'data-weekly-swap',soup.key).click();await f.flush();
-  const oldCode=codeShown(el);assert.match(oldCode,/^[0-9a-f]{6}_[0-9a-z]{2}$/);
-  await f.reopen();el=await f.mount('en');await openWeekly(f,el);
-  // The replay of the swapped week is held at its first check; the cook draws another version meanwhile.
-  armed=true;typeIn(el,oldCode);await pending;
+  focus(el,'weekly-restore').click();await f.flush();
+  // Another code is held at its first check; the cook draws another version of the week on the page meanwhile.
+  const pending=hold.arm();typeIn(el,'b2c3d4.13');await pending;
   const draw=focus(el,'weekly-reroll');assert.ok(draw&&!draw.disabled,'another version can be drawn while the replay waits');
-  draw.click();const latest=codeShown(el);assert.match(latest,/^[0-9a-f]{6}$/);
+  draw.click();await f.flush();
+  const latest=codeShown(el);assert.match(latest,/^[0-9a-f]{6}$/);
   const later=lines(suggested(el));
-  release();await f.flush();await tick();await f.flush();
+  hold.release();await f.flush();await tick();await f.flush();
   assert.equal(codeShown(el),latest,'the earlier replay does not put its own code back');
   assert.deepEqual(lines(suggested(el)),later);
   assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
- }finally{release();f.cleanup();}
+ }finally{hold.release();f.cleanup();}
+});
+
+test('on a page freshly opened the replay of a code waits for its checks with no week on the page yet: a suggestion drawn meanwhile stands, and the page says that the week is being drawn',async()=>{
+ const hold=heldCheck();
+ const f=await setup({check:hold.check});try{
+  let el=await f.mount('en');await openWeekly(f,el);
+  focus(el,'weekly-template-4').click();focus(el,'weekly-meal-dinner').click();await f.flush();
+  await generate(f,el);
+  const soup=suggested(el).find(item=>item.role==='soup'&&item.slot==='2026-12-15|dinner');
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  const code=codeShown(el);
+  await f.reopen();el=await f.mount('en');await openWeekly(f,el);
+  const pending=hold.arm();typeIn(el,code);await pending;
+  assert.equal(suggested(el).length,0,'no week is on the page while the replay waits');
+  assert.ok(by(el,'data-weekly-verifying'),'and the page says that a week is being drawn');
+  const suggest=focus(el,'weekly-generate');assert.ok(suggest&&!suggest.disabled,'a suggestion can be drawn meanwhile');
+  suggest.click();await f.flush();
+  const latest=codeShown(el),later=lines(suggested(el));
+  assert.match(latest,/^[0-9a-f]{6}$/);assert.ok(later.length>0);
+  hold.release();await f.flush();await tick();await f.flush();
+  assert.equal(codeShown(el),latest,'the earlier replay does not reach the page');
+  assert.deepEqual(lines(suggested(el)),later);
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{hold.release();f.cleanup();}
 });
 
 test('the code shown never grows past the 64 figures the field takes: a step that would not fit is not offered and said, and the code shown still brings the week back',async()=>{
@@ -1240,7 +1264,7 @@ test('a swap on the thirty-seventh meal is written into the code with three figu
   const far=suggested(el).find(item=>item.slot===slots[36]&&item.role==='any');assert.ok(far,'a suggested dish on the 37th meal');
   const button=by(el,'data-weekly-swap',far.key);assert.ok(button&&!button.disabled,'the 37th meal offers its swap');
   button.click();await f.flush();
-  const code=codeShown(el);assert.match(code,/^[0-9a-f]{6}_S[0-9a-z]{3}$/,code);
+  const code=codeShown(el);assert.match(code,/^[0-9a-f]{6}\.S[0-9a-z]{3}$/,code);
   const after=lines(suggested(el));
   const again=after.find(line=>line[0]===far.slot&&line[1]===far.role);
   assert.ok(again,'the place is still filled');assert.notEqual(again[2],far.key,'the place was drawn again');
@@ -1256,10 +1280,11 @@ test('a code typed in longer than the field takes, or one that is no code, is re
   const before=lines(suggested(el)),code=codeShown(el);
   assert.equal(focus(el,'weekly-seed-input').attrs.maxlength,undefined,'no length limit on the field');
   // Sixty-eight figures: cut to 64 by a limit on the field, it would be the swapped week of a moment ago.
-  typeIn(el,code+'_03'.repeat(20));await f.flush();
+  typeIn(el,code+'.03'.repeat(20));await f.flush();
   assert.equal(by(el,'data-weekly-code-error')?.attrs['data-weekly-code-error'],'long');
   assert.equal(codeShown(el),code);assert.deepEqual(lines(suggested(el)),before);
-  typeIn(el,'a1b2c3-x');await f.flush();
+  // Read as a code (it has the figure before a code's steps in it) and no step: refused, not drawn as a seed.
+  typeIn(el,'a1b2c3.x');await f.flush();
   assert.equal(by(el,'data-weekly-code-error')?.attrs['data-weekly-code-error'],'unreadable');
   assert.equal(codeShown(el),code);assert.deepEqual(lines(suggested(el)),before);
   typeIn(el,code);await f.flush();
@@ -1285,6 +1310,205 @@ test('a seed that is not the page’s own six figures is one whole seed, as befo
   assert.ok(by(el,'data-weekly-code-limit'),'the page says why');
   focus(el,'weekly-reroll').click();await f.flush();
   assert.match(codeShown(el),/^[0-9a-f]{6}$/,'another version starts a code of the page’s own');
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{f.cleanup();}
+});
+
+// Sol 八审 `d8d6eb8`（`thread_mxmm4jyvx7ldlqbu`，回执 `0001797342187175-000504-4b25987b`）：四条 P2 和一条兼容补核。
+/** A check that can be held: the first check after `arm()` waits until `release()`. */
+function heldCheck(){
+ let armed=false,arrived=()=>{},release=()=>{},pending;
+ const gate=new Promise(resolve=>{release=resolve;}),wait=new Promise(resolve=>{arrived=resolve;});
+ pending=wait;
+ return {check:async()=>{if(armed){armed=false;arrived();await gate;}return undefined;},
+  /** Holds the next check the page asks for. */
+  arm(){armed=true;return pending;},release};
+}
+const soupAt=(el,slot)=>suggested(el).find(item=>item.slot===slot&&item.role==='soup');
+
+test('Sol 八审 ①: a soup swapped, let back and drawn at its place again before the cook locks it: the lock holds from after the swap it was made on, and the code brings the week back with it',async()=>{
+ // Two days and four soups: a soup comes back to its place within a few swaps.
+ const soups=fixture.recipes.filter(r=>r.judgment?.course==='soup');
+ const f=await setup({dateRange:{start:'2026-12-14',end:'2026-12-15'},recipes:[...fixture.recipes.filter(r=>r.judgment?.course!=='soup'),...soups.slice(0,4)]});try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
+  const place='2026-12-14|lunch',seen=new Set();let again;
+  // Swap and let back until the place holds a soup it held after an earlier swap.
+  for(let round=0;round<8&&!again;round++){
+   const soup=soupAt(el,place),button=by(el,'data-weekly-swap',soup.key);
+   assert.ok(button&&!button.disabled,`round ${round}: the soup can be swapped`);
+   button.click();await f.flush();
+   const drawn=soupAt(el,place).key;
+   if(seen.has(drawn))again=drawn;else{seen.add(drawn);focus(el,'weekly-restore').click();await f.flush();}
+  }
+  assert.ok(again,'a soup came back to its place after an earlier swap had put it there');
+  const before=soupAt(el,place).key;
+  by(el,'data-weekly-lock',before).click();await f.flush();
+  assert.equal(soupAt(el,place).source,'locked','the soup is locked where it came back');
+  focus(el,'weekly-restore').click();await f.flush();
+  const tuesday=soupAt(el,'2026-12-15|lunch'),button=by(el,'data-weekly-swap',tuesday.key);
+  assert.ok(button&&!button.disabled,'Tuesday’s soup can still be swapped');button.click();await f.flush();
+  const week=suggested(el).map(item=>[item.slot,item.role,item.key,item.source]),code=codeShown(el);
+  assert.match(code,/^[0-9a-f]{6}\.[0-9a-zR]+$/);
+  typeIn(el,code);await f.flush();
+  assert.equal(codeShown(el),code,'the code brings its own code back');
+  assert.deepEqual(suggested(el).map(item=>[item.slot,item.role,item.key,item.source]),week);
+  assert.equal(soupAt(el,place).source,'locked','the soup that came back is locked again, and only there');
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{f.cleanup();}
+});
+
+test('Sol 八审 ①: on a page freshly opened the replay of a code makes no step before the checks of the draw before it have answered, so a version the Worker refuses has left and the week is the cook’s',async()=>{
+ const blocked=R('合成素菜 03').id;
+ const f=await setup({check:id=>id===blocked?Response.json(REFUSAL,{status:422}):undefined});try{
+  let el=await f.mount('en');await openWeekly(f,el);
+  let draws=0,first;
+  // A draw of the page's own that puts the refused version on the week.
+  do{await generate(f,el);first=suggested(el);}while(!f.kbReads.some(r=>r.includes(`/recipes/${blocked}/versions/1`))&&++draws<80);
+  assert.ok(draws<80,'a draw that contains the refused version');
+  assert.ok(!first.some(item=>item.key===recipeKey(blocked)),'the refused version is not on the week shown');
+  const soup=first.find(item=>item.role==='soup'&&item.slot==='2026-12-16|lunch');
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  const after=lines(suggested(el)),code=codeShown(el);
+  await f.reopen();el=await f.mount('en');await openWeekly(f,el);
+  typeIn(el,code);await f.flush();
+  assert.equal(codeShown(el),code);assert.deepEqual(lines(suggested(el)),after);
+  assert.ok(!suggested(el).some(item=>item.key===recipeKey(blocked)));
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{f.cleanup();}
+});
+
+test('Sol 八审 ①: while the checks of the week shown still run no step is offered, so every step is made on the week as it stands once its checks are over',async()=>{
+ const hold=heldCheck();
+ const f=await setup({check:hold.check});try{
+  const el=await f.mount('en');await openWeekly(f,el);
+  const pending=hold.arm();focus(el,'weekly-generate').click();await pending;
+  const soup=suggested(el).find(item=>item.role==='soup'),swap=soup&&by(el,'data-weekly-swap',soup.key),draw=focus(el,'weekly-reroll');
+  assert.ok(soup&&swap&&draw,'the week is shown while its checks run');
+  assert.ok(suggested(el).length>=6,'the whole week is on the page before its checks are over');
+  assert.ok(swap.disabled&&draw.disabled,'no step is offered until the checks are over');
+  hold.release();await f.flush();
+  assert.ok(soupSwapOffered(el)&&!focus(el,'weekly-reroll').disabled,'the steps are offered once they are over');
+ }finally{hold.release();f.cleanup();}
+});
+
+test('Sol 八审 ②: a number typed while a replay waits for its checks is the later turn: the page draws the week of the changed setting from the seed of the code’s last whole draw, and the earlier replay does not put its steps back',async()=>{
+ const hold=heldCheck();
+ const f=await setup({check:hold.check});try{
+  const el=await f.mount('en');await openWeekly(f,el);
+  const pending=hold.arm();typeIn(el,'a1b2c3.23');await pending;
+  const meat=focus(el,'weekly-meat');assert.ok(meat&&!meat.disabled,'the setting can be changed while the replay waits');
+  meat.value='2';meat.dispatch('input');
+  hold.release();await f.flush();await tick();await f.flush();
+  assert.equal(codeShown(el),'a1b2c3','the week is drawn for the changed setting from the seed alone; the earlier replay does not put its steps back');
+  const shown=lines(suggested(el));
+  assert.equal(suggested(el).filter(item=>item.slot==='2026-12-15|lunch'&&item.role==='meat').length,2,'the week has two meat dishes a meal')
+  // With the week on the page it is the same: the week on the page is drawn again from the seed of its last whole
+  // draw, and the code set aside does not reach the page.
+  const soup=suggested(el).find(item=>item.role==='soup');
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  const mine=codeShown(el);assert.match(mine,/^a1b2c3\.[0-9a-z]{2}$/);
+  const other=hold.arm();typeIn(el,'b2c3d4.13');await other;
+  const more=focus(el,'weekly-meat');more.value='1';more.dispatch('input');
+  hold.release();await f.flush();await tick();await f.flush();
+  assert.ok(codeShown(el).startsWith('a1b2c3'),`the week on the page is drawn again for the changed setting (${codeShown(el)})`);
+  assert.match(codeShown(el),/^a1b2c3(\.[0-9a-z]{2})?$/,'with at most a step for the soup turned down again where it landed; nothing of the code set aside');
+  assert.equal(suggested(el).filter(item=>item.slot==='2026-12-15|lunch'&&item.role==='meat').length,1,'one meat dish a meal again');
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{hold.release();f.cleanup();}
+});
+
+test('Sol 八审 ②: a replay set aside while its checks wait does not put back a lock the cook took off meanwhile',async()=>{
+ const hold=heldCheck();
+ const f=await setup({check:hold.check});try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
+  const soup=suggested(el).find(item=>item.role==='soup'&&item.slot==='2026-12-16|lunch');
+  by(el,'data-weekly-swap',soup.key).click();await f.flush();
+  const swappedIn=suggested(el).find(item=>item.slot===soup.slot&&item.role==='soup');
+  by(el,'data-weekly-lock',swappedIn.key).click();await f.flush();
+  assert.equal(suggested(el).find(item=>item.slot===soup.slot&&item.role==='soup').source,'locked');
+  // Another code with a swap where the lock is: its first check is held.
+  const pending=hold.arm();typeIn(el,'abcdef.23');await pending;
+  const wednesday=focus(el,'weekly-day-2026-12-16');
+  wednesday.click();await f.flush();
+  hold.release();await f.flush();await tick();await f.flush();
+  wednesday.click();await f.flush();await tick();await f.flush();
+  assert.ok(!suggested(el).some(item=>item.source==='locked'),'no lock came back with the day');
+  assert.ok(!by(el,'data-weekly-conflict'),'no lock is reported as held back');
+  assert.ok(codeShown(el).startsWith('abcdef')===false,'the week on the page is still the cook’s, not the set-aside code');
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{hold.release();f.cleanup();}
+});
+
+test('Sol 八审 ③: a code that reads but names a place the week has not keeps the week shown and the code shown, and says that it could not be drawn',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
+  const before=lines(suggested(el)),code=codeShown(el);
+  typeIn(el,'abcdef.zz');await f.flush();
+  assert.equal(by(el,'data-weekly-code-error')?.attrs['data-weekly-code-error'],'unreadable');
+  assert.equal(codeShown(el),code);assert.deepEqual(lines(suggested(el)),before);
+  // The page goes on from the week it kept.
+  typeIn(el,code);await f.flush();
+  assert.equal(by(el,'data-weekly-code-error'),undefined);assert.deepEqual(lines(suggested(el)),before);
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{f.cleanup();}
+});
+
+test('Sol 八审 ④: from a code 56 figures long with dishes turned down another version is not offered, as the restore after it would not fit; from 55 it is, and the restore is offered after it',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
+  // The free place of Tuesday to Friday: four swaps and the turned-down dishes let back, four times over; then
+  // restores, and four swaps more so that dishes are turned down at the end: 56. (Monday's places are one further on:
+  // a dish is planned there.)
+  const group='12223242';
+  typeIn(el,`4a5560.${(group+'R').repeat(4)}RRRRR${group}`);await f.flush();
+  assert.equal(codeShown(el).length,56,'the code was drawn');assert.equal(by(el,'data-weekly-code-error'),undefined);
+  assert.ok(focus(el,'weekly-restore'),'dishes are turned down');
+  const draw=focus(el,'weekly-reroll');
+  if(!draw.disabled){draw.click();await f.flush();}
+  assert.ok(codeShown(el).length<=64,`${codeShown(el).length} figures`);
+  assert.ok(focus(el,'weekly-restore')&&!focus(el,'weekly-restore').disabled,'restore is offered after whatever the page offered');
+  // One restore fewer: 55 figures leave room for another version and its restore.
+  typeIn(el,`4a5560.${(group+'R').repeat(4)}RRRR${group}`);await f.flush();
+  assert.equal(codeShown(el).length,55);
+  assert.ok(!focus(el,'weekly-reroll').disabled,'another version is offered from 55 figures');
+  focus(el,'weekly-reroll').click();await f.flush();
+  assert.equal(codeShown(el).length,62);assert.ok(focus(el,'weekly-restore')&&!focus(el,'weekly-restore').disabled,'and the restore after it');
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{f.cleanup();}
+});
+
+test('Sol 八审 ④: a soup turned down on the thirty-seventh meal stays out of the week drawn for a changed setting, and the code shown brings that week back',async()=>{
+ const f=await setup({dateRange:{start:'2026-12-14',end:'2027-01-01'},recipes:dishesAgain(8)});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);
+  focus(el,'weekly-meal-breakfast').click();focus(el,'weekly-meal-dinner').click();await f.flush();
+  await generate(f,el);
+  const slots=[...new Set(suggested(el).map(item=>item.slot))],far=soupAt(el,slots[36]);
+  assert.ok(far,'the thirty-seventh meal has a soup');
+  by(el,'data-weekly-swap',far.key).click();await f.flush();
+  assert.ok(!suggested(el).some(item=>item.key===far.key),'the soup is turned down');
+  focus(el,'weekly-template-4').click();await f.flush();
+  assert.ok(!suggested(el).some(item=>item.key===far.key),'the turned-down soup is not drawn again for the changed setting');
+  const before=lines(suggested(el)),code=codeShown(el);
+  typeIn(el,code);await f.flush();
+  assert.equal(codeShown(el),code);assert.deepEqual(lines(suggested(el)),before);
+  assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+ }finally{f.cleanup();}
+});
+
+test('Sol 八审 兼容: a seed the field took before codes carried steps is still one whole seed when it begins with six of the page’s figures: `abcdef_03`, `abcdef-oldtrial` and `abcdef_` draw under their own names, apart from `abcdef`',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');await openWeekly(f,el);
+  const weeks=new Map();
+  for(const seed of ['abcdef','abcdef_03','abcdef-oldtrial','abcdef_']){
+   typeIn(el,seed);await f.flush();
+   assert.equal(codeShown(el),seed,`${seed}: shown as it was typed`);
+   assert.equal(by(el,'data-weekly-code-error'),undefined,`${seed}: not refused`);
+   assert.ok(suggested(el).length,`${seed}: a week is drawn`);
+   weeks.set(seed,JSON.stringify(lines(suggested(el))));
+  }
+  for(const seed of ['abcdef_03','abcdef-oldtrial','abcdef_'])
+   assert.notEqual(weeks.get(seed),weeks.get('abcdef'),`${seed} is not read as abcdef and steps`);
   assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
  }finally{f.cleanup();}
 });
