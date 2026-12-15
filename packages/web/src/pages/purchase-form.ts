@@ -47,7 +47,12 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
     mode: () => api.mode, authSession: () => api.sessionKey(),
     peekAuthSession: () => api.peekSessionKey?.(),
     save: (identity, body, condition) => api.saveShoppingList(identity.id, body, condition),
-    read: (identity, opts) => api.getShoppingList(identity.id, opts),
+    // A verification compares what is saved with what was sent and with what was held before. The page sends the list
+    // without the receipts the service keeps, so the session reads it back the same way, at the service's own commit and blob.
+    read: async (identity, opts) => {
+      const source = await api.getShoppingList(identity.id, opts);
+      return source ? held(source) : source;
+    },
   });
   function guard(): void {
     if (sealed || api.sessionKey() !== auth) {

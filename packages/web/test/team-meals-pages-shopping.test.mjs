@@ -26,7 +26,7 @@ function setup(){
    assert.ok(u.pathname.startsWith('/shopping-list/'),'controller writes only ShoppingList');const id=decodeURIComponent(u.pathname.split('/').at(-1)),body=JSON.parse(init.body),headers=new Headers(init.headers),prior=sources.get(id);writes.push({id,body:clone(body),ifMatch:headers.get('If-Match'),ifNoneMatch:headers.get('If-None-Match')});
    if(prior ? headers.get('If-Match')!==prior.blobSha : headers.get('If-None-Match')!=='*')return error(409,'conflict');
    if(!prior&&body.items.some(i=>i.decision!=='check'||Object.hasOwn(i,'bought')||Object.hasOwn(i,'previous')))return error(400,'invalid_selection');
-   const effect=behavior;behavior='normal';if(effect==='conflict')return error(409,'conflict');
+   const effect=behavior;behavior='normal';if(effect==='conflict')return error(409,'conflict');if(effect==='lost')throw new TypeError('lost request');
    const commit=(++seq).toString(16).padStart(40,'0'),source={content:clone(body),commit,blobSha:`blob-${seq}`};sources.set(id,source);history.set(id+':'+commit,clone(source));
    if(effect==='unknown')throw new TypeError('lost response');if(effect==='hold')await new Promise(r=>resolveHold=r);
    return json({...source,unchanged:false,warnings:[]});
@@ -64,6 +64,35 @@ test('the page holds and saves the list without the receipts of confirmed refere
  const sent=writes.at(-1).body;
  assert.equal('referenceReceipts' in sent,false,'the document does not carry the receipts back');
  assert.deepEqual(item(sent,'tomato').reference,reference,'and the reference on the row is saved as it was');
+});
+test('verifying an ordinary save after a lost answer compares the saved list as the page holds it, receipts aside: a save that landed is saved and one that never arrived is not saved, and neither is a conflict',async()=>{
+ const {form,sources,history,mode,writes}=setup();await created(form);
+ // A reference confirmed meanwhile: the saved list carries its receipt, and the page holds the row's reference without it.
+ const receipts=[{requestId:'req-seeded-1',requestDigest:'0'.repeat(64)}],saved=sources.get('team-shop');
+ saved.content={...saved.content,items:saved.content.items.map(i=>i.ingredientRef==='tomato'?{...i,reference:{revision:1,requestId:'req-seeded-1',quantity:{value:3,unit:'kg'}}}:i),referenceReceipts:clone(receipts)};
+ history.set('team-shop:'+saved.commit,clone(saved));
+ assert.equal(await form.refreshSaved(),true);
+ // What the service does with an ordinary save: it keeps the receipts itself, so the saved list carries them again,
+ // at its commit in the history too, which is the one a verification reads.
+ const serverKeeps=()=>{const s=sources.get('team-shop');s.content={...s.content,referenceReceipts:clone(receipts)};history.set('team-shop:'+s.commit,clone(s));};
+ // The request arrived and was saved; only the answer was lost. Verifying finds the save and writes nothing.
+ const before=form.session.getState().source.blobSha;
+ assert.equal(form.decide('tomato','buy',true),true);mode('unknown');assert.equal((await form.save()).status,'outcome-unknown');
+ serverKeeps();const count=writes.length;
+ const landed=await form.reconcileUnknown(),state=form.session.getState();
+ assert.equal(landed.status,'saved');
+ assert.deepEqual([state.dirty,!state.operationId,state.phase!=='outcome-unknown','referenceReceipts' in state.source.content,item(state.source.content,'tomato').bought,state.source.blobSha,sources.get('team-shop').blobSha],
+  [false,true,true,false,true,sources.get('team-shop').blobSha,sources.get('team-shop').blobSha]);
+ assert.notEqual(state.source.blobSha,before,'the version is the one the service saved');
+ assert.equal(writes.length,count,'verifying writes nothing');
+ // The request never arrived: the saved list is the one this page read, receipt and all. Verifying says it was not saved.
+ const intact=clone(sources.get('team-shop'));
+ assert.equal(form.decide('salt','buy'),true);mode('lost');assert.equal((await form.save()).status,'outcome-unknown');
+ assert.deepEqual(sources.get('team-shop'),intact);
+ const absent=await form.reconcileUnknown(),again=form.session.getState();
+ assert.deepEqual([absent.status,again.phase,again.dirty,again.source.blobSha],['not-saved','dirty',true,intact.blobSha]);
+ // The decision typed before is still in the document: saving again sends it, under the lock the verification read.
+ await form.save();assert.deepEqual([item(sources.get('team-shop').content,'salt').decision,sources.get('team-shop').blobSha!==intact.blobSha,writes.at(-1).ifMatch],['buy',true,intact.blobSha]);
 });
 test('a re-read of the saved list adopts what the list shows now on the same basis, keeps the review of that basis, and writes nothing into a document with unsaved edits',async()=>{
  const {form,revisions}=setup();await created(form);
