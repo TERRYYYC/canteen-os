@@ -698,6 +698,69 @@ test('exporting never replaces a sheet someone has begun, not even one filled ce
   } finally { await w.close(); }
 });
 
+test('a filled sheet of another list under the same name is not replaced by a blank one, as the JSON output or as the JSON beside a CSV; a blank one of another list is', async () => {
+  const w = await opened();
+  try {
+    const other = scratchFile('other.json'), OTHER = 'shop-2026-12-14-skill0002';
+    assert.equal((await w.run(['template', '--list', LIST, '--out', other])).status, 0);
+    const sheet = JSON.parse(readFileSync(other, 'utf8'));
+    sheet.listId = OTHER;
+    sheet.items[0] = {...sheet.items[0], operation: 'set', quantity: {value: 2500, unit: 'g'}};
+    const filled = JSON.stringify(sheet);
+    writeFileSync(other, filled);
+    const r = await w.run(['template', '--list', LIST, '--out', other]);
+    assert.equal(r.status, 4); assert.match(r.stderr, /另一份清单（shop-2026-12-14-skill0002）填过的录入表（1 行有改动）/);
+    assert.equal(readFileSync(other, 'utf8'), filled, 'the other list’s sheet is as it was');
+    // The JSON beside a CSV output is someone else's: nothing is written, the CSV neither.
+    const csv = scratchFile('beside.csv'), twin = scratchFile('beside.json');
+    writeFileSync(twin, filled);
+    const beside = await w.run(['template', '--list', LIST, '--out', csv]);
+    assert.equal(beside.status, 4); assert.equal(fileExists(csv), false); assert.equal(readFileSync(twin, 'utf8'), filled);
+    // A blank sheet of another list is not work: it is replaced, as asked.
+    const blankOther = scratchFile('blank-other.json');
+    writeFileSync(blankOther, JSON.stringify({...sheet, items: sheet.items.map(item => ({...item, operation: 'keep', quantity: null}))}));
+    assert.equal((await w.run(['template', '--list', LIST, '--out', blankOther])).status, 0);
+    assert.equal(JSON.parse(readFileSync(blankOther, 'utf8')).listId, LIST);
+  } finally { await w.close(); }
+});
+
+test('a row typed with a clearing and an amount beside it is neither: the contradiction reaches the judge and is refused, in a JSON sheet and in a CSV, and nothing is confirmed', async () => {
+  const w = await opened();
+  try {
+    // A reference is saved first, so that a clearing of this row would be a change that could be confirmed.
+    const first = scratchFile('set.json');
+    const spoken = await w.run(['preview', '--list', LIST, '--transcript', '羊腩参考三公斤', '--out', first]);
+    assert.equal(spoken.status, 0, spoken.stderr);
+    assert.equal((await w.run(['confirm', '--list', LIST, '--preview', first, '--yes'])).status, 0);
+    const writes = w.repo.writeCalls().length, posts = w.confirms().length;
+    const kept = /第 3 行 羊腩（备注为带筋整块） · 古法羊腩煲：清除 —— 清除旁边还留着数值或单位/;
+    // JSON: the amount typed beside the clearing is not dropped on the way to the service.
+    const blank = scratchFile('both.json');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', blank])).status, 0);
+    const sheet = JSON.parse(readFileSync(blank, 'utf8')), at = sheet.items.findIndex(item => item.label === LAMB);
+    sheet.items[at] = {...sheet.items[at], operation: 'clear', quantity: {value: 3, unit: 'kg'}};
+    writeFileSync(blank, JSON.stringify(sheet));
+    const viaJson = await w.run(['preview', '--list', LIST, '--sheet', blank, '--out', scratchFile('both-preview.json')]);
+    assert.equal(viaJson.status, 3, viaJson.stderr); assert.match(viaJson.stdout, kept); assert.doesNotMatch(viaJson.stdout, /将保存/);
+    assert.notEqual((await w.run(['confirm', '--list', LIST, '--preview', scratchFile('both-preview.json'), '--yes'])).status, 0);
+    // CSV: the same typing, with the same refusal.
+    const csv = scratchFile('contradiction.csv');
+    assert.equal((await w.run(['template', '--list', LIST, '--out', csv])).status, 0);
+    const lambIndex = readFileSync(csv, 'utf8').trimEnd().split('\n').findIndex((line, index) => index > 0 && line.includes(LAMB));
+    const rows = core.referenceCsvRows(readFileSync(csv, 'utf8'));
+    rows[lambIndex][3] = '3'; rows[lambIndex][4] = 'kg'; rows[lambIndex][5] = 'clear';
+    writeFileSync(csv, csvText(rows));
+    const viaCsv = await w.run(['preview', '--list', LIST, '--sheet', csv, '--out', scratchFile('contradiction-csv.json')]);
+    assert.equal(viaCsv.status, 3, viaCsv.stderr); assert.match(viaCsv.stdout, kept); assert.doesNotMatch(viaCsv.stdout, /将保存/);
+    assert.notEqual((await w.run(['confirm', '--list', LIST, '--preview', scratchFile('contradiction-csv.json'), '--yes'])).status, 0);
+    assert.deepEqual([w.confirms().length, w.repo.writeCalls().length], [posts, writes], 'nothing was confirmed or written');
+    // A row left on keep with an amount beside it is refused before anything is judged, as the CSV sheet refuses it.
+    writeFileSync(blank, JSON.stringify({...sheet, items: sheet.items.map((item, index) => index === at ? {...item, operation: 'keep'} : item)}));
+    const onKeep = await w.run(['preview', '--list', LIST, '--sheet', blank, '--out', scratchFile('keep.json')]);
+    assert.equal(onKeep.status, 4); assert.match(onKeep.stderr, /保持 keep 时不要带 quantity/);
+  } finally { await w.close(); }
+});
+
 test('a row two dishes share shows every original in both exports: which dish said nothing and which said an amount; a reference typed or spoken for it changes that and nothing else', async () => {
   // The first dish never recorded an amount for ginger, the second says 90 克. Both places must be seen, in that order and in the other.
   const w = await opened({ginger: [undefined, '90克']}), writes = w.repo.writeCalls().length;

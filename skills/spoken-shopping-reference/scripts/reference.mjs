@@ -166,7 +166,10 @@ export function readback(preview, rowCount) {
     for (const change of open) {
       const heard = change.operation === 'clear' ? '清除' : change.quantity ? `本次参考 ${amount(change.quantity)}` : `本次参考 ${change.amount ?? ''}`.trim();
       const names = change.candidates?.length ? `（同名 ${change.candidates.length} 行：${change.candidates.map(row => row.dish).join('、')}）` : '';
-      lines.push(`  ${rowName(change)}${names}：${heard} —— ${(change.reasons ?? []).map(code => REASONS[code] ?? code).join('；')}`);
+      // A clearing refused for its amount is one with an amount typed beside it: a clearing has no amount of its own to be wrong.
+      const why = (change.reasons ?? []).map(code => code === 'invalid-quantity' && change.operation === 'clear'
+        ? '清除旁边还留着数值或单位：清除时这两格要留空；要留数量就把操作改成 set' : REASONS[code] ?? code);
+      lines.push(`  ${rowName(change)}${names}：${heard} —— ${why.join('；')}`);
       if (change.suggestion) lines.push(`    建议换算为 ${amount(change.suggestion)}，确认后才采用`);
       // A row used in several places is opened up: where it comes from, and the ways to answer it.
       if (change.uses?.length) {
@@ -215,14 +218,18 @@ const typedRows = text => core.referenceCsvRows(text).slice(1).filter(cells => (
 const typedCsvRows = text => { try { return typedRows(text).length; } catch { return 1; } };
 /**
  * A file under a name this export would write to is looked at first. A sheet someone has typed into is work: it is
- * never replaced by a blank one. An empty sheet, or a file that is not a sheet, is written over as asked.
+ * never replaced by a blank one, whoever cut it: a filled sheet of another list under that name is kept too. An empty
+ * sheet, or a file that is not a sheet, is written over as asked.
  */
 function unfilledOrStop(file, listId) {
   if (!existsSync(file)) return;
   const text = safeText(file);
   let sheet; try { sheet = JSON.parse(text); } catch { sheet = undefined; }
-  const typed = isDraftOf(sheet, listId) ? typedOfSheet(sheet).length : file.endsWith('.csv') ? typedCsvRows(text) : 0;
-  expect(!typed, `同名文件 ${file} 已经填过（${typed} 行有改动），导出会用空白表把它盖掉。请换个文件名导出，或先把填过的那份另存。`);
+  const draft = sheet?.format === core.REFERENCE_DRAFT_FORMAT;
+  const typed = draft ? typedOfSheet(sheet).length : file.endsWith('.csv') ? typedCsvRows(text) : 0;
+  expect(!typed, draft && sheet.listId !== listId
+    ? `同名文件 ${file} 是另一份清单（${sheet.listId}）填过的录入表（${typed} 行有改动），导出会用空白表把它盖掉。请换个文件名导出，或先把那份另存。`
+    : `同名文件 ${file} 已经填过（${typed} 行有改动），导出会用空白表把它盖掉。请换个文件名导出，或先把填过的那份另存。`);
 }
 
 /** 导出带行标识的录入表。只读。 */
@@ -306,7 +313,11 @@ export function mergeSheet(fresh, sheet) {
     const mine = filled.get(rowKey(item));
     if (!mine) throw new Refused(`录入表缺少清单的第 ${item.row} 行（${item.label}），请用完整的一份再填。`, 4);
     expect(['keep', 'set', 'clear'].includes(mine.operation), `第 ${item.row} 行的操作只能是 keep、set 或 clear。`);
-    return { ...item, operation: mine.operation, quantity: mine.operation === 'set' ? mine.quantity ?? null : null };
+    // A row on keep carries no amount, the way the CSV sheet refuses it: what was typed there reached no row.
+    expect(mine.operation !== 'keep' || mine.quantity == null, `第 ${item.row} 行（${item.label}）保持 keep 时不要带 quantity：要设定就改成 set 并填数量，要清除就改成 clear 且不带 quantity。`);
+    // What was typed travels as typed. A clearing with an amount beside it is left for the service to judge and refuse:
+    // taken off here, the row would confirm as a clearing the cook did not settle.
+    return { ...item, operation: mine.operation, quantity: mine.quantity ?? null };
   });
   const known = new Set(fresh.items.map(rowKey));
   const stray = [...filled.values()].find(row => !known.has(rowKey(row)));
