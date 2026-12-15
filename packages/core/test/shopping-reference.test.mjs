@@ -801,3 +801,28 @@ test('an amount said with a negation is never a change ready to confirm, with or
     assert.deepEqual(ofSaved(text),{ready:false,changes:[[label,'set','needs-input',['unclear-request'],{value:2,unit:'kg'}]],kept:false},text);
   }
 });
+
+test('a withdrawal said on its own right after a request takes that request back, across the breath of a transcription comma; a request made earlier is not withdrawn on a guess, and with one the sentence waits for the cook',()=>{
+  const w=world();
+  const lamb=w.row(LAMB).ingredientRef,radish=w.row('萝卜').ingredientRef;
+  const saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0106',RECEIPT);
+  const ofSaved=text=>{const p=w.preview(text,w.reopen(saved),saved);return {ready:p.ready,changes:p.changes.map(c=>[c.label,c.operation,c.status,c.reasons,c.quantity]),notes:p.notes.map(n=>[n.code,n.ingredientRef===lamb?'lamb':n.ingredientRef===radish?'radish':n.ingredientRef])};};
+  // The request, then the withdrawal in a clause of its own, whatever its words: nothing is left to confirm, the row is
+  // kept and the saved amount stands. The request may itself be two clauses long, and the breath a full stop.
+  for(const text of ['羊腩五公斤，不要','羊腩五公斤，先别','羊腩五公斤，先不动','羊腩五公斤，别动','羊腩五公斤，不用了','羊腩，五公斤，不要','羊腩五公斤。不要']){
+    assert.deepEqual(ofSaved(text),{ready:false,changes:[],notes:[['keep','lamb']]},text);
+  }
+  // A withdrawal that names another row takes nothing back from the request before it: the request stands. Said the way
+  // the contract reads a row ("萝卜先不改") that row is kept by name; "别动萝卜" is not read as naming a row, as before.
+  assert.deepEqual(ofSaved('羊腩五公斤，萝卜先不改'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'a withdrawal that names a row');
+  assert.deepEqual(ofSaved('羊腩五公斤，别动萝卜'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep',undefined]]},'别动萝卜');
+  // A request made after the withdrawal is its own.
+  assert.deepEqual(ofSaved('羊腩五公斤，不要，萝卜三公斤'),{ready:true,changes:[['萝卜','set','ready',[],{value:3,unit:'kg'}]],notes:[['keep','lamb']]},'the request made after it');
+  // With no request right before it there is nothing it can take back: with nothing asked it asks nothing, with a request
+  // made earlier it is not said which one is meant, so nothing of the sentence is confirmed on a guess.
+  assert.deepEqual(ofSaved('羊腩，不要'),{ready:false,changes:[],notes:[]},'nothing asked');
+  assert.deepEqual(ofSaved('不要，萝卜三公斤'),{ready:true,changes:[['萝卜','set','ready',[],{value:3,unit:'kg'}]],notes:[]},'nothing asked before it');
+  // A row named between the request and the withdrawal: it is not said whether the row is the one kept or the request the one taken back.
+  assert.deepEqual(ofSaved('萝卜三公斤，羊腩，不要'),{ready:false,changes:[['萝卜','set','needs-input',['unclear-request'],{value:3,unit:'kg'}]],notes:[]},'not said which');
+  assert.deepEqual(ofSaved('萝卜三公斤，不要'),{ready:false,changes:[],notes:[['keep','radish']]},'the request right before it');
+});

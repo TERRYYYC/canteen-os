@@ -542,6 +542,15 @@ const unnamedRefusals = (): RegExp => (refusalUnnamed ??= refusalsOf([]));
 let refusalAfterAmount: RegExp | undefined;
 const refusedAfterAmount = (scan: string, span: readonly [number, number] | undefined): boolean =>
   !!span && (refusalAfterAmount ??= new RegExp(`^(?:[\\s\\u0000]|${REFUSAL_BRIDGE}|${AMOUNT_ASKS})*${NEGATION}(?:[\\s\\u0000]|${AMOUNT_ASKS}|了)*$`, 'u')).test(scan.slice(span[1]));
+/**
+ * A withdrawal said on its own, with no row and no amount in its clause: "不要", "先别", "先不动", "不用了". A transcription
+ * comma is often only a breath, so one said right after a request takes that request back ("羊腩五公斤，不要"). A clause
+ * that names a row is not one ("别动萝卜"), whatever it takes back. Built the first time it is asked for, for the same
+ * reason as the unnamed refusals.
+ */
+let withdrawalAlone: RegExp | undefined;
+const bareWithdrawal = (clause: string): boolean => (withdrawalAlone ??= new RegExp(
+  `^(?:[\\s\\u0000]|${REFUSAL_BRIDGE})*(?:${NEGATION})(?:[\\s\\u0000]|${REFUSAL_BRIDGE}|了|来|要|用|改|动|嘛|呀)*$`, 'u')).test(clause);
 const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
 const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
 /** A purchase instruction or a purchase status said of a row: never what this list refers to. */
@@ -867,6 +876,9 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
   // The row a bare amount is for, with the scope that row was named under; and a name the list does not have,
   // which the bare amount right after it is asked of instead.
   let target: { hit: Hit; scope: Scope } | undefined, stranger: string | undefined;
+  // What the clause before asked, of the requests still in the draft; and a withdrawal said after a request that was not
+  // made right before it. It is not said which request is withdrawn then, and nothing of the draft is confirmed on a guess.
+  let askedSeen = new Set<ReferenceChange>(), waitsForCook = false;
 
   for (const raw of (transcript ?? '').normalize('NFKC').split(/(?<=[。！？;!?])/u)) {
     const sentence = raw.trim();
@@ -876,6 +888,8 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
     let opening: Scope | undefined;
     for (const part of quote.split(',').map(piece => piece.trim()).filter(Boolean)) {
       const scan = blankScope(part);
+      const askedBefore = changes.filter(change => !askedSeen.has(change));
+      askedSeen = new Set(changes);
       const number = ROW_NUMBER.exec(part);
       const indexed = number ? rows[Number(number[1]) - 1] : undefined;
       const own = readScope(part, selection);
@@ -924,6 +938,18 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       // It is also a refusal when it is said right after the amount ("羊腩五公斤不要").
       const refusing = (hit ? hit.hits.some(entry => entry.refusals.test(part)) : unnamedRefusals().test(part))
         || refusedAfterAmount(scan, amount.kind === 'number' ? amount.span : undefined);
+      // A withdrawal said on its own takes back the request made right before it, the way "萝卜先不改" takes back an
+      // earlier request for its row. With no request right before it there is nothing it can take back: it asks nothing,
+      // and with a request made earlier the sentence waits for the cook.
+      if (!refusing && !wantsAmount && bareWithdrawal(part)) {
+        if (askedBefore.length === 1) {
+          const withdrawn = askedBefore[0]!;
+          changes.splice(changes.indexOf(withdrawn), 1);
+          notes.push({ code: 'keep', ...(withdrawn.ingredientRef ? { ingredientRef: withdrawn.ingredientRef } : {}), quote });
+        } else if (changes.length) waitsForCook = true;
+        target = undefined;
+        continue;
+      }
       if (((KEEP.test(part) && !CLEAR.test(part)) || refusing) && (!wantsAmount || refusing)) {
         // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too.
         // It is not what a bare amount after it is for either.
@@ -1009,6 +1035,10 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
   for (const change of changes) {
     if (!change.ingredientRef || (saveable.get(change.ingredientRef) ?? 0) < 2) continue;
     change.reasons = orderReasons([...change.reasons, 'duplicate-target']);
+    change.status = statusOf(change.reasons);
+  }
+  if (waitsForCook) for (const change of changes) {
+    change.reasons = orderReasons([...change.reasons, 'unclear-request']);
     change.status = statusOf(change.reasons);
   }
   return {
