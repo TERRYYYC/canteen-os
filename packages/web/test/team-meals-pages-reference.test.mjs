@@ -649,6 +649,34 @@ test('on the page a refusal that names the saved list or a changed row says what
  }
 });
 
+test('a request that never reached the service, then other words whose preview is refused and the list read again: the retry still goes as it was cut, and is saved now',async()=>{
+ // The other half of Sol's third review, item 1, next to the test above: there the confirm had landed and only its answer
+ // was lost; here nothing reached the service. What the page keeps apart is the same either way: the request without a
+ // result is sent again only by its retry, whatever the preview of other words went through.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount();
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ w.service.neverConfirm();
+ await click(el,action(el,'confirm'),'confirm');
+ assert.match(node(el,'data-reference-error','true').textContent,/结果还不确定/);
+ assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference,undefined,'nothing reached the service');
+ w.service.refuseOnce('/reference/preview',409,'stale_template');
+ await typed(el,'transcript','番茄参考五公斤');await preview(el);
+ assert.match(textOf(el),/清单已经更新，请重新预览/,'the refusal of the preview is said');
+ assert.ok(action(el,'retry'),'and the request without a result keeps its retry');
+ await preview(el);
+ assert.match(node(el,'data-reference-change',tomato.ingredientRef).textContent,/5 千克/,'the new words are judged against the list as it stands');
+ assert.equal(action(el,'confirm').disabled,true,'but not confirmed while the earlier request has no result');
+ await click(el,action(el,'retry'),'retry');
+ const [first,retry]=confirms(w),row=w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef);
+ assert.deepEqual([confirms(w).length,retry.body,retry.match],[2,first.body,first.match],'the retry is the request that was cut, word for word');
+ assert.match(textOf(el),/已保存 1 行本次参考量/);
+ assert.doesNotMatch(textOf(el),/之前已经保存过/,'it had not been saved before: it is saved now');
+ assert.deepEqual([row.reference.quantity.value,row.reference.requestId,w.sources.get('team-shop').content.referenceReceipts.length],[3,first.body.requestId,1],'once, under the request ID it was cut with');
+ await preview(el);
+ assert.equal(action(el,'confirm').disabled,false,'the new draft can be confirmed after');
+ w.cleanup();
+});
+
 test('after a saved confirm this page could not read back, words typed or cancelled do not end the saved answer or the reading back',async()=>{
  // Review round 2, item 1. The list was saved; only this page could not read it back.
  const w=await withReference({lang:'zh'}),el=await w.mount();
