@@ -1888,3 +1888,143 @@ test('a lock made on the week as it stands, right after a first draw or another 
   assert.deepEqual(off,{first:0,whole:0},`weeks ${weeks}: a replay unlike the week shown`);
  }finally{f.cleanup();}
 });
+
+// Sol 十一审（回执 0001797357350152-000615-61497bbc，对 d74f87c 请求修订三条 P2）。他仓外副本里的五条失败反例照原写法移植：
+// /tmp/canteenos-08-r10-review.qJccaC/packages/web/test/r10-review-extra.test.mjs（1892 行起三条）、
+// /tmp/canteen-08-d74-audit.L2VPSO/packages/web/test/plan-weekly.audit.mjs（2102、2120 两条）；其余是同根因的同类和守卫。
+for(const badCode of ['.', 'abcdef.zz']) {
+ test(`Sol 十一审 ①: a code refused while the week of four dishes is still being drawn leaves the controls on the settings the week shown was drawn with (${badCode})`, async t=>{
+  const hold=heldChecks(),f=await setup({check:hold.check});try{
+   const el=await f.mount('en');await soupSwapped(f,el);await drawn(f,el);
+   const previous=codeShown(el),before=lines(items(el));
+   assert.equal(before.length,20);
+   const entered=hold.arm();focus(el,'weekly-template-4').click();await entered;
+   assert.equal(by(el,'data-weekly-template','4').attrs['aria-pressed'],'true');
+   assert.equal(codeShown(el),previous);assert.deepEqual(lines(items(el)),before);
+   typeIn(el,badCode);hold.release();await drawn(f,el);await new Promise(r=>setTimeout(r,15));await f.flush();
+   const state={selected:all(el,'data-weekly-template').find(x=>x.attrs['aria-pressed']==='true').attrs['data-weekly-template'],code:codeShown(el),fault:faultOf(el),rows:items(el).length,pending:!!by(el,'data-weekly-verifying'),adoptDisabled:focus(el,'weekly-adopt')?.disabled,writes:[f.teamWrites.length,f.kbWrites.length]};
+   const wasShown=lines(items(el));typeIn(el,state.code);await drawn(f,el);
+   const differences=wasShown.filter((row,i)=>JSON.stringify(row)!==JSON.stringify(lines(items(el))[i])).length;
+   t.diagnostic(JSON.stringify({previous,state,afterCopy:{code:codeShown(el),rows:items(el).length,differences,fault:faultOf(el)}}));
+   assert.equal(state.fault,'unreadable');
+   assert.equal(state.rows,(Number(state.selected)+1)*5,'settled selection agrees with the visible week');
+   assert.deepEqual(lines(items(el)),wasShown,'copying the shown code with the same settings reproduces the week');
+  }finally{hold.release();f.cleanup();}
+ });
+}
+
+test('Sol 十一审 ①: a code refused while the week of a changed setting is under way leaves the week shown as it was, with its settings, and the cook adopts that week',async()=>{
+ const hold=heldChecks(),f=await setup({check:hold.check});try{
+  const el=await f.mount('en');await soupSwapped(f,el);
+  const old=lines(suggested(el)),before=codeShown(el);
+  const entered=hold.arm();by(el,'data-weekly-template','4').click();await entered;
+  assert.equal(codeShown(el),before);
+  typeIn(el,'abcdef.x');
+  hold.release();await drawn(f,el);
+  assert.deepEqual(lines(suggested(el)),old);
+  assert.equal(faultOf(el),'unreadable');
+  const adopt=focus(el,'weekly-adopt');assert.ok(adopt&&!adopt.disabled);
+  const available=by(el,'data-weekly-template','3').attrs['aria-pressed'];
+  adopt.click();await drawn(f,el);
+  const observed={available,fixed:f.kbWrites.length,rows:walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,panel:!!panel(el)};
+  assert.deepEqual(observed,{available:'true',fixed:19,rows:20,panel:false});
+ }finally{hold.release();f.cleanup();}
+});
+
+test('Sol 十一审 ②: a code of another seed drawn in between does not take from a lock the point it was made at on the week before the settings changed: the code the lock was made after brings its own week back',async t=>{
+ const {f,el}=await swappedSoup();try{
+  const locked=soupAt(el,WEDNESDAY);
+  by(el,'data-weekly-lock',locked.key).click();await f.flush();
+  const original=codeShown(el),positions=lines(items(el)),survives=()=>soupAt(el,WEDNESDAY).key===locked.key&&soupAt(el,WEDNESDAY).source==='locked';
+  focus(el,'weekly-template-4').click();await drawn(f,el);
+  focus(el,'weekly-template-3').click();await drawn(f,el);
+  const newCode=codeShown(el);
+  assert.ok(survives());
+  typeIn(el,'unrelated-r11');await drawn(f,el);
+  assert.equal(faultOf(el),null);assert.equal(codeShown(el),'unrelated-r11');
+  assert.ok(survives());
+  typeIn(el,original);await drawn(f,el);
+  const restored=codeShown(el),fault=faultOf(el),same=JSON.stringify(positions)===JSON.stringify(lines(items(el)));
+  t.diagnostic(JSON.stringify({original,newCode,trial:'unrelated-r11',restored,fault,same,lockStillHere:survives(),writes:[f.teamWrites.length,f.kbWrites.length]}));
+  assert.deepEqual({restored,fault,same},{restored:original,fault:null,same:true});
+ }finally{f.cleanup();}
+});
+
+test('Sol 十一审 ② (同类): a settings change made from the week of another seed does not take from a lock the point it was made at before either: under the first settings again, the code the lock was made after brings its own week back',async()=>{
+ const {f,el}=await swappedSoup();try{
+  const locked=soupAt(el,WEDNESDAY);
+  by(el,'data-weekly-lock',locked.key).click();await f.flush();
+  const original=codeShown(el),positions=lines(items(el));
+  focus(el,'weekly-template-4').click();await drawn(f,el);
+  focus(el,'weekly-template-3').click();await drawn(f,el);
+  typeIn(el,'unrelated-r11');await drawn(f,el);assert.equal(codeShown(el),'unrelated-r11');
+  focus(el,'weekly-template-4').click();await drawn(f,el);
+  focus(el,'weekly-template-3').click();await drawn(f,el);
+  typeIn(el,original);await drawn(f,el);
+  assert.deepEqual({code:codeShown(el),fault:faultOf(el),same:JSON.stringify(positions)===JSON.stringify(lines(items(el)))},{code:original,fault:null,same:true});
+ }finally{f.cleanup();}
+});
+
+test('Sol 十一审 ③: a day turned off while its week still shows a lock takes the lock out only with the week drawn without that day: adopt pressed meanwhile adopts the week shown, its lock held',async t=>{
+ const f=await setup({recipes:dishesAgain(3)});try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
+  const soup=soupAt(el,WEDNESDAY);assert.ok(soup);
+  by(el,'data-weekly-lock',soup.key).click();await f.flush();
+  focus(el,'weekly-reroll').click();await drawn(f,el);
+  const other=soupAt(el,'2026-12-15|lunch');by(el,'data-weekly-swap',other.key).click();await drawn(f,el);
+  const before=lines(suggested(el)),locked=soupAt(el,WEDNESDAY);assert.equal(locked.source,'locked');const old=codeShown(el);
+  by(el,'data-weekly-day','2026-12-16').click();
+  assert.equal(soupAt(el,WEDNESDAY).source,'locked');
+  const selected=by(el,'data-weekly-day','2026-12-16').attrs['aria-pressed'],atPress=soupAt(el,WEDNESDAY);assert.equal(atPress.key,locked.key);
+  focus(el,'weekly-adopt').click();await drawn(f,el);
+  const writes=f.kbWrites.length,rows=walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length;
+  // 采用成功后面板会关上：诊断行在面板关着时也要读得出来。
+  t.diagnostic(JSON.stringify({atPress:{code:old,visibleWednesday:atPress,dayControl:selected,suggestions:before.length},after:{code:by(el,'data-weekly-seed')?.attrs['data-weekly-seed']??null,wednesday:soupAt(el)??null,dayControl:by(el,'data-weekly-day','2026-12-16')?.attrs['aria-pressed']??null,rows,writes,saveWrites:f.teamWrites.length,panel:!!panel(el)}}));
+  assert.deepEqual({writes,rows,panel:!!panel(el)},{writes:before.length,rows:before.length+1,panel:false},'the week shown could still be adopted');
+ }finally{f.cleanup();}
+});
+
+// 午餐是夹具里唯一的餐次：关掉它就没有餐次可选，一周里没有菜可排、也就不请求核验，所以这条走自然窗口，点完立刻采用。
+test('Sol 十一审 ③ (同类): a meal turned off while its week still shows a lock takes the lock out only with the week drawn without that meal: adopt pressed meanwhile adopts the week shown, its lock held',async()=>{
+ const f=await setup({recipes:dishesAgain(3)});try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);
+  const soup=soupAt(el,WEDNESDAY);assert.ok(soup);
+  by(el,'data-weekly-lock',soup.key).click();await f.flush();
+  focus(el,'weekly-reroll').click();await drawn(f,el);
+  const other=soupAt(el,'2026-12-15|lunch');by(el,'data-weekly-swap',other.key).click();await drawn(f,el);
+  const before=lines(suggested(el)),locked=soupAt(el,WEDNESDAY);assert.equal(locked.source,'locked');
+  by(el,'data-weekly-meal','lunch').click();
+  assert.equal(soupAt(el,WEDNESDAY).source,'locked');
+  focus(el,'weekly-adopt').click();await drawn(f,el);
+  assert.deepEqual({writes:f.kbWrites.length,rows:walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,panel:!!panel(el)},{writes:before.length,rows:before.length+1,panel:false});
+ }finally{f.cleanup();}
+});
+
+// 关掉一天后的那一周只有已经核对过的版本，页面不请求核验；两次按键之间没有让出，关掉那天的重画来不及落回。
+// 编号里要先有一步（这里是一次换一道；没有换掉过菜的换一版只留新种子），改设置才是画完才放上页面；只有种子的编号是当场就改。
+test('a day turned off and on again before the week without it is put on the page keeps its locks: the week shown after that still has the lock where the cook made it',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);await drawn(f,el);
+  by(el,'data-weekly-swap',soupAt(el,'2026-12-15|lunch').key).click();await f.flush();
+  assert.match(codeShown(el),/^[0-9a-f]{6}\.[0-9a-z]{2}$/);
+  const soup=soupAt(el,WEDNESDAY);by(el,'data-weekly-lock',soup.key).click();await f.flush();
+  assert.equal(soupAt(el,WEDNESDAY).source,'locked');
+  by(el,'data-weekly-day','2026-12-16').click();
+  assert.ok(by(el,'data-weekly-verifying'),'the week without that day is still being drawn');
+  assert.equal(soupAt(el,WEDNESDAY).source,'locked');
+  by(el,'data-weekly-day','2026-12-16').click();await drawn(f,el);
+  assert.deepEqual({rows:items(el).length,key:soupAt(el,WEDNESDAY)?.key,source:soupAt(el,WEDNESDAY)?.source},{rows:20,key:soup.key,source:'locked'});
+ }finally{f.cleanup();}
+});
+
+test('a lock of a day turned off goes out with the week drawn without that day: the day turned back on later, the lock does not come back（守卫）',async()=>{
+ const f=await setup();try{
+  const el=await f.mount('en');await openWeekly(f,el);await generate(f,el);await drawn(f,el);
+  const soup=soupAt(el,WEDNESDAY);by(el,'data-weekly-lock',soup.key).click();await f.flush();
+  assert.equal(soupAt(el,WEDNESDAY).source,'locked');
+  by(el,'data-weekly-day','2026-12-16').click();await drawn(f,el);
+  assert.equal(items(el).length,16);
+  by(el,'data-weekly-day','2026-12-16').click();await drawn(f,el);
+  assert.deepEqual({rows:items(el).length,locked:suggested(el).find(item=>item.key===soup.key&&item.source==='locked')?.key??null},{rows:20,locked:null});
+ }finally{f.cleanup();}
+});
