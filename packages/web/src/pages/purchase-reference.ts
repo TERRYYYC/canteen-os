@@ -50,8 +50,6 @@ const words={
  from:['这一行来自','This row comes from','Цей рядок походить з'],named:['说到的','named','названо'],unnamed:['没说到','not named','не названо'],
  // A row merged across meals, spoken for one of them: it is never split, so the cook takes it whole or dictates on a narrower list.
  narrower:['参考量不分摊。确认就用于整行；只改其中一餐，请换一份范围更窄的已存清单再口述。','A reference is never split. Confirm to use it for the whole row; to change one meal only, dictate again on a saved list that covers just that meal.','Довідкове значення не ділиться. Підтвердьте для всього рядка; щоб змінити лише один прийом, продиктуйте на збереженому списку лише з цим прийомом.'],
- // A weekday the list has more than once, said without a date: which of them was meant is the cook's to say.
- askDay:['参考量不分摊。请说清楚是哪一天的日期再预览；这几天的同一行都要改，就说「每个周一」。','A reference is never split. Say which date and preview again; to change this row on every one of those days, say “every Monday”.','Довідкове значення не ділиться. Назвіть дату й перегляньте ще раз; щоб змінити цей рядок усі ці дні, скажіть «кожного понеділка».'],
  // A date or a meal the row is not used for: the words are what needs correcting, and taking the row whole is no answer.
  offMeal:['参考量不分摊。核对日期或餐次后再说一次：这一行只用于上面这些餐次。','A reference is never split. Check the date or meal and say it again: this row is used only for the meals above.','Довідкове значення не ділиться. Перевірте дату або прийом їжі та скажіть ще раз: цей рядок використовується лише для прийомів вище.'],
 
@@ -95,6 +93,22 @@ const notes:Record<string,readonly[string,string,string]>={
 const noteText=(code:string,lang:Lang):string=>notes[code]?.[lang==='zh'?0:lang==='en'?1:2]??code;
 /** An aside in a label: full-width brackets read as Chinese, so only Chinese gets them. */
 const bracket=(lang:Lang,text:string):string=>lang==='zh'?`（${text}）`:` (${text})`;
+/** The days of the week as they are said after "every", in each language; Sunday first. */
+const DAY_NAMES:Record<Lang,readonly string[]>={zh:['周日','周一','周二','周三','周四','周五','周六'],
+ en:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'],uk:['неділі','понеділка','вівторка','середи','четверга','п’ятниці','суботи']};
+/**
+ * The way out of a weekday the list has more than once, said without a date: which of them was meant is the cook's to
+ * say, by the date; or the row is taken on every one of those days by saying so. The day is the one that was said
+ * ("every Wednesday" for two Wednesdays); where the row does not stand on days of one weekday, the words stay general.
+ */
+function askDayText(dates:readonly string[],lang:Lang):string{
+ const days=new Set(dates.map(date=>new Date(`${date}T00:00:00Z`).getUTCDay())),one=days.size===1?[...days][0]!:undefined;
+ const every=one===undefined?{zh:'「每个」加上星期几',en:'“every” and the day of the week',uk:'«кожен» і день тижня'}
+  :{zh:`「每个${DAY_NAMES.zh[one]}」`,en:`“every ${DAY_NAMES.en[one]}”`,uk:`«кожної ${DAY_NAMES.uk[one]}»`};
+ return lang==='zh'?`参考量不分摊。请说清楚是哪一天的日期再预览；这几天的同一行都要改，就说${every.zh}。`
+  :lang==='en'?`A reference is never split. Say which date and preview again; to change this row on every one of those days, say ${every.en}.`
+  :`Довідкове значення не ділиться. Назвіть дату й перегляньте ще раз; щоб змінити цей рядок усі ці дні, скажіть ${every.uk}.`;
+}
 const mealName=(meal: string,lang:Lang):string=>({breakfast:['早餐','Breakfast','Сніданок'],lunch:['午餐','Lunch','Обід'],dinner:['晚餐','Dinner','Вечеря']} as Record<string,readonly[string,string,string]>)[meal]?.[lang==='zh'?0:lang==='en'?1:2]??meal;
 
 export interface ReferenceFill{operation:'set'|'clear';quantity?:Quantity}
@@ -132,15 +146,20 @@ export interface ReferencePanelState{
  pending:ReferencePendingConfirm|null;
  /** The typed row as it stands cannot join the draft. */
  invalid:boolean;
- /** Why the last preview or confirm was refused. */
+ /** Why the last confirm was refused. While a request that was sent has no answer, it is `REFERENCE_OUTCOME_UNKNOWN`. */
  error:unknown;
+ /**
+  * Why the last preview was refused. A preview is the draft's, and a request already sent is not: whatever the preview
+  * answered since, it settles nothing of that request, whose own refusal stays in `error` until its retry.
+  */
+ previewError:unknown;
  saved:{count:number;replayed:boolean}|null;
  /** The service saved the request, but this page could not read the list back. Nothing more is confirmed until it is. */
  unread:{count:number;replayed:boolean}|null;
 }
 /** A confirm on its way or unanswered, with the revision of the draft it was cut from. */
 export interface ReferencePendingConfirm{confirm:ShoppingReferenceConfirm;revision:number}
-export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,saved:null,unread:null,manualOpen:false});
+export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,previewError:null,saved:null,unread:null,manualOpen:false});
 /** The scope of a list as its sheet states it: the revision and the slots, whatever order the slots are written in. */
 export const referenceScope=(basis:ShoppingBasis):string=>JSON.stringify([basis.sourceRevision,[...basis.selection].map(slot=>`${slot.menuPlanRef}|${slot.date}|${slot.mealType}`).sort()]);
 /** What the service is asked about a shared name: for each picked name, the number of its row on the sheet. */
@@ -213,6 +232,8 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  // A preview confirms only while the draft is the one it was asked for.
  const current=referenceCurrent(state),stale=!!preview&&!current;
  const count=preview?preview.changes.filter(change=>change.status==='ready').length:0,ready=current&&preview!.ready;
+ // A request that was sent and has no answer keeps its own refusal and its retry: a preview of other words answered since,
+ // well or ill, settles nothing of it. Its retry is offered as long as that request is unanswered.
  const unknown=ownRefusal(state.error,REFERENCE_OUTCOME_UNKNOWN);
  const draft=state.transcript!==''||state.fills.size>0||!!preview||!!state.pending;
  const box=h('div',{class:'tm-reference-panel','data-reference-panel':draft?'draft':'idle'});
@@ -224,9 +245,9 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  const button=(label:string,run:()=>void,name:string,primary=false)=>{const node=action(label,run,primary);node.setAttribute('data-reference-action',name);return node;};
  const previewButton=button(t('preview'),options.onPreview,'preview');previewButton.disabled=busy;
  // Nothing is confirmed while the last saved request has not been read back: this page does not hold the list as it is saved.
- // Nor while a request is not answered for good: it alone may be sent again, by its retry.
+ // Nor while a request is not answered for good: it alone may be sent again, by its retry. Nor on a preview that was refused.
  const confirm=button(confirmLabel(count,lang),options.onConfirm,'confirm',true);
- confirm.disabled=busy||!canConfirm||!!state.error||!!state.unread||!!state.pending||!ready;
+ confirm.disabled=busy||!canConfirm||!!state.error||!!state.previewError||!!state.unread||!!state.pending||!ready;
  const cancel=button(t('cancel'),options.onCancel,'cancel');cancel.disabled=busy||!draft||!!state.pending;
  box.append(h('div',{class:'tm-purchase-actions'},previewButton,confirm,cancel));
  if(!saved)box.append(h('p',{class:'muted','data-reference-blocked':'unsaved'},t('notSaved')));
@@ -237,6 +258,8 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
   box.append(h('p',{class:'tm-error',role:'alert','data-reference-error':'true'},t('unknown')));
   const retry=button(t('retry'),options.onRetry,'retry');retry.disabled=busy||!canConfirm;box.append(retry);
  }else if(state.error)box.append(h('p',{class:'tm-error',role:'alert','data-reference-error':'true'},apiMessage(state.error,lang)));
+ // The refusal of a preview is said on its own: beside the request without an answer, it does not take that request's place.
+ if(state.previewError)box.append(h('p',{class:'tm-error',role:'alert','data-reference-error':'true'},apiMessage(state.previewError,lang)));
  if(state.saved)box.append(h('p',{role:'status','data-reference-saved':'true'},savedText(state.saved.count,lang),state.saved.replayed?` ${t('replayed')}`:''));
  // The service saved the last confirm, but this page could not read the list back. The answer stands; the list is read again before anything more is confirmed.
  if(state.unread){
@@ -312,8 +335,8 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
   item.append(h('p',{class:'muted','data-reference-uses':'true'},`${t('from')}${zh?'：':': '}`,
    change.uses.map(use=>`${displayDate(use.date,lang)} ${mealName(use.mealType,lang)} · ${use.dish}${mark(use.covered)}`).join(zh?'；':'; ')));
   // What is missing decides the way out: one meal of the row was named, the day itself is unsettled, or the words named a meal the row is not used for.
-  const way=change.reasons.includes('row-scope-wider')?'narrower':change.reasons.includes('ambiguous-day')?'askDay':'offMeal';
-  item.append(h('p',{class:'muted'},t(way)));
+  const reasons=change.reasons,widerDay=reasons.includes('row-scope-wider');
+  item.append(h('p',{class:'muted'},!widerDay&&reasons.includes('ambiguous-day')?askDayText(change.uses.map(use=>use.date),lang):t(widerDay?'narrower':'offMeal')));
  }
  if(change.quote)item.append(h('p',{class:'muted','data-reference-quote':'true'},`“${change.quote}”`));
  const fixes:HTMLElement[]=[];

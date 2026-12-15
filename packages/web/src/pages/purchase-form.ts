@@ -199,15 +199,18 @@ export function createPurchaseForm(api: TeamMealsApi, options: { at: string }) {
     },
     /**
      * Save one confirmed preview under the list's lock, then adopt what is saved now through the validated
-     * reader. null: not allowed at the moment (unsaved or busy document, or the blob moved since the sheet
-     * was cut), the page moved on, or the answer was lost. Once the service has answered, a failure is only
-     * this page's: `reread` then says the saved list could not be read back, and the saved answer is kept.
+     * reader. null: not allowed at the moment (unsaved or busy document), the page moved on, or the answer was lost.
+     * Once the service has answered, a failure is only this page's: `reread` then says the saved list could not be
+     * read back, and the saved answer is kept.
      * A retry of the same request is the caller's: it keeps its own key, and the service answers a retry without writing again.
+     * `again` is such a retry. The page may have read the list again since the request was cut and hold another blob:
+     * that is not compared, for the service knows the request by its ID and judges it before any lock. A first confirm
+     * is checked against the blob the page holds, as before.
      */
-    async confirmReference(confirm: ShoppingReferenceConfirm, isCurrent: () => boolean = () => true): Promise<{ replayed: boolean; reread: boolean } | null> {
+    async confirmReference(confirm: ShoppingReferenceConfirm, isCurrent: () => boolean = () => true, again = false): Promise<{ replayed: boolean; reread: boolean } | null> {
       if (!canRebase()) return null;
       const { state } = current(), live = editTicket(isCurrent), id = state.identity!.id;
-      if (confirm.listId !== id || confirm.expectedBlobSha !== state.source!.blobSha) return null;
+      if (confirm.listId !== id || (!again && confirm.expectedBlobSha !== state.source!.blobSha)) return null;
       const result = await api.confirmShoppingReference(id, confirm, { ifMatch: confirm.expectedBlobSha });
       // Judged before the re-read: adopting the saved list is itself a change of this document.
       const here = live();

@@ -161,9 +161,9 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    }
    const list=s.draft!,basis=form.basis!;
    // A preview belongs to the blob its sheet was cut from. Once the list is saved again the words stay; that preview
-   // is not confirmed. An unanswered confirm is kept: it is the one request that may still be sent again.
+   // is not confirmed. A request already sent is not the preview's: it is kept, unanswered or not, with its own refusal.
    if(reference.preview&&reference.preview.preview.expectedBlobSha!==s.source?.blobSha)
-    Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null,...(unknownOutcome(reference.error)?{}:{error:null})});
+    Object.assign(reference,{preview:null,previewOf:null,previewError:null,requestId:null,saved:null,...(reference.pending?{}:{error:null})});
    if(s.source&&!s.dirty&&!s.operationId){const i=recent.findIndex(x=>x.id===list.id);if(i>=0)recent.splice(i,1);recent.unshift(structuredClone(list));recent.splice(5);}
    if(!view.scope){
     const selection=normalizeSelection(list.basis.selection),planIds=Object.keys(basis.projection.menuPlans).join(', ');
@@ -229,7 +229,6 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   }
   // ----- This list's reference (ADR-0013 §4). The words live in this view only; the service is the only judge of them. -----
   const reference=view.reference;
-  const unknownOutcome=(error:unknown):boolean=>error instanceof ApiError&&error.code===REFERENCE_OUTCOME_UNKNOWN;
   /** A control of the reference panel repaints the page as it is used: hand focus and caret back to it. */
   function retype(){
    const focused=document.activeElement instanceof HTMLElement?document.activeElement:null,active=focused?.dataset.focus;
@@ -279,7 +278,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // A pick is for a name in the words: new words may not hold that name any more.
    if(words){reference.picks={};answered();}
    if(reference.pending)return;
-   Object.assign(reference,{preview:null,previewOf:null,requestId:null,error:null});
+   Object.assign(reference,{preview:null,previewOf:null,requestId:null,error:null,previewError:null});
   }
   /** A typed row joins the draft or leaves it. */
   function fill(ingredientRef:string,fill:ReferenceFill|null){
@@ -302,7 +301,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // An emptied draft has nothing to confirm, and neither has the preview of what it held. The request already sent
    // is not answered for good: its error stays until its retry does.
    if(!transcript&&!reference.fills.size){
-    if(live())Object.assign(reference,{preview:null,previewOf:null,...(reference.pending?{}:{requestId:null,error:null})});
+    if(live())Object.assign(reference,{preview:null,previewOf:null,previewError:null,...(reference.pending?{}:{requestId:null,error:null})});
     return;
    }
    const asked=reference.revision;
@@ -313,8 +312,12 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     if(!live()||reference.revision!==asked)return;
     // A preview is one content; confirmed, it gets a request ID of its own. What the service did with the request
     // sent before it, and whether this page has read it back, are kept: they end with a retry or a reading, not a preview.
-    if(result)Object.assign(reference,{preview:result,previewOf:asked,...(reference.pending?{}:{requestId:null,error:null})});
-   }catch(e){if(live()&&reference.revision===asked){reference.error=e;if(e instanceof ApiError&&e.status===409)await refreshAfterConflict();}}
+    if(result)Object.assign(reference,{preview:result,previewOf:asked,previewError:null,...(reference.pending?{}:{requestId:null,error:null})});
+   }catch(e){
+    // A refusal of the preview is the preview's own. It is not the answer to a request already sent: that one keeps its
+    // "not known" and its retry, and the service, not the preview, says what became of it.
+    if(live()&&reference.revision===asked){reference.previewError=e;if(e instanceof ApiError&&e.status===409)await refreshAfterConflict();}
+   }
   }
   /**
    * The one write. A first confirm is the ready rows of the preview of the draft as it stands, under the blob its
@@ -328,7 +331,9 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    if(!sent||!form.canReference)return;
    reference.requestId=sent.confirm.requestId;reference.pending=sent;reference.saved=null;
    try{
-    const outcome=await form.confirmReference(sent.confirm,live);
+    // A retry goes as it was cut, under the lock it was cut from: the page may hold another saved list since, and the
+    // service knows the request by its ID. A first confirm is checked against the list the page holds.
+    const outcome=await form.confirmReference(sent.confirm,live,retry);
     if(!live())return;
     reference.pending=null;
     // Nothing was sent, or the list this page holds moved on before it could be.
@@ -336,7 +341,7 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     // The service saved what was sent. The draft goes only if the cook has not changed it since.
     if(sent.revision===reference.revision)Object.assign(reference,{transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,preview:null,previewOf:null,invalid:false});
     else Object.assign(reference,{preview:null,previewOf:null});
-    reference.requestId=null;reference.error=null;
+    reference.requestId=null;reference.error=null;reference.previewError=null;
     reference.saved={count:sent.confirm.changes.length,replayed:outcome.replayed};
     // This page could not read the saved list back. The answer stands; nothing more is confirmed until it is read.
     reference.unread=outcome.reread?null:{count:reference.saved.count,replayed:outcome.replayed};

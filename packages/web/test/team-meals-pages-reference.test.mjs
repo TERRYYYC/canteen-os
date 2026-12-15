@@ -382,6 +382,24 @@ test('a weekday the list has more than once asks for the date in words, offers n
  }
 });
 
+test('the way out of an unsettled weekday names the day that was said: two Wednesdays are answered with "every Wednesday", and that takes the row',async()=>{
+ // Sol's third review, a small wording: the hint of a weekday the list has more than once said "every Monday", whatever the day.
+ // 排骨 is one row standing for the lunch of two Wednesdays, 9月16日 and 9月23日.
+ const wednesdays=[{menuPlanRef:'team-week',date:'2026-09-16',mealType:'lunch'},{menuPlanRef:'team-week',date:'2026-09-23',mealType:'lunch'}];
+ const twice=data=>{for(const date of ['2026-09-16','2026-09-23'])data.menuPlans['team-week'].meals.push({date,mealType:'lunch',dishRef:'ribs-dish',plannedServings:2});};
+ const w=await withReference({lang:'zh',selection:wednesdays,patch:twice});
+ assert.ok(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===ribs),'the two Wednesdays are one row');
+ const el=await w.mount();
+ await typed(el,'transcript','周三的排骨参考三公斤');await preview(el);
+ const held=node(el,'data-reference-change',ribs);
+ assert.deepEqual([held.attrs['data-status'],action(el,'accept-whole-row',ribs)],['needs-input',undefined]);
+ assert.match(held.textContent,/这几天的同一行都要改，就说「每个周三」/);
+ assert.doesNotMatch(held.textContent,/周一/,'the day that was not said is not suggested');
+ await typed(el,'transcript','每个周三排骨参考三公斤');await preview(el);
+ assert.equal(node(el,'data-reference-change',ribs).attrs['data-status'],'ready');
+ w.cleanup();
+});
+
 test('cancel drops the unconfirmed draft; words that mean something else are noted and never saved',async()=>{
  const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄');
  const el=await w.mount();
@@ -567,6 +585,44 @@ test('a confirm whose result is not known is sent again only by its retry; a pre
  assert.equal(action(el,'confirm').disabled,false);
  await click(el,action(el,'confirm'),'confirm');
  assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,5);
+ w.cleanup();
+});
+
+test('a confirm that was saved when its answer was lost keeps its retry through a refused preview of other words: the page reads the list again, the retry goes as it was cut, and the new draft is confirmed after',async()=>{
+ // Sol's third review, item 1. The 3 kg confirm lands once and only its answer is lost. The cook says five kilograms
+ // and previews before retrying. The sheet in the page is cut from the list as the page held it, one save behind, so
+ // the service refuses that preview and the page reads the list again. From then on the page holds another blob than
+ // the one the unanswered request was cut from: that is not the request's to answer for.
+ const w=await withReference({lang:'zh'}),tomato=rowNamed('番茄'),el=await w.mount(),sheetReads=()=>w.calls.filter(c=>c.path.endsWith('/reference-template')).length;
+ await typed(el,'transcript','番茄参考三公斤');await preview(el);
+ const cut=sheetReads();
+ w.service.loseConfirm();
+ await click(el,action(el,'confirm'),'confirm');
+ assert.match(node(el,'data-reference-error','true').textContent,/结果还不确定/);
+ w.service.refuseOnce('/reference/preview',409,'stale_template');
+ await typed(el,'transcript','番茄参考五公斤');await preview(el);
+ assert.equal(sheetReads(),cut,'the refused preview was asked with the sheet the page held');
+ assert.match(textOf(el),/清单已经更新/,'the refusal of the preview is said, apart from the unknown result');
+ assert.ok(action(el,'retry'),'the request without an answer keeps its retry after the refused preview');
+ assert.match(node(el,'data-reference-error','true').textContent,/结果还不确定/,'and its result is still not known');
+ assert.equal(action(el,'retry').disabled,false,'the list was read again, so the retry can go');
+ await preview(el);
+ assert.equal(sheetReads(),cut+1,'the sheet is cut again from the list as it is saved now');
+ assert.match(node(el,'data-reference-change',tomato.ingredientRef).textContent,/5 千克/,'the new words are judged and shown');
+ assert.ok(action(el,'retry'),'and the retry is still the way to the request sent before');
+ assert.deepEqual([action(el,'confirm').disabled,action(el,'cancel').disabled,confirms(w).length],[true,true,1],'the refused preview and the new one sent nothing');
+ await click(el,action(el,'retry'),'retry');
+ const [first,retry]=confirms(w);
+ assert.deepEqual([confirms(w).length,retry.body,retry.match],[2,first.body,first.match],'the retry is the request that was sent, word for word, under the lock it was cut from');
+ assert.match(textOf(el),/这次请求之前已经保存过，没有重复写入/);
+ assert.equal(w.sources.get('team-shop').content.referenceReceipts.length,1,'nothing was written twice');
+ assert.equal(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,3,'what was saved is the request, not the words typed meanwhile');
+ assert.equal(action(el,'retry'),undefined,'a request answered for good has no retry');
+ await preview(el);
+ assert.match(node(el,'data-reference-change',tomato.ingredientRef).textContent,/5 千克（原为 3 千克）/);
+ assert.equal(action(el,'confirm').disabled,false,'the new draft can be confirmed');
+ await click(el,action(el,'confirm'),'confirm');
+ assert.deepEqual([w.sources.get('team-shop').content.items.find(item=>item.ingredientRef===tomato.ingredientRef).reference.quantity.value,w.sources.get('team-shop').content.referenceReceipts.length],[5,2]);
  w.cleanup();
 });
 
