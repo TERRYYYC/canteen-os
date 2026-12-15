@@ -1524,3 +1524,20 @@ test('a lost batch save whose receipt read answers with another candidate settle
   assert.deepEqual(h.outcomes(), [[BEEF, 'saved']], 'this candidate\'s own receipt settles it without a second landing');
   assert.deepEqual(writes(kb), [BEEF]);
 });
+
+// Found in the eighth joint test, on the real page: the row of a dish someone else had decided meanwhile said nothing and
+// could still be chosen, because a single save was no state of its row and its open preview did not follow a refusal.
+test('a single save the service refuses, its candidate decided otherwise meanwhile: the open preview follows, and the row says it changed and is no dish to organize', async () => {
+  const kb = knowledge(drafts(1, 2, 3));
+  const h = await setup(kb);
+  await h.mount();
+  await h.open(BEANS);
+  // Another person decides this candidate while its preview is open.
+  kb.candidates.set(BEANS, { id: BEANS, status: 'rejected', recipe: { title: titles(2), ingredients: [], steps: [] } });
+  h.click('存为菜谱'); await h.flush();
+  assert.deepEqual(writes(kb), [BEANS], 'the save was sent once, and refused');
+  assert.match(h.el.querySelector('.kb-inbox-recovery')?.textContent ?? '', /这条做法已有别的审核决定，没有再保存。/, 'the entry says why nothing was saved');
+  assert.equal(h.box(BEANS).disabled, true, 'the row, read again, is no dish to organize: it cannot be chosen into a batch');
+  assert.match(h.row(BEANS).textContent, /已变更/, 'and it says so where it sits');
+  assert.equal(h.box(BEEF).disabled, false, 'the rows behind it are as before');
+});
