@@ -10,10 +10,11 @@ function parse(iso:string):Date|null {
 }
 const format=(lang:Lang,options:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat(LANG_TAG[lang],{...options,timeZone:'UTC'});
 
-export function displayDate(iso:string,lang:Lang,options:{weekday?:boolean}={}):string {
+/** `year` is for a date that has to tell years apart: a record of the same month and day in another year. */
+export function displayDate(iso:string,lang:Lang,options:{weekday?:boolean,year?:boolean}={}):string {
  const at=parse(iso);
  if(!at)return iso;
- return format(lang,{...(options.weekday?{weekday:'short' as const}:{}),month:'short',day:'numeric'}).format(at);
+ return format(lang,{...(options.weekday?{weekday:'short' as const}:{}),...(options.year?{year:'numeric' as const}:{}),month:'short',day:'numeric'}).format(at);
 }
 
 export function displayDateRange(start:string,end:string,lang:Lang):string {

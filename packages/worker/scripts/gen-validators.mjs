@@ -48,6 +48,8 @@ const ROOTS = {
   validateTechniques: "techniques.schema.json",
   // 固定菜谱前核对按规则填的值（ADR-0012 第 3 条，#181）：data/chef-rules.json 没有写入端点，只读。
   validateChefRules: "chef-rules.schema.json",
+  // 实做记录（ADR-0013 §5）：已存文件读写时都过正式 schema，再由 core 补身份与重复格的核对。
+  validateCookingLog: "cooking-log.schema.json",
 };
 
 /** 产物顶部的运行时 prelude：ucs2length + 两个 format 实现，均为本仓库自写，零依赖。 */

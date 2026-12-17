@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://canteenos.dev/schemas/cooking-log.schema.json",
+  "title": "CookingLog",
+  "description": "实做记录（ADR-0013 §5）。一份计划一个文件 data/cooking-logs/<planId>.json，是师傅和管理员的私有工作记录，不进公开投影。一格（本地日期 + 餐次 + 菜谱稳定身份）最多一条，按目标状态写、可撤销；没有记录的格就是默认的未确认。次数由记录重算，不单独保存。备料勾选、排菜、采购和发布都不写入这里。",
+  "type": "object",
+  "properties": {
+    "cookingLogVersion": {
+      "const": "1"
+    },
+    "planId": {
+      "$ref": "common.schema.json#/$defs/Id",
+      "description": "data/menu-plans/<planId>.json 的计划 id，也是本文件的文件名"
+    },
+    "records": {
+      "type": "array",
+      "description": "按日期、餐次、稳定标识排序；同一格只有一条。空数组表示这份计划还没有任何确认",
+      "items": {
+        "$ref": "#/$defs/CookingRecord"
+      }
+    }
+  },
+  "required": [
+    "cookingLogVersion",
+    "planId",
+    "records"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "CookingStatus": {
+      "type": "string",
+      "description": "done=那一次做过；undone=撤销了之前的确认。没有记录即未确认，不另设状态值",
+      "enum": [
+        "done",
+        "undone"
+      ]
+    },
+    "CookingRecord": {
+      "type": "object",
+      "description": "一格一次。recipeKey 是跨版本不变的菜谱身份：知识库菜为 recipe:<recipeId>，缺身份的旧菜为 dish:<dishRef>。refs 是确认时这一餐里指向同一道菜的各个固定引用（同餐重复行、同一菜谱的几个版本），只计一次；planRevision 是确认时读到的计划提交。撤销只改 status、updatedAt 和 revision，不改确认时的依据。不含菜名、凭据、来源或个人说明",
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date",
+          "description": "计划里的本地日期"
+        },
+        "mealType": {
+          "$ref": "common.schema.json#/$defs/MealType"
+        },
+        "recipeKey": {
+          "type": "string",
+          "pattern": "^(?:recipe:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|dish:[a-z][a-z0-9-]*)$"
+        },
+        "refs": {
+          "type": "array",
+          "minItems": 1,
+          "description": "确认时这一格的各个固定引用，至少一个，文件 id 不重复",
+          "items": {
+            "$ref": "#/$defs/CookingRef"
+          }
+        },
+        "planRevision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "确认时读到的计划提交"
+        },
+        "status": {
+          "$ref": "#/$defs/CookingStatus"
+        },
+        "updatedAt": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+          "description": "这一格最近一次改动的时间（UTC 瞬时）"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "这一格的改动序号，从 1 起，每次改动加 1"
+        }
+      },
+      "required": [
+        "date",
+        "mealType",
+        "recipeKey",
+        "refs",
+        "planRevision",
+        "status",
+        "updatedAt",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "CookingRef": {
+      "type": "object",
+      "description": "确认时这一格指向菜谱文件的一个固定引用",
+      "properties": {
+        "dishRef": {
+          "$ref": "common.schema.json#/$defs/Id",
+          "description": "菜谱文件 id：kb-<recipeId 去横线>-v<版本>，或旧菜 id"
+        },
+        "recipeVersion": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "这一份引用的菜谱版本；旧菜没有版本，为 null"
+        }
+      },
+      "required": [
+        "dishRef",
+        "recipeVersion"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

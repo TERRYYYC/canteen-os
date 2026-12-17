@@ -1,0 +1,55 @@
+/*
+ * 实做记录页（ADR-0013 §5）。选择器全部以 .adm-cooking 开头，配色和 .adm- 共用件沿用 admin.css。
+ * 日卡片按可用宽度自动分列：宽屏一行四张，窄屏自然叠成一列，不需要另一套结构。
+ * 触控目标不小于 44px，焦点可见。
+ */
+/* 外层 .outlet 是纵向 flex：auto 外边距会让子项按内容收缩，所以要自己写满宽度再限最大宽度。 */
+.adm-cooking { width: 100%; max-width: 1080px; margin: 0 auto; padding: 4px 0 50px; box-sizing: border-box; }
+.adm-cooking-status:empty { display: none; }
+.adm-cooking-status .adm-notice { margin: 8px 0; }
+
+/* ---------- 周次：范围 + 换周 ---------- */
+.adm-cooking-week { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 12px 0 16px; }
+.adm-cooking-range { flex: 1 1 100%; margin: 0 0 2px; font-family: var(--slab); font-size: 18px; line-height: 1.3; }
+
+/* ---------- 日卡片 ---------- */
+.adm-cooking-days { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 12px; }
+.adm-cooking-empty { grid-column: 1 / -1; margin: 0; }
+.adm-cooking-day { min-width: 0; padding: 12px 14px 6px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.adm-cooking-day h4 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 15px; }
+.adm-cooking-weekday { color: var(--muted); font-size: 13px; }
+.adm-cooking-day-empty { margin: 0 0 8px; font-size: 13px; }
+.adm-cooking-meal { padding: 6px 0 4px; border-top: 1px solid var(--line); }
+.adm-cooking-meal-name { display: block; margin-bottom: 2px; color: var(--muted); font-size: 13px; }
+.adm-cooking-slot {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 10px; align-items: center;
+  min-height: 44px; padding: 6px 0; cursor: pointer;
+}
+.adm-cooking-slot input { grid-row: 1 / span 2; width: 24px; height: 24px; margin: 0; }
+.adm-cooking-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.adm-cooking-slot small { color: var(--muted); font-size: 12px; }
+.adm-cooking-slot[data-state="done"] .adm-cooking-name { color: var(--accent); }
+.adm-cooking-slot[data-state="pending"] { opacity: .6; cursor: progress; }
+.adm-cooking-slot[data-state="unavailable"] { color: var(--muted); cursor: not-allowed; }
+
+/* ---------- 不在菜单里的记录、次数榜、版本 ---------- */
+.adm-cooking-off-menu, .adm-cooking-board { margin-top: 20px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface-2); }
+.adm-cooking-off-menu h3, .adm-cooking-board h3 { margin: 0 0 8px; font-size: 16px; }
+.adm-cooking-board .muted { margin: 0; }
+.adm-cooking-off-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 44px; overflow-wrap: anywhere; }
+.adm-cooking-board ol { margin: 0; padding-left: 22px; }
+.adm-cooking-board li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 32px; overflow-wrap: anywhere; }
+.adm-cooking-count { flex: none; font-variant-numeric: tabular-nums; }
+.adm-cooking-version { margin-top: 16px; color: var(--muted); font-size: 12px; }
+.adm-cooking-version summary { display: list-item; min-height: 44px; padding: 12px 0; cursor: pointer; }
+.adm-cooking-version p { margin: 4px 0; }
+.adm-cooking-slot input:focus-visible, .adm-cooking-week a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* ---------- 窄屏：标题独占一行，导出按钮平分下一行 ---------- */
+@media (max-width: 480px) {
+  .adm-cooking .adm-topbar { flex-wrap: wrap; }
+  .adm-cooking .adm-topbar-title { order: -1; flex-basis: 100%; }
+  .adm-cooking .adm-topbar-actions { flex: 1 1 100%; }
+  .adm-cooking .adm-topbar-actions .adm-btn { flex: 1; padding: 0 10px; }
+  .adm-cooking-day { padding: 10px 12px 4px; }
+}

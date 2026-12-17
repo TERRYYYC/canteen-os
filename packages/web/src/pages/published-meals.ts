@@ -3,7 +3,9 @@ import { createFoodPreviews, menuReference } from './local-food-preview';
 import {renderRecordNotice} from './record-notices';
 import {publishedPlanPicker} from './published-plan-picker';
 import { getAuthSessionVersion, onAuthSessionChange, peekAuthSessionVersion } from '../admin/token';
-import { hasChefToken } from './chef-only';
+import { canRecordCooking } from '../admin/local-access';
+import { chefOnly, hasChefToken } from './chef-only';
+import { cookingLogHref } from './cooking-log-link';
 import { localTeamSelection, localTeamPicker, loadLocalSavedPlan, type LocalSavedPlan } from './local-saved-plan';
 import {displayDate} from '../display-date';
 import {supportDetails,word} from './record-display';
@@ -141,6 +143,11 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     : word(lang,'发布与支持用资料','Publication and support information','Дані публікації та підтримки');
   const publicationInfo=h('details',{class:page==='menu'?'menu-publication-info':'prep-publication-info'},
     h('summary',{},infoLabel),h('code',{},plan.sourceRevision),plan.kind === 'saved' ? null : h('p',{},plan.builtAt));
+  // 菜单回看入口（ADR-0013 §5）：师傅和管理员从正在看的这一版菜单进实做记录，带着计划和这一版的版本号。
+  // 看「能记实做」的标志而不是厨房权限：本机采购账户能排菜，但看不到这个入口。会话结束时由 chefOnly 原地移除。
+  const cookingEntry=page==='menu'&&canRecordCooking()?chefOnly(()=>h('a',{class:'chip menu-cooking-log',href:cookingLogHref(plan.planId,null,plan.sourceRevision)},
+    word(lang,'实做记录','Cooking log','Журнал приготування'))):null;
+  if(cookingEntry)publicationInfo.append(cookingEntry);
   const label = pick(record.name,lang)||planChoiceLabel(publishedPlanChoice(plan.planId,record),lang);
   if (saved) {
     const state = selected?.pending ? word(lang,'计划中','In planning','У плануванні') : word(lang,'已确定','Confirmed','Підтверджено');

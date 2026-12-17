@@ -23,6 +23,10 @@ const CATALOG_PAGE_SIZE = 40;
 const CHANGES_MAX_COMMITS = 30;
 
 const MACHINE_TRANSLATION_SUBJECT = "chore(i18n): machine translations";
+/** 私有的厨房工作记录。本端点对采购账户可读，所以它们的路径、时间和角色都不进待发布清单。 */
+const PRIVATE_DATA_PREFIX = "data/cooking-logs/";
+/** 实做记录一次写入只动上面那个目录：按标题就能在截断之前排除，不让它们占掉待发布清单的窗口。 */
+const COOKING_LOG_SUBJECT = "data(cooking-log):";
 
 export async function handleSource(ctx: Ctx): Promise<unknown> {
   const kindRaw = ctx.params.kind ?? "";
@@ -137,7 +141,8 @@ export async function handleChanges(ctx: Ctx): Promise<unknown> {
   let truncated = false;
 
   if (online?.commit) {
-    const commits = await gh.compare(online.commit, gh.branch);
+    const commits = (await gh.compare(online.commit, gh.branch))
+      .filter((commit) => !firstLine(commit.message).startsWith(COOKING_LOG_SUBJECT));
     const considered = commits.slice(-CHANGES_MAX_COMMITS);
     truncated = commits.length > considered.length;
     for (const commit of considered) {
@@ -145,8 +150,8 @@ export async function handleChanges(ctx: Ctx): Promise<unknown> {
       // D-12 排除一：CI 的机翻回写是上一次发布的产物，不是师傅的未发布改动。
       if (subject.startsWith(MACHINE_TRANSLATION_SUBJECT)) continue;
       const files = await gh.getCommitFiles(commit.sha);
-      const dataFiles = files.filter((f) => f.startsWith("data/"));
-      // D-12 排除二：不动 data/ 的 commit（含 push-trigger 的空 commit）。
+      // D-12 排除二：不动 data/ 的 commit（含 push-trigger 的空 commit）。实做记录的路径不算动 data/。
+      const dataFiles = files.filter((f) => f.startsWith("data/") && !f.startsWith(PRIVATE_DATA_PREFIX));
       if (dataFiles.length === 0) continue;
       unpublished.push({
         sha: commit.sha,

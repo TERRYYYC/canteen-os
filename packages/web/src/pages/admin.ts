@@ -12,6 +12,7 @@
  *   ingredient/new | ingredient/<id> 新食材 / 改食材  → admin/ingredient-new.ts  rest "new" | "<id>"
  *   dish/new | dish/<id>            加一道菜 / 改菜   → admin/dish-new.ts rest "new" | "<id>"
  *   publish                         发布              → admin/publish.ts  rest ""
+ *   cooking-log[/<周一>]            实做记录          → admin/cooking-log.ts rest "" | "<周一>"（ADR-0013 §5）
  *   其它                            「没找到这一屏」+「回工作台」（不 location.replace 到 #/prep：rest 归页面解释）
  *
  * 无令牌：任何 #/admin/* 都只画锁屏，一个请求都不发（连屏的分包都不加载）。
@@ -25,7 +26,7 @@ import type { PageCtx } from "../types";
 
 /** 屏的 render 签名：与 PageCtx 相同，外加剥掉屏关键字之后的 rest（见文件头的表） */
 export type ScreenRender = (el: HTMLElement, ctx: PageCtx, rest: string) => void | Promise<void>;
-export type AdminScreen = "home" | "plan" | "import" | "ingredient-new" | "dish-new" | "publish" | "knowledge";
+export type AdminScreen = "home" | "plan" | "import" | "ingredient-new" | "dish-new" | "publish" | "knowledge" | "cooking-log";
 
 /** `#/admin` 或 `#/admin/<seg>/<seg>…`：逐段 encodeURIComponent 后用 "/" 连接（照 prep.ts 的 prepHref；不走 hrefOf(page, rest)） */
 export function adminHref(...segs: string[]): string {
@@ -53,6 +54,7 @@ const LOADERS: Record<AdminScreen, () => Promise<{ render: ScreenRender }>> = {
   "dish-new": () => import("./admin/dish-new.js"),
   publish: () => import("./admin/publish.js"),
   knowledge: () => import("./admin/knowledge.js"),
+  "cooking-log": () => import("./admin/cooking-log.js"),
 };
 
 /** rest → 屏 + 交给屏的 rest；认不出 → null */
@@ -76,6 +78,9 @@ function resolve(rest: string): { screen: AdminScreen; rest: string } | null {
       return segs.length === 2 && b ? { screen: "dish-new", rest: b } : null;
     case "publish":
       return segs.length === 1 ? { screen: "publish", rest: "" } : null;
+    case "cooking-log":
+      if (segs.length === 1) return { screen: "cooking-log", rest: "" };
+      return segs.length === 2 && b ? { screen: "cooking-log", rest: b } : null;
     default:
       return null;
   }

@@ -267,6 +267,43 @@ export class GitHubClient {
     }));
   }
 
+  /**
+   * 一批提交里，各条路径当时是什么：普通文件（100644）的 blob sha，那一版没有这个文件、或那里不是普通文件，是 null。
+   * 每个提交只问 wanted 里它点名的那几条路径，别的提交的路径不在这一版上找。
+   * 不在 ref 的历史里的提交不出现在结果里。本机仓库一次回答（固定开几次 git）；这里逐个提交去问，
+   * 因为要它的端点（实做记录）只在有本机仓库绑定时开放。
+   */
+  async filesAt(ref: string, wanted: ReadonlyMap<string, readonly string[]>): Promise<Map<string, Map<string, string | null>>> {
+    const found = new Map<string, Map<string, string | null>>();
+    // 同一棵树这一次里只列一次
+    const listed = new Map<string, Promise<TreeEntry[]>>();
+    const level = (sha: string): Promise<TreeEntry[]> => {
+      let pending = listed.get(sha);
+      if (!pending) { pending = this.getTree(sha, false); listed.set(sha, pending); }
+      return pending;
+    };
+    for (const [commit, paths] of wanted) {
+      if (commit !== ref && !(await this.isAncestor(commit, ref))) continue;
+      const { treeSha } = await this.getCommit(commit);
+      const files = new Map<string, string | null>();
+      for (const path of new Set(paths)) {
+        const names = path.split("/");
+        let tree = treeSha;
+        let sha: string | null = null;
+        for (const [depth, name] of names.entries()) {
+          const last = depth === names.length - 1;
+          const entry = (await level(tree)).find((item) => item.path === name);
+          if (!entry || (last ? entry.type !== "blob" || entry.mode !== "100644" : entry.type !== "tree")) break;
+          if (last) sha = entry.sha;
+          else tree = entry.sha;
+        }
+        files.set(path, sha);
+      }
+      found.set(commit, files);
+    }
+    return found;
+  }
+
   // —— 写 ——
 
   async createBlob(content: string, encoding: "utf-8" | "base64" = "utf-8"): Promise<string> {
