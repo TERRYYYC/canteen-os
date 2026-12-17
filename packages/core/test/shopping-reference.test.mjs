@@ -915,3 +915,75 @@ test('a withdrawal is never passed over in silence: an amount said again, said t
   // A request made in the same sentence for a row kept a moment before is the cook's last word on that row: its keep is not left beside it.
   assert.deepEqual(of('羊腩和萝卜不要，羊腩五公斤'),{ready:true,changes:[[LAMB,'set','ready',[],{value:5,unit:'kg'}]],notes:[['keep','radish']]},'a request behind the withdrawal');
 });
+
+test("Sol's eighth review: a withdrawal is said of the row it names, read as a request reads it, by its dish, its row number or the row picked; a name two rows share is the one of them this draft asked for, with both asked for the sentence waits for the cook, and the order of the rows changes none of it",()=>{
+  const w=world();
+  const garlic=dish=>w.template.items.find(item=>item.dish===dish&&item.label.startsWith('蒜')).ingredientRef;
+  const lambGarlic=garlic('古法羊腩煲'),curryGarlic=garlic('土豆咖喱鸡'),lamb=w.row(LAMB).ingredientRef;
+  const who=ref=>({[lambGarlic]:'lamb garlic',[curryGarlic]:'curry garlic',[lamb]:'lamb'})[ref]??ref;
+  /** The sheet with the two garlic rows exchanged and every row numbered again where it stands: the same list in another order. */
+  const swapped=template=>{
+    const items=[...template.items],a=items.findIndex(item=>item.ingredientRef===lambGarlic),b=items.findIndex(item=>item.ingredientRef===curryGarlic);
+    [items[a],items[b]]=[items[b],items[a]];
+    return {...template,items:items.map((item,at)=>({...item,row:at+1}))};
+  };
+  for(const [order,template] of [['as listed',w.template],['garlic rows exchanged',swapped(w.template)]]){
+    const read=(text,picks)=>{const p=w.preview(text,template,w.list,picks);return {ready:p.ready,changes:p.changes.map(c=>[who(c.ingredientRef)||c.label,c.status,c.reasons,c.quantity]),notes:p.notes.map(n=>[n.code,who(n.ingredientRef)])};};
+    const curry=template.items.find(item=>item.ingredientRef===curryGarlic).row;
+    const curryTakenBack={ready:false,changes:[],notes:[['keep','curry garlic']]};
+    // The draft asked for one garlic, the curry's: the bare name takes back that one, and the other dish's garlic is not named as kept.
+    assert.deepEqual(read('土豆咖喱鸡的蒜参考三公斤，蒜不要'),curryTakenBack,order);
+    // Said with the row picked for the name, or by the row's number on either side of the withdrawal: that row's request is taken back.
+    assert.deepEqual(read('土豆咖喱鸡的蒜参考三公斤，蒜不要',{蒜:curry}),curryTakenBack,`${order}: picked`);
+    for(const text of [`第${curry}行参考五公斤，不要第${curry}行`,`第${curry}行参考五公斤，第${curry}行不要`])assert.deepEqual(read(text),curryTakenBack,`${order}: ${text}`);
+    // Said with its dish, after the withdrawal or before it: only that dish's garlic is taken back, and the other dish's request stands ready.
+    for(const text of ['古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，土豆咖喱鸡的蒜不要','古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，不要土豆咖喱鸡的蒜'])
+      assert.deepEqual(read(text),{ready:true,changes:[['lamb garlic','ready',[],{value:2,unit:'kg'}]],notes:[['keep','curry garlic']]},`${order}: ${text}`);
+    // A dish whose name holds another row's name (羊腩 in 古法羊腩煲) is still the dish: its garlic is taken back, and the lamb row is not named.
+    assert.deepEqual(read('古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，古法羊腩煲的蒜不要'),{ready:true,changes:[['curry garlic','ready',[],{value:3,unit:'kg'}]],notes:[['keep','lamb garlic']]},`${order}: the lamb dish`);
+    // Both garlics asked for and the bare name taken back: it is not said which, so neither is left ready and nothing of the draft can be confirmed.
+    const both='古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，蒜不要';
+    assert.deepEqual(read(both),{ready:false,changes:[['lamb garlic','needs-input',['unclear-request'],{value:2,unit:'kg'}],['curry garlic','needs-input',['unclear-request'],{value:3,unit:'kg'}]],notes:[]},`${order}: both asked for`);
+    assert.deepEqual(read(both,{蒜:curry}),{ready:true,changes:[['lamb garlic','ready',[],{value:2,unit:'kg'}]],notes:[['keep','curry garlic']]},`${order}: both asked for, one picked`);
+    // A refusal said of the bare name is settled the same way.
+    for(const text of ['土豆咖喱鸡的蒜参考三公斤，蒜不要参考了','土豆咖喱鸡的蒜参考三公斤，蒜先别清除','土豆咖喱鸡的蒜参考三公斤，蒜不要三公斤','土豆咖喱鸡的蒜参考三公斤，蒜先不改'])
+      assert.deepEqual(read(text),curryTakenBack,`${order}: ${text}`);
+    // A request that said the bare name and still waits for its row is taken back by the same name; with no garlic asked for, no row is guessed as kept.
+    assert.deepEqual(read('蒜参考三公斤，蒜不要'),{ready:false,changes:[],notes:[['keep',undefined]]},`${order}: a request still waiting for its row`);
+    assert.deepEqual(read('羊腩五公斤，蒜不要'),{ready:true,changes:[['lamb','ready',[],{value:5,unit:'kg'}]],notes:[['keep',undefined]]},`${order}: no garlic asked for`);
+  }
+  // Against saved amounts: what the withdrawal leaves is the only row a confirm writes, and the other garlic keeps the amount it had.
+  const seed=w.preview('古法羊腩煲的蒜参考四公斤，土豆咖喱鸡的蒜参考一公斤');
+  assert.equal(seed.ready,true);
+  const saved=core.applyReferenceChanges(w.list,seed.changes,'req-0110',RECEIPT);
+  const left=w.preview('古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，土豆咖喱鸡的蒜不要',w.reopen(saved),saved);
+  assert.deepEqual([left.ready,left.changes.map(c=>[who(c.ingredientRef),c.quantity,c.before?.quantity])],[true,[['lamb garlic',{value:2,unit:'kg'},{value:4,unit:'kg'}]]]);
+  const after=core.applyReferenceChanges(saved,left.changes,'req-0111',RECEIPT);
+  const amountOf=ref=>after.items.find(item=>item.ingredientRef===ref).reference?.quantity;
+  assert.deepEqual([amountOf(lambGarlic),amountOf(curryGarlic)],[{value:2,unit:'kg'},{value:1,unit:'kg'}]);
+  // Both asked for again over saved amounts: nothing is ready, so there is nothing a confirm could take.
+  const waiting=w.preview('古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，蒜不要',w.reopen(saved),saved);
+  assert.deepEqual([waiting.ready,waiting.changes.filter(change=>change.status==='ready')],[false,[]]);
+});
+
+test('a withdrawal said with its day, its meal or "this list", or ending in 了, is read all the same: the row it names is taken back and the saved amount stands',()=>{
+  const w=world();
+  const lamb=w.row(LAMB).ingredientRef,radish=w.row('萝卜').ingredientRef;
+  const saved=core.applyReferenceChanges(w.list,w.preview('羊腩参考三公斤').changes,'req-0112',RECEIPT);
+  const of=text=>{const p=w.preview(text,w.reopen(saved),saved);return {ready:p.ready,changes:p.changes.map(c=>[c.label,c.status,c.reasons,c.quantity]),notes:p.notes.map(n=>[n.code,n.ingredientRef===lamb?'lamb':n.ingredientRef===radish?'radish':n.ingredientRef])};};
+  // The row said with its own dish, whose name holds the row's name (古法羊腩煲的羊腩, as the drill sentence says it), is that row. The day and
+  // the meal only say when the row is used; a reference is one for the whole row, so they take nothing from the withdrawal.
+  for(const text of ['羊腩五公斤，古法羊腩煲的羊腩不要','羊腩五公斤，午餐羊腩不要','羊腩五公斤，十二月十四日午餐的羊腩不要','羊腩五公斤，午餐的羊腩先不改','羊腩五公斤，这批羊腩不要','羊腩五公斤，午餐不要','羊腩五公斤，羊腩不要参考了','羊腩五公斤，羊腩先别清除了'])
+    assert.deepEqual(of(text),{ready:false,changes:[],notes:[['keep','lamb']]},text);
+  assert.deepEqual(of('羊腩五公斤，萝卜三公斤，午餐羊腩和萝卜都不要'),{ready:false,changes:[],notes:[['keep','lamb'],['keep','radish']]},'two rows, with the meal');
+  // A name the list does not have is still no row with the meal said: the request before it stands, as without the meal.
+  assert.deepEqual(of('羊腩五公斤，午餐萝卜叶不要'),{ready:true,changes:[[LAMB,'ready',[],{value:5,unit:'kg'}]],notes:[]},'a longer name');
+  // Said on its own with a meal that is only part of the list, or one the list does not have, it may be said of a request
+  // other than the one right before it: nothing is taken back on a guess, and nothing of the draft is confirmed. A row
+  // named with the meal is still that row.
+  const two=world({meals:[[R1,'2026-12-14','lunch'],[R1,'2026-12-14','dinner'],[R2,'2026-12-14','lunch']]});
+  const read=text=>{const p=two.preview(text);return {ready:p.ready,changes:p.changes.map(c=>[c.label,c.status,c.reasons]),notes:p.notes.map(n=>n.code)};};
+  assert.deepEqual(read('鸡腿肉三公斤，萝卜两公斤，午餐不要'),{ready:false,changes:[['鸡腿肉','needs-input',['unclear-request']],['萝卜','needs-input',['unclear-request']]],notes:[]},'lunch, of a list of lunch and dinner');
+  assert.deepEqual(read('鸡腿肉三公斤，萝卜两公斤，晚餐萝卜不要'),{ready:true,changes:[['鸡腿肉','ready',[]]],notes:['keep']},'a row named with the meal');
+  assert.deepEqual(of('羊腩五公斤，晚餐不要'),{ready:false,changes:[[LAMB,'needs-input',['unclear-request'],{value:5,unit:'kg'}]],notes:[]},'a meal the list does not have');
+});

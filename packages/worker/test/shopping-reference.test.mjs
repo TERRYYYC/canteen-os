@@ -689,3 +689,47 @@ test('the same amount said or typed again is no change: the preview offers nothi
   assert.deepEqual([other.preview.body.preview.ready,other.preview.body.preview.changes[0].quantity,clear.preview.body.preview.changes[0].operation],[true,{value:5,unit:'kg'},'clear']);
   assert.equal(w.repo.writeCalls().length,writes,'previewing wrote nothing');
 });
+
+test("Sol's eighth review, through the route: a withdrawal of a garlic is read by the row it names; what is left is all a confirm can write, the other garlic keeps its saved amount, and a withdrawal not said of one row confirms nothing",async()=>{
+  const w=await opened();
+  // The curry's garlic has a reference of its own already.
+  const seed=await drill(w,{text:'土豆咖喱鸡的蒜参考一公斤'});
+  assert.equal(seed.preview.body.preview.ready,true,JSON.stringify(seed.preview.body));
+  const seeded=await w.post('buyer','/reference',confirmBody(seed.template,seed.preview.body,'req-r9-seed'),locked(seed.template.expectedBlobSha));
+  assert.equal(seeded.status,200,JSON.stringify(seeded.body));
+  const lambGarlic=rowOf(seed.template,GARLIC),curryGarlic=rowOf(seed.template,'蒜');
+  const amountOf=row=>w.stored().items.find(item=>item.ingredientRef===row.ingredientRef).reference?.quantity??null;
+  const writes=w.repo.writeCalls().length,refs=heads(w);
+  // The draft's one garlic taken back by the bare name, by the row picked, or by its row number: nothing is left to confirm,
+  // and a confirm of the 3 kg the withdrawal took back, bound to that preview, is refused before anything is written.
+  for(const [text,picks] of [['土豆咖喱鸡的蒜参考三公斤，蒜不要'],['土豆咖喱鸡的蒜参考三公斤，蒜不要',{蒜:curryGarlic.row}],[`第${curryGarlic.row}行参考三公斤，不要第${curryGarlic.row}行`]]){
+    const {template}=await drill(w,{text:'蒜'});
+    const r=await w.post('buyer','/reference/preview',{template,transcript:text,...(picks?{picks}:{})});
+    assert.equal(r.status,200,JSON.stringify(r.body));
+    assert.deepEqual([r.body.preview.ready,r.body.preview.changes,r.body.preview.notes.map(note=>[note.code,note.ingredientRef])],[false,[],[['keep',curryGarlic.ingredientRef]]],text);
+    const forged={...confirmBody(template,r.body,'req-r9-forged'),changes:[{ingredientRef:curryGarlic.ingredientRef,...(curryGarlic.snapshotRefs?{snapshotRefs:curryGarlic.snapshotRefs}:{}),operation:'set',quantity:{value:3,unit:'kg'}}]};
+    const refused=await w.post('buyer','/reference',forged,locked(template.expectedBlobSha));
+    assert.deepEqual([refused.status,refused.body.errors?.[0]?.code,refused.body.errors?.[0]?.path],[400,'invalid_selection','/previewDigest'],text);
+  }
+  // Both garlics asked for and only the bare name taken back: nothing is ready, and neither the whole nor a part of it can be confirmed.
+  const both=await drill(w,{text:'古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，蒜不要'});
+  assert.deepEqual([both.preview.body.preview.ready,both.preview.body.preview.changes.map(change=>[change.ingredientRef,change.status,change.reasons])],
+    [false,[[lambGarlic.ingredientRef,'needs-input',['unclear-request']],[curryGarlic.ingredientRef,'needs-input',['unclear-request']]]]);
+  const none=await w.post('buyer','/reference',confirmBody(both.template,both.preview.body,'req-r9-none'),locked(both.template.expectedBlobSha));
+  assert.deepEqual([none.status,none.body.errors?.[0]?.code],[400,'invalid_selection']);
+  const part={...confirmBody(both.template,both.preview.body,'req-r9-part'),changes:[{ingredientRef:lambGarlic.ingredientRef,...(lambGarlic.snapshotRefs?{snapshotRefs:lambGarlic.snapshotRefs}:{}),operation:'set',quantity:{value:2,unit:'kg'}}]};
+  const partly=await w.post('buyer','/reference',part,locked(both.template.expectedBlobSha));
+  assert.deepEqual([partly.status,partly.body.errors?.[0]?.code],[400,'invalid_selection']);
+  assert.deepEqual([w.repo.writeCalls().length,heads(w),amountOf(lambGarlic),amountOf(curryGarlic)],[writes,refs,null,{value:1,unit:'kg'}],'nothing was written');
+  // Said with its dish: only the lamb dish's 2 kg is ready; the confirm writes that row alone, and read back the curry's garlic keeps its 1 kg.
+  const named=await drill(w,{text:'古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，土豆咖喱鸡的蒜不要'});
+  assert.deepEqual([named.preview.body.preview.ready,named.preview.body.preview.changes.map(change=>[change.ingredientRef,change.status,change.quantity])],
+    [true,[[lambGarlic.ingredientRef,'ready',{value:2,unit:'kg'}]]]);
+  const saved=await w.post('buyer','/reference',confirmBody(named.template,named.preview.body,'req-r9-named'),locked(named.template.expectedBlobSha));
+  assert.equal(saved.status,200,JSON.stringify(saved.body));
+  assert.deepEqual([heads(w)-refs,amountOf(lambGarlic),amountOf(curryGarlic)],[1,{value:2,unit:'kg'},{value:1,unit:'kg'}]);
+  const reopened=await w.get('buyer','/reference-template');
+  assert.equal(reopened.status,200,JSON.stringify(reopened.body));
+  const again=await w.post('buyer','/reference/preview',{template:reopened.body.template,transcript:'古法羊腩煲的蒜参考两公斤'});
+  assert.deepEqual([again.body.preview.changes,again.body.preview.notes.map(note=>[note.code,note.ingredientRef])],[[],[['unchanged',lambGarlic.ingredientRef]]],'read back, the lamb dish garlic is the 2 kg confirmed');
+});

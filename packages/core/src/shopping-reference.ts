@@ -481,6 +481,8 @@ const weekdayWord = (word: string): number => (word === '天' ? 0 : WEEKDAYS.ind
 const SPOKEN_MEALS: [RegExp, MealType][] = [[/午餐(?!肉)|午饭|中饭|中午/gu, 'lunch'], [/晚餐|晚饭|晚上/gu, 'dinner'], [/早餐|早饭|早上/gu, 'breakfast']];
 const THIS_LIST = /这次|这一?次|本单|这单|这个单|这批|本次/gu;
 const ROW_NUMBER = /第\s*([0-9]{1,4})\s*行/u;
+/** The same, as many times as a clause says it ("第7行和第8行都不要"). */
+const ROW_NUMBERS = /第\s*([0-9]{1,4})\s*行/gu;
 const DISH_PHRASE = /^(.{1,30}?)的(.+)$/u;
 /** Request words that never belong to an ingredient name; only used to read a name the list does not have. */
 const REQUEST_WORDS = /参考量|本次参考|参考|用量|改成|改为|换成|设为|设成|设置|填写/gu;
@@ -593,46 +595,91 @@ const JOINED_NAMES = /和|跟|与|及|以及|还有|加上|并|或|、/gu;
 const WITHDRAWAL_WORD = new RegExp(`${NEGATION}|保持|错|不算|撤回|取消|重来|重新|当没说`, 'u');
 /** A withdrawal that points at rows of the list and cannot be read whole: it is never passed over as a name said on its own. */
 const UNREAD_WITHDRAWAL: unique symbol = Symbol('unread');
+/** Every name the list has with every row that has it, the longest first. */
+type NameIndex = readonly (readonly [string, readonly IndexedRow[]])[];
+/** One name a clause says: where it stands, a dish said with it included, and every row it may be. */
+interface Named { from: number; to: number; rows: readonly IndexedRow[] }
+/** For a name several rows share, the row picked for it. Only a row offered for that very name counts. */
+const picked = (key: string, sharing: readonly IndexedRow[], picks: ReferencePicks): readonly IndexedRow[] => {
+  const chosen = sharing.length > 1 ? sharing.find(entry => own(picks, key) === entry.row.row) : undefined;
+  return chosen ? [chosen] : sharing;
+};
 /**
- * Every row a withdrawal names, when its clause names those rows and nothing else ("羊腩不要", "不要羊腩了", "别动萝卜",
- * "羊腩和萝卜都不要"). The rows are found one by one, not as the longest name of the clause (`findRows`): rows whose
- * names are not of one length are all taken ("萝卜和鸡腿肉都不要"), and a word joining the names does not hide them. The
- * names the list has are taken out of the clause, the longest first, and what is left must be a withdrawal said on its own,
- * with nothing between the names but a word joining them. A name is not judged whole for this, because what is left
- * decides: "萝卜叶不要" leaves 叶 and "别动香菇粉" leaves 粉.
+ * The names a clause that takes back says, each where it stands, read the way a request reads them. "第7行" is that row.
+ * A dish said right before a name with 的 ("土豆咖喱鸡的蒜", "不要土豆咖喱鸡的蒜") keeps the name to that dish's rows. It is
+ * read before the names are, so a name inside the dish (羊腩 in 古法羊腩煲) is no row of its own; the row's own note before
+ * it ("带筋整块的羊腩") is not a dish. The row picked for a name several rows share is that row. Any other name is every row
+ * that has it: "蒜" is two rows when two dishes have garlic, and which of them is meant is settled against the draft
+ * (`settle`), never by the order of the list. A longer name is read first; a name inside one already read is not read again.
+ * A row number past the list, and a dish that has no row of that name, are names the list does not have: they name no row,
+ * and no name is read inside them.
+ */
+function namesSaid(text: string, index: NameIndex, rows: readonly IndexedRow[], picks: ReferencePicks): Named[] {
+  const said: Named[] = [];
+  const free = (from: number, to: number): boolean => said.every(name => to <= name.from || from >= name.to);
+  for (const match of text.matchAll(ROW_NUMBERS)) {
+    const row = rows[Number(match[1]) - 1];
+    said.push({ from: match.index!, to: match.index! + match[0].length, rows: row ? [row] : [] });
+  }
+  for (let at = text.indexOf('的'); at >= 0; at = text.indexOf('的', at + 1)) {
+    const entry = index.find(([key]) => text.startsWith(key, at + 1));
+    if (!entry) continue;
+    const [key, sharing] = entry, to = at + 1 + key.length;
+    // The longest words right before 的 that a dish of the list is called by.
+    for (let from = 0; from < at; from++) {
+      const dish = text.slice(from, at);
+      if (!free(from, to) || !rows.some(row => row.row.dish.includes(dish))
+        || sharing.some(row => row.keys.includes(dish) || row.row.label.includes(dish))) continue;
+      said.push({ from, to, rows: picked(key, sharing.filter(row => row.row.dish.includes(dish)), picks) });
+      break;
+    }
+  }
+  for (const [key, sharing] of index) {
+    for (let at = text.indexOf(key); at >= 0; at = text.indexOf(key, at + 1)) {
+      if (free(at, at + key.length)) said.push({ from: at, to: at + key.length, rows: picked(key, sharing, picks) });
+    }
+  }
+  return said;
+}
+/** The clause with the names that were read in it taken out, each left as a breath. */
+function without(text: string, said: readonly Named[]): string {
+  let rest = '', at = 0;
+  for (const name of [...said].sort((left, right) => left.from - right.from)) { rest += `${text.slice(at, name.from)} `; at = name.to; }
+  return rest + text.slice(at);
+}
+/**
+ * The names of the rows a withdrawal is said of, when its clause names those rows and nothing else ("羊腩不要", "不要羊腩了",
+ * "别动萝卜", "羊腩和萝卜都不要", "土豆咖喱鸡的蒜不要", "不要第7行"), each with every row it may be (`namesSaid`). The names
+ * are found one by one, not as the longest name of the clause (`findRows`): rows whose names are not of one length are all
+ * taken ("萝卜和鸡腿肉都不要"), and a word joining the names does not hide them. What is left of the clause once they are
+ * taken out must be a withdrawal said on its own, with nothing between the names but a word joining them. A name is not
+ * judged whole for this, because what is left decides: "萝卜叶不要" leaves 叶 and "别动香菇粉" leaves 粉.
  *
  * When what is left says something more, the clause points at rows and cannot be read whole: a row named whole next to
  * something that is not a row of the list ("萝卜和香菇粉不要"), or two rows inside one piece, which is a word joining them
  * that is not one of the joining words ("羊腩加萝卜不要"). Which rows are meant is not said then, and the sentence waits
  * for the cook (`UNREAD_WITHDRAWAL`). One name the list does not have, on its own, is still no row, and nothing waits.
  */
-const rowsWithdrawn = (clause: string, names: readonly (readonly [string, IndexedRow])[]): readonly IndexedRow[] | typeof UNREAD_WITHDRAWAL | undefined => {
+const rowsWithdrawn = (clause: string, index: NameIndex, rows: readonly IndexedRow[], picks: ReferencePicks): readonly (readonly IndexedRow[])[] | typeof UNREAD_WITHDRAWAL | undefined => {
   if (!WITHDRAWAL_WORD.test(clause)) return undefined;
-  const named = new Set<IndexedRow>();
-  let rest = clause;
-  for (const [key, row] of names) {
-    if (!rest.includes(key)) continue;
-    rest = rest.split(key).join(' ');
-    named.add(row);
-  }
-  if (!named.size) return undefined;
-  if (bareWithdrawal(rest.replace(JOINED_NAMES, ' '))) return [...named];
+  const named = namesSaid(clause, index, rows, picks).filter(name => name.rows.length);
+  if (!named.length) return undefined;
+  if (bareWithdrawal(without(clause, named).replace(JOINED_NAMES, ' '))) return named.map(name => name.rows);
   let whole = 0, other = 0;
-  for (const piece of clause.replace(JOINED_NAMES, '\u0000').split('\u0000')) {
-    const found = new Set<IndexedRow>();
-    let left = piece;
-    for (const [key, row] of names) if (left.includes(key)) { left = left.split(key).join(' '); found.add(row); }
-    if (found.size > 1) return UNREAD_WITHDRAWAL;
+  for (const piece of clause.split(JOINED_NAMES)) {
+    const found = namesSaid(piece, index, rows, picks).filter(name => name.rows.length);
+    if (new Set(found.map(name => name.rows.map(entry => entry.row.ingredientRef).join(' '))).size > 1) return UNREAD_WITHDRAWAL;
+    const left = without(piece, found);
     if (!left.trim() || bareWithdrawal(left)) whole++;
     else other++;
   }
   return whole && other ? UNREAD_WITHDRAWAL : undefined;
 };
 /**
- * What a clause that takes back is said of: the rows it names; every request made, or the whole draft; the one request
- * that asked for the amount it says again; or the request made right before it.
+ * What a clause that takes back is said of: the rows it names, each name with every row it may be; every request made, or
+ * the whole draft; the one request that asked for the amount it says again; or the request made right before it.
  */
-type Withdrawal = { of: 'rows'; rows: readonly IndexedRow[] } | { of: 'all' } | { of: 'amount'; quantity: Quantity } | { of: 'last' };
+type Withdrawal = { of: 'rows'; names: readonly (readonly IndexedRow[])[] } | { of: 'all' } | { of: 'amount'; quantity: Quantity } | { of: 'last' };
 const RECIPE_LANE = /每份|每一份|每人|每个|净料|出成/u;
 const ORIGINAL_LANE = /片子里|视频中|视频里|原片|原方|原配方|配方里|配方中|菜谱里|菜谱中/u;
 /** A purchase instruction or a purchase status said of a row: never what this list refers to. */
@@ -701,9 +748,10 @@ const FILLER_START = new RegExp(`^(?:${FILLER_WORDS})+`, 'u');
 /**
  * What may stand after a name in what is left of a clause: the particle of a phrase ("羊腩的参考量"), a pointing word
  * ("羊腩那个"), the row spoken of again as "it" ("羊腩把它的参考量…"), an adverb, a softening of more than one character
- * ("羊腩暂时不要…", "羊腩等一会儿再…"), or a refusal ("羊腩先", "羊腩先别"). Anything else is the rest of a longer name.
+ * ("羊腩暂时不要…", "羊腩等一会儿再…"), or a refusal and the 了 it ends with ("羊腩先", "羊腩先别", "羊腩不要参考了"). Anything
+ * else is the rest of a longer name.
  */
-const TRAILING = /(?:的话|这里|这边|(?:这|那)一?[行条个]|暂时|暂且|现在|等一会儿|等会儿|等一下|这会儿|[的呀哦嗯啦嘛哈吧啊呢要先暂都也再还就不别用要必无没改动词来备称放记填是为都把将它])+$/u;
+const TRAILING = /(?:的话|这里|这边|(?:这|那)一?[行条个]|暂时|暂且|现在|等一会儿|等会儿|等一下|这会儿|[的呀哦嗯啦嘛哈吧啊呢要先暂都也再还就不别用要必无没改动词来备称放记填是为都把将它了])+$/u;
 /**
  * Whether the name found is only part of a longer name the cook said: "黑胡椒盐" is not the row 盐, and "萝卜叶" is not
  * the row 萝卜. What stands before the name must be nothing, a pointing word or a filler, or the dish it is spoken of
@@ -817,11 +865,13 @@ function readScope(text: string, selection: ShoppingSelection[]): Scope {
   for (const [pattern, meal] of SPOKEN_MEALS) if (rest.match(pattern)) meals.add(meal);
   return scopeOf(dates, meals, selection, mismatch, unsettled);
 }
-/** The clause with its row number, dates, weekdays, meals and "this list" words removed: only an amount is left to read. */
 /** Stands where a date, a weekday, a meal or "this list" was taken out of a clause, so the particle after it can go with it. */
 const BLANKED = '\u0000';
-function blankScope(text: string): string {
-  let rest = text.replace(ROW_NUMBER, ' ');
+/** The clause with its row number, dates, weekdays, meals and "this list" words removed: only an amount is left to read. */
+function blankScope(text: string): string { return blankScopeWords(text.replace(ROW_NUMBER, ' ')); }
+/** The clause with its dates, weekdays, meals and "this list" words removed, its row numbers left where they stand. */
+function blankScopeWords(text: string): string {
+  let rest = text;
   for (const [pattern] of SPOKEN_DATES) rest = rest.replace(pattern, BLANKED);
   // A day of another week, a plain weekday, or "tomorrow" cannot be read as an amount: the digit inside 下周二 or 周二 is part of the day.
   rest = rest.replace(EVERY_WEEKDAY, BLANKED).replace(WEEK_SHIFT, BLANKED).replace(WEEKDAY, BLANKED).replace(new RegExp(RELATIVE_DAY.source, 'gu'), BLANKED);
@@ -931,9 +981,26 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
   const stored = new Map(context.stored.items.map(item => [item.ingredientRef, item.reference ?? null]));
   const usesFor = (ref: Id): ReferenceUse[] => own(context.uses, ref) ?? [];
   const rows: IndexedRow[] = template.items.map(row => { const keys = rowKeys(row.label); return { row, keys, refusals: refusalsOf(keys) }; });
-  // Every name the list has, the longest first, by which the rows a withdrawal names are found.
-  const names = rows.flatMap(row => row.keys.map(key => [key, row] as const)).sort((left, right) => right[0].length - left[0].length);
+  // Every name the list has with every row that has it, the longest first, by which the rows a withdrawal names are found.
+  const sharing = new Map<string, IndexedRow[]>();
+  for (const row of rows) for (const key of row.keys) { const named = sharing.get(key); if (named) named.push(row); else sharing.set(key, [row]); }
+  const nameIndex: NameIndex = [...sharing].sort((left, right) => right[0].length - left[0].length);
   const changes: ReferenceChange[] = [], notes: ReferenceNote[] = [];
+  /**
+   * The row a clause that takes back is said of, among the rows its name may be, and the requests of this draft it takes
+   * back. A name of one row is that row, with every request made of it. A name several rows share is the one of them this
+   * draft asked for ("土豆咖喱鸡的蒜参考三公斤，蒜不要" takes back the curry's garlic, and names no other garlic as kept), a
+   * request that said the name and still waits for its row included. With requests of more than one of them it is not said
+   * which is meant (`undefined`): nothing is taken back on a guess. With none, nothing is taken back and no row is named.
+   */
+  const settle = (named: readonly IndexedRow[]): { ingredientRef?: Id; asked: ReferenceChange[] } | undefined => {
+    const refs = new Set(named.map(entry => entry.row.ingredientRef));
+    const asked = changes.filter(change => change.ingredientRef ? refs.has(change.ingredientRef)
+      : refs.size > 1 && !!change.candidates?.length && change.candidates.every(candidate => refs.has(candidate.ingredientRef)));
+    if (new Set<unknown>(asked.map(change => change.ingredientRef || change)).size > 1) return undefined;
+    const ingredientRef = refs.size === 1 ? named[0]!.row.ingredientRef : asked[0]?.ingredientRef;
+    return { ...(ingredientRef ? { ingredientRef } : {}), asked };
+  };
   const cancelNote = (quote: string): void => { if (!notes.some(note => note.code === 'cancel')) notes.push({ code: 'cancel', quote }); };
   const selection = template.basis.selection;
   // With no date and no meal named, a clause is about the whole list.
@@ -1048,28 +1115,45 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       const plain = unnamedRefusal && !part.match(REQUEST_WORDS) && !CLEAR.test(part) && !KEEP.test(part);
       const again = refused?.length === 1 ? refused[0] : plain && amount.kind === 'number' ? readAmount(amount).quantity : undefined;
       const said = pointed === part ? (!wantsAmount && !refusing ? part : undefined) : (!clear ? pointed : undefined);
-      const ofRows = said === undefined ? undefined : rowsWithdrawn(said, names);
+      // A date, a meal or "这次" said with it only says when the row is used ("午餐羊腩不要", "十二月十四日午餐的羊腩不要"): a
+      // reference is one for the whole row, so the withdrawal is read without them.
+      const heard = said === undefined ? undefined : blankScopeWords(said);
+      const ofRows = heard === undefined ? undefined : rowsWithdrawn(heard, nameIndex, rows, picks);
+      const bare = heard !== undefined && bareWithdrawal(heard);
+      // Said on its own with a day or a meal that is not the whole list ("午餐不要" of a list of lunch and dinner, "明天不要"),
+      // it may be said of a request other than the one right before it: which is meant is not said.
+      const partly = bare && own.spoken && (scope.mismatch || !selection.every(slot => scope.covers(slot.date, slot.mealType)));
       const withdrawal: Withdrawal | undefined = again ? { of: 'amount', quantity: again }
-        : ofRows && ofRows !== UNREAD_WITHDRAWAL ? { of: 'rows', rows: ofRows }
-        : said !== undefined && bareWithdrawal(said) ? (WITHDRAWAL_ALL.test(part) || WITHDRAWAL_EVERY.test(part) ? { of: 'all' }
+        : ofRows && ofRows !== UNREAD_WITHDRAWAL ? { of: 'rows', names: ofRows }
+        : bare && !partly ? (WITHDRAWAL_ALL.test(part) || WITHDRAWAL_EVERY.test(part) ? { of: 'all' }
           : amountSaidAlone ? { of: 'amount', quantity: amountSaidAlone } : { of: 'last' })
         : undefined;
-      // A withdrawal that points at rows of the list and cannot be read whole ("萝卜和香菇粉不要", "羊腩加萝卜不要"), or that
-      // takes back two amounts in one clause ("不要五公斤不要三公斤"): which are meant is not said, and nothing of the draft
-      // is confirmed on a guess. With nothing asked there is nothing it could take back wrongly, so nothing waits.
-      if (ofRows === UNREAD_WITHDRAWAL || (refused && new Set(refused.map(canonical)).size > 1)) {
+      // A withdrawal that points at rows of the list and cannot be read whole ("萝卜和香菇粉不要", "羊腩加萝卜不要"), that
+      // takes back two amounts in one clause ("不要五公斤不要三公斤"), or that is said on its own of part of the list: which
+      // are meant is not said, and nothing of the draft is confirmed on a guess. With nothing asked there is nothing it could
+      // take back wrongly, so nothing waits.
+      if (ofRows === UNREAD_WITHDRAWAL || partly || (refused && new Set(refused.map(canonical)).size > 1)) {
         if (changes.length) waitsForCook = true;
         target = undefined;
         continue;
       }
       if (withdrawal) {
         // Said of rows ("羊腩五公斤，羊腩不要", "羊腩五公斤，萝卜不要"): their requests are taken back and the rows named as
-        // kept, whatever else was asked: the rows are said, so nothing is guessed. Said of every request ("都不要了") or of
-        // the whole draft ("取消"), it is as "算了".
+        // kept, whatever else was asked: the rows are said, so nothing is guessed. A name several rows share is the one of
+        // them this draft asked for (`settle`); asked of more than one of them, it is not said which, nothing of the clause
+        // is taken back, and the sentence waits for the cook. Said of every request ("都不要了") or of the whole draft
+        // ("取消"), it is as "算了".
         if (withdrawal.of === 'rows') {
-          const kept = new Set(withdrawal.rows.map(entry => entry.row.ingredientRef));
-          for (let index = changes.length - 1; index >= 0; index--) if (kept.has(changes[index]!.ingredientRef)) changes.splice(index, 1);
-          for (const ingredientRef of kept) notes.push({ code: 'keep', ingredientRef, quote });
+          const settled = withdrawal.names.map(settle);
+          if (settled.every((entry): entry is NonNullable<typeof entry> => !!entry)) {
+            const kept = new Set<string>();
+            for (const { ingredientRef, asked } of settled) {
+              for (const change of asked) if (changes.includes(change)) changes.splice(changes.indexOf(change), 1);
+              if (kept.has(ingredientRef ?? '')) continue;
+              kept.add(ingredientRef ?? '');
+              notes.push({ code: 'keep', ...(ingredientRef ? { ingredientRef } : {}), quote });
+            }
+          } else if (changes.length) waitsForCook = true;
           stranger = undefined;
         } else if (withdrawal.of === 'all') {
           changes.splice(0);
@@ -1096,15 +1180,20 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
         continue;
       }
       if (((KEEP.test(part) && !CLEAR.test(part)) || refusing) && (!wantsAmount || refusing)) {
-        // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too.
-        // It is not what a bare amount after it is for either.
-        const kept = hit && hit.hits.length === 1 ? hit.hits[0]!.row.ingredientRef : undefined;
-        for (let index = changes.length - 1; index >= 0; index--) if (kept && changes[index]!.ingredientRef === kept) changes.splice(index, 1);
+        // "萝卜先不改": nothing is asked of this row, and an earlier request for it in this draft is withdrawn too. A name
+        // several rows share is settled against the draft as a withdrawal's is ("蒜先别清除", "蒜不要三公斤"); asked of more
+        // than one of them, nothing is taken back and the sentence waits. It is not what a bare amount after it is for either.
+        const taken = hit ? settle(hit.hits) : { asked: [] as ReferenceChange[] };
+        target = undefined;
+        if (!taken) {
+          if (changes.length) waitsForCook = true;
+          continue;
+        }
+        for (const change of taken.asked) changes.splice(changes.indexOf(change), 1);
         // A refusal of an amount in a shape that is read by none of the above ("不要五公斤和三公斤"), naming no row and no
         // action: it is not said which request it takes back, and none is left ready on a guess.
-        if (kept === undefined && plain && wantsAmount && amount.kind !== 'vague' && changes.length) waitsForCook = true;
-        notes.push({ code: 'keep', ...(kept ? { ingredientRef: kept } : {}), quote });
-        target = undefined;
+        if (!taken.ingredientRef && plain && wantsAmount && amount.kind !== 'vague' && changes.length) waitsForCook = true;
+        notes.push({ code: 'keep', ...(taken.ingredientRef ? { ingredientRef: taken.ingredientRef } : {}), quote });
         continue;
       }
       if (!wantsAmount && !clear) {
