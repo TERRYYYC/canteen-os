@@ -1114,7 +1114,9 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       // In words that are none of the shapes the amounts refused are read by, with no word of request or of an action: the refusal still says again an amount, and it is judged against the draft all the same.
       const plain = unnamedRefusal && !part.match(REQUEST_WORDS) && !CLEAR.test(part) && !KEEP.test(part);
       const again = refused?.length === 1 ? refused[0] : plain && amount.kind === 'number' ? readAmount(amount).quantity : undefined;
-      const said = pointed === part ? (!wantsAmount && !refusing ? part : undefined) : (!clear ? pointed : undefined);
+      // A withdrawal of rows said by their numbers ("第7行和第8行都不要"): the digits of a second number are no amount asked.
+      const numbered = (part.match(ROW_NUMBERS)?.length ?? 0) > 1 && WITHDRAWAL_WORD.test(part);
+      const said = numbered ? part : pointed === part ? (!wantsAmount && !refusing ? part : undefined) : (!clear ? pointed : undefined);
       // A date, a meal or "这次" said with it only says when the row is used ("午餐羊腩不要", "十二月十四日午餐的羊腩不要"): a
       // reference is one for the whole row, so the withdrawal is read without them.
       const heard = said === undefined ? undefined : blankScopeWords(said);

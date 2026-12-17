@@ -936,6 +936,10 @@ test("Sol's eighth review: a withdrawal is said of the row it names, read as a r
     // Said with the row picked for the name, or by the row's number on either side of the withdrawal: that row's request is taken back.
     assert.deepEqual(read('土豆咖喱鸡的蒜参考三公斤，蒜不要',{蒜:curry}),curryTakenBack,`${order}: picked`);
     for(const text of [`第${curry}行参考五公斤，不要第${curry}行`,`第${curry}行参考五公斤，第${curry}行不要`])assert.deepEqual(read(text),curryTakenBack,`${order}: ${text}`);
+    // Two rows said by their numbers in one withdrawal: both are taken back, and a request of a third row stands.
+    const lambRow=template.items.find(item=>item.ingredientRef===lambGarlic).row;
+    assert.deepEqual(read(`第${lambRow}行参考两公斤，第${curry}行参考三公斤，羊腩一公斤，第${lambRow}行和第${curry}行都不要`),
+      {ready:true,changes:[['lamb','ready',[],{value:1,unit:'kg'}]],notes:[['keep','lamb garlic'],['keep','curry garlic']]},`${order}: two row numbers`);
     // Said with its dish, after the withdrawal or before it: only that dish's garlic is taken back, and the other dish's request stands ready.
     for(const text of ['古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，土豆咖喱鸡的蒜不要','古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，不要土豆咖喱鸡的蒜'])
       assert.deepEqual(read(text),{ready:true,changes:[['lamb garlic','ready',[],{value:2,unit:'kg'}]],notes:[['keep','curry garlic']]},`${order}: ${text}`);
