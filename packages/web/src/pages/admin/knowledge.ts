@@ -16,7 +16,7 @@ import { words, button, field, input, select, multilingual, recipeLanguage, sect
 import { fresh, editable, dirty, pending, validate, removeStep, saveBody, canteenFormat, perServing, servingsHeld, type Draft } from './knowledge/model';
 import { originalLine, unknownsPanel } from './knowledge/canteen';
 import { mediaEditor, readonlyDetail, type MediaView } from './knowledge/media';
-import {workflowPanel,kitchenFields,workflowBlocked,syncWorkflow} from './knowledge/adoption';
+import {workflowPanel,kitchenFields,workflowBlocked,syncWorkflow,bindingBadge} from './knowledge/adoption';
 import {contractErrorText} from '../../admin/kit';
 import { sourceIllustrationPanel, syncSourceIllustrationLinks } from './knowledge/source-illustrations';
 
@@ -85,6 +85,13 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
       root.append(h('a',{class:'kb-link',href:href('inbox')},t('管理个人收藏','Manage personal favorites','Керувати особистим обраним')));
     }
     await renderList(root,ctx,active,catalogSearch);
+    return;
+  }
+  // ADR-0013 §6 (05): proposed standard-ingredient mappings wait for a chef or admin to adopt them in one go.
+  if (rest === 'mappings') {
+    ctx.setReloadCoverage?.('read-only');
+    const { renderMappings } = await import('./knowledge/mappings.js');
+    if (active()) await renderMappings(root, ctx, active);
     return;
   }
   const historical=/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/revisions\/([1-9][0-9]*)$/.exec(rest);
@@ -221,10 +228,11 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, s
   }
   const form = shared
     ? h('form', { class: 'kb-catalog-search kb-catalog-all' }, field(searchLabel, search), tagField, submit,
-        h('a', { class: 'kb-link', href: href('new') }, t('＋ 新建菜谱', '＋ New recipe', '＋ Новий рецепт')))
+        h('a', { class: 'kb-link', href: href('new') }, t('＋ 新建菜谱', '＋ New recipe', '＋ Новий рецепт')),
+        canAccessFavorites() ? h('a', { class: 'kb-link', href: href('mappings'), 'data-testid': 'mappings-link' }, t('标准食材映射待采纳', 'Ingredient mappings to adopt', 'Зіставлення на схвалення')) : null)
     : h('form', { class: 'kb-panel' }, h('div', { class: 'kb-grid' }, field(searchLabel, search), tagField), submit);
   form.addEventListener('submit', event => { event.preventDefault(); void load(true); });
-  if (!shared) root.append(h('div', { class: 'kb-header' }, h('h2', {}, title), h('a', { class: 'kb-link', href: href('inbox') }, t('收藏收件箱', 'Favorites inbox', 'Вхідні обраного')), h('a', { class: 'kb-link', href: href('new') }, t('＋ 收藏新做法', '＋ New recipe', '＋ Новий рецепт'))),
+  if (!shared) root.append(h('div', { class: 'kb-header' }, h('h2', {}, title), h('a', { class: 'kb-link', href: href('inbox') }, t('收藏收件箱', 'Favorites inbox', 'Вхідні обраного')), h('a', { class: 'kb-link', href: href('new') }, t('＋ 收藏新做法', '＋ New recipe', '＋ Новий рецепт')), h('a', { class: 'kb-link', href: href('mappings'), 'data-testid': 'mappings-link' }, t('标准食材映射待采纳', 'Ingredient mappings to adopt', 'Зіставлення на схвалення'))),
     h('p', { class: 'kb-muted' }, t('同一道菜可以收藏多款做法，每款独立保存。这里的修改不会自动替换已发布菜单中的版本。', 'Keep several versions of a dish as independent recipes. Edits here do not replace published menu versions.', 'Зберігайте різні способи приготування як окремі рецепти. Зміни тут не замінюють версії в опублікованому меню.')));
   if(candidates&&table)root.append(form,candidates.receipts,info,candidates.info,empty,table,more,candidates.more);
   else root.append(form, info, results, more);
@@ -553,7 +561,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       }, true, language);
       const kitchen = kitchenFields(draft, ctx, changed, index, undefined, language);
       if (!table) {
-        ingredients.append(h('div', { class: 'kb-row' }, h('strong', {}, `${index + 1}`), position, name, role, quantity, raw, prep, kitchen));
+        ingredients.append(h('div', { class: 'kb-row' }, h('strong', {}, `${index + 1}`), position, name, bindingBadge(draft, row, ctx), role, quantity, raw, prep, kitchen));
         return;
       }
       const original = h('span'), net = h('span');
@@ -586,7 +594,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       more.setAttribute('aria-controls', extras.id);
       reveal();
       const summary = h('tr', { class: 'kb-row' }, h('th', { scope: 'row' }, String(index + 1)),
-        h('td', { class: 'kb-ingredient-name' }, name), h('td', { class: 'kb-ingredient-role' }, role),
+        h('td', { class: 'kb-ingredient-name' }, name, bindingBadge(draft, row, ctx)), h('td', { class: 'kb-ingredient-role' }, role),
         h('td', { class: 'kb-original-qty', 'data-label': originalLabel }, original),
         h('td', { class: 'kb-net-qty', 'data-label': perLabel }, net),
         h('td', { class: 'kb-ingredient-prep', 'data-empty': !row.preparation }, prep),
@@ -629,5 +637,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     updateStatus();
   }
   draft.mount = root; draft.repaint = paint;
+  // After a decision recorded on the saved version (a clean draft only), take the saved recipe as it now is.
+  draft.refresh = async () => { if (!draft.detail) return; const response = await api.request<RecipeDetail>(`/recipes/${draft.detail.id}`); if (current()) adopt(response.data, response.etag); };
   paint();
 }

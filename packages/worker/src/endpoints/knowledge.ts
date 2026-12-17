@@ -1,7 +1,7 @@
 import type { Ctx } from "../context.js";
 import { BodyTooLarge, boundedBytes } from "../bounded-body.js";
 import { fail, HttpError } from "../http.js";
-import { restorePrivateFields, teamView, validateTeamRequest } from "./local-team-knowledge.js";
+import { restorePrivateFields, teamView, validateTeamRequest, withoutBindings } from "./local-team-knowledge.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
@@ -26,6 +26,8 @@ function targetPath(ctx: Ctx): string {
     : canonical === "/knowledge/recipes" ? new Map([["q", 200], ["tag", 100], ["cursor", 2000], ["limit", 3]])
       : sourceIllustrations ? new Map([["version", 16]])
       : canonical === "/knowledge/favorites/items" ? new Map([["folder", 200], ["state", 40], ["q", 200], ["scope", 6], ["cursor", 1000], ["limit", 3]])
+      : canonical === "/knowledge/kitchen/catalog" ? new Map([["cursor", 1000], ["limit", 3]])
+      : ctx.endpoint === "GET /knowledge/recipes/:id/revisions/:version/eligibility" ? new Map([["fingerprint", 64]])
       : ["/knowledge/ingredients", "/knowledge/techniques"].includes(canonical)
         ? new Map([["q", 200], ["cursor", 1000], ["limit", 3]]) : new Map<string, number>();
   const seen = new Set<string>();
@@ -104,7 +106,7 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
         }
         const snapshot = await boundedBytes(previous.body, RESPONSE_MAX_BYTES, controller.signal);
         body = restorePrivateFields(ctx, JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(snapshot)), version);
-      }
+      } else if (teamRecipe && ctx.endpoint === "POST /knowledge/recipes") body = withoutBindings(ctx);
       const upstream = await send(url, {
         method: ctx.request.method, headers, redirect: "manual", signal: controller.signal,
         ...(ctx.request.method === "GET" ? {} : { body }),

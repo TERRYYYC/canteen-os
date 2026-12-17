@@ -1,0 +1,140 @@
+{
+ "sampleVersion": "1",
+ "contract": "services/knowledge-base/docs/KITCHEN-CATALOG.md#转存回执",
+ "note": "Synthetic data from the real KB API (make-samples.mjs). recipeVersion = saved original; effectiveRecipeVersion = revision written in the same transfer transaction. Pin effectiveRecipeVersion; fall back to recipeVersion only when an old receipt lacks the field.",
+ "listSummary": {
+  "request": "GET /api/v1/favorites/items?state=needs_review",
+  "status": 200,
+  "candidateSummary": {
+   "candidateId": "ed948173-d3c0-4679-9c00-64f3f4756440",
+   "digest": "49ce206552e81408b99e5ddb3e867aae6bdb0af880f0f9b36a91c85bdde74d06",
+   "title": {
+    "zh": "合成样例·胡椒牛肉"
+   },
+   "status": "needs_review",
+   "ingredientCount": 2,
+   "stepCount": 1,
+   "illustrationCount": 0,
+   "thumbnailAssetId": null,
+   "unresolvedCount": 0
+  }
+ },
+ "firstSave": {
+  "request": {
+   "path": "POST /api/v1/favorites/candidates/ed948173-d3c0-4679-9c00-64f3f4756440/review",
+   "body": {
+    "decision": "approve",
+    "reviewer": "web",
+    "note": "",
+    "digest": "49ce206552e81408b99e5ddb3e867aae6bdb0af880f0f9b36a91c85bdde74d06"
+   }
+  },
+  "status": 200,
+  "receipt": {
+   "id": "ed948173-d3c0-4679-9c00-64f3f4756440",
+   "digest": "49ce206552e81408b99e5ddb3e867aae6bdb0af880f0f9b36a91c85bdde74d06",
+   "status": "approved",
+   "recipeId": "61567ae4-e29e-49fb-99f3-5d5e399bd348",
+   "recipeVersion": 1,
+   "effectiveRecipeVersion": 2
+  }
+ },
+ "editedWhileDisconnected": {
+  "currentVersion": 3
+ },
+ "retryAfterV3": {
+  "request": "same path and body as firstSave",
+  "status": 200,
+  "receipt": {
+   "id": "ed948173-d3c0-4679-9c00-64f3f4756440",
+   "digest": "49ce206552e81408b99e5ddb3e867aae6bdb0af880f0f9b36a91c85bdde74d06",
+   "status": "approved",
+   "recipeId": "61567ae4-e29e-49fb-99f3-5d5e399bd348",
+   "recipeVersion": 1,
+   "effectiveRecipeVersion": 2
+  }
+ },
+ "candidateGetAfterRetry": {
+  "request": "GET /api/v1/favorites/candidates/ed948173-d3c0-4679-9c00-64f3f4756440",
+  "status": 200,
+  "receipt": {
+   "id": "ed948173-d3c0-4679-9c00-64f3f4756440",
+   "digest": "49ce206552e81408b99e5ddb3e867aae6bdb0af880f0f9b36a91c85bdde74d06",
+   "status": "approved",
+   "recipeId": "61567ae4-e29e-49fb-99f3-5d5e399bd348",
+   "recipeVersion": 1,
+   "effectiveRecipeVersion": 2
+  }
+ },
+ "pinRequest": {
+  "path": "POST /knowledge-materializations/recipes/61567ae4-e29e-49fb-99f3-5d5e399bd348",
+  "body": {
+   "recipeVersion": 2
+  }
+ },
+ "noClassification": {
+  "status": 200,
+  "receipt": {
+   "id": "23e5ca5d-23f6-40f2-852b-d40e8c7ca912",
+   "digest": "845c54953365bfce9b9abe29e080e88bd5051fc80dacabc1f9d5d3d195c741ea",
+   "status": "approved",
+   "recipeId": "341efdb7-7045-472e-b2e1-32241c15d27a",
+   "recipeVersion": 1,
+   "effectiveRecipeVersion": 1
+  }
+ },
+ "supersededBeforeFirstSave": {
+  "status": 409,
+  "body": {
+   "error": {
+    "code": "CANDIDATE_SUPERSEDED",
+    "message": "这条做法已有新版本，请重新选择后再保存。",
+    "details": {
+     "currentCandidateId": "cb99fdcb-3a2d-45d7-882a-5f7fa3b89803",
+     "currentDigest": "e0e91afb3e7e0ef069dde7a96aa47e218c5c11cd838ef8ce006fbd92f783b88d"
+    }
+   }
+  }
+ },
+ "digestMismatch": {
+  "status": 409,
+  "body": {
+   "error": {
+    "code": "CANDIDATE_DIGEST_MISMATCH",
+    "message": "所选版本与候选不符，请重新选择后再保存。",
+    "details": {
+     "currentDigest": "e0e91afb3e7e0ef069dde7a96aa47e218c5c11cd838ef8ce006fbd92f783b88d"
+    }
+   }
+  }
+ },
+ "macPurchaseProjection": {
+  "note": "packages/worker teamView for the approved Mac purchase account; nothing else from the private candidate passes.",
+  "listSummary": {
+   "candidateId": "ed948173-d3c0-4679-9c00-64f3f4756440",
+   "digest": "49ce206552e81408b99e5ddb3e867aae6bdb0af880f0f9b36a91c85bdde74d06",
+   "title": {
+    "zh": "合成样例·胡椒牛肉"
+   },
+   "status": "needs_review",
+   "ingredientCount": 2,
+   "stepCount": 1
+  },
+  "candidateGet": {
+   "id": "ed948173-d3c0-4679-9c00-64f3f4756440",
+   "digest": "49ce206552e81408b99e5ddb3e867aae6bdb0af880f0f9b36a91c85bdde74d06",
+   "status": "approved",
+   "recipeId": "61567ae4-e29e-49fb-99f3-5d5e399bd348",
+   "recipeVersion": 1,
+   "effectiveRecipeVersion": 2
+  },
+  "reviewReceipt": {
+   "id": "ed948173-d3c0-4679-9c00-64f3f4756440",
+   "digest": "49ce206552e81408b99e5ddb3e867aae6bdb0af880f0f9b36a91c85bdde74d06",
+   "status": "approved",
+   "recipeId": "61567ae4-e29e-49fb-99f3-5d5e399bd348",
+   "recipeVersion": 1,
+   "effectiveRecipeVersion": 2
+  }
+ }
+}

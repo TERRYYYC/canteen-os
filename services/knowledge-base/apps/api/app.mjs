@@ -10,6 +10,7 @@ import { Repository } from './repository.mjs';
 import { StandardIngredients, ingredientBody } from './standard-ingredients.mjs';
 import { StandardTechniques, techniqueBody } from './standard-techniques.mjs';
 import { RecipeAdoption } from './recipe-adoption.mjs';
+import { KitchenCatalog } from './kitchen-catalog.mjs';
 import { FavoritesRepository, prepareFavorites } from './favorites.mjs';
 import { fail, handleError } from './errors.mjs';
 import { recipeBody, sourceBody, externalBody, rightsBody, writeHeaders, uuid, listQuery, knowledgeQuery, objectBody, sendsUnknowns } from './validation.mjs';
@@ -54,6 +55,8 @@ export async function buildApp(input = {}) {
   const standardIngredients = new StandardIngredients(repository);
   const standardTechniques = new StandardTechniques(repository);
   const adoption = new RecipeAdoption(repository, standardIngredients, standardTechniques);
+  const kitchen = new KitchenCatalog(repository, standardIngredients);
+  repository.afterRecipeWrite = info => kitchen.recordHumanBindings(info);
   const app = Fastify({ logger: input.logger ?? false, trustProxy: false, bodyLimit: 4 * 1024 * 1024, logController: new LogController({ disableRequestLogging: true }) });
   app.decorate('kbConfig', config);
   app.addHook('onClose', async () => { database.db.close(); });
@@ -71,7 +74,7 @@ export async function buildApp(input = {}) {
       fail(403, 'CLIENT_HEADER_REQUIRED', '写入请求需要有效客户端标记。');
     }
   });
-  const favorites = new FavoritesRepository(database.db, repository);
+  const favorites = new FavoritesRepository(database.db, repository, kitchen);
   try {
     await app.register(multipart, { limits: { fileSize: MAX_IMAGE_BYTES, files: 1, fields: 0, parts: 1 } });
     app.options('/api/v1/*', async (_request, reply) => reply
@@ -105,6 +108,37 @@ export async function buildApp(input = {}) {
     });
     app.post('/api/v1/favorites/candidates/:id/review', async request => favorites.review(uuid(request.params.id),request.body));
     app.post('/api/v1/favorites/items/:id/classify', async request => favorites.classify(uuid(request.params.id),request.body));
+    // Kitchen catalog (ADR-0013 §2): shared locator, AI batches, dish classes for weekly planning.
+    app.get('/api/v1/kitchen/subjects', async request => kitchen.subjects(request.query));
+    app.get('/api/v1/kitchen/registry', async () => kitchen.registry());
+    app.post('/api/v1/kitchen/batches', async (request, reply) => {
+      // X-KB-Replay-Only: 1 asks for an earlier receipt by request key and never applies anything (resuming old plans).
+      const result = kitchen.applyBatch({ path: '/api/v1/kitchen/batches', headers: { ...writeHeaders(request, false), replayOnly: request.headers['x-kb-replay-only'] === '1' }, body: request.body });
+      return reply.code(result.status).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
+    });
+    app.get('/api/v1/kitchen/batches/:id', async request => kitchen.batch(uuid(request.params.id)));
+    app.get('/api/v1/kitchen/catalog', async request => kitchen.catalog(request.query));
+    app.get('/api/v1/kitchen/report', async () => kitchen.report());
+    app.get('/api/v1/kitchen/proposals', async request => kitchen.proposals(request.query));
+    app.post('/api/v1/kitchen/adoptions', async (request, reply) => {
+      const result = kitchen.adopt(request.body, writeHeaders(request, false), '/api/v1/kitchen/adoptions');
+      return reply.code(result.status).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
+    });
+    app.post('/api/v1/recipes/:id/ingredient-decisions', async (request, reply) => {
+      const id = uuid(request.params.id);
+      const result = kitchen.decide(id, request.body, writeHeaders(request, true), `/api/v1/recipes/${id}/ingredient-decisions`);
+      return reply.code(result.status).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
+    });
+    app.get('/api/v1/recipes/:id/revisions/:version/eligibility', async request => kitchen.versionEligibility(uuid(request.params.id), revisionVersion(request.params.version), request.query));
+    app.get('/api/v1/recipes/:id/classification', async (request, reply) => {
+      const view = kitchen.classification(uuid(request.params.id));
+      return reply.header('ETag', `"v${view.version}"`).send(view);
+    });
+    app.put('/api/v1/recipes/:id/classification', async (request, reply) => {
+      const id = uuid(request.params.id);
+      const result = kitchen.setHuman(id, request.body, writeHeaders(request, true), `/api/v1/recipes/${id}/classification`);
+      return reply.code(result.status).header('ETag', `"v${result.body.version}"`).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
+    });
     app.get('/api/v1/recipes', async request => repository.list(listQuery(request.query)));
     for (const kind of ['ingredients', 'techniques']) app.get(`/api/v1/${kind}`, async request => repository.knowledgeList(kind, knowledgeQuery(kind, request.query)));
     app.get('/api/v1/ingredients/:id', async (request, reply) => {

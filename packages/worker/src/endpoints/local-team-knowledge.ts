@@ -43,11 +43,14 @@ export function teamView(endpoint: string, value: unknown, ok: boolean): unknown
     case "GET /knowledge/favorites/items":
       return { items: items(row => ({
         douyinUrl: favoriteDouyinUrl(fields(row)),
-        candidateSummary: pick(fields(row).candidateSummary, "candidateId", "title", "status", "ingredientCount", "stepCount"),
+        // digest names the exact version a person selects; a save checks it is still the latest (ADR-0013 §6).
+        candidateSummary: pick(fields(row).candidateSummary, "candidateId", "digest", "title", "status", "ingredientCount", "stepCount"),
       })), nextCursor: data.nextCursor };
     case "GET /knowledge/favorites/candidates/:id":
     case "POST /knowledge/favorites/candidates/:id/review":
-      return { ...pick(data, "id", "status", "recipeId", "recipeVersion"), recipe: recipe(data.recipe) };
+      // recipeVersion is the saved original, effectiveRecipeVersion the classified revision written in the same
+      // transaction; plans pin the effective one. Nothing else from the private candidate passes through.
+      return { ...pick(data, "id", "digest", "status", "recipeId", "recipeVersion", "effectiveRecipeVersion"), recipe: recipe(data.recipe) };
     default:
       throw fail("forbidden");
   }
@@ -92,6 +95,14 @@ function remainingNotes(notes: unknown[], ingredients: Set<unknown>, steps: Set<
   return result;
 }
 
+// A recipe the Mac purchase account creates starts without standard-ingredient bindings: binding is a chef or admin's
+// choice or an adopted rule (ADR-0013 §6, bc59641; Sol's review of d62bdb2, finding 3). Everything else goes through.
+export function withoutBindings(ctx: Ctx): string {
+  const body = fields(ctx.body);
+  const ingredients = Array.isArray(body.ingredients) ? body.ingredients.map(value => { const { ingredientId: _ignored, ...row } = fields(value); return row; }) : body.ingredients;
+  return JSON.stringify(ingredients === undefined ? body : { ...body, ingredients });
+}
+
 // The editor cannot round-trip fields that it never saw. Reattach those fields
 // from its immutable baseline so that retries recreate the identical write, even
 // if a more recent edit has already advanced the current revision.
@@ -109,7 +120,15 @@ export function restorePrivateFields(ctx: Ctx, value: unknown, version: number):
     // Match removeStep in the full editor. Preserve the asset and any video clip.
     return stepId !== undefined && !steps.has(stepId) ? { ...asset, role:"reference" } : value;
   });
-  const restored = { ...body, sources:saved.sources, assets };
+  // A Mac purchase account edits recipes but never their standard-ingredient bindings (ADR-0013 §6, bc59641): each
+  // row keeps the binding of the revision it edited, so a client that drops the field cannot drop a binding either.
+  const bindings = new Map((Array.isArray(saved.ingredients) ? saved.ingredients : []).map(value => [fields(value).id, fields(value).ingredientId]));
+  const ingredients = Array.isArray(body.ingredients) ? body.ingredients.map(value => {
+    const { ingredientId: _ignored, ...row } = fields(value);
+    const kept = bindings.get(row.id);
+    return kept === undefined ? row : { ...row, ingredientId: kept };
+  }) : body.ingredients;
+  const restored = { ...body, ...(ingredients === undefined ? {} : { ingredients }), sources:saved.sources, assets };
   if (saved.unknowns === undefined) return JSON.stringify(restored);
   if (!Array.isArray(saved.unknowns)) throw fail("upstream_error");
   // An explicit [] is required when the last attached note leaves this version.

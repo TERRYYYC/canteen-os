@@ -43,7 +43,7 @@ test('all knowledge routes require Bearer; source and image bytes stay chef-priv
     for (const role of [null, 'buyer', 'chef', 'admin']) {
       const f = fixture();
       const response = await send(f, method, path, { ...request, role });
-      const privateRecipe = template.startsWith('/knowledge/recipes');
+      const privateRecipe = template.startsWith('/knowledge/recipes') || template.startsWith('/knowledge/kitchen');
       const expected = role === null ? 401 : role === 'buyer' && (method !== 'GET' || path.startsWith('/knowledge/favorites') || privateRecipe || template === '/knowledge/assets/:id/content') ? 403 : method === 'POST' ? 201 : 200;
       assert.equal(response.status, expected, `${role} ${method} ${path}: ${await response.text()}`);
       assert.equal(f.seen.length, expected < 400 ? 1 : 0);
@@ -363,6 +363,28 @@ test('Mac team can find and save recipe drafts without opening private favorites
   assert.doesNotMatch(JSON.stringify(saved),/PRIVATE/);
 });
 
+test('Mac team receives the selected version and both receipt versions, and nothing private (ADR-0013 §6)',async()=>{
+  const digest='d'.repeat(64);
+  const summary={candidateId:id,digest,title:{zh:'白菜'},status:'needs_review',ingredientCount:2,stepCount:1};
+  const item={id,cardAlt:'PRIVATE',candidateSummary:{...summary,thumbnailAssetId:'PRIVATE',unresolvedCount:9}};
+  const candidate={id,digest,status:'needs_review',sourceItemId:'PRIVATE',captureId:'PRIVATE',recipe:{title:{zh:'白菜'},sources:[],assets:[]},
+    fieldEvidence:{quote:'PRIVATE'},unresolved:['PRIVATE'],illustrations:[{url:'PRIVATE'}]};
+  const approved={...candidate,status:'approved',reviewer:'PRIVATE',reviewNote:'PRIVATE',recipeId:id,recipeVersion:1,effectiveRecipeVersion:2};
+  const f=fixture(async req=>asJson(req.url.includes('/items?')?{items:[item],nextCursor:null}:req.method==='POST'?approved:candidate),{LOCAL_REPOSITORY:{}});
+  const buyer={role:'buyer'};
+  const list=await (await send(f,'GET','/knowledge/favorites/items?state=needs_review',buyer)).json();
+  assert.deepEqual(list.items[0].candidateSummary,summary);
+  const path='/knowledge/favorites/candidates/'+id;
+  const detail=await (await send(f,'GET',path,buyer)).json();
+  assert.deepEqual([detail.id,detail.digest,detail.status],[id,digest,'needs_review']);
+  const reply=await send(f,'POST',path+'/review',{...buyer,body:{decision:'approve',reviewer:'web',note:'',digest}});
+  assert.equal(reply.status,200);
+  const saved=await reply.json();
+  assert.deepEqual([saved.recipeId,saved.recipeVersion,saved.effectiveRecipeVersion,saved.digest],[id,1,2,digest]);
+  assert.equal(JSON.parse(await f.seen.at(-1).text()).digest,digest,'the selected version reaches the KB check');
+  for(const value of [list,detail,saved])assert.doesNotMatch(JSON.stringify(value),/PRIVATE/);
+});
+
 test('Mac recipe edits preserve exactly the hidden records from If-Match, including on replay',async()=>{
   const recipe={title:{zh:'白菜'},ingredients:[],steps:[],recipeFormatVersion:'3',assets:[{assetId:'PRIVATE'}],
     sources:[{sourceId:'PRIVATE',evidence:{text:'PRIVATE'}}],unknowns:[{kind:'other',text:'PRIVATE'}]};
@@ -389,6 +411,18 @@ test('Mac recipe edits preserve exactly the hidden records from If-Match, includ
   assert.equal((await send(f,'PUT',path,{...buyer,headers,body:{sources:[{sourceId:id}]}})).status,403);
   assert.equal((await send(f,'POST','/knowledge/recipes',{...buyer,body:{assets:[{assetId:id}]}})).status,403);
   assert.equal((await send(f,'POST',path+'/archive',{...buyer,body:{}})).status,403);
+});
+
+test('Mac purchase edits never change standard-ingredient bindings, and never drop them (ADR-0013 §6)',async()=>{
+  const kept='00000000-0000-4000-8000-00000000000a',other='00000000-0000-4000-8000-00000000000b',fresh='00000000-0000-4000-8000-00000000000c';
+  const pepper='11111111-1111-4111-8111-111111111111',forged='22222222-2222-4222-8222-222222222222';
+  const recipe={title:{zh:'胡椒豆腐'},recipeFormatVersion:'3',ingredients:[{id:kept,name:{zh:'白胡椒粉'},ingredientId:pepper},{id:other,name:{zh:'豆腐'}}],steps:[],sources:[],assets:[]};
+  const f=fixture(async()=>asJson({id,version:2,recipe},200,{'ETag':'"v2"'}),{LOCAL_REPOSITORY:{}});
+  const result=await send(f,'PUT','/knowledge/recipes/'+id,{role:'buyer',headers:{'If-Match':'"v2"','Idempotency-Key':'bind-save'},
+    body:{...recipe,ingredients:[{id:kept,name:{zh:'白胡椒粉（现磨）'}},{id:other,name:{zh:'豆腐'},ingredientId:forged},{id:fresh,name:{zh:'葱'},ingredientId:forged}]}});
+  assert.equal(result.status,200);
+  const sent=await f.seen.at(-1).json();
+  assert.deepEqual(sent.ingredients.map(row=>[row.id,row.name.zh,row.ingredientId]),[[kept,'白胡椒粉（现磨）',pepper],[other,'豆腐',undefined],[fresh,'葱',undefined]]);
 });
 
 test('Mac edits keep hidden notes on surviving row IDs and detach media from deleted steps', async () => {
@@ -499,4 +533,18 @@ test('Mac buyers see an explicitly attached web or video work, with the same uni
     const result=await send(f,'GET','/knowledge/recipes/'+id+'/revisions/2',{role:'buyer'});
     assert.deepEqual(await result.json(),{id,version:2,recipe,...(expected?{douyinUrl:expected}:{})});
   }
+});
+
+test('a recipe the Mac purchase account creates starts without standard-ingredient bindings (Sol, d62bdb2 finding 3)',async()=>{
+  const forged='22222222-2222-4222-8222-222222222222',row1='00000000-0000-4000-8000-0000000000d1',row2='00000000-0000-4000-8000-0000000000d2';
+  const f=fixture(async()=>asJson({id,version:1,recipe:{}},201,{'ETag':'"v1"'}),{LOCAL_REPOSITORY:{}});
+  const body={title:{zh:'采购新增·葱油拌面'},recipeFormatVersion:'3',ingredients:[{id:row1,name:{zh:'葱'},ingredientId:forged},{id:row2,name:{zh:'面条'}}],steps:[],sources:[],assets:[]};
+  const result=await send(f,'POST','/knowledge/recipes',{role:'buyer',headers:{'Idempotency-Key':'buyer-create'},body});
+  assert.equal(result.status,201,await result.text());
+  const sent=await f.seen.at(-1).json();
+  assert.deepEqual(sent.ingredients.map(row=>[row.id,row.name.zh,row.ingredientId]),[[row1,'葱',undefined],[row2,'面条',undefined]],'binding is a chef or admin choice or an adopted rule');
+  assert.equal(sent.title.zh,'采购新增·葱油拌面','everything else goes through as written');
+  const chef=fixture(async()=>asJson({id,version:1,recipe:{}},201,{'ETag':'"v1"'}),{LOCAL_REPOSITORY:{}});
+  await send(chef,'POST','/knowledge/recipes',{role:'chef',headers:{'Idempotency-Key':'chef-create'},body});
+  assert.equal((await chef.seen.at(-1).json()).ingredients[0].ingredientId,forged,'a chef may choose a binding when creating');
 });

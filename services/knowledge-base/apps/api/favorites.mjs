@@ -20,7 +20,7 @@ const publicItem = row => ({
 });
 const publicCapture = row => ({ id: row.id, sourceItemId: row.source_item_id, method: row.method,
   status: row.status, evidence: JSON.parse(row.evidence_json), sha256: row.sha256, capturedAt: row.captured_at });
-const publicCandidate = row => ({ id: row.id, sourceItemId: row.source_item_id, captureId: row.capture_id,
+const publicCandidate = row => ({ id: row.id, sourceItemId: row.source_item_id, captureId: row.capture_id, digest: row.digest,
   ...JSON.parse(row.document), status: row.status, ...(row.reviewer ? { reviewer: row.reviewer } : {}),
   ...(row.review_note !== null ? { reviewNote: row.review_note } : {}),
   ...(row.recipe_id ? { recipeId: row.recipe_id, recipeVersion: row.recipe_version } : {}),
@@ -141,7 +141,7 @@ export function prepareFavorites(body) {
 }
 
 export class FavoritesRepository {
-  constructor(db, recipes) { this.db = db; this.recipes = recipes; }
+  constructor(db, recipes, kitchen) { this.db = db; this.recipes = recipes; this.kitchen = kitchen; }
   one(sql, ...args) { return this.db.prepare(sql).get(...args); }
   all(sql, ...args) { return this.db.prepare(sql).all(...args); }
   run(sql, ...args) { return this.db.prepare(sql).run(...args); }
@@ -215,13 +215,21 @@ export class FavoritesRepository {
 
   candidates(id) {
     this.item(id);
-    return { items: this.all('SELECT * FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,id DESC',id).map(row => this.candidate(row.id)) };
+    // Newest first; two made in the same millisecond in the order they were made in (rowid), never by their random ids.
+    return { items: this.all('SELECT * FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,rowid DESC',id).map(row => this.candidate(row.id)) };
   }
 
   candidate(id) {
     const row = this.one('SELECT * FROM favorite_candidates WHERE id=?',id);
     if (!row) fail(404,'CANDIDATE_NOT_FOUND','菜谱候选不存在。');
-    return { ...publicCandidate(row), illustrations: this.illustrations(id) };
+    return { ...publicCandidate(row), ...(row.recipe_id ? { effectiveRecipeVersion:this.effectiveVersion(row) } : {}), illustrations: this.illustrations(id) };
+  }
+
+  // The version saved with the approval: the classification revision written in the same transaction (an immutable
+  // write receipt), else the original. Later edits never change it, so a retry after v3 still answers v2.
+  effectiveVersion(row) {
+    const receipt = this.one("SELECT response FROM write_receipts WHERE actor='agent' AND request_key=?",`kitchen-transfer-${row.id}`);
+    return receipt ? JSON.parse(receipt.response).version : row.recipe_version;
   }
 
   illustrations(id) {
@@ -298,15 +306,21 @@ export class FavoritesRepository {
   }
 
   review(id, body) {
-    if (!body || Array.isArray(body) || typeof body !== 'object' || Object.keys(body).some(k => !['decision','reviewer','note'].includes(k)) ||
+    if (!body || Array.isArray(body) || typeof body !== 'object' || Object.keys(body).some(k => !['decision','reviewer','note','digest'].includes(k)) ||
         !['approve','reject'].includes(body.decision) || !text(body.reviewer,200) || !body.reviewer.trim() ||
-        !text(body.note,2000)) fail(400,'INVALID_REVIEW','审核决定需要审核人和备注。');
+        !text(body.note,2000) || (body.digest !== undefined && (typeof body.digest !== 'string' || !/^[0-9a-f]{64}$/.test(body.digest)))) fail(400,'INVALID_REVIEW','审核决定需要审核人和备注；所选版本须是候选摘要。');
     return transaction(this.db, () => {
       const existing = this.candidate(id);
+      // The same request replays its receipt first, even if the source has a newer candidate by now (ADR-0013 §6).
       if (existing.status !== 'needs_review') {
-        if (existing.status === (body.decision === 'approve' ? 'approved' : 'rejected') && existing.reviewer === body.reviewer && existing.reviewNote === body.note) return existing;
+        if (existing.status === (body.decision === 'approve' ? 'approved' : 'rejected') && existing.reviewer === body.reviewer && existing.reviewNote === body.note &&
+          (body.digest === undefined || body.digest === existing.digest)) return existing;
         fail(409,'ALREADY_REVIEWED','此候选已有不同的审核决定。');
       }
+      // A first save checks what the person selected: still the latest candidate of its source, and the same version.
+      const latest = this.one('SELECT id,digest FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',existing.sourceItemId);
+      if (latest.id !== id) fail(409,'CANDIDATE_SUPERSEDED','这条做法已有新版本，请重新选择后再保存。',{ currentCandidateId:latest.id,currentDigest:latest.digest });
+      if (body.digest !== undefined && body.digest !== existing.digest) fail(409,'CANDIDATE_DIGEST_MISMATCH','所选版本与候选不符，请重新选择后再保存。',{ currentDigest:existing.digest });
       const candidate = this.one('SELECT * FROM favorite_candidates WHERE id=?',id);
       const capture = this.one('SELECT * FROM favorite_captures WHERE id=?',candidate.capture_id);
       const item = this.item(candidate.source_item_id);
@@ -329,6 +343,8 @@ export class FavoritesRepository {
       this.run("UPDATE favorite_candidates SET status='approved',reviewer=?,review_note=?,recipe_id=?,recipe_version=?,reviewed_at=? WHERE id=?",
         body.reviewer,body.note,saved.body.id,saved.body.version,now,id);
       this.run("UPDATE favorite_source_items SET state='approved',updated_at=? WHERE id=?",now,item.id);
+      // ADR-0013 §2.3: still-valid AI roles, bindings and dish class follow the candidate into its next recipe revision.
+      this.kitchen?.applyOnTransfer({ candidateId:id,digest:candidate.digest,sourceItemId:item.id,recipeId:saved.body.id });
       return this.candidate(id);
     });
   }
@@ -398,7 +414,7 @@ export class FavoritesRepository {
       } catch { fail(400,'INVALID_CURSOR','收藏分页游标无效。'); }
     }
     // One bounded query: indexed latest-candidate and illustration lookups, no full candidate documents returned.
-    const rows = this.all(`SELECT i.*, c.id AS candidate_id, c.status AS candidate_status,
+    const rows = this.all(`SELECT i.*, c.id AS candidate_id, c.status AS candidate_status, c.digest AS candidate_digest,
       json_extract(c.document,'$.recipe.title') AS candidate_title,
       json_array_length(c.document,'$.recipe.ingredients') AS ingredient_count,
       json_array_length(c.document,'$.recipe.steps') AS step_count,
@@ -409,11 +425,11 @@ export class FavoritesRepository {
           ci.created_at,ci.id LIMIT 1) AS thumbnail_asset_id
       FROM favorite_source_items AS i
       LEFT JOIN favorite_candidates AS c ON c.id=(SELECT newer.id FROM favorite_candidates AS newer
-        WHERE newer.source_item_id=i.id ORDER BY newer.created_at DESC,newer.id DESC LIMIT 1)
+        WHERE newer.source_item_id=i.id ORDER BY newer.created_at DESC,newer.rowid DESC LIMIT 1)
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.first_index,i.id LIMIT ?`, ...args,limit+1);
     const page = rows.slice(0,limit), last = page.at(-1);
     return { items: page.map(row => ({ ...publicItem(row), ...(row.candidate_id ? {candidateSummary:{
-      candidateId:row.candidate_id,title:JSON.parse(row.candidate_title),status:row.candidate_status,
+      candidateId:row.candidate_id,digest:row.candidate_digest,title:JSON.parse(row.candidate_title),status:row.candidate_status,
       ingredientCount:row.ingredient_count,stepCount:row.step_count,illustrationCount:row.illustration_count,
       thumbnailAssetId:row.thumbnail_asset_id,unresolvedCount:row.unresolved_count,
     }} : {}) })), nextCursor: rows.length > limit ? Buffer.from(JSON.stringify({ index:last.first_index,id:last.id,filter })).toString('base64url') : null };
