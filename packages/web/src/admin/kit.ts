@@ -541,6 +541,14 @@ const CONTRACT_ERRORS: Record<string, Record<Lang, string>> = {
   required: { zh: "这项必须填", en: "This field is required", uk: "Це поле обов'язкове" },
   type: { zh: "这一项的格式不对", en: "This value has the wrong format", uk: "Некоректний формат значення" },
   enum: { zh: "这一项只能从给定的几个选项里选", en: "Choose one of the allowed options", uk: "Виберіть один із дозволених варіантів" },
+  // 05 (5b0308a): a candidate save checks the version the person selected (ADR-0013 §6). Shared by every page that saves
+  // one, the plan page's own add included; the list of 04 words them in its own place as well.
+  CANDIDATE_SUPERSEDED: { zh: "这条做法已有新版本，没有保存；请重新选择后再保存", en: "This recipe has a newer version, so nothing was saved. Select it again, then save", uk: "Цей рецепт має новішу версію, тож нічого не збережено. Виберіть його знову й збережіть" },
+  CANDIDATE_DIGEST_MISMATCH: { zh: "所选版本与这条做法不符，没有保存；请重新选择后再保存", en: "The selected version does not match this recipe, so nothing was saved. Select it again, then save", uk: "Вибрана версія не відповідає цьому рецепту, тож нічого не збережено. Виберіть його знову й збережіть" },
+  // 08 (8959e64, reviewed at eafddda): a plan write refuses to newly plan an archived recipe, or one whose state it cannot
+  // read. Entered here in the 10 combined tree ahead of 08's merge, as 08's report asked of the shared table's main writer.
+  recipe_archived: { zh: "这道菜所属的菜谱已归档，不能新排进计划，计划没有保存", en: "This dish's recipe is archived and cannot be newly planned. The plan was not saved", uk: "Рецепт цієї страви заархівовано, його не можна знову додати до плану. План не збережено" },
+  recipe_archive_unreadable: { zh: "现在读不到这道菜所属菜谱是否已归档，计划没有保存", en: "Could not read whether this dish's recipe is archived. The plan was not saved", uk: "Не вдалося перевірити, чи заархівовано рецепт цієї страви. План не збережено" },
 };
 
 /** 字段级 code：message 是调用点现写的，带着具体值（「只能选：en / uk」），所以译文之后要把分隔符后那一段拼回来（#113） */
