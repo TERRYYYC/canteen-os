@@ -547,13 +547,18 @@ const refusedAfterAmount = (scan: string, span: readonly [number, number] | unde
 /**
  * A withdrawal said on its own: nothing in its clause but a negation ("不要", "先别", "先不动", "不用了", "不对"), "保持", "错了",
  * "不算", said once or again ("不要了不要了"), behind the words a cook opens it with ("还是不要了", "那就不要了", "谢谢不要") and
- * the particles it ends with ("不要啦"). A transcription comma is often only a breath, so one said right after a request takes
- * that request back ("羊腩五公斤，不要"). Said of rows, their names are taken out of the clause first (`withdrawalsOf`).
- * Built the first time it is asked for, for the same reason as the unnamed refusals.
+ * the particles and pointing words it ends with, after any of its words ("不要啦", "撤回吧", "取消了", "撤回刚才说的"). A
+ * transcription comma is often only a breath, so one said right after a request takes that request back ("羊腩五公斤，不要").
+ * Said of rows, their names are taken out of the clause first (`rowsWithdrawn`), and what stood there is a breath. Built the
+ * first time it is asked for, for the same reason as the unnamed refusals.
  */
-const WITHDRAWAL_OPEN = '还是|那就|就|嗯|哦|呃|谢谢|麻烦|我们|我|全部|全|这两?个|那两?个|这些|俩|刚才(?:那句|这句|说的|那个|这个|的)?';
+/** Words that point at what a withdrawal takes back, said before its word of withdrawal or after it ("刚才说的不算", "撤回刚才说的"). */
+const WITHDRAWAL_POINTING = '这两?个|那两?个|这些|刚才(?:那句|这句|说的|那个|这个|的)?';
+const WITHDRAWAL_OPEN = `还是|那就|就|嗯|哦|呃|谢谢|麻烦|我们|我|全部|全|俩|${WITHDRAWAL_POINTING}`;
 const WITHDRAWAL_END = `${REFUSAL_BRIDGE}|了|来|要|用|改|动|对|是|嘛|呀|啦|吧|呢|哈|谢谢`;
-const WITHDRAWAL_SAID = `(?:${NEGATION}(?:[\\s\\u0000]|${WITHDRAWAL_END})*)|保持|说?错了|不算数?|撤回|取消|重来|重新来|重新说|当没说`;
+/** The words of a withdrawal that are not a refusal. */
+const WITHDRAWAL_VERBS = '保持|说?错了|不算数?|撤回|取消|重来|重新来|重新说|当没说';
+const WITHDRAWAL_SAID = `(?:${NEGATION}|${WITHDRAWAL_VERBS})(?:[\\s\\u0000]|${WITHDRAWAL_END}|${WITHDRAWAL_POINTING})*`;
 let withdrawalAlone: RegExp | undefined;
 const bareWithdrawal = (clause: string): boolean => (withdrawalAlone ??= new RegExp(
   `^(?:[\\s\\u0000]|${REFUSAL_BRIDGE}|${WITHDRAWAL_OPEN})*(?:${WITHDRAWAL_SAID})+$`, 'u')).test(clause);
@@ -595,6 +600,11 @@ const JOINED_NAMES = /和|跟|与|及|以及|还有|加上|并|或|、/gu;
 const WITHDRAWAL_WORD = new RegExp(`${NEGATION}|保持|错|不算|撤回|取消|重来|重新|当没说`, 'u');
 /** A withdrawal that points at rows of the list and cannot be read whole: it is never passed over as a name said on its own. */
 const UNREAD_WITHDRAWAL: unique symbol = Symbol('unread');
+/**
+ * A row named whole beside words that are not read, in a clause with a word of withdrawal: a withdrawal not read whole unless
+ * the clause also asks for a change, which it is then read as ("羊腩不要改清除参考量" waits as that clearing).
+ */
+const UNREAD_NAMED: unique symbol = Symbol('unread-named');
 /** Every name the list has with every row that has it, the longest first. */
 type NameIndex = readonly (readonly [string, readonly IndexedRow[]])[];
 /** One name a clause says: where it stands, a dish said with it included, and every row it may be. */
@@ -648,6 +658,18 @@ function without(text: string, said: readonly Named[]): string {
   return rest + text.slice(at);
 }
 /**
+ * Whether a name read in a clause that takes back stands whole in it: what touches it on either side is nothing, a word of the
+ * withdrawal itself (a refusal, a word of withdrawal, a word it is opened or ended with, a pointing word), a word joining
+ * names, 的, or a breath. Anything else makes it part of a longer name the list does not have ("萝卜叶", "黑胡椒盐", "胡萝卜").
+ * Built the first time it is asked for, for the same reason as the unnamed refusals.
+ */
+let nameEdges: readonly [RegExp, RegExp] | undefined;
+const standsWhole = (text: string, name: Named): boolean => {
+  nameEdges ??= ((words: string): readonly [RegExp, RegExp] => [new RegExp(`(?:^|${words})$`, 'u'), new RegExp(`^(?:$|${words})`, 'u')])(
+    [NEGATION, WITHDRAWAL_VERBS, WITHDRAWAL_OPEN, WITHDRAWAL_END, FILLER_WORDS, JOINED_NAMES.source, '的', '[\\s\\u0000]'].join('|'));
+  return nameEdges[0].test(text.slice(0, name.from)) && nameEdges[1].test(text.slice(name.to));
+};
+/**
  * The names of the rows a withdrawal is said of, when its clause names those rows and nothing else ("羊腩不要", "不要羊腩了",
  * "别动萝卜", "羊腩和萝卜都不要", "土豆咖喱鸡的蒜不要", "不要第7行"), each with every row it may be (`namesSaid`). The names
  * are found one by one, not as the longest name of the clause (`findRows`): rows whose names are not of one length are all
@@ -656,11 +678,13 @@ function without(text: string, said: readonly Named[]): string {
  * judged whole for this, because what is left decides: "萝卜叶不要" leaves 叶 and "别动香菇粉" leaves 粉.
  *
  * When what is left says something more, the clause points at rows and cannot be read whole: a row named whole next to
- * something that is not a row of the list ("萝卜和香菇粉不要"), or two rows inside one piece, which is a word joining them
- * that is not one of the joining words ("羊腩加萝卜不要"). Which rows are meant is not said then, and the sentence waits
- * for the cook (`UNREAD_WITHDRAWAL`). One name the list does not have, on its own, is still no row, and nothing waits.
+ * something that is not a row of the list ("萝卜和香菇粉不要"), two rows inside one piece, which is a word joining them
+ * that is not one of the joining words ("羊腩加萝卜不要"), or a row named whole beside words that are not read
+ * ("土豆咖喱鸡的蒜我想想还是不要了", `UNREAD_NAMED`). What is taken back is not said then, and the sentence waits for the cook
+ * (`UNREAD_WITHDRAWAL`). One name the list does not have, on its own, is still no row, and nothing waits: a row found only
+ * inside it ("萝卜叶不要", "香菇粉不要") does not stand whole (`standsWhole`).
  */
-const rowsWithdrawn = (clause: string, index: NameIndex, rows: readonly IndexedRow[], picks: ReferencePicks): readonly (readonly IndexedRow[])[] | typeof UNREAD_WITHDRAWAL | undefined => {
+const rowsWithdrawn = (clause: string, index: NameIndex, rows: readonly IndexedRow[], picks: ReferencePicks): readonly (readonly IndexedRow[])[] | typeof UNREAD_WITHDRAWAL | typeof UNREAD_NAMED | undefined => {
   if (!WITHDRAWAL_WORD.test(clause)) return undefined;
   const named = namesSaid(clause, index, rows, picks).filter(name => name.rows.length);
   if (!named.length) return undefined;
@@ -673,7 +697,7 @@ const rowsWithdrawn = (clause: string, index: NameIndex, rows: readonly IndexedR
     if (!left.trim() || bareWithdrawal(left)) whole++;
     else other++;
   }
-  return whole && other ? UNREAD_WITHDRAWAL : undefined;
+  return whole && other ? UNREAD_WITHDRAWAL : named.some(name => standsWhole(clause, name)) ? UNREAD_NAMED : undefined;
 };
 /**
  * What a clause that takes back is said of: the rows it names, each name with every row it may be; every request made, or
@@ -1118,23 +1142,25 @@ export function previewReferenceChanges(template: ReferenceTemplate, transcript:
       const numbered = (part.match(ROW_NUMBERS)?.length ?? 0) > 1 && WITHDRAWAL_WORD.test(part);
       const said = numbered ? part : pointed === part ? (!wantsAmount && !refusing ? part : undefined) : (!clear ? pointed : undefined);
       // A date, a meal or "这次" said with it only says when the row is used ("午餐羊腩不要", "十二月十四日午餐的羊腩不要"): a
-      // reference is one for the whole row, so the withdrawal is read without them.
-      const heard = said === undefined ? undefined : blankScopeWords(said);
+      // reference is one for the whole row, so the withdrawal is read without them. A breath the transcription put between its
+      // words ("土豆咖喱鸡 的 蒜不要") is read as a request reads it (`leftoverName`): it is no word, and it divides no name.
+      const heard = said === undefined ? undefined : blankScopeWords(said).replace(/\s+/gu, '');
       const ofRows = heard === undefined ? undefined : rowsWithdrawn(heard, nameIndex, rows, picks);
       const bare = heard !== undefined && bareWithdrawal(heard);
       // Said on its own with a day or a meal that is not the whole list ("午餐不要" of a list of lunch and dinner, "明天不要"),
       // it may be said of a request other than the one right before it: which is meant is not said.
       const partly = bare && own.spoken && (scope.mismatch || !selection.every(slot => scope.covers(slot.date, slot.mealType)));
       const withdrawal: Withdrawal | undefined = again ? { of: 'amount', quantity: again }
-        : ofRows && ofRows !== UNREAD_WITHDRAWAL ? { of: 'rows', names: ofRows }
+        : ofRows && ofRows !== UNREAD_WITHDRAWAL && ofRows !== UNREAD_NAMED ? { of: 'rows', names: ofRows }
         : bare && !partly ? (WITHDRAWAL_ALL.test(part) || WITHDRAWAL_EVERY.test(part) ? { of: 'all' }
           : amountSaidAlone ? { of: 'amount', quantity: amountSaidAlone } : { of: 'last' })
         : undefined;
-      // A withdrawal that points at rows of the list and cannot be read whole ("萝卜和香菇粉不要", "羊腩加萝卜不要"), that
-      // takes back two amounts in one clause ("不要五公斤不要三公斤"), or that is said on its own of part of the list: which
-      // are meant is not said, and nothing of the draft is confirmed on a guess. With nothing asked there is nothing it could
-      // take back wrongly, so nothing waits.
-      if (ofRows === UNREAD_WITHDRAWAL || partly || (refused && new Set(refused.map(canonical)).size > 1)) {
+      // A withdrawal that points at rows of the list and cannot be read whole ("萝卜和香菇粉不要", "羊腩加萝卜不要"; a row named
+      // whole beside words that are not read, when the clause asks for no change of its own), that takes back two amounts in
+      // one clause ("不要五公斤不要三公斤"), or that is said on its own of part of the list: which are meant is not said, and
+      // nothing of the draft is confirmed on a guess. With nothing asked there is nothing it could take back wrongly, so nothing waits.
+      const unread = ofRows === UNREAD_WITHDRAWAL || (ofRows === UNREAD_NAMED && !clear && !part.match(REQUEST_WORDS));
+      if (unread || partly || (refused && new Set(refused.map(canonical)).size > 1)) {
         if (changes.length) waitsForCook = true;
         target = undefined;
         continue;

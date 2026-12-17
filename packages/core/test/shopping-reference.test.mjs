@@ -991,3 +991,41 @@ test('a withdrawal said with its day, its meal or "this list", or ending in 了,
   assert.deepEqual(read('鸡腿肉三公斤，萝卜两公斤，晚餐萝卜不要'),{ready:true,changes:[['鸡腿肉','ready',[]]],notes:['keep']},'a row named with the meal');
   assert.deepEqual(of('羊腩五公斤，晚餐不要'),{ready:false,changes:[[LAMB,'needs-input',['unclear-request'],{value:5,unit:'kg'}]],notes:[]},'a meal the list does not have');
 });
+
+test("Astra's ninth review: a row named in a withdrawal is found as a request finds it, whatever breath the transcription put around 的 and on whichever side of the name the withdrawal is said, with a particle after any word of withdrawal; a row named whole beside words that are not read waits, and a longer name is still no row",()=>{
+  const w=world();
+  const garlic=dish=>w.template.items.find(item=>item.dish===dish&&item.label.startsWith('蒜')).ingredientRef;
+  const lambGarlic=garlic('古法羊腩煲'),curryGarlic=garlic('土豆咖喱鸡'),lamb=w.row(LAMB).ingredientRef,radish=w.row('萝卜').ingredientRef;
+  const who=ref=>({[lambGarlic]:'lamb garlic',[curryGarlic]:'curry garlic',[lamb]:'lamb',[radish]:'radish'})[ref]??ref;
+  /** The sheet with the two garlic rows exchanged and every row numbered again where it stands: the same list in another order. */
+  const swapped=template=>{
+    const items=[...template.items],a=items.findIndex(item=>item.ingredientRef===lambGarlic),b=items.findIndex(item=>item.ingredientRef===curryGarlic);
+    [items[a],items[b]]=[items[b],items[a]];
+    return {...template,items:items.map((item,at)=>({...item,row:at+1}))};
+  };
+  const both='古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，';
+  const onlyLamb={ready:true,changes:[['lamb garlic','ready',[],{value:2,unit:'kg'}]],notes:[['keep','curry garlic']]};
+  for(const [order,template] of [['as listed',w.template],['garlic rows exchanged',swapped(w.template)]]){
+    const read=text=>{const p=w.preview(text,template,w.list);return {ready:p.ready,changes:p.changes.map(c=>[who(c.ingredientRef)||c.label,c.status,c.reasons,c.quantity]),notes:p.notes.map(n=>[n.code,who(n.ingredientRef)])};};
+    // Astra's sentences, a breath on either side of 的 or the withdrawal said before the name, and the same with a particle after it.
+    for(const last of ['土豆咖喱鸡的 蒜不要','土豆咖喱鸡 的蒜不要','土豆咖喱鸡 的 蒜不要','撤回土豆咖喱鸡的蒜','撤回 土豆咖喱鸡 的 蒜','取消土豆咖喱鸡的蒜','土豆咖喱鸡的蒜撤回吧','把土豆咖喱鸡的蒜撤回了'])
+      assert.deepEqual(read(both+last),onlyLamb,`${order}: ${last}`);
+    // The requests said with the same breaths name the same rows.
+    assert.deepEqual(read('古法羊腩煲 的 蒜参考两公斤，土豆咖喱鸡 的 蒜参考三公斤，撤回 土豆咖喱鸡 的 蒜'),onlyLamb,`${order}: breaths in the requests too`);
+    // Only the curry's garlic asked for and taken back: nothing is left to confirm.
+    assert.deepEqual(read('土豆咖喱鸡的蒜参考三公斤，土豆咖喱鸡 的 蒜不要'),{ready:false,changes:[],notes:[['keep','curry garlic']]},`${order}: only the curry's garlic`);
+    // A row named whole in a withdrawal beside words that are not read: what is taken back is not said, and nothing of the draft is confirmed.
+    assert.deepEqual(read(both+'土豆咖喱鸡的蒜我想想还是不要了'),{ready:false,changes:[['lamb garlic','needs-input',['unclear-request'],{value:2,unit:'kg'}],['curry garlic','needs-input',['unclear-request'],{value:3,unit:'kg'}]],notes:[]},`${order}: words not read`);
+    // A longer name is still no row, a breath inside it too ("萝卜 叶", as a request reads it): the requests before it stand.
+    for(const last of ['萝卜叶不要','萝卜 叶不要'])
+      assert.deepEqual(read(`羊腩五公斤，萝卜三公斤，${last}`),{ready:true,changes:[['lamb','ready',[],{value:5,unit:'kg'}],['radish','ready',[],{value:3,unit:'kg'}]],notes:[]},`${order}: ${last}`);
+  }
+  // Said on its own or before the name with a particle after a word of withdrawal that is not a refusal: read as a withdrawal.
+  const read=text=>{const p=w.preview(text);return {ready:p.ready,changes:p.changes.map(c=>[who(c.ingredientRef)||c.label,c.status,c.reasons,c.quantity]),notes:p.notes.map(n=>[n.code,who(n.ingredientRef)])};};
+  for(const text of ['羊腩五公斤，撤回吧','羊腩五公斤，撤回羊腩','羊腩五公斤，保持吧','羊腩五公斤，羊腩我想想还是不要了'])
+    assert.deepEqual(read(text),text.endsWith('还是不要了')?{ready:false,changes:[['lamb','needs-input',['unclear-request'],{value:5,unit:'kg'}]],notes:[]}:{ready:false,changes:[],notes:[['keep','lamb']]},text);
+  assert.deepEqual(read('羊腩五公斤，萝卜三公斤，取消吧'),{ready:false,changes:[],notes:[['cancel',undefined]]},'取消吧');
+  // A word that points at what is taken back may follow the word of withdrawal as it may stand before it.
+  for(const text of ['羊腩五公斤，撤回刚才说的','羊腩五公斤，不要刚才说的'])assert.deepEqual(read(text),{ready:false,changes:[],notes:[['keep','lamb']]},text);
+  assert.deepEqual(read('羊腩五公斤，萝卜三公斤，不要这些'),{ready:false,changes:[],notes:[['cancel',undefined]]},'不要这些');
+});
