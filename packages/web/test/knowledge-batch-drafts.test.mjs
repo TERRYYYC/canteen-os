@@ -1715,3 +1715,30 @@ test('in English or Ukrainian a batch receipt names each dish as its row does, m
     for (const id of [BEEF, BEANS]) assert.equal(h.item(id).querySelector('strong').textContent, shown(id), `${lang}: the receipt names the dish as its row does`);
   }
 });
+
+// 10 combined trial, from Sol's independent rerun of e778960 (thread_mxrzrludvw4ebupe, sol-e778960-walk): a name with no
+// translation for the page language is shown as recorded and marked so in its row (06). Its receipts carry the same mark,
+// whether a batch saved it or a single save of it waits for confirmation.
+test('in English or Ukrainian a receipt marks an untranslated dish name as its row does, for a batch and for a single save', async () => {
+  const read = node => ({ text: node.textContent, lang: node.getAttribute('lang') ?? null, hint: node.getAttribute('title') ?? null, untranslated: node.getAttribute('data-untranslated') != null });
+  const recorded = n => ({ candidateSummary: { candidateId: candidateId(n), title: { zh: DISHES[n - 1][0] }, status: 'needs_review', ingredientCount: 4, stepCount: 2 } });
+  for (const [lang, batch, single] of [['en', 'Save as recipes (1)', 'Save as recipe'], ['uk', 'Зберегти як рецепти (1)', 'Зберегти як рецепт']]) {
+    const kb = knowledge([1, 2].map(recorded));
+    // The candidates themselves have no other language either, and no machine translation beside them.
+    for (const n of [1, 2]) kb.candidates.set(candidateId(n), { id: candidateId(n), status: 'needs_review', recipe: { title: { zh: DISHES[n - 1][0] }, ingredients: [], steps: [] } });
+    // The single save of the second dish reaches the knowledge base; only its answer is lost.
+    kb.interceptor = call => { if (call.init.method === 'POST' && call.path.endsWith(BEANS + '/review')) { kb.approve(BEANS); return json({ error: { code: 'unavailable', message: 'Knowledge service unavailable' } }, 503); } };
+    const h = await setup(kb);
+    await h.mount('drafts', lang);
+    const row = id => read(h.row(id).querySelector('strong'));
+    assert.equal(row(BEEF).untranslated, true, `${lang}: the row marks the recorded name as untranslated`);
+    h.check(BEEF); h.click(batch); await h.flush();
+    assert.deepEqual(h.outcomes(), [[BEEF, 'saved']]);
+    assert.deepEqual(read(h.item(BEEF).querySelector('strong')), row(BEEF), `${lang}: the batch receipt marks the name as its row does`);
+    await h.open(BEANS);
+    h.click(single); await h.flush();
+    const entry = h.el.querySelector('.kb-inbox-recovery')?.querySelector('strong');
+    assert(entry, `${lang}: the unconfirmed single save keeps its entry`);
+    assert.deepEqual(read(entry), row(BEANS), `${lang}: the entry of the single save marks the name as its row does`);
+  }
+});

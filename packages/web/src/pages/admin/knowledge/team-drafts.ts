@@ -280,7 +280,9 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     for(const [id,item] of transfers) {
       if(item.outcome==='saved'||item.outcome==='already')done++;
       if(BUSY.has(item.outcome))active=true;
-      list.append(h('li',{class:'kb-batch-item','data-candidate':id,'data-outcome':item.outcome},h('strong',{},name(item.title)),receipt(id,item)));
+      // The name reads as its row does: a name with no translation for the page language is marked as recorded (06).
+      const title=name(item.title);
+      list.append(h('li',{class:'kb-batch-item','data-candidate':id,'data-outcome':item.outcome},markContent(h('strong',{},title),title,ctx.lang),receipt(id,item)));
     }
     const total=transfers.size;
     const summary=active?t(`正在批量保存，共 ${total} 条…`,`Saving ${total} recipes…`,`Зберігаємо ${total} рецептів…`)
@@ -321,7 +323,7 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
         :buffer.unknown?h('div',{role:'alert'},h('p',{},t('保存结果尚未确认。','Save not yet confirmed.','Збереження ще не підтверджено.')),recover())
         :unreadable.has(id)?unread(id)
         :failure(buffer.error,()=>{forget(id);notices();void load(null);});
-      receipts.append(h('section',{class:'kb-inbox-recovery'},h('strong',{},name(title)),status));
+      receipts.append(h('section',{class:'kb-inbox-recovery'},markContent(h('strong',{},name(title)),name(title),ctx.lang),status));
     }
     const panel=batchReceipts();if(panel)receipts.append(panel);
     for(const row of liveRows.values())row.show();
