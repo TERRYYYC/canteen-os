@@ -652,3 +652,25 @@ test('an add started while the save checks archived recipes is waited for: nothi
  }finally{releaseCheck?.();releaseFix?.();f.cleanup();}
 });
 
+// Astra, approving 574cfd0 (thread_mxrzrludvw4ebupe#0001797546146090-000255-263275e1): while a dish was being added, the Add
+// form said both that it was being added and that the choice was not in the plan yet, use Add a dish to apply it.
+for(const phase of ['checking','fixing'])
+test(`while a dish is being added (${phase}), the Add form says only that, not also that the choice is not yet in the plan`,async()=>{
+ let hold=false,release;
+ const held=()=>new Promise(resolve=>{release=resolve;});
+ const f=await setup({kbRead:u=>{if(hold&&phase==='checking'&&/\/adoption$/.test(u.pathname)){hold=false;return held();}},
+  materialize:()=>phase==='fixing'?held():undefined});try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  const choice=phase==='checking'?dishRefOf(FIXED,1):`recipe:${SAVED}:2`;
+  input(el,'add-dish',choice,'change');
+  assert.match(notes(el).textContent,/have not been added to the plan/,'before Add, the choice is said to be not yet in the plan');
+  hold=true;press(addButton(el));await f.flush();
+  assert.equal(typeof release,'function',`held while ${phase}`);
+  assert.match(notes(el).textContent,phase==='checking'?/Checking the recipe/:/Putting it on a menu/);
+  assert.doesNotMatch(notes(el).textContent,/have not been added to the plan/,'not while it is being added');
+  release();await f.flush();
+  assert.equal(rows(el).length,5);
+  assert.doesNotMatch(notes(el).textContent,/Checking the recipe|Putting it on a menu|have not been added to the plan/);
+ }finally{release?.();f.cleanup();}
+});

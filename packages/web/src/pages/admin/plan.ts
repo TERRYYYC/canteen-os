@@ -725,7 +725,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     function addNotes(busy:boolean):(HTMLElement|null)[] {
       const choice=view.addDish,fix=fixing.get(view)?.fixes.get(choice),live=choices?.auth===api.sessionKey()?choices:undefined;
       return [
-        addPending(view)?h('p',{class:'tm-plan-note','data-plan-raw-pending':'true'},`${view.addDate||tr('date')} · ${tr(view.addMeal)} — `,lang==='zh'?'添加栏的选择尚未加入计划；点击“加一道菜”后才会应用。':lang==='en'?'The Add choices have not been added to the plan. Use “Add a dish” to apply them.':'Вибір для додавання ще не внесено в план. Натисніть «Додати страву», щоб застосувати його.'):null,
+        // While a dish is being added the line below says so; "not yet added, use Add a dish" would contradict it.
+        !busy&&addPending(view)?h('p',{class:'tm-plan-note','data-plan-raw-pending':'true'},`${view.addDate||tr('date')} · ${tr(view.addMeal)} — `,lang==='zh'?'添加栏的选择尚未加入计划；点击“加一道菜”后才会应用。':lang==='en'?'The Add choices have not been added to the plan. Use “Add a dish” to apply them.':'Вибір для додавання ще не внесено в план. Натисніть «Додати страву», щоб застосувати його.'):null,
         !busy&&view.renewFailed?.choice===choice?h('p',{class:'tm-plan-note',role:'status'},L('没读到这条做法的新版本，可以再读一次收件箱和菜谱库。','The newer version of this recipe could not be read; read the inbox and recipes again.','Новішу версію цього рецепта не прочитано; прочитайте вхідні й рецепти ще раз.'),' ',
           (()=>{const again=action(L('再读一次','Read again','Прочитати ще раз'),()=>{const failed=view.renewFailed;if(isLive()&&failed)void renew(failed.choice,failed.info);});again.setAttribute('data-plan-add-reread','');return again;})()):null,
         !busy&&view.addRenewed?.to===choice?h('p',{class:'tm-plan-note',role:'status','data-plan-add-renewed':''},L('你选的那条做法在保存前有了新版本，现已换成新版本。看过后再点“加一道菜”。',
