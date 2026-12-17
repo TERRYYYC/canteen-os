@@ -2028,3 +2028,81 @@ test('a lock of a day turned off goes out with the week drawn without that day: 
   assert.deepEqual({rows:items(el).length,locked:suggested(el).find(item=>item.key===soup.key&&item.source==='locked')?.key??null},{rows:20,locked:null});
  }finally{f.cleanup();}
 });
+
+// Sol's review of 67a6df4 (thread_mxmm4jyvx7ldlqbu, 0001797360609011-000652-54d63061), with Astra's handover
+// (verification/2026-12-14/kitchen/10-kitchen-integration/weekly-67a6df4-sol/): 「换一版」 or 「生成建议」 pressed while the
+// week of another template was still being drawn was let through on the 55 figures of the code before it, and joined
+// another whole draw after the code that week was drawn with: 63 figures, 70 with the draw, more than the field takes.
+// Both are judged on the code of the week they draw from, when they draw.
+/**
+ * Sol's 45 meals: three weeks of breakfast, lunch and dinner, four dishes and a soup, and `swaps` dishes turned down,
+ * each one that the week of three dishes has from its thirty-seventh meal on where it can, so that going back to three
+ * dishes writes its swap in four figures. Twenty-four make the code shown 55 figures.
+ */
+async function fullFour(f,el,swaps=24){
+ await openWeekly(f,el);
+ focus(el,'weekly-meal-breakfast').click();focus(el,'weekly-meal-dinner').click();await f.flush();await generate(f,el);
+ const slots=all(el,'data-weekly-slot').map(node=>node.attrs['data-weekly-slot']);assert.equal(slots.length,45);
+ const three=suggested(el),far=new Set(three.filter(item=>slots.indexOf(item.slot)>=36).map(item=>item.key));
+ by(el,'data-weekly-template','4').click();await drawn(f,el);
+ const early=suggested(el).filter(item=>slots.indexOf(item.slot)<36);
+ const move=early.filter(item=>far.has(item.key)),also=early.filter(item=>!far.has(item.key)&&three.some(dish=>dish.key===item.key));
+ const targets=[...move,...also].slice(0,swaps);assert.equal(targets.length,swaps);
+ for(const target of targets){const button=by(el,'data-weekly-swap',target.key);assert.ok(button&&!button.disabled,target.key);button.click();await drawn(f,el);}
+ return {moved:move.length};
+}
+const lockedLines=el=>lines(suggested(el).filter(item=>item.source==='locked'));
+for(const [entry,name,said] of [['weekly-reroll','「换一版」','reroll'],['weekly-generate','「生成建议」','generate']]){
+ test(`Sol 十二审: ${name} pressed while the week of three dishes is still being drawn is judged on that week's code: with no room for another whole draw and the restore after it nothing is joined and the page says so; the code shown, and the code after 「恢复」, each typed back as they are, bring back every place and lock; nothing is written`,async t=>{
+  const f=await setup({dateRange:{start:'2026-12-14',end:'2027-01-01'},recipes:dishesAgain(10),meals:[]});try{
+   const el=await f.mount('en');
+   const {moved}=await fullFour(f,el);assert.ok(moved>=4,`${moved} turned-down dishes go from two figures to four`);
+   const before=codeShown(el);assert.equal(before.length,55);
+   assert.ok(!focus(el,entry).disabled,'the code shown has room for another whole draw');
+   by(el,'data-weekly-template','3').click();
+   assert.equal(codeShown(el),before,'the week of three dishes is still being drawn');
+   focus(el,entry).click();await drawn(f,el);
+   const code=codeShown(el);
+   t.diagnostic(JSON.stringify({entry,before:before.length,after:code.length,code}));
+   assert.ok(code.length<=64,`${code.length} figures`);
+   assert.ok(!code.includes('~'),'no other whole draw is joined: the week of three dishes has no room for it and its restore');
+   assert.equal(by(el,'data-weekly-template','3').attrs['aria-pressed'],'true','the changed setting came with its week');
+   assert.equal(by(el,'data-weekly-not-drawn')?.attrs['data-weekly-not-drawn'],said,'the page says the press was not made');
+   assert.ok(focus(el,'weekly-reroll').disabled&&focus(el,'weekly-generate').disabled,'neither is offered on this code');
+   const restore=focus(el,'weekly-restore');assert.ok(restore&&!restore.disabled,'restore is offered');
+   // A lock on the week shown; then the code shown, copied and typed back as it is.
+   const soup=suggested(el).find(item=>item.role==='soup');by(el,'data-weekly-lock',soup.key).click();await f.flush();
+   const places=lines(suggested(el)),locks=lockedLines(el);assert.equal(locks.length,1);
+   typeIn(el,code);await drawn(f,el);
+   assert.equal(faultOf(el),null);assert.equal(codeShown(el),code);
+   assert.deepEqual(lines(suggested(el)),places,'every place as it was');assert.deepEqual(lockedLines(el),locks,'and the lock');
+   // 「恢复」, then the code after it typed back as it is.
+   focus(el,'weekly-restore').click();await drawn(f,el);
+   const restored=codeShown(el);assert.equal(restored,`${code}R`);assert.ok(restored.length<=64,`${restored.length} figures`);
+   const placesRestored=lines(suggested(el)),locksRestored=lockedLines(el);
+   typeIn(el,restored);await drawn(f,el);
+   assert.equal(faultOf(el),null);assert.equal(codeShown(el),restored);
+   assert.deepEqual(lines(suggested(el)),placesRestored,'every place after the restore');assert.deepEqual(lockedLines(el),locksRestored,'and the lock');
+   assert.ok(!focus(el,'weekly-reroll').disabled&&!focus(el,'weekly-generate').disabled,'with nothing turned down both are offered again');
+   assert.equal(by(el,'data-weekly-not-drawn'),undefined,'the note goes with the next press');
+   assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0],'the preview writes nothing');
+  }finally{f.cleanup();}
+ });
+ test(`Sol 十二审 (对照): with room on the week of three dishes, ${name} pressed while it is still being drawn is made on it: another whole draw joins its code, and that code typed back as it is brings the week back; nothing is written`,async()=>{
+  const f=await setup({dateRange:{start:'2026-12-14',end:'2027-01-01'},recipes:dishesAgain(10),meals:[]});try{
+   const el=await f.mount('en');await fullFour(f,el,8);
+   const before=codeShown(el);
+   by(el,'data-weekly-template','3').click();
+   assert.equal(codeShown(el),before,'the week of three dishes is still being drawn');
+   focus(el,entry).click();await drawn(f,el);
+   const code=codeShown(el);
+   assert.match(code,/~[0-9a-f]{6}$/,`another whole draw joined: ${code}`);assert.ok(code.length<=64);
+   assert.equal(by(el,'data-weekly-not-drawn'),undefined);
+   const restore=focus(el,'weekly-restore');assert.ok(restore&&!restore.disabled,'restore is offered after it');
+   const places=lines(suggested(el));
+   typeIn(el,code);await drawn(f,el);
+   assert.equal(faultOf(el),null);assert.equal(codeShown(el),code);assert.deepEqual(lines(suggested(el)),places);
+   assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+  }finally{f.cleanup();}
+ });
+}

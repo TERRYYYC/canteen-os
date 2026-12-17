@@ -86,6 +86,12 @@ export interface WeeklyState {
   turn:number;
   /** Why the code typed into the field was not used: longer than the field takes, neither a code nor a seed, or a check of a dish its steps drew did not finish. */
   codeFault?:'long'|'unreadable'|'unchecked';
+  /**
+   * 「换一版」 or 「生成建议」 was not made: the code of the week it was to draw from, judged when it would draw, had no room
+   * for another whole draw and the restore after it. Pressed while the week of a changed setting was still being drawn,
+   * that is the code drawn for that setting. Said on the page until the next press.
+   */
+  notDrawn?:'reroll'|'generate';
   pool?:WeeklyCandidate[];
   /** 05's judgments of planned dishes at versions the catalog does not list now, by `key@version`. */
   versions:Map<string,VersionJudgment>;
@@ -217,6 +223,14 @@ const extendCode=(state:WeeklyState,step:string)=>grown(state.code||state.seed,s
 const fits=(code:string,step:string)=>grown(grown(code,step),'R').length<=CODE_MAX;
 /** Whether another whole draw with its six-figure seed fits after a code. */
 const rerollFits=(code:string)=>grown(joined(code,'000000'),'R').length<=CODE_MAX;
+/**
+ * The code another whole draw with `seed` makes of the code of `work`, judged on that code at the moment the draw is made:
+ * with dishes turned down it joins the code, when it and the restore after it fit; with none turned down, or after a seed
+ * that is not the page's own, it starts a code of its own. Undefined when it does not fit: 「换一版」 and 「生成建议」 then
+ * draw nothing, as neither is offered on such a code. Pressed while the week of a changed setting is still being drawn,
+ * both are judged on the code drawn for that setting, which may be longer than the one they were pressed on.
+ */
+const drawnCode=(work:WeeklyState,seed:string):string|undefined=>!work.exclude.length||!native(work.code)?seed:rerollFits(work.code)?joined(work.code,seed):undefined;
 /** The figures of a swap in the code: its meal and its line. A meal from 36 on is written with `S` and two, so every swap the page shows can be written. */
 const swapStep=(at:Place)=>at.slot<PLACE.length?`${PLACE.charAt(at.slot)}${PLACE.charAt(at.place)}`:`S${PLACE.charAt(Math.floor(at.slot/PLACE.length))}${PLACE.charAt(at.slot%PLACE.length)}${PLACE.charAt(at.place)}`;
 /** Draws one place again: the other suggestions stay, the dish shown there is turned down for this preview. */
@@ -312,7 +326,7 @@ async function drawWhole(host:WeeklyHost,state:WeeklyState,first:{seed:string;th
 const copy=(state:WeeklyState):WeeklyState=>({...state,locks:state.locks.map(lock=>({...lock})),keep:[...state.keep],exclude:[...state.exclude],
   checks:new Map(state.checks),unfixable:new Map(state.unfixable),versions:new Map(state.versions),verifying:undefined,checkError:undefined,pending:undefined});
 /** What a run on a copy may put on the page. The checks under way and the count of presses stay the page's own. */
-const PUT=['code','seed','pool','versions','loading','error','result','basis','locks','keep','exclude','checks','unfixable','checkError','failures','changed','stale'] as const;
+const PUT=['code','seed','pool','versions','loading','error','result','basis','locks','keep','exclude','checks','unfixable','checkError','failures','changed','stale','notDrawn'] as const;
 /**
  * Runs a replay, or the draw a changed setting starts, on a copy of the state, and puts the week it drew on the page
  * when no press or input has come since. One that could not be carried out, or was set aside by a later press,
@@ -550,13 +564,15 @@ async function readPool(host:WeeklyHost):Promise<{pool:WeeklyCandidate[];version
   finally{finish(failed);}
 }
 async function generate(host:WeeklyHost,state:WeeklyState,seed:string):Promise<void> {
+  const code=drawnCode(state,seed);
+  if(code===undefined){state.notDrawn='generate';host.repaint();return;}
   state.loading=true;state.error=undefined;host.repaint();
   try{const read=await readPool(host);state.pool=read.pool;state.versions=read.versions;}
   catch(error){state.error=error;state.pool=undefined;state.versions=new Map();state.result=undefined;}
   finally{state.loading=false;}
   if(!host.live())return;
   // Fresh recipes, fresh checks: what the Worker says now decides.
-  state.seed=seed;state.code=state.exclude.length&&native(state.code)?joined(state.code,seed):seed;state.keep=[];state.failures=undefined;state.changed=undefined;state.stale=false;state.checks.clear();state.unfixable.clear();
+  state.seed=seed;state.code=code;state.keep=[];state.failures=undefined;state.changed=undefined;state.stale=false;state.checks.clear();state.unfixable.clear();
   if(state.pool)refresh(host,state);
   host.repaint();
 }
@@ -658,7 +674,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   if(state.result&&!state.adopting&&state.basis!==fingerprint(draft)){state.keep=pinsOf(state.result);refresh(host,state);}
   const result=state.result,busy=state.loading||!!state.adopting;
   // Every press is a new turn: a replay or a redraw begun before a later press is left where that press put the week.
-  const act=(label:Parameters<typeof action>[0],fn:()=>void,primary?:boolean)=>action(label,()=>{state.turn++;fn();},primary);
+  const act=(label:Parameters<typeof action>[0],fn:()=>void,primary?:boolean)=>action(label,()=>{state.turn++;state.notDrawn=undefined;fn();},primary);
   const codeNow=state.code||result?.seed||'';
   // A step that does not fit after the code shown is not offered, and after a seed that is not the page's own no step
   // is: the code shown always draws the week shown.
@@ -758,7 +774,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   const count=(key:'meat'|'vegetable',label:string)=>{
     const input=h('input',{type:'number',min:0,max:chosen.dishes,step:1,value:chosen[key],'data-focus':`weekly-${key}`,inputmode:'numeric'});
     input.disabled=busy;
-    input.addEventListener('input',()=>{const n=Number(input.value);if(!host.live()||busy||!Number.isSafeInteger(n)||n<0)return;const next=settingsOf(chosenNow()??state);next[key]=n;state.turn++;redraw(next);host.repaint();});
+    input.addEventListener('input',()=>{const n=Number(input.value);if(!host.live()||busy||!Number.isSafeInteger(n)||n<0)return;const next=settingsOf(chosenNow()??state);next[key]=n;state.turn++;state.notDrawn=undefined;redraw(next);host.repaint();});
     return h('label',{class:'tm-field tm-weekly-count'},h('span',{},label),input);
   };
   const invalidTemplate=!!validateWeeklyTemplate(templateOf(chosen));
@@ -854,6 +870,9 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       native(codeNow)
         ?L('方案编号最多 64 个字符，这一周放不下更多步骤，带步骤的操作先不提供。点「恢复」，或换一版让编号重新变短。','A plan code is at most 64 figures, and this week has no room for more steps, so the steps that need them are not offered. Press “Restore”, or draw another version to start a shorter code.','Код варіанта — щонайбільше 64 знаки, і для цього тижня кроків більше не вмістити, тому їх не пропонують. Натисніть «Повернути» або намалюйте інший варіант, щоб код став коротшим.')
         :L('这一周是用页面自己以外的种子排的，换菜记不进编号。换一版或重新生成后，页面自己的编号能记。','This week was drawn from a seed that is not the page’s own, so swaps cannot be written into its code. Draw another version or suggest again, and the page’s own code can carry them.','Цей тиждень намальовано з насіння, яке сторінка не витягувала сама, тому заміни в код не записати. Намалюйте інший варіант або запропонуйте знову: власний код сторінки їх запише.')));
+    if(state.notDrawn)output.push(h('p',{class:'tm-plan-note',role:'status','data-weekly-not-drawn':state.notDrawn},state.notDrawn==='reroll'
+      ?L('按下的「换一版」没有做：这一周的方案编号放不下再换一版和之后的「恢复」。先点「恢复」，再换一版。','“Another version” was not drawn: this week’s plan code has no room for another version and the restore after it. Press “Restore”, then draw again.','«Інший варіант» не намальовано: у коді варіанта цього тижня немає місця для ще одного варіанта й повернення після нього. Натисніть «Повернути», а тоді малюйте знову.')
+      :L('按下的「生成建议」没有做：这一周的方案编号放不下再生成一版和之后的「恢复」。先点「恢复」，再生成建议。','“Suggest” was not made: this week’s plan code has no room for another suggestion and the restore after it. Press “Restore”, then suggest again.','«Запропонувати» не виконано: у коді варіанта цього тижня немає місця для ще однієї пропозиції й повернення після неї. Натисніть «Повернути», а тоді запропонуйте знову.')));
     if(state.verifying)output.push(h('p',{role:'status','data-weekly-verifying':state.verifying.reading?'reading':''},state.verifying.reading
       ?L(`正在读取已排菜那一版的判断 ${state.verifying.done}/${state.verifying.total}……`,`Reading the judgment of each planned version… ${state.verifying.done}/${state.verifying.total}`,`Читаємо оцінку кожної запланованої версії… ${state.verifying.done}/${state.verifying.total}`)
       :L(`正在核对能否排进菜单 ${state.verifying.done}/${state.verifying.total}……`,`Checking that the dishes can go on a menu… ${state.verifying.done}/${state.verifying.total}`,`Перевіряємо, чи можна додати страви в меню… ${state.verifying.done}/${state.verifying.total}`)));
@@ -870,7 +889,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       if(!host.live()||busy)return;
       // Dishes turned down stay turned down, so the new draw joins the code after them; with none it starts a new code.
       // After a seed that is not the page's own nothing joins: the new draw starts a code of the page's own.
-      const seed=newSeed(),next=(work:WeeklyState)=>{work.code=work.exclude.length&&native(work.code)?joined(work.code,seed):seed;drawWeek(host,work,seed);};
+      const seed=newSeed(),next=(work:WeeklyState)=>{const code=drawnCode(work,seed);if(code===undefined){work.notDrawn='reroll';return;}work.code=code;drawWeek(host,work,seed);};
       // Pressed while the week of a changed setting is under way: that week is drawn first, and the new version of it,
       // so the dishes turned down are turned down where that week has them.
       const want=chosenNow();if(want){redraw(want,next);return;}
