@@ -354,3 +354,59 @@ test('filtering by title never adds, saves or replaces an unfinished choice',asy
   assert.equal(f.writes.length+f.kbWrites.length,0);
  }finally{f.cleanup();}
 });
+
+// Review of ae3babf (thread_mxrzrludvw4ebupe#0001797543902568-000186-081c137c, reproduced by plan-add-race.inc in
+// astra-ae3babf/): Save was available while a second dish was still being added, and wrote the plan without it.
+// Adding holds the page from the first request until the dish is in the plan (fixing it, then reading the dish list again);
+// Save waits for exactly that, and a definite refusal gives it back. Each case below failed before the fix but the last.
+for(const [held,early] of [['fixing',true],['fixing',false],['catalog',true],['catalog',false]])
+test(`while a second dish is being added (held while ${held}) Save waits${early?' and a click meanwhile writes nothing':''}; the plan is then saved once with both dishes`,async()=>{
+ let armed=false,release;
+ const hold=()=>new Promise(resolve=>release=resolve);
+ const f=await setup({materialize:()=>held==='fixing'?hold():undefined,teamRead:u=>{if(armed&&latestCatalog(u)){armed=false;return hold();}}});try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,4);assert.equal(save(el).disabled,false,'the first dish can be saved');
+  armed=held==='catalog';
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');press(addButton(el));await f.flush();
+  assert.equal(typeof release,'function',`held while ${held}`);
+  assert.equal(addButton(el).disabled,true);assert.equal(rows(el).length,4);
+  assert.equal(save(el).disabled,true,'Save waits until the dish is in the plan');
+  if(early)save(el).click();
+  await f.flush();
+  assert.equal(f.writes.length,0,'nothing is written while the dish is being added');
+  release();await f.flush();
+  assert.equal(rows(el).length,5);assert.equal(save(el).disabled,false);
+  save(el).click();await f.flush();
+  assert.deepEqual(f.writes.map(w=>w.body.meals.map(m=>m.dishRef)),[['soup','stew','soup','stew',dishRefOf(SAVED,2)]]);
+ }finally{release?.();f.cleanup();}
+});
+
+test('the save itself refuses while a dish is being added: a Save button painted just before writes nothing',async()=>{
+ let release;
+ const f=await setup({materialize:()=>new Promise(resolve=>release=resolve)});try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');
+  const earlier=save(el);assert.equal(earlier.disabled,false);
+  press(addButton(el));await f.flush();
+  assert.notEqual(save(el),earlier,'the page was painted again');
+  earlier.click();await f.flush();
+  assert.equal(f.writes.length,0,'not only the button: the save it calls waits too');
+  release();await f.flush();
+  save(el).click();await f.flush();
+  assert.deepEqual(f.writes.map(w=>w.body.meals.map(m=>m.dishRef)),[['soup','stew','soup','stew',dishRefOf(SAVED,2)]]);
+ }finally{release?.();f.cleanup();}
+});
+
+test('a definite refusal ends the add: Save is available again and saves the plan as shown, with the refusal still beside Add',async()=>{
+ const f=await setup({materialize:()=>Response.json({errors:[{path:'/recipe/ingredients/0',code:'quantity_source_required',message:QUANTITY.zh,messages:QUANTITY}]},{status:422})});try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');press(addButton(el));await f.flush();
+  assert.match(cls(addForm(el),'tm-plan-add-result')[0].textContent,/The dish was not added; the plan is unchanged\./);
+  assert.equal(rows(el).length,4);assert.equal(save(el).disabled,false);
+  save(el).click();await f.flush();
+  assert.deepEqual(f.writes.map(w=>w.body.meals.map(m=>m.dishRef)),[['soup','stew','soup','stew']]);
+ }finally{f.cleanup();}
+});

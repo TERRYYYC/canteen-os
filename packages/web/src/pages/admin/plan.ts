@@ -135,7 +135,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     // Bind what actually arrived, never whichever source happens to be current after an await.
     const catalogKey=(value:TeamCatalog|null)=>sourceKey()==='current-unsaved'?'current-unsaved':value?.commit;
     const imported=()=>{view.addedSelection=undefined;drafts.clearDraftPlan(id);};
+    // Adding a dish holds the page from its first request until the dish is in the plan or definitely not (fixAndAdd).
+    // A save in between wrote the plan without it and said it was saved, so Save and the save itself both wait.
+    const adding=()=>!!fixing.get(view)?.busy;
     async function persist(context:number,action:'save'|'reconcileUnknown'){
+      // Keep this right before the write: if a check is ever awaited above it, an add can start meanwhile.
+      // A retry is not held: it repeats the original request, not the plan as it is now.
+      if(action==='save'&&adding())return;
       const added=view.addedSelection;
       // A retry verifies the original request, even if rows have since been deleted.
       if(added&&action==='save'){
@@ -224,7 +230,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         const save=action(tr('save'),()=>void persist(s.contextId,'save'),true);
         const dateRange=planRange(plan);
         const invalidPlanRange=!!dateRange&&(dateRange.start>dateRange.end||plan.meals.some(meal=>!inPlanRange(meal.date,dateRange)));
-        save.disabled=(!s.source&&!plan.meals.length&&!!view.addDish)||!s.dirty||s.operationId!==null||s.phase==='conflict'||view.invalid.size>0||invalidPlanRange;
+        save.disabled=(!s.source&&!plan.meals.length&&!!view.addDish)||!s.dirty||s.operationId!==null||s.phase==='conflict'||view.invalid.size>0||invalidPlanRange||adding();
         if(invalidPlanRange)output.push(h('p',{class:'tm-error',role:'alert'},lang==='zh'?'有菜品日期不在计划日期范围内，请先改正。':lang==='en'?'A dish is outside the plan dates. Correct it before saving.':'Страва поза датами плану. Виправте дату перед збереженням.'));
         const readyToPublish=s.source&&!s.dirty&&!rawPending(view)&&(s.phase==='clean'||s.phase==='saved-but-unpublished');
         const publish=readyToPublish
