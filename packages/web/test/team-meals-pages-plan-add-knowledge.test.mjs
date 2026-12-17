@@ -703,3 +703,82 @@ test(`a day chosen while the dish list is still being read stays the Add day, an
   assert.deepEqual(f.writes.at(-1)?.body.meals.at(-1),{date:'2027-01-08',mealType:'lunch',dishRef:'stew'});
  }finally{release?.();f.cleanup();}
 });
+
+// Astra's review of 7fc818b (astra-7fc818b/README.md, P1 换菜): while a swapped-in fixed dish was read for its archive state,
+// Save wrote the old dish with the servings edited before; and of two quick choices on one row, the earlier answer could win.
+// Each pending choice is held by its own adoption read; release(id) lets one answer through.
+const swapSetup=async(options={})=>{
+ const held=new Map();
+ const f=await setup({...options,kbRead:u=>{const m=/\/recipes\/([0-9a-f-]{36})\/revisions\/\d+\/adoption$/.exec(u.pathname);
+  if(m&&f.holding?.has(m[1])){f.holding.delete(m[1]);return new Promise(resolve=>held.set(m[1],resolve));}}});
+ f.holding=new Set();f.release=id=>{const go=held.get(id);held.delete(id);go?.();};f.fix(SAVED,2);
+ return f;
+};
+const mealsOf=f=>f.writes.map(w=>w.body.meals.map(m=>[m.dishRef,m.plannedServings??null]));
+
+test('a swap still being checked keeps Save waiting, even a Save painted before; then the new dish is saved with the servings edited first',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','9');await f.flush();
+  const earlier=save(el);
+  f.holding.add(FIXED);input(el,'dish-0',dishRefOf(FIXED,1),'change');await f.flush();
+  assert.equal(focus(el,'dish-0').value,dishRefOf(FIXED,1),'the row shows the dish just chosen');
+  assert.equal(save(el).disabled,true,'Save waits while the new dish is checked');
+  earlier.click();await f.flush();
+  assert.equal(f.writes.length,0,'not the old dish with the new servings');
+  f.release(FIXED);await f.flush();
+  assert.equal(save(el).disabled,false);save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f)[0][0],[dishRefOf(FIXED,1),9]);
+ }finally{f.cleanup();}
+});
+
+for(const order of ['earlier first','later first'])
+test(`of two quick choices on one row, the later one stays (${order} answered)`,async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  f.holding.add(FIXED);f.holding.add(SAVED);
+  input(el,'dish-0',dishRefOf(FIXED,1),'change');await f.flush();
+  input(el,'dish-0',dishRefOf(SAVED,2),'change');await f.flush();
+  for(const id of order==='earlier first'?[FIXED,SAVED]:[SAVED,FIXED]){f.release(id);await f.flush();}
+  assert.equal(focus(el,'dish-0').value,dishRefOf(SAVED,2));
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f)[0][0],[dishRefOf(SAVED,2),8]);
+ }finally{f.cleanup();}
+});
+
+test('swaps on two rows checked at the same time both stay',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  f.holding.add(FIXED);f.holding.add(SAVED);
+  input(el,'dish-0',dishRefOf(FIXED,1),'change');await f.flush();
+  input(el,'dish-1',dishRefOf(SAVED,2),'change');await f.flush();
+  f.release(FIXED);await f.flush();f.release(SAVED);await f.flush();
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f)[0].slice(0,2),[[dishRefOf(FIXED,1),8],[dishRefOf(SAVED,2),12]]);
+ }finally{f.cleanup();}
+});
+
+test('a refused swap keeps the row as it was, with its servings edited before',async()=>{
+ const f=await swapSetup({archived:new Set([FIXED])});try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','9');await f.flush();
+  input(el,'dish-0',dishRefOf(FIXED,1),'change');await f.flush();
+  assert.equal(focus(el,'dish-0').value,'soup');
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f)[0][0],['soup',9]);
+ }finally{f.cleanup();}
+});
+
+test('a swap started while the save checks archived recipes is waited for: nothing is written until it is settled',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  f.holding.add(FIXED);save(el).click();await f.flush();
+  f.holding.add(SAVED);input(el,'dish-1',dishRefOf(SAVED,2),'change');await f.flush();
+  f.release(FIXED);await f.flush();
+  assert.equal(f.writes.length,0,'the save check ended while the swap was still checked');
+  f.release(SAVED);await f.flush();
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).map(m=>m.map(([d])=>d)),[['soup',dishRefOf(SAVED,2),'soup',dishRefOf(FIXED,1)]]);
+ }finally{f.cleanup();}
+});

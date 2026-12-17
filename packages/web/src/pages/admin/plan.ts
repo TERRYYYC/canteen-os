@@ -46,6 +46,7 @@ function selectedRow(list:AnyMenuPlan['meals'],index:number):SelectedRow {
 /** What a refused first save said, to find the candidate to choose once the lists are read again. */
 interface Renewal { id?:string; source?:string; code:string; digest?:string }
 interface View { /** The cook picked a day (calendar or date field): the first read of the dish list keeps it. */ dateChosen?:boolean;
+  /** Rows whose newly chosen fixed dish is still read for its archive state: the latest choice on each row. */ swaps?:Map<number,{token:number;dishRef:string}>;
   /** Add's choice was replaced by the newer version of the same inbox candidate after a refused save. */
   addRenewed?:{from:string;to:string};
   /** The lists could not be read after a refused save, or showed no newer version: the refusal stays, with a re-read. */
@@ -91,6 +92,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
   const views=new Map<string,View>();
   const auxiliary=new WeakMap<View,AuxiliaryEditHandle>();
   const fixing=new WeakMap<View,Fixing>();
+  let swapTokens=0;
   // Versions the Worker confirmed fixed, with their snapshot: immutable for this account, Worker and repository.
   const proven=new Map<string,string>();
   let choices:Choices|undefined,choicesError:unknown;
@@ -164,6 +166,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     // Adding a dish holds the page from its first request until the dish is in the plan or definitely not (fixAndAdd).
     // A save in between wrote the plan without it and said it was saved, so Save and the save itself both wait.
     const adding=()=>!!fixing.get(view)?.busy;
+    // A row's swap waits for its dish's archive state; until then the draft still has the old dish (review of 7fc818b).
+    const swapping=()=>!!view.swaps?.size;
     async function persist(context:number,action:'save'|'reconcileUnknown'){
       if(action==='save'){
         if(view.saveChecking)return;
@@ -177,7 +181,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       }
       // Keep this right before the write: the archive check above is awaited, and Add is open meanwhile, so a dish
       // may have started to be added since. A retry is not held: it repeats the original request, not the plan as it is now.
-      if(action==='save'&&adding())return;
+      if(action==='save'&&(adding()||swapping()))return;
       const added=view.addedSelection;
       // A retry verifies the original request, even if rows have since been deleted.
       if(added&&action==='save'){
@@ -301,7 +305,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         const save=action(tr('save'),()=>void persist(s.contextId,'save'),true);
         const dateRange=planRange(plan);
         const invalidPlanRange=!!dateRange&&(dateRange.start>dateRange.end||plan.meals.some(meal=>!inPlanRange(meal.date,dateRange)));
-        save.disabled=(!s.source&&!plan.meals.length&&!!view.addDish)||!s.dirty||s.operationId!==null||s.phase==='conflict'||view.invalid.size>0||invalidPlanRange||adding();
+        save.disabled=(!s.source&&!plan.meals.length&&!!view.addDish)||!s.dirty||s.operationId!==null||s.phase==='conflict'||view.invalid.size>0||invalidPlanRange||adding()||swapping();
         if(invalidPlanRange)output.push(h('p',{class:'tm-error',role:'alert'},lang==='zh'?'有菜品日期不在计划日期范围内，请先改正。':lang==='en'?'A dish is outside the plan dates. Correct it before saving.':'Страва поза датами плану. Виправте дату перед збереженням.'));
         const readyToPublish=s.source&&!s.dirty&&!rawPending(view)&&(s.phase==='clean'||s.phase==='saved-but-unpublished');
         const publish=readyToPublish
@@ -555,7 +559,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     function row(index:number):HTMLElement {
       const s=owner.session.getState(),meal=s.draft!.meals[index]!;
       const captured=s.contextId;
-      const dish=dishSelect(meal.dishRef,`dish-${index}`);dish.disabled=!catalog;
+      // A choice still checked shows as chosen; the draft takes it once the check says yes.
+      const dish=dishSelect(view.swaps?.get(index)?.dishRef??meal.dishRef,`dish-${index}`);dish.disabled=!catalog;
       dish.addEventListener('change',()=>{if(dish.value)void swapIn(index,dish.value,captured);});
       const input=h('input',{type:'number',min:1,step:1,placeholder:'—','aria-label':tr('servings'),value:view.invalid.get(index)??meal.plannedServings??'','data-focus':`servings-${index}`,'aria-invalid':view.invalid.has(index)?'true':undefined});
       input.addEventListener('input',()=>{
@@ -593,6 +598,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       edit.addEventListener('toggle',()=>{if(isLive()&&edit.isConnected){if(edit.open)view.editing=index;else if(view.editing===index)view.editing=undefined;}});
       const node=h('div',{class:'tm-meal-row','data-meal-index':index},h('div',{class:'tm-plan-row-main'},photo(meal.dishRef,name),h('div',{class:'tm-plan-dish-name'},h('b',{},name),otherText&&otherText!==name?h('small',{class:'tm-plan-other'},otherText):null,turnText?h('small',{class:'tm-plan-turn'},turnText):null,h('small',{},`${meal.date.slice(5)} · ${tr(meal.mealType)}${meal.serviceWindow?` · ${meal.serviceWindow}`:''}`)),servings),edit);
       if(view.invalid.has(index))node.append(h('p',{class:'tm-error'},tr('invalidServings')));
+      if(view.swaps?.has(index))node.append(h('p',{class:'tm-plan-note',role:'status'},L('正在核对这道菜谱的状态……','Checking the recipe…','Перевіряємо рецепт…')));
       if(view.swapRefused?.index===index&&view.swapRefused.generation===s.generation)node.append(h('div',{class:'tm-plan-add-result tm-error',role:'alert'},
         h('p',{},refusalText(view.swapRefused.error)),h('p',{},L('这一行没换，计划没变。','This row was not changed; the plan is unchanged.','Цей рядок не змінено; план не змінено.'))));
       return node;
@@ -602,13 +608,20 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       view.swapRefused=undefined;
       // Only a read makes it wait: a plain dish, or a deployment without a knowledge base, swaps at once as before.
       if(!knowledgeDish(dishRef)||!knowledge){owner.changeDish(index,dishRef,captured);return;}
-      const before=owner.session.getState().generation;
+      const start=owner.session.getState(),row=start.draft?.meals[index],rows=start.draft?.meals.length;
+      if(!row)return;
+      // The latest choice on a row is the one that counts, whichever check answers first; Save waits for it.
+      const token=++swapTokens;
+      (view.swaps??=new Map()).set(index,{token,dishRef});touch(view);paint();
       const refused=await archiveCheck(dishRef);
+      if(view.swaps?.get(index)?.token!==token)return;
+      view.swaps.delete(index);touch(view);
       const now=owner.session.getState();
-      if(!isLive()||now.contextId!==captured)return;
-      if(refused!==undefined){view.swapRefused={index,error:refused,generation:now.generation};touch(view);paint();return;}
-      // An edit made while the state was read stands; this swap is not laid over another draft.
-      if(now.generation!==before){paint();return;}
+      if(!isLive()||now.contextId!==captured){paint();return;}
+      if(refused!==undefined){view.swapRefused={index,error:refused,generation:now.generation};paint();return;}
+      // Laid only on the row it was chosen on: same rows, same day, meal and dish (an edited servings count stays).
+      const current=now.draft?.meals[index];
+      if(now.draft?.meals.length!==rows||!current||current.date!==row.date||current.mealType!==row.mealType||current.dishRef!==row.dishRef){paint();return;}
       owner.changeDish(index,dishRef,captured);
     }
     const refusalText=(error:unknown)=>{const known=error instanceof KnowledgeError?error:undefined;
