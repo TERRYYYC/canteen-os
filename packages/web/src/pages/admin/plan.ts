@@ -165,8 +165,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const adding=()=>!!fixing.get(view)?.busy;
     async function persist(context:number,action:'save'|'reconcileUnknown'){
       if(action==='save'){
-        // Not even the archive check starts while a dish is being added (574cfd0).
-        if(view.saveChecking||adding())return;
+        if(view.saveChecking)return;
         // Transient page state, not an edit of the buffer: no touch.
         view.saveChecking=true;paint();
         let held:{dishRef:string;error:unknown}[]|null;

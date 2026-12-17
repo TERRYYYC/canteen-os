@@ -629,3 +629,26 @@ test('a digest mismatch keeps the same candidate only when the list read now sho
   }finally{f.cleanup();}
  }
 });
+
+// Merged with 08 (51903213): 08 checks, before a save, whether each newly added fixed dish's recipe was archived. That read
+// is awaited and Add stays open meanwhile, so the guard of 574cfd0 is asked again after it, right before the write.
+test('an add started while the save checks archived recipes is waited for: nothing is written until the dish is in the plan, then both are saved once',async()=>{
+ let holdCheck=false,releaseCheck,releaseFix;
+ const f=await setup({kbRead:u=>{if(holdCheck&&/\/adoption$/.test(u.pathname)){holdCheck=false;return new Promise(resolve=>{releaseCheck=resolve;});}},
+  materialize:()=>new Promise(resolve=>{releaseFix=resolve;})});try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,4,'a dish fixed from the knowledge base is new in the plan');
+  holdCheck=true;save(el).click();await f.flush();
+  assert.equal(typeof releaseCheck,'function','the save is checking whether that dish’s recipe was archived');
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');press(addButton(el));await f.flush();
+  assert.equal(typeof releaseFix,'function','meanwhile a second dish is being added');
+  releaseCheck();await f.flush();
+  assert.equal(f.writes.length,0,'the check ended while the second dish was still being added: nothing is written');
+  releaseFix();await f.flush();
+  assert.equal(rows(el).length,5);assert.equal(save(el).disabled,false);
+  save(el).click();await f.flush();
+  assert.deepEqual(f.writes.map(w=>w.body.meals.map(m=>m.dishRef)),[['soup','stew','soup',dishRefOf(FIXED,1),dishRefOf(SAVED,2)]]);
+ }finally{releaseCheck?.();releaseFix?.();f.cleanup();}
+});
+
