@@ -674,3 +674,32 @@ test(`while a dish is being added (${phase}), the Add form says only that, not a
   assert.doesNotMatch(notes(el).textContent,/Checking the recipe|Putting it on a menu|have not been added to the plan/);
  }finally{release?.();f.cleanup();}
 });
+
+// Astra's review of 7fc818b (thread_mxrzrludvw4ebupe, astra-7fc818b/README.md, P1): a day chosen while the dish list was
+// still being read stayed lit in the calendar, but the first read then put the Add day back to the default; the dish was
+// saved on the wrong day. Both branches of that first read are covered: a plan with a date range and one without.
+for(const ranged of [true,false])
+test(`a day chosen while the dish list is still being read stays the Add day, and the dish is saved on it (${ranged?'plan with a date range':'plan without one'})`,async()=>{
+ let hold=true,release;
+ const plan={schemaVersion:'3',...(ranged?{dateRange:{start:'2027-01-04',end:'2027-01-10'}}:{}),meals:[{date:'2027-01-04',mealType:'lunch',dishRef:'soup'}]};
+ const f=await setup({teamRead:u=>{
+  if(u.pathname!=='/catalog')return Response.json({content:structuredClone(plan),commit:A,blobSha:'before'});
+  // The first read of the dish list, whichever version it asks for.
+  if(hold){hold=false;return new Promise(resolve=>{release=resolve;});}
+ }});try{
+  // ISO week 1 of 2027 is 4–10 January.
+  const mounting=f.mount('week-2027-01','en',true);
+  for(let i=0;i<10&&typeof release!=='function';i++)await f.flush();
+  const el=document.body.children[0];
+  assert.equal(typeof release,'function','the first dish-list read is held');
+  const day=date=>walk(el).find(n=>n.tagName==='BUTTON'&&n.attrs['aria-label']===date);
+  assert.ok(day('2027-01-08'),'the calendar can be used while the dish list is read');
+  day('2027-01-08').click();await f.flush();
+  release();await mounting;await f.flush();
+  assert.equal(day('2027-01-08').attrs['aria-pressed'],'true','the calendar keeps the chosen day');
+  assert.equal(focus(el,'add-date').value,'2027-01-08','the Add form takes the chosen day');
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  save(el).click();await f.flush();
+  assert.deepEqual(f.writes.at(-1)?.body.meals.at(-1),{date:'2027-01-08',mealType:'lunch',dishRef:'stew'});
+ }finally{release?.();f.cleanup();}
+});

@@ -45,7 +45,8 @@ function selectedRow(list:AnyMenuPlan['meals'],index:number):SelectedRow {
 }
 /** What a refused first save said, to find the candidate to choose once the lists are read again. */
 interface Renewal { id?:string; source?:string; code:string; digest?:string }
-interface View { /** Add's choice was replaced by the newer version of the same inbox candidate after a refused save. */
+interface View { /** The cook picked a day (calendar or date field): the first read of the dish list keeps it. */ dateChosen?:boolean;
+  /** Add's choice was replaced by the newer version of the same inbox candidate after a refused save. */
   addRenewed?:{from:string;to:string};
   /** The lists could not be read after a refused save, or showed no newer version: the refusal stays, with a re-read. */
   renewFailed?:{choice:string;info:Renewal};
@@ -449,6 +450,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       }
     }
     function selectDate(date:string):void {
+      view.dateChosen=true;
       // Choosing a dish first leaves the default day movable. Keep an explicitly entered Add date.
       if(view.addDate===view.addBaseline[0]){
         view.addDate=date;view.addBaseline=[date,view.addBaseline[1],view.addBaseline[2]];
@@ -958,15 +960,16 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         const dateRange=planRange(s.draft);
         if(dateRange){
           const preferred=inPlanRange(defaultDate,dateRange)?defaultDate:date&&inPlanRange(date,dateRange)?date:dateRange.start;
-          if(view.date===defaultDate)view.date=preferred;
+          // A day the cook already picked while the list was read stays, in the calendar and in Add (review of 7fc818b).
+          if(!view.dateChosen&&view.date===defaultDate)view.date=preferred;
           // A deep link may already have selected the dish. Its date is still an untouched default.
-          if(view.addDate===view.addBaseline[0]){
+          if(!view.dateChosen&&view.addDate===view.addBaseline[0]){
             const addDate=dateRange.end<today?'':preferred;
             view.addDate=addDate;view.addBaseline=[addDate,view.addBaseline[1],view.addBaseline[2]];
           }
         }else{
-          if(date&&view.date===defaultDate)view.date=date;
-          if(date&&!addPending(view)){view.addDate=date;view.addBaseline=[date,view.addMeal,view.addDish];}
+          if(!view.dateChosen&&date&&view.date===defaultDate)view.date=date;
+          if(!view.dateChosen&&date&&!addPending(view)){view.addDate=date;view.addBaseline=[date,view.addMeal,view.addDish];}
         }
         view.initialized=true;
       }
