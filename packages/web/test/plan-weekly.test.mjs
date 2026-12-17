@@ -2160,3 +2160,72 @@ for(const [entry,name] of [['weekly-reroll','「换一版」'],['weekly-generate
   }finally{f.cleanup();}
  });
 }
+
+// Astra's review of 82ba9ab (thread_mxmm4jyvx7ldlqbu, 0001797540254301-000066-377b9d89; report and fixtures in
+// verification/2026-12-14/kitchen/08-weekly/review-82ba9ab-astra/): five lunches, four dishes and a soup, 「合成荤菜 06」
+// turned down on Thursday and then 「合成荤菜 08」 on Monday; going back to three dishes, the redraw passed 06 over as not on
+// the week, then drew it into the place it drew again for 08, and 06 was back before 「恢复」. The whole week is now looked
+// at again after each dish turned down again. Her four pair cases and her walk over the pairs are kept here under titles
+// of their own, so that her fixtures, appended to this file as her scripts append them, still run alone.
+const synthMeat=n=>recipeKey(fixture.recipes.find(d=>d.title.zh===`合成荤菜 ${String(n).padStart(2,'0')}`).id);
+for(const pair of [[6,8],[8,6],[6],[8]]){
+ test(`Astra 十三审复验: five lunches, ${pair.map(n=>`合成荤菜 ${String(n).padStart(2,'0')}`).join(' then ')} turned down on four dishes and a soup, then three dishes: no dish turned down is on the week before 「恢复」, the page turns down again just what the code does (a dish the week of three dishes does not draw takes no step), and the code typed back as it is brings that week back; nothing is written`,async t=>{
+  const f=await setup({meals:[]});try{
+   const el=await f.mount('en');const keys=pair.map(synthMeat);
+   await openWeekly(f,el);await generate(f,el);
+   by(el,'data-weekly-template','4').click();await drawn(f,el);
+   assert.equal(suggested(el).length,25);assert.deepEqual(back(el,keys).sort(),[...keys].sort(),'each is on the week of four dishes');
+   for(const key of keys){const button=by(el,'data-weekly-swap',key);assert.ok(button&&!button.disabled,key);button.click();await drawn(f,el);}
+   assert.deepEqual(back(el,keys),[]);assert.equal(turnedDown(el),keys.length);
+   const before=codeShown(el);
+   by(el,'data-weekly-template','3').click();await drawn(f,el);
+   const code=codeShown(el),places=lines(suggested(el));
+   t.diagnostic(JSON.stringify({pair,before,code,turnedDown:turnedDown(el),back:back(el,keys)}));
+   assert.equal(by(el,'data-weekly-template','3').attrs['aria-pressed'],'true','the setting is made');
+   assert.equal(by(el,'data-weekly-not-changed'),undefined);
+   assert.deepEqual(back(el,keys),[],'no dish turned down is back before 「恢复」');
+   // Five lunches: every swap is two figures, and the week of a changed setting has no 「恢复」 and no other draw yet.
+   assert.match(code,/^4a5560(?:\.(?:[0-9a-z]{2})+)?$/);
+   assert.equal(turnedDown(el),(code.split('.')[1]??'').length/2,'turned down again: one swap in the code each');
+   typeIn(el,code);await drawn(f,el);
+   assert.equal(faultOf(el),null);assert.equal(codeShown(el),code);assert.deepEqual(lines(suggested(el)),places);assert.deepEqual(back(el,keys),[]);
+   assert.deepEqual([f.teamWrites.length,f.kbWrites.length],[0,0]);
+  }finally{f.cleanup();}
+ });
+}
+// Her walk (order.fixture.mjs.txt, the body as she wrote it, the title changed): every pair of a dish only the week of four
+// dishes has and one both weeks have, in both orders, each from the week of four dishes drawn again from its seed.
+test('Astra 十三审复验 (her walk over the pairs): recheck all previously rejected keys after each replacement during one template change',async t=>{
+ const f=await setup({meals:[]});
+ try{
+  const el=await f.mount('zh');await openWeekly(f,el);await generate(f,el);await drawn(f,el);
+  const stamp=()=>suggested(el).map(d=>d.key);
+  const three=new Set(stamp()),change=async n=>{by(el,'data-weekly-template',String(n)).click();await drawn(f,el);};
+  await change(4);
+  const seed=codeShown(el),four=stamp(),initial=lines(suggested(el)),absent=four.filter(x=>!three.has(x)),both=four.filter(x=>three.has(x));
+  assert.equal(seed,'4a5560');assert.equal(four.length,25);assert.equal(three.size,20);
+  assert.ok(absent.length&&both.length);
+  let ran=0;const failures=[];
+  for(const a of absent)for(const b of both)for(const pair of [[a,b],[b,a]]){
+    if(ran){
+      await change(4);
+      typeIn(el,seed);await drawn(f,el);
+      assert.equal(faultOf(el),null);assert.deepEqual(lines(suggested(el)),initial);
+    }
+    for(const key of pair){
+      const swap=by(el,'data-weekly-swap',key);assert.ok(swap&&!swap.disabled);
+      swap.click();await drawn(f,el);
+    }
+    assert.ok(pair.every(k=>!stamp().includes(k)));
+    const before=codeShown(el);
+    await change(3);
+    assert.equal(by(el,'data-weekly-template','3').attrs['aria-pressed'],'true');
+    const back=stamp().filter(k=>pair.includes(k));
+    if(back.length)failures.push({pair,before,after:codeShown(el),back});
+    ran++;
+  }
+  const writes=[f.teamWrites.length,f.kbWrites.length];
+  t.diagnostic(JSON.stringify({seed,absent:absent.length,shared:both.length,ran,writes,failures}));
+  assert.equal(ran,absent.length*both.length*2);assert.deepEqual(writes,[0,0]);assert.equal(failures.length,0,'returned dish in the newly displayed menu');
+ }finally{f.cleanup();}
+});

@@ -715,6 +715,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   // A changed setting (another template, other days, meals or counts) draws the whole week again from the seed of its
   // last whole draw, the cook's steps left out. A dish the cook turned down that comes out in that draw is turned down
   // again where it landed, so the code shown draws this week again; one that does not come out is not held any more.
+  // After each, the whole week is looked at again, so one drawn into a place drawn again is turned down there too.
   // A changed setting is made whole or not at all: when the code has no room to turn one of them down again, with the
   // restore after it, the setting is not changed, the week, its settings, locks, code and turned-down dishes stay as the
   // cook saw them, and the page says why. A dish the cook turned down never comes back before 「恢复」. Nor is the step
@@ -746,12 +747,16 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     void aside(host,state,base,async work=>{
       taking(work,want);
       if(!await drawWhole(host,work,{seed:base,through:base}))return false;
-      for(const key of dishes){
-        // A dish the cook turned down that this draw puts on the week is turned down again where it landed, on the
-        // week as it stands once its checks are over. When the code has no room for that, the draw stops here and
-        // nothing of it reaches the page.
+      // The dishes the cook turned down that this draw puts on the week are turned down again where they landed, one at
+      // a time on the week as it stands once its checks are over, the one the cook turned down first first. After each,
+      // the whole week is looked at again: the place drawn again may bring back a dish passed over before as not on the
+      // week. Each one turned down again stays out, so this ends. When the code has no room for one, the draw stops here
+      // and nothing of it reaches the page.
+      for(;;){
         await settled(host,work);
-        const at=placeOfDish(work,key);if(!at)continue;
+        let at:Place|undefined;
+        for(const key of dishes)if(!work.exclude.includes(key)&&(at=placeOfDish(work,key)))break;
+        if(!at)break;
         if(!fits(work.code||work.seed,swapStep(at))){full=true;return false;}
         if(!swapAt(host,work,at))return false;
       }
