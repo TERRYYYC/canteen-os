@@ -761,3 +761,27 @@ test("Astra's ninth review, through the route: a garlic named in a withdrawal wi
   const refused=await w.post('buyer','/reference',forged,locked(template.expectedBlobSha));
   assert.deepEqual([refused.status,refused.body.errors?.[0]?.code,refused.body.errors?.[0]?.path,w.repo.writeCalls().length-writes,amountOf(curry)],[400,'invalid_selection','/previewDigest',0,{value:1,unit:'kg'}]);
 });
+
+test("Astra's tenth review, through the route: a withdrawal of the whole draft with a breath inside its words leaves nothing to confirm; a confirm of either row or of both, bound to that preview, is refused, and the saved amount reads back as it was",async()=>{
+  for(const last of ['重新 说','算 了','不要这 些']){
+    const w=await opened();
+    const seed=await drill(w,{text:'土豆咖喱鸡的蒜参考一公斤'});
+    const seeded=await w.post('buyer','/reference',confirmBody(seed.template,seed.preview.body,'req-r11-seed'),locked(seed.template.expectedBlobSha));
+    assert.equal(seeded.status,200,JSON.stringify(seeded.body));
+    const lamb=rowOf(seed.template,GARLIC),curry=rowOf(seed.template,'蒜');
+    const amountOf=row=>w.stored().items.find(item=>item.ingredientRef===row.ingredientRef).reference?.quantity??null;
+    const writes=w.repo.writeCalls().length,refs=heads(w);
+    const {template,preview}=await drill(w,{text:`土豆咖喱鸡的蒜参考三公斤，古法羊腩煲的蒜参考两公斤，${last}`});
+    assert.deepEqual([preview.status,preview.body.preview.ready,preview.body.preview.changes.filter(change=>change.status==='ready')],[200,false,[]],last);
+    const set=(row,value)=>({ingredientRef:row.ingredientRef,...(row.snapshotRefs?{snapshotRefs:row.snapshotRefs}:{}),operation:'set',quantity:{value,unit:'kg'}});
+    for(const [which,changes] of [['the lamb dish garlic',[set(lamb,2)]],['the curry garlic',[set(curry,3)]],['both',[set(curry,3),set(lamb,2)]]]){
+      const r=await w.post('buyer','/reference',{...confirmBody(template,preview.body,`req-r11-${which.replaceAll(' ','-')}`),changes},locked(template.expectedBlobSha));
+      assert.deepEqual([r.status,r.body.errors?.[0]?.code,r.body.errors?.[0]?.path],[400,'invalid_selection','/previewDigest'],`${last}: ${which}`);
+    }
+    assert.deepEqual([w.repo.writeCalls().length-writes,heads(w)-refs,amountOf(lamb),amountOf(curry)],[0,0,null,{value:1,unit:'kg'}],`${last}: nothing written`);
+    const reopened=await w.get('buyer','/reference-template');
+    assert.equal(reopened.status,200,JSON.stringify(reopened.body));
+    const again=await w.post('buyer','/reference/preview',{template:reopened.body.template,transcript:'土豆咖喱鸡的蒜参考一公斤'});
+    assert.deepEqual(again.body.preview.notes.map(note=>[note.code,note.ingredientRef]),[['unchanged',curry.ingredientRef]],`${last}: read back`);
+  }
+});

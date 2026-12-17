@@ -1029,3 +1029,56 @@ test("Astra's ninth review: a row named in a withdrawal is found as a request fi
   for(const text of ['羊腩五公斤，撤回刚才说的','羊腩五公斤，不要刚才说的'])assert.deepEqual(read(text),{ready:false,changes:[],notes:[['keep','lamb']]},text);
   assert.deepEqual(read('羊腩五公斤，萝卜三公斤，不要这些'),{ready:false,changes:[],notes:[['cancel',undefined]]},'不要这些');
 });
+
+test("Astra's tenth review: a withdrawal of the whole draft reads the same whatever breath the transcription put inside its words; nothing of the draft is left to confirm, and \"撤回刚才说的\" still takes back the last request only",()=>{
+  const w=world();
+  const garlic=dish=>w.template.items.find(item=>item.dish===dish&&item.label.startsWith('蒜')).ingredientRef;
+  const lambGarlic=garlic('古法羊腩煲'),curryGarlic=garlic('土豆咖喱鸡');
+  const who=ref=>({[lambGarlic]:'lamb garlic',[curryGarlic]:'curry garlic'})[ref]??ref;
+  /** The sheet with the two garlic rows exchanged and every row numbered again where it stands: the same list in another order. */
+  const swapped=template=>{
+    const items=[...template.items],a=items.findIndex(item=>item.ingredientRef===lambGarlic),b=items.findIndex(item=>item.ingredientRef===curryGarlic);
+    [items[a],items[b]]=[items[b],items[a]];
+    return {...template,items:items.map((item,at)=>({...item,row:at+1}))};
+  };
+  // The curry's garlic saved at 1 kg, and nothing saved: both are read.
+  const seed=w.preview('土豆咖喱鸡的蒜参考一公斤');
+  const saved=core.applyReferenceChanges(w.list,seed.changes,'req-0113',RECEIPT);
+  /** What a preview says, without the words it quotes: a breath in the quote is the only difference allowed. */
+  const read=(text,template,stored)=>{const p=w.preview(text,template,stored);return {ready:p.ready,changes:p.changes.map(c=>[who(c.ingredientRef)||c.label,c.operation,c.status,c.reasons,c.quantity]),notes:p.notes.map(n=>[n.code,who(n.ingredientRef)])};};
+  /** The words with a breath between two of their characters, at every place one can stand. */
+  const breaths=text=>[...text].slice(1).map((_,at)=>`${[...text].slice(0,at+1).join('')} ${[...text].slice(at+1).join('')}`);
+  // Astra's scope: the fifteen ways of taking back the whole draft that the closed list has.
+  const whole=['重新说','重新来','重来','取消','当没说','撤回这些','不要这些','算了','不要改','不用改','这两个不要','都不要了','刚才那个不要','撤回刚才那个','不要刚才那个'];
+  assert.equal(whole.reduce((sum,text)=>sum+breaths(text).length,0),41);
+  const asked=['土豆咖喱鸡的蒜参考三公斤，古法羊腩煲的蒜参考两公斤，','古法羊腩煲的蒜参考两公斤，土豆咖喱鸡的蒜参考三公斤，'];
+  let checked=0;
+  for(const [kept,stored,base] of [['nothing saved',w.list,w.template],['curry 1 kg saved',saved,w.reopen(saved)]]){
+    for(const [order,template] of [['as listed',base],['garlic rows exchanged',swapped(base)]]){
+      for(const request of asked){
+        for(const phrase of whole){
+          const plain=read(request+phrase,template,stored);
+          assert.deepEqual([plain.ready,plain.changes.filter(change=>change[2]==='ready')],[false,[]],`${kept}, ${order}: ${request}${phrase}`);
+          for(const spoken of [phrase,...breaths(phrase)]){
+            assert.deepEqual(read(request+spoken,template,stored),plain,`${kept}, ${order}: ${request}${spoken}`);
+            checked++;
+          }
+        }
+        // "撤回刚才说的" takes back the request right before it, with a breath anywhere in it too; the other request stands ready.
+        const last=read(`${request}撤回刚才说的`,template,stored);
+        assert.equal(last.changes.filter(change=>change[2]==='ready').length,1,`${kept}, ${order}: ${request}撤回刚才说的`);
+        for(const spoken of breaths('撤回刚才说的'))assert.deepEqual(read(request+spoken,template,stored),last,`${kept}, ${order}: ${request}${spoken}`);
+      }
+    }
+  }
+  assert.equal(checked,448);
+  // The day and the meal of a withdrawal said on its own are read without the breath too: "午 餐不要" on a list of lunch and
+  // dinner waits as "午餐不要" does, and "明 天不要" as "明天不要"; neither takes back the request right before it on a guess.
+  const two=world({meals:[[R1,'2026-12-14','lunch'],[R1,'2026-12-14','dinner'],[R2,'2026-12-14','lunch']]});
+  const plainly=text=>{const p=two.preview(text);return {ready:p.ready,changes:p.changes.map(c=>[c.label,c.status,c.reasons]),notes:p.notes.map(n=>n.code)};};
+  for(const [spoken,said] of [['午 餐不要','午餐不要'],['明 天不要','明天不要']]){
+    const reading=plainly(`鸡腿肉三公斤，萝卜两公斤，${said}`);
+    assert.deepEqual(reading,{ready:false,changes:[['鸡腿肉','needs-input',['unclear-request']],['萝卜','needs-input',['unclear-request']]],notes:[]},said);
+    assert.deepEqual(plainly(`鸡腿肉三公斤，萝卜两公斤，${spoken}`),reading,spoken);
+  }
+});
