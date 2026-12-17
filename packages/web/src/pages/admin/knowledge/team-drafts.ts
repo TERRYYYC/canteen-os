@@ -520,8 +520,10 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
 
   function appendRow(item:Summary, workUrl?:string) {
     const id=item.candidateId;
-    // ADR-0013 §3: machine translations beside the candidate fill only the languages it lacks, for display.
-    const title=name(withMachine(item.title,item.translations?.title));
+    // ADR-0013 §3: machine translations beside the candidate fill only the languages it lacks, for display. The row's
+    // receipts (the batch list, a retry of it) carry the same display copy, so they name the dish as the row does.
+    const shown=withMachine(item.title,item.translations?.title)??item.title;
+    const title=name(shown);
     const panel=h('div',{class:'kb-full-recipe',id:'candidate-'+id});
     const extra=h('tr',{hidden:true,class:'kb-catalog-extra'},h('td',{colspan:3},panel));
     const counts=t(`食材 ${item.ingredientCount} · 步骤 ${item.stepCount}`,`Ingredients ${item.ingredientCount} · Steps ${item.stepCount}`,`Інгредієнтів ${item.ingredientCount} · Кроків ${item.stepCount}`);
@@ -534,7 +536,7 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
     const line=h('small',{class:'kb-batch-state',hidden:true});
     const badge=h('span',{class:'kb-catalog-badge pending'},t('待整理','To organize','До опрацювання'));
     let painted='',wasBusy=false;
-    const control:Row={title:item.title,digest:item.digest,check,show(){
+    const control:Row={title:shown,digest:item.digest,check,show(){
       // One reading of everything known of this candidate; a receipt that says a save was never sent is no state of this row.
       const state=standing(id,control), key=state?state.outcome+(state.recipeId??'')+(state.effective??''):'';
       if(key===painted)return;

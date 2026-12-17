@@ -1698,3 +1698,20 @@ test('two single saves that answer late, after the person moved on, each keep th
   assert.equal(link(BEEF), undefined, 'the receipts leave with the page, as any receipt of a finished save');
   assert.equal(link(BEANS), undefined);
 });
+
+// 10 combined trial (06 over 04): a candidate recorded in Chinese only, whose English and Ukrainian titles are machine
+// translations beside it (ADR-0013 §3). Its row shows them; the receipts of a batch must name the dish as its row does.
+test('in English or Ukrainian a batch receipt names each dish as its row does, machine title included', async () => {
+  const machineRow = n => ({ candidateSummary: { candidateId: candidateId(n), title: { zh: DISHES[n - 1][0] }, status: 'needs_review', ingredientCount: 4, stepCount: 2,
+    translations: { title: { en: { text: DISHES[n - 1][1], origin: 'machine' }, uk: { text: DISHES[n - 1][2], origin: 'machine' } } } } });
+  for (const [lang, column, save] of [['en', 1, 'Save as recipes (2)'], ['uk', 2, 'Зберегти як рецепти (2)']]) {
+    const h = await setup(knowledge([1, 2, 3].map(machineRow)));
+    await h.mount('drafts', lang);
+    const shown = id => DISHES[Number(id.slice(0, 8)) - 1][column];
+    for (const id of [BEEF, BEANS]) assert.equal(h.row(id).querySelector('strong').textContent, shown(id), `${lang}: the row shows the machine title`);
+    h.check(BEEF); h.check(BEANS);
+    h.click(save); await h.flush();
+    assert.deepEqual(h.outcomes(), [[BEEF, 'saved'], [BEANS, 'saved']]);
+    for (const id of [BEEF, BEANS]) assert.equal(h.item(id).querySelector('strong').textContent, shown(id), `${lang}: the receipt names the dish as its row does`);
+  }
+});
