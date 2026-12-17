@@ -238,7 +238,7 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, s
   form.addEventListener('submit', event => { event.preventDefault(); void load(true); });
   if (!shared) root.append(h('div', { class: 'kb-header' }, h('h2', {}, title), h('a', { class: 'kb-link', href: href('inbox') }, t('收藏收件箱', 'Favorites inbox', 'Вхідні обраного')), h('a', { class: 'kb-link', href: href('new') }, t('＋ 收藏新做法', '＋ New recipe', '＋ Новий рецепт')), h('a', { class: 'kb-link', href: href('mappings'), 'data-testid': 'mappings-link' }, t('标准食材映射待采纳', 'Ingredient mappings to adopt', 'Зіставлення на схвалення'))),
     h('p', { class: 'kb-muted' }, t('同一道菜可以收藏多款做法，每款独立保存。这里的修改不会自动替换已发布菜单中的版本。', 'Keep several versions of a dish as independent recipes. Edits here do not replace published menu versions.', 'Зберігайте різні способи приготування як окремі рецепти. Зміни тут не замінюють версії в опублікованому меню.')));
-  if(candidates&&table)root.append(form,candidates.receipts,info,candidates.info,empty,table,more,candidates.more);
+  if(candidates&&table)root.append(form,info,candidates.info,empty,candidates.toolbar,candidates.receipts,table,more,candidates.more);
   else root.append(form, info, results, more);
   let filter = { q: '', tag: '' }, seen = new Set<string>();
   async function load(reset: boolean) {
