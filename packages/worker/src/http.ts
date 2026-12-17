@@ -123,6 +123,10 @@ const MESSAGES: Record<ErrorCode, string> = {
   row_changed: "这一行被拆分或合并过，请重新导出模板",
   request_mismatch: "这个请求编号保存过别的内容，请重新预览后再确认",
   reference_stale: "换了资料版本，本次参考量不沿用；请重新口述或填写",
+  fixed_snapshot_unverifiable: "这一版菜谱已经排进过菜单，但核实不了当时用的食材或技法，不能再次固定",
+  snapshot_changed: "这一版要固定的内容和核对时不同，没有写入",
+  recipe_archived: "这道菜所属的菜谱已归档，不能新排进计划，计划没有保存",
+  recipe_archive_unreadable: "现在读不到这道菜所属菜谱是否已归档，计划没有保存",
 };
 
 const STATUS: Record<ErrorCode, number> = {
@@ -150,6 +154,11 @@ const STATUS: Record<ErrorCode, number> = {
   recipe_unknowns_misplaced: 422,
   recipe_unknowns_conflicting: 422,
   stale_template: 409, row_changed: 409, request_mismatch: 409, reference_stale: 409,
+  fixed_snapshot_unverifiable: 409,
+  snapshot_changed: 409,
+  // A plan refused before writing for a new row's recipe: a definite 4xx, never a conflict or an unknown outcome.
+  recipe_archived: 422,
+  recipe_archive_unreadable: 422,
 };
 
 export function fail(

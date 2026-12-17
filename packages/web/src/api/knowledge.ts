@@ -21,7 +21,9 @@ export function createKnowledgeApi(options: { base: string; fetch?: typeof fetch
   const base = options.base.replace(/\/+$/, '');
   async function raw(path: string, init: RequestInit = {}): Promise<Response> {
     if (!base) throw new KnowledgeError('Knowledge service is not configured', 503, 'knowledge_unconfigured');
-    const materialization=/^\/materializations\/(?:recipes\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(path);
+    // Fixing a candidate or a recipe version, and the read-only check of a recipe version (08 weekly preview).
+    const materialization=/^\/materializations\/(?:recipes\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/versions\/[1-9][0-9]{0,6})?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(path);
+    // Kitchen routes (05's catalog, proposals and adoptions) go through the same gateway roles as the rest.
     if (!materialization && !/^\/(?:recipes|health|assets|sources|ingredients|techniques|favorites|kitchen)(?:[/?]|$)/.test(path)) throw new KnowledgeError('Invalid knowledge path', 400);
     const credential = token(), generation = session();
     if (!credential) throw new KnowledgeError('Access link required', 401, 'unauthorized');
@@ -63,7 +65,9 @@ export function createKnowledgeApi(options: { base: string; fetch?: typeof fetch
   }
   return { request, send,
     getAdoption:(id:string,version:number)=>request<Adoption>(`/recipes/${id}/revisions/${version}/adoption`),
-    materializationAttempt:(id:string,version:number)=>createAttempt(`/materializations/recipes/${id}`,'POST',{recipeVersion:version}),
+    // The weekly adoption names the snapshot it checked; the Worker refuses before writing anything else.
+    materializationAttempt:(id:string,version:number,expectedSnapshotHash?:string)=>createAttempt(`/materializations/recipes/${id}`,'POST',
+      {recipeVersion:version,...(expectedSnapshotHash?{expectedSnapshotHash}:{})}),
     materializeRecipe:(attempt:Attempt)=>send<Materialization>(attempt),
     async galleryPage(work:string,page:number,signal:AbortSignal) {
       if (!/^\d{1,24}$/.test(work) || !Number.isSafeInteger(page) || page<1) throw new KnowledgeError('Invalid page',400);

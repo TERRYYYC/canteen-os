@@ -16,3 +16,4 @@ export * from "./formats.js";
 export * from "./team-meals.js";
 export * from "./translation-pack.js";
 export * from "./shopping-reference.js";
+export * from "./weekly-suggestions.js";

@@ -44,7 +44,7 @@ const QUANTITY={zh:'份数按每份记的菜，每个用量都要写明出处：
 const UNCLASSIFIED={zh:'这一版有还没分类的「视频里没说清」条目，分完类再排进菜单',en:'This version has unsorted unclear items; sort them before putting it on a menu',uk:'У цій версії є несортовані неясні пункти; відсортуйте їх перед додаванням у меню'};
 let serial=0;
 
-async function setup({knowledge=true,kbRead,review,materialize,teamRead}={}){
+async function setup({knowledge=true,kbRead,review,materialize,teamRead,archived=new Set()}={}){
  globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:'#/admin/plan/week-a'};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
@@ -63,6 +63,9 @@ async function setup({knowledge=true,kbRead,review,materialize,teamRead}={}){
  const kb=page.createKnowledgeApi({base:'https://plan-add-fixture.invalid',token:()=>'explicit-local-fixture',session:()=>1,fetch:async(url,init={})=>{const u=new URL(url),method=init.method??'GET';
   if(method==='GET'){
    if(kbRead){const response=await kbRead(u);if(response)return response;}
+   // Archive state of one version (both roles may read it).
+   const adoption=/^\/knowledge\/recipes\/([0-9a-f-]{36})\/revisions\/(\d+)\/adoption$/.exec(u.pathname);
+   if(adoption)return Response.json({recipeId:adoption[1],recipeVersion:Number(adoption[2]),current:{version:Number(adoption[2]),archived:archived.has(adoption[1])},kitchenApproval:null});
    if(u.pathname==='/knowledge/recipes')return Response.json({items:recipes,nextCursor:null});
    if(u.pathname==='/knowledge/favorites/items'&&u.searchParams.get('state')==='needs_review')return Response.json({items:inbox,nextCursor:null});
    return Response.json({error:{code:'not_found',message:'no'}},{status:404});
@@ -81,7 +84,7 @@ async function setup({knowledge=true,kbRead,review,materialize,teamRead}={}){
  const render=page.createPlanRenderer(api,knowledge?()=>kb:undefined),coverage=page.createPageReloadCoverage();
  const flush=async()=>{for(let i=0;i<20;i++)await tick();};
  const mount=async(id='week-a',lang='en',local=false)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang,planId:id,route:'admin',rest:id,refreshLocalPublication:local?async()=>{}:undefined,setReloadCoverage:coverage.beginRender('admin',`plan/${id}`)},id);await flush();return el;};
- return{page,render,writes,kbWrites,head,mount,flush,fix,cleanup(){api.dispose();document.body.replaceChildren();}};
+ return{page,render,writes,kbWrites,head,mount,flush,fix,archived,cleanup(){api.dispose();document.body.replaceChildren();}};
 }
 const groups=el=>focus(el,'add-dish').children.filter(n=>n.tagName==='OPTGROUP').map(g=>[g.attrs.label,g.children.map(o=>o.attrs.value)]);
 
@@ -261,38 +264,37 @@ test('R1: a fix that ends after leaving the plan updates the plan page opened si
  }finally{f.cleanup();}
 });
 
-test('R2: an unconfirmed fix answered on retry by a conflict is read back from the repository instead of dropped',async()=>{
+test('R2: an unconfirmed fix is confirmed by repeating the same request: a write that landed is answered unchanged and added once',async()=>{
  let calls=0;
  const f=await setup({materialize:(write,{fix})=>{
-  // The first try lands but its answer is lost; the snapshot then changes, so the same request is refused as a conflict.
+  // The first try lands but its answer is lost; the Worker answers the same request again as unchanged (08).
   if(++calls===1){fix(SAVED,2);return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}
-  return Response.json(CONFLICT,{status:409});}});try{
+  return Response.json({...fix(SAVED,2),unchanged:true});}});try{
   const el=await f.mount();
   input(el,'add-dish',`recipe:${SAVED}:2`,'change');press(addButton(el));await f.flush();
   assert.match(notes(el).textContent,/The result is not confirmed yet/);assert.equal(rows(el).length,3);
   press(addButton(el));await f.flush();
   assert.equal(f.kbWrites.length,2);assert.equal(f.kbWrites[1].key,f.kbWrites[0].key,'the same request first');
-  assert.equal(rows(el).length,4,'the exact fixed version is found and added');
-  assert.equal(rows(el).at(-1).textContent.includes('Recipe 2222'),true);
+  assert.equal(rows(el).length,4,'the confirmed version is added');
   assert.notEqual(f.page.inspectReloadSafety().reason,'unknown');
   press(addButton(el));await f.flush();
   assert.equal(f.kbWrites.length,2,'never a new key for a version already fixed');
  }finally{f.cleanup();}
 });
 
-test('R2: while the repository cannot be read back the fix stays unconfirmed; when it shows nothing was fixed, the refusal stands',async()=>{
- let calls=0,listDown=false;
- const f=await setup({materialize:()=>++calls===1?Response.json({error:{code:'upstream_error',message:'lost'}},{status:502}):Response.json(CONFLICT,{status:409}),
-  teamRead:u=>listDown&&latestCatalog(u)?Response.json({ok:false,errors:[{path:'',code:'upstream_error',message:'down'}]},{status:502}):undefined});try{
+test('R2: a refusal after an unconfirmed fix stands, even when the version shows up in the dish list; presence is never taken as success',async()=>{
+ let calls=0;
+ const f=await setup({materialize:(write,{fix})=>{
+  // The first try lands but its answer is lost; the Worker then cannot verify it against its first dependencies.
+  if(++calls===1){fix(SAVED,2);return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}
+  return Response.json(CONFLICT,{status:409});}});try{
   const el=await f.mount();
   input(el,'add-dish',`recipe:${SAVED}:2`,'change');press(addButton(el));await f.flush();
-  listDown=true;press(addButton(el));await f.flush();
-  assert.match(notes(el).textContent,/The result is not confirmed yet/,'a refusal that could not be checked keeps the record');
-  assert.equal(f.page.inspectReloadSafety().reason,'unknown');
-  listDown=false;press(addButton(el));await f.flush();
-  assert.deepEqual(f.kbWrites.map(w=>w.key),[f.kbWrites[0].key,f.kbWrites[0].key,f.kbWrites[0].key],'every check reuses the original request');
-  assert.match(cls(addForm(el),'tm-plan-add-result')[0].textContent,/The dish was not added; the plan is unchanged\./,'read back: not fixed, so the refusal is shown');
-  assert.equal(rows(el).length,3);assert.notEqual(f.page.inspectReloadSafety().reason,'unknown');
+  press(addButton(el));await f.flush();
+  assert.deepEqual(f.kbWrites.map(w=>w.key),[f.kbWrites[0].key,f.kbWrites[0].key],'the check reuses the original request');
+  assert.match(cls(addForm(el),'tm-plan-add-result')[0].textContent,/The dish was not added; the plan is unchanged\./);
+  assert.equal(rows(el).length,3,'the dish is in the list but not verified, so it is not added');
+  assert.notEqual(f.page.inspectReloadSafety().reason,'unknown');
  }finally{f.cleanup();}
 });
 
@@ -409,4 +411,221 @@ test('a definite refusal ends the add: Save is available again and saves the pla
   save(el).click();await f.flush();
   assert.deepEqual(f.writes.map(w=>w.body.meals.map(m=>m.dishRef)),[['soup','stew','soup','stew']]);
  }finally{f.cleanup();}
+});
+test('08: a candidate saved as v1 and organized as v2 is fixed at v2; after a lost answer the retry still sends v2 with the same key',async()=>{
+ // The KB keeps the source as v1 and the organized revision as v2 in one transaction; the recipe is edited to v3 later,
+ // which the client never asks for: the retry repeats the recorded request.
+ let lose=true;
+ const f=await setup({review:()=>Response.json({id:CANDIDATE,status:'approved',recipeId:NEW,recipeVersion:1,effectiveRecipeVersion:2,reviewer:REVIEWER}),
+  materialize:()=>{if(!lose)return undefined;lose=false;return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}});
+ try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  press(addButton(el));await f.flush();
+  assert.deepEqual(f.kbWrites.map(w=>[w.path,w.body]).slice(1),[[`/knowledge-materializations/recipes/${NEW}`,{recipeVersion:2}]]);
+  assert.match(notes(el).textContent,/The result is not confirmed yet/);
+  assert.equal(rows(el).length,3);
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,3,'the candidate is not saved twice');
+  assert.equal(f.kbWrites[2].key,f.kbWrites[1].key,'the same Idempotency-Key');
+  assert.deepEqual(f.kbWrites[2].body,{recipeVersion:2});
+  assert.equal(rows(el).length,4);
+  save(el).click();await f.flush();
+  assert.deepEqual(f.writes.at(-1).body.meals.at(-1),{date:'2026-09-14',mealType:'lunch',dishRef:dishRefOf(NEW,2)});
+ }finally{f.cleanup();}
+});
+
+test('08: a receipt whose organized version is not a valid version fixes nothing and adds nothing; it is never replaced by a guess',async()=>{
+ for(const bad of ['2',0,1.5]){
+  const f=await setup({review:()=>Response.json({id:CANDIDATE,status:'approved',recipeId:NEW,recipeVersion:1,effectiveRecipeVersion:bad,reviewer:REVIEWER})});
+  try{
+   const el=await f.mount();
+   input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+   press(addButton(el));await f.flush();
+   assert.deepEqual(f.kbWrites.map(w=>w.path),[`/knowledge/favorites/candidates/${CANDIDATE}/review`],JSON.stringify(bad));
+   assert.equal(rows(el).length,3);
+   assert.match(notes(el).textContent,/not confirmed yet/);
+  }finally{f.cleanup();}
+ }
+});
+
+test('08: the candidate digest the cook saw goes with the save; a lost answer is repeated with the same key and still fixes the organized v2; a changed candidate is refused and nothing is added',async()=>{
+ const DIGEST='d'.repeat(64),receipt={id:CANDIDATE,status:'approved',recipeId:NEW,recipeVersion:1,effectiveRecipeVersion:2,reviewer:REVIEWER};
+ const summary=u=>u.pathname==='/knowledge/favorites/items'&&u.searchParams.get('state')==='needs_review'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:CANDIDATE,title:{en:'Tomato and egg soup'},status:'needs_review',digest:DIGEST}}],nextCursor:null}):undefined;
+ // The save answer is lost once; the knowledge base answers the same key with the original receipt, though v3 exists by now.
+ let first=true;
+ const f=await setup({kbRead:summary,review:()=>{if(first){first=false;return Response.json({error:{code:'upstream_error',message:'lost'}},{status:502});}return Response.json(receipt);}});
+ try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');press(addButton(el));await f.flush();
+  assert.deepEqual(f.kbWrites[0].body,{decision:'approve',reviewer:REVIEWER,note:NOTE,digest:DIGEST});
+  assert.match(notes(el).textContent,/The result is not confirmed yet/);
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites[1].key,f.kbWrites[0].key,'the save is repeated with its key, not sent again');
+  assert.deepEqual(f.kbWrites.slice(2).map(w=>[w.path,w.body]),[[`/knowledge-materializations/recipes/${NEW}`,{recipeVersion:2}]]);
+  assert.equal(rows(el).length,4);
+  save(el).click();await f.flush();
+  assert.equal(f.writes.at(-1).body.meals.at(-1).dishRef,dishRefOf(NEW,2));
+ }finally{f.cleanup();}
+ // The candidate changed after the list was read: the first save is refused and nothing is fixed or added.
+ const g=await setup({kbRead:summary,review:()=>Response.json({error:{code:'CANDIDATE_CHANGED',message:'候选已更新，请重新选择'}},{status:409})});
+ try{
+  const el=await g.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');press(addButton(el));await g.flush();
+  assert.deepEqual(g.kbWrites.map(w=>w.path),[`/knowledge/favorites/candidates/${CANDIDATE}/review`]);
+  assert.equal(rows(el).length,3);
+  assert.match(cls(addForm(el),'tm-plan-add-result')[0].textContent,/候选已更新|not added/);
+ }finally{g.cleanup();}
+});
+
+// Sol's reviews of 08 (d5354a6 supplement, 7f94377): an archived recipe only replays its history and never goes into a
+// new plan; a candidate superseded before its first save is refused, and the newer one is offered in place.
+test('a saved version fixed and archived elsewhere after the page listed it replays as history, but is not added to the plan',async()=>{
+ const f=await setup({materialize:()=>Response.json({dishRef:dishRefOf(SAVED,2),recipeId:SAVED,recipeVersion:2,commit:C,unchanged:true,snapshotHash:'a'.repeat(64),archived:true})});try{
+  const el=await f.mount();
+  // Another page fixed v2 and the recipe was then archived: the catalog already lists the fixed dish.
+  f.head.dishes[dishRefOf(SAVED,2)]={schemaVersion:'3',name:{en:'Tomato and egg'},components:[],provenance:{source:'knowledge',recipeId:SAVED,recipeVersion:2,snapshotHash:'a'.repeat(64)}};
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'the Worker answered with the replay');
+  assert.equal(rows(el).length,3,'nothing added');
+  assert.match(notes(el).textContent,/archived/);
+  assert.match(notes(el).textContent,/The dish was not added; the plan is unchanged/);
+ }finally{f.cleanup();}
+});
+
+test('a candidate superseded before its first save: the refusal stands, the list is read again and the newer candidate is selected in place',async()=>{
+ const NEWER='66666666-6666-4666-8666-666666666666';let superseded=false;
+ const f=await setup({
+  review:()=>{superseded=true;return Response.json({error:{code:'CANDIDATE_SUPERSEDED',message:'这条做法已有新版本，请重新选择后再保存。',details:{currentCandidateId:NEWER,currentDigest:'d'.repeat(64)}}},{status:409});},
+  kbRead:u=>superseded&&u.pathname==='/knowledge/favorites/items'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:NEWER,title:{en:'Tomato and egg soup (newer)',zh:'番茄蛋汤（新版）'},status:'needs_review',digest:'d'.repeat(64)}}],nextCursor:null}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'only the refused save; nothing fixed');
+  assert.equal(rows(el).length,3);
+  assert.ok(groups(el).some(([,values])=>values.includes(`candidate:${NEWER}`)),'the list was read again');
+  assert.equal(focus(el,'add-dish').value,`candidate:${NEWER}`,'the newer candidate is selected in place');
+  assert.match(notes(el).textContent,/newer version/);
+ }finally{f.cleanup();}
+});
+
+// Sol's fourth review of fc62120: a dish fixed from the knowledge base is added or swapped in only while its recipe is
+// not archived now (394f8d0: 同版再次固定); rows already holding it stay as they are.
+test('a fixed dish whose recipe is archived now cannot be added from the dishes ready for menus; a plain dish still can',async()=>{
+ const f=await setup({archived:new Set([FIXED])});try{
+  const el=await f.mount();
+  input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,3,'not added');
+  assert.match(notes(el).textContent,/archived/);
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,4,'a dish from the menu repository goes in as before');
+ }finally{f.cleanup();}
+});
+
+test('a fixed dish whose recipe is archived now cannot be swapped into a row; the row keeps its dish',async()=>{
+ const f=await setup({archived:new Set([FIXED])});try{
+  const el=await f.mount();
+  input(el,'dish-0',dishRefOf(FIXED,1),'change');await f.flush();
+  assert.equal(focus(el,'dish-0').value,'soup','the row keeps its dish');
+  assert.match(walk(el).find(x=>x.attrs['data-meal-index']==='0').textContent,/archived/);
+  save(el).click();await f.flush();
+  assert.equal(f.writes.length,0,'nothing to save: the plan did not change');
+ }finally{f.cleanup();}
+});
+
+test('a fix that worked while the catalog could not be read is not added later once the recipe was archived meanwhile; it is fixed only once',async()=>{
+ let catalogDown=false;
+ const f=await setup({teamRead:u=>catalogDown&&u.pathname==='/catalog'&&!u.searchParams.get('revision')?Response.json({error:{code:'upstream_error',message:'down'}},{status:502}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');
+  catalogDown=true;press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'fixed');assert.equal(rows(el).length,3,'not added while the catalog cannot be read');
+  // Meanwhile the recipe is archived; the catalog reads again.
+  f.archived.add(SAVED);catalogDown=false;
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'not fixed again');
+  assert.equal(rows(el).length,3,'not added: the recipe is archived now');
+  assert.match(notes(el).textContent,/archived/);
+ }finally{f.cleanup();}
+});
+
+test('the refusal names a newer candidate that is itself replaced by the time the list is read: the one listed now for the same source is selected',async()=>{
+ const V2='77777777-7777-4777-8777-777777777777',V3='88888888-8888-4888-8888-888888888888';let superseded=false;
+ const f=await setup({
+  review:()=>{superseded=true;return Response.json({error:{code:'CANDIDATE_SUPERSEDED',message:'这条做法已有新版本，请重新选择后再保存。',details:{currentCandidateId:V2,currentDigest:'d'.repeat(64)}}},{status:409});},
+  kbRead:u=>superseded&&u.pathname==='/knowledge/favorites/items'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:V3,title:{en:'Tomato and egg soup (v3)'},status:'needs_review',digest:'e'.repeat(64)}}],nextCursor:null}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  press(addButton(el));await f.flush();
+  assert.equal(f.kbWrites.length,1,'only the refused save');
+  assert.equal(focus(el,'add-dish').value,`candidate:${V3}`,'the candidate listed now for that source');
+ }finally{f.cleanup();}
+});
+
+test('where the knowledge base exists but cannot be read now, a fixed dish waits until its archive state can be read; a plain dish goes in',async()=>{
+ let down=true;
+ const f=await setup({kbRead:u=>down&&u.pathname.endsWith('/adoption')?Response.json({error:{code:'upstream_error',message:'down'}},{status:502}):undefined});try{
+  const el=await f.mount();
+  input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,3,'not added while its archive state cannot be read');
+  assert.match(notes(el).textContent,/The dish was not added; the plan is unchanged/);
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,4);
+  down=false;input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,5,'read again, not archived: added');
+ }finally{f.cleanup();}
+});
+
+test('a Worker whose knowledge base is not set up (missing or invalid settings) cannot say a recipe is not archived: a fixed dish waits, a plain dish goes in',async()=>{
+ for(const code of ['KNOWLEDGE_NOT_CONFIGURED','not_configured']){
+  const f=await setup({kbRead:u=>u.pathname.endsWith('/adoption')?Response.json({error:{code,message:'菜谱知识库尚未连接，请联系管理员'}},{status:503}):undefined});try{
+   const el=await f.mount();
+   input(el,'add-dish',dishRefOf(FIXED,1),'change');press(addButton(el));await f.flush();
+   assert.equal(rows(el).length,3,`${code}: the fixed dish waits`);
+   assert.match(notes(el).textContent,/The dish was not added; the plan is unchanged/);
+   input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+   assert.equal(rows(el).length,4,`${code}: a dish from the menu repository goes in`);
+  }finally{f.cleanup();}
+ }
+});
+
+test('the list read after a superseded candidate fails: the refusal stays, nothing claims a newer version, and reading again selects it',async()=>{
+ const NEWER='99999999-9999-4999-8999-999999999999';let superseded=false,listDown=true;
+ const f=await setup({
+  // As the Mac purchase view gets it: the refusal carries no details.
+  review:()=>{superseded=true;return Response.json({error:{code:'CANDIDATE_SUPERSEDED',message:'这条做法已有新版本，请重新选择后再保存。'}},{status:409});},
+  kbRead:u=>{
+   if(!superseded||u.pathname!=='/knowledge/favorites/items')return undefined;
+   if(listDown)return Response.json({error:{code:'upstream_error',message:'down'}},{status:502});
+   return Response.json({items:[{id:'item-1',candidateSummary:{candidateId:NEWER,title:{en:'Tomato and egg soup (newer)'},status:'needs_review',digest:'f'.repeat(64)}}],nextCursor:null});
+  }});try{
+  const el=await f.mount();
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  press(addButton(el));await f.flush();
+  assert.equal(focus(el,'add-dish').value,`candidate:${CANDIDATE}`,'the choice stays where it was');
+  assert.equal(walk(el).find(x=>x.attrs['data-plan-add-renewed']!==undefined),undefined,'no claim of a newer version');
+  assert.match(notes(el).textContent,/这条做法已有新版本/,'the refusal stays');
+  const again=walk(el).find(x=>x.attrs['data-plan-add-reread']!==undefined);
+  assert.ok(again,'a way to read the lists again');
+  listDown=false;again.click();await f.flush();
+  assert.equal(focus(el,'add-dish').value,`candidate:${NEWER}`,'read again: the newer candidate is selected in place');
+  assert.ok(walk(el).find(x=>x.attrs['data-plan-add-renewed']!==undefined));
+  assert.equal(f.kbWrites.length,1,'no save meanwhile');
+ }finally{f.cleanup();}
+});
+
+test('a digest mismatch keeps the same candidate only when the list read now shows its digest changed',async()=>{
+ for(const changed of [true,false]){
+  let refused=false;
+  const f=await setup({
+   review:()=>{refused=true;return Response.json({error:{code:'CANDIDATE_DIGEST_MISMATCH',message:'候选已更新，请重新选择',details:{currentDigest:'c'.repeat(64)}}},{status:409});},
+   kbRead:u=>refused&&u.pathname==='/knowledge/favorites/items'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:CANDIDATE,title:{en:'Tomato and egg soup'},status:'needs_review',digest:changed?'c'.repeat(64):'0'.repeat(64)}}],nextCursor:null}):
+    !refused&&u.pathname==='/knowledge/favorites/items'?Response.json({items:[{id:'item-1',candidateSummary:{candidateId:CANDIDATE,title:{en:'Tomato and egg soup'},status:'needs_review',digest:'0'.repeat(64)}}],nextCursor:null}):undefined});try{
+   const el=await f.mount();
+   input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+   press(addButton(el));await f.flush();
+   assert.equal(!!walk(el).find(x=>x.attrs['data-plan-add-renewed']!==undefined),changed,changed?'its digest changed: renewed in place':'nothing changed in the list: no claim of a newer version');
+  }finally{f.cleanup();}
+ }
 });

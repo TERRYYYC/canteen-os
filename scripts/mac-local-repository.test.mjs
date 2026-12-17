@@ -95,7 +95,19 @@ test('the normal Worker saves and publishes a plan to the local reader without a
   const readBuild=async()=>await(await fetch(env.PAGES_BASE_URL+'data/build.json')).json();
   const initial=await readBuild();
   const plan=JSON.parse(repo.getFile('data/menu-plans/week-2026-43.json',initial.commit).text);
-  const saved=await api('/plan/week-local-test',{method:'POST',headers:{...buyerHeaders,'If-None-Match':'*','Content-Type':'application/json'},body:JSON.stringify(plan)});
+  const save=body=>api('/plan/week-local-test',{method:'POST',headers:{...buyerHeaders,'If-None-Match':'*','Content-Type':'application/json'},body:JSON.stringify(body)});
+  // docs/modules/weekly-suggestions.md: a dish fixed from the knowledge base that is new to a plan is read for its archive
+  // state when the plan is written, whoever the client is. This row is new in week-local-test and no knowledge base is set
+  // up here, so the save is refused and nothing is written. A Git dish needs no such read; the round trip goes on with it.
+  const headBefore=repo.getHeadSha();
+  const refused=await save(plan);
+  assert.equal(refused.status,422,await refused.clone().text());
+  assert.deepEqual((await refused.json()).errors.map(error=>error.code),['recipe_archive_unreadable']);
+  assert.equal(repo.getHeadSha(),headBefore);
+  assert.equal((await readBuild()).commit,initial.commit);
+  assert.equal((await(await api('/changes')).json()).unpublished.length,0);
+  plan.meals[0]={...plan.meals[0],dishRef:'tomato-egg-stir-fry'};
+  const saved=await save(plan);
   assert.equal(saved.ok,true,await saved.clone().text());
   assert.equal((await readBuild()).commit,initial.commit);
   const changes=await(await api('/changes')).json();

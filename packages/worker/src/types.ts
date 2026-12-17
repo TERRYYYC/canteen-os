@@ -35,7 +35,11 @@ export type ErrorCode =
   | "stale_template" | "row_changed" | "request_mismatch" | "reference_stale"
   | "recipe_unknowns_unclassified"
   | "recipe_unknowns_misplaced"
-  | "recipe_unknowns_conflicting";
+  | "recipe_unknowns_conflicting"
+  | "fixed_snapshot_unverifiable"
+  | "snapshot_changed"
+  | "recipe_archived"
+  | "recipe_archive_unreadable";
 
 export interface FieldError {
   /** JSON Pointer；非字段级错误为 ""。 */
