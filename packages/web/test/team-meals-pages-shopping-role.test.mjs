@@ -1,4 +1,7 @@
-/** #131: a recorded ingredient without Ingredient.role is unclassified, never "information unavailable". */
+/** #131: a recorded ingredient without Ingredient.role is unclassified, never "information unavailable".
+ *  The chili's standard snapshot carries role seasoning, but its row in the dish has none: since Astra's decision for the
+ *  10 combined trial (thread_mxrzrludvw4ebupe#0001797542337207-000158-81a7d3dc) a role is read from the dish's own row,
+ *  never from a standard ingredient, so the chili is unclassified here. See team-meals-pages-shopping-source-role.test.mjs. */
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {A,B,btn,card,chili,flush,inputs,ribs,selection,setup,walk} from './team-meals-pages-shopping-harness.mjs';
@@ -13,7 +16,7 @@ for(const lang of ['zh','en','uk'])for(const identity of ['canonical','snapshot'
   const projection=projectTeamMeals(data,{sourceRevision:A,selection},{identity}),estimate=estimateShoppingList(data,selection,'2026-09-14',identity);
   const el=renderCandidates({lang,...projection,estimate,compact:true});
   const id={ribs:identity==='canonical'?ribs:'ribs-snapshot',chili:identity==='canonical'?chili:'chili-snapshot'};
-  for(const [ref,expected,state] of [[id.ribs,W[lang].unclassified,'unclassified'],[id.chili,W[lang].seasoning,'seasoning'],['tomato',W[lang].main,'main'],['scallion',W[lang].unclassified,'unclassified'],['ghost',W[lang].missing,'missing']]){
+  for(const [ref,expected,state] of [[id.ribs,W[lang].unclassified,'unclassified'],[id.chili,W[lang].unclassified,'unclassified'],['tomato',W[lang].main,'main'],['scallion',W[lang].unclassified,'unclassified'],['ghost',W[lang].missing,'missing']]){
    const role=roleOf(el,ref);assert.equal(role.textContent,expected,`${lang}/${identity}/${ref}`);assert.equal(role.attrs['data-ingredient-role'],state);
   }
   // Recorded names stay visible; only the record that really is absent keeps the missing notice.
@@ -36,6 +39,6 @@ for(const lang of ['zh','en','uk'])test(`${lang}: saved list reads roles from it
   assert.ok(f.writes[0].content.items.every(i=>!Object.hasOwn(i,'role')),'the list body stores decisions only');
   f.fresh();el=await f.mount('team-shop');
   assert.equal(card(el,ribs).querySelector('[aria-pressed="true"]').textContent,t('buy'));
-  assert.equal(roleOf(el,ribs).textContent,W[lang].unclassified);assert.equal(roleOf(el,chili).textContent,W[lang].seasoning);assert.equal(roleOf(el,'tomato').textContent,W[lang].main);
+  assert.equal(roleOf(el,ribs).textContent,W[lang].unclassified);assert.equal(roleOf(el,chili).textContent,W[lang].unclassified);assert.equal(roleOf(el,'tomato').textContent,W[lang].main);
  }finally{f.cleanup();}
 });

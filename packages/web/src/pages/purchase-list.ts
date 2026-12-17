@@ -17,7 +17,7 @@ export const shoppingWords={
  save:['保存清单','Save list','Зберегти список'],saved:['清单已保存','List saved','Список збережено'],first:['先保存这份待核对清单，再逐项判断。','Save this list first, then make individual decisions.','Спочатку збережіть список, потім приймайте рішення щодо інгредієнтів.'],
  changed:['范围或资料已变；先保存重新核对的清单，再确认。','Scope or information changed. Save the reviewed list before confirming items.','Діапазон або дані змінилися. Збережіть перевірений список перед підтвердженням.'],
  saveBefore:['修改范围前，请先保存当前判断。','Save current decisions before changing scope.','Збережіть поточні рішення перед зміною діапазону.'],
- missing:['资料未找到','Information unavailable','Дані недоступні'],unclassified:['用途未分类','Role not classified','Роль не визначено'],empty:['所选餐次目前没有已录材料。','No recorded ingredients for these meals.','Для цих прийомів їжі немає записаних інгредієнтів.'],
+ missing:['资料未找到','Information unavailable','Дані недоступні'],unclassified:['用途未分类','Role not classified','Роль не визначено'],mixedRole:['各来源用途不同','Role differs by source','Роль різниться за джерелами'],empty:['所选餐次目前没有已录材料。','No recorded ingredients for these meals.','Для цих прийомів їжі немає записаних інгредієнтів.'],
  choose:['至少选择一个日期和餐次。','Select at least one date and meal.','Виберіть хоча б одну дату й прийом їжі.'],noList:['未找到清单，可用这个名称新建。','List not found; you can create one with this ID.','Список не знайдено; можна створити його з цією назвою.'],
  sources:['使用来源','Used in','Використовується в'],estimate:['可计算的参考','Calculated reference','Розрахунковий орієнтир'],unavailable:['无法完整计算','Complete estimate unavailable','Повний розрахунок недоступний'],
  covered:['本次参考无需订货 · 0 包 · 现有库存已够','No order needed this time · 0 packs · stock on hand covers it','Цього разу замовляти не потрібно · 0 уп. · наявного запасу достатньо'],
@@ -55,7 +55,7 @@ export interface CandidatesOptions {
  /** Mac rows share the list's presentation state, never its persisted decisions. */
  tabular?:boolean;
  openRows?:Set<string>;
- compact?:boolean;lang:Lang;collection:IngredientCollection;estimate:ShoppingEstimate;ingredients:Record<string,Pick<Ingredient,'name'|'role'>>;dishes:Record<string,AnyDish>;
+ compact?:boolean;lang:Lang;collection:IngredientCollection;estimate:ShoppingEstimate;ingredients:Record<string,Pick<Ingredient,'name'|'role'>&{canonicalIngredientId?:string}>;dishes:Record<string,AnyDish>;
  /** Same-version translations of recorded amounts (ADR-0013 §3), from a localized projection. */
  localized?:LocalizedStrings;
  href?:(kind:'ingredient'|'dish',id:string)=>string;
@@ -118,9 +118,24 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
   // Name and role describe the same record of this list's fixed basis; a canonical group reads its first snapshot.
   const recordRef=item.snapshotRefs?.[0]??item.ingredientRef,estimateItem=estimate.items.find(x=>x.ingredientRef===item.ingredientRef);
   const ingredient=lookup(ingredients,recordRef),sectionLines=sectionEntry?.lines;
-  // An absent role is unclassified, not a missing record; only an absent record keeps the missing notice (#131).
+  // A role belongs to a dish's own row, in the version this meal fixed (ADR-0013 §1; Astra's decision for the 10 combined
+  // trial, thread_mxrzrludvw4ebupe#0001797542337207-000158-81a7d3dc): a KB row carries it on its component, an older dish
+  // on its own ingredient record. A standard ingredient's record is never read for it, bound and unbound rows follow the
+  // same rule, the same ingredient may have another role in another dish, and an absent value stays unclassified.
+  const sourceRole=(s:IngredientCollection['items'][number]['sources'][number]):'main'|'seasoning'|undefined=>{
+   const dish=lookup(dishes,s.dishRef);
+   const component=dish?.components?.[s.componentIndex] as {ingredientRef:string;role?:string;canonicalIngredientId?:string}|undefined;
+   if(!component||component.ingredientRef!==(s.ingredientRef??item.ingredientRef))return undefined;
+   if(component.role==='main'||component.role==='seasoning')return component.role;
+   const record=lookup(ingredients,component.ingredientRef);
+   return record&&!component.canonicalIngredientId&&!record.canonicalIngredientId&&(record.role==='main'||record.role==='seasoning')?record.role:undefined;
+  };
+  const roles=item.sources.map(sourceRole);
+  // The line says the one role its sources share, or that they differ. An absent record keeps the missing notice (#131).
+  const kinds=new Set(roles.map(r=>r??'unclassified'));
+  const roleState=!ingredient?'missing':kinds.size>1?'mixed':[...kinds][0]??'unclassified';
   const other=sectionLines?counterpartName(ingredient?.name,lang):'';
-  const heading=h(table?'span':'h3',{},ref('ingredient',recordRef),other?h('span',{class:'tm-counterpart',lang:lang==='zh'?'uk':'zh'},other):null),role=h('p',{class:'muted','data-ingredient-role':!ingredient?'missing':ingredient.role??'unclassified'},!ingredient?t('missing'):ingredient.role?t(ingredient.role):t('unclassified'));
+  const heading=h(table?'span':'h3',{},ref('ingredient',recordRef),other?h('span',{class:'tm-counterpart',lang:lang==='zh'?'uk':'zh'},other):null),role=h('p',{class:'muted','data-ingredient-role':roleState},roleState==='missing'?t('missing'):roleState==='mixed'?t('mixedRole'):t(roleState));
   const controls=options.controls?.(item.ingredientRef);
   const detailsTitle=word(lang,'来源与数量参考','Sources and quantity reference','Джерела й кількісні орієнтири');
   const reference=table?h('div',{class:'tm-material-reference'},h('div',{class:'tm-material-heading'},heading,role))
@@ -140,7 +155,9 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
     const base=s.baseServings===undefined?'':word(lang,`配方 ${s.baseServings} 份`,`Recipe servings: ${s.baseServings}`,`Порцій за рецептом: ${s.baseServings}`);
     // The recorded original words stay marked while they are still the Chinese record (ADR-0013 §3).
     const parts:(string|HTMLElement)[]=[planned,base,original?h('span',{},`${originalLabel}: `,originalNode(original)):'',kitchen&&`${kitchenLabel}: ${kitchen}`,scaled&&`${prepLabel}: ${scaled}`,!original&&!kitchen&&!scaled&&missing].filter((part):part is string|HTMLElement=>Boolean(part));
-    return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),...parts.flatMap(part=>[' · ',part]),s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,supportDetails(lang,s.menuPlanRef));
+    const own=roles[index];
+    const roleNode=h('span',{'data-source-role':own??'unclassified'},t(own??'unclassified'));
+    return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),' · ',roleNode,...parts.flatMap(part=>[' · ',part]),s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,supportDetails(lang,s.menuPlanRef));
   }))));
   if(estimateItem?.status==='complete'){
    if(!table||estimateItem.lines.length){
