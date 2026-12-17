@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://canteenos.dev/schemas/translation-pack.schema.json",
+  "title": "CanteenOS Translation Pack",
+  "description": "一道固定菜谱版本的同版只读译文包（ADR-0013 §3）：data/translations/<dishRef>.json。固定菜谱文件、快照哈希、勾选键和既有清单都不改；页面只在 snapshotHash 与该菜 provenance.snapshotHash 相同、且条目 source 与当前显示的中文逐字相同时采用该条译文，否则回退并标记缺译。只含公开投影本来就有的字段。",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": "1" },
+    "dishRef": { "type": "string", "pattern": "^kb-[0-9a-f]{32}-v[1-9][0-9]*$", "description": "所属固定菜谱，与文件名相同" },
+    "snapshotHash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "该菜 provenance.snapshotHash；不同就整包不用" },
+    "recipeId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "recipeVersion": { "type": "integer", "minimum": 1 },
+    "entries": {
+      "type": "array",
+      "maxItems": 2000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "pattern": "^/(?:name|description|steps/(?:0|[1-9][0-9]{0,3})/text|components/(?:0|[1-9][0-9]{0,3})/(?:name|originalAmount|originalPreparation|prep/note|prep/size))$",
+            "description": "固定菜谱内的位置；/components/<i>/name 指该行 ingredientRef 对应食材文件的名称"
+          },
+          "source": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "所译中文，逐字等于固定文件里的显示文字" },
+          "en": { "type": "string", "minLength": 1, "maxLength": 20000 },
+          "uk": { "type": "string", "minLength": 1, "maxLength": 20000 }
+        },
+        "required": ["path", "source"],
+        "anyOf": [{ "required": ["en"] }, { "required": ["uk"] }],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schemaVersion", "dishRef", "snapshotHash", "recipeId", "recipeVersion", "entries"],
+  "additionalProperties": false
+}

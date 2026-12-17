@@ -6,7 +6,8 @@ import type { I18nString, Quantity, TeamMealsProjection } from '@canteenos/core'
 import { h } from '../dom';
 import { LANG_TAG, pick, type Lang } from '../i18n';
 import { prepAmounts, rawQuantityText, type FrozenMealRow } from './prep';
-import { kitchenRecipeLabel } from './quantity-text';
+import { kitchenRecipeLabel, localPrepSize } from './quantity-text';
+import { markContent, untranslated } from './content-language';
 import { word } from './record-display';
 import { PREP_LIST_KINDS, PREP_LIST_SEASONING_KINDS, prepAheadLine, prepAheadOf, servingsUnrecordedLine, unknownLine, unknownsAt, type PageHint } from './recipe-unknowns';
 
@@ -166,7 +167,7 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       const role = ('role' in component && component.role) || ingredient?.role;
       const timing = prep?.timing;
       const section: Section = role === 'seasoning' ? 'seasoning' : timing === 'day-before' || timing === 'morning' || timing === 'before-service' ? timing : 'unset';
-      const { kitchen, scaled, original: qty, recorded } = prepAmounts(projection, row, componentIndex, component);
+      const { kitchen, scaled, original: qty, recorded, recordedZh } = prepAmounts(projection, row, componentIndex, component, lang);
       // Ids, positions and the amount to prepare; never names or recipe text. The dish id is a fixed recipe version, so a
       // republished plan with another dish or version does not inherit this mark; the same version republished for other
       // servings changes the amount, so 500 g ready does not pass for 1 kg ready. Languages do not change the key.
@@ -177,8 +178,8 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       const check = h('input', { type: 'checkbox', 'data-prep-done': key, 'aria-label': `${w('已备', 'Ready', 'Готово')}: ${main} · ${forText}` }) as HTMLInputElement;
       check.checked = Boolean(done[key]);
       const item: Item = { key, section, node: undefined as unknown as HTMLElement, done: check.checked };
-      const name = h('a', { class: 'prep-list-name', href: o.ingredientHref(component.ingredientRef), 'data-ingredient-link': component.ingredientRef }, main);
-      const mark = () => name.setAttribute('class', item.done ? 'prep-list-name done' : 'prep-list-name');
+      const name = markContent(h('a', { class: 'prep-list-name', href: o.ingredientHref(component.ingredientRef), 'data-ingredient-link': component.ingredientRef }, main), main, lang);
+      const mark = () => name.setAttribute('class', `prep-list-name${item.done ? ' done' : ''}${untranslated(main, lang) ? ' content-untranslated' : ''}`);
       mark();
       name.addEventListener('click', () => o.onOpen?.(row.mealIndex));
       check.addEventListener('change', () => {
@@ -191,21 +192,24 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
 
       // How to cut: technique and size, or plain words when nothing is recorded; the recorded size and
       // original preparation stay visible either way.
-      const size = prep?.size?.trim();
-      const withSize = (text: string, l: Lang) => size ? `${text}${sizeSep(l)}${size}` : text;
+      // ADR-0013 §3: the size in the page language when the same-version translation matches the recorded words.
+      const sizeIn = (l: Lang) => localPrepSize(projection.localized, row.meal.dishRef, componentIndex, prep?.size, l);
+      const size = sizeIn(lang);
+      const withSize = (text: string, l: Lang) => { const shown = sizeIn(l); return shown ? `${text}${sizeSep(l)}${shown}` : text; };
       const originalPrep = 'originalPreparation' in component && component.originalPreparation ? pick(component.originalPreparation, lang) : '';
       const cut: (HTMLElement | null)[] = [];
       if (technique) {
         const shape = cutShape(technique), cutMain = pick(technique.name, lang);
-        cut.push(h('p', { class: 'prep-list-cut' }, shape ? drawing(shape) : null, withSize(cutMain, lang)));
+        cut.push(h('p', { class: 'prep-list-cut' }, shape ? drawing(shape) : null, cutMain,
+          size ? sizeSep(lang) : null, size ? markContent(h('span', { 'data-prep-size': '' }, size), size, lang) : null));
         const cutOther = other(technique.name, cutMain);
         cut.push(partnerLine(cutOther ? withSize(cutOther, partner) : undefined));
       } else {
         // Seasonings are kept at hand with a rough amount: with no cut recorded there is nothing to ask the chef.
         if (prep?.techniqueRef || section !== 'seasoning') cut.push(h('p', { class: 'prep-list-cut missing' }, prep?.techniqueRef ? w('技法资料未找到', 'Technique information unavailable', 'Дані техніки недоступні') : w('还没写怎么切 · 问师傅', 'No cut written yet · ask the chef', 'Як нарізати — ще не записано · спитайте шефа')));
-        if (size) cut.push(h('p', { class: 'prep-list-note' }, `${w('大小', 'Size', 'Розмір')}: ${size}`));
+        if (size) cut.push(h('p', { class: 'prep-list-note' }, `${w('大小', 'Size', 'Розмір')}: `, markContent(h('span', { 'data-prep-size': '' }, size), size, lang)));
       }
-      if (originalPrep) cut.push(h('p', { class: 'prep-list-note' }, `${w('原方', 'Original', 'За рецептом')}: ${originalPrep}`));
+      if (originalPrep) cut.push(h('p', { class: 'prep-list-note' }, `${w('原方', 'Original', 'За рецептом')}: `, markContent(h('span', {}, originalPrep), originalPrep, lang)));
       const note = prep?.note ? pick(prep.note, lang) : '';
 
       // How much: this meal's scaled amount; otherwise the original recipe amount, marked as such. The recorded words
@@ -215,8 +219,9 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       // from the recipe's quantity ("1 kg" recorded for 500 g) are a difference for a person to judge, even when they
       // happen to read like this meal's amount. Either way they stay, marked as the original's.
       const squash = (text: string) => text.replace(/\s+/g, '');
+      const sameAmount = (own: Quantity | undefined, text: string | undefined) => !!text && (['zh', 'en', 'uk'] as const).some(code => squash(rawQuantityText(own, code)).toLowerCase() === squash(text).toLowerCase());
       const otherWording = (own: Quantity | undefined): string | undefined =>
-        recorded && !(['zh', 'en', 'uk'] as const).some(code => squash(rawQuantityText(own, code)) === squash(recorded)) ? recorded : undefined;
+        recorded && !sameAmount(own, recorded) && !sameAmount(own, recordedZh) ? recorded : undefined;
       let amount: string, original = false, wording: string | undefined, wordingOfOriginal = false, unrecorded = false;
       if (scaled && scaled.unit !== 'to-taste') { amount = rawQuantityText(scaled, lang); wording = otherWording(qty ?? kitchen) ?? otherWording(scaled); wordingOfOriginal = true; }
       else if ((scaled ?? qty)?.unit === 'to-taste') { amount = rawQuantityText({ unit: 'to-taste' }, lang); original = !kitchen; wording = otherWording({ unit: 'to-taste' }); }
@@ -224,9 +229,9 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       else if (recorded) { amount = recorded; original = true; }
       else if (kitchen?.value !== undefined) { amount = rawQuantityText(kitchen, lang); wording = kitchenRecipeLabel(lang); }
       else { amount = rawQuantityText(qty, lang); unrecorded = true; }
-      const quantity = h('span', { class: 'prep-list-qty' }, h('b', { class: 'num' }, amount),
+      const quantity = h('span', { class: 'prep-list-qty' }, markContent(h('b', { class: 'num' }, amount), amount, lang),
         original ? h('small', { class: 'muted' }, w('原方', 'original', 'за рецептом')) : null,
-        wording ? h('small', { class: 'muted prep-list-wording' }, wordingOfOriginal ? `${w('原方', 'original', 'за рецептом')}: ${wording}` : wording) : null);
+        wording ? markContent(h('small', { class: 'muted prep-list-wording' }, wordingOfOriginal ? `${w('原方', 'original', 'за рецептом')}: ${wording}` : wording), wording, lang) : null);
 
       // Not said in the video: this row's cut size, amount, net or gross weight and which kind; seasonings only which kind.
       // 「还没写怎么切」 and 「用量未录」 above already ask the chef, so they are not said twice (D3 §4.1).
@@ -242,8 +247,8 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
           partnerLine(ingredient ? other(ingredient.name, main) : undefined),
           ...cut,
           unsaid ? h('p', { class: 'prep-list-note', 'data-unknowns': 'component' }, unsaid) : null,
-          note ? h('p', { class: 'prep-list-note' }, note) : null,
-          h('p', { class: 'prep-list-for' }, forText),
+          note ? markContent(h('p', { class: 'prep-list-note', 'data-prep-note': '' }, note), note, lang) : null,
+          markContent(h('p', { class: 'prep-list-for' }, forText), dishMain, lang),
           partnerLine(dishOther)));
       item.node = node; items.push(item);
     }

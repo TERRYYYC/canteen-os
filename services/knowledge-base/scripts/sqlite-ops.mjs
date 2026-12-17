@@ -10,6 +10,7 @@ const TABLES = ['recipes', 'ingredients', 'recipe_ingredients', 'recipe_steps', 
 const FAVORITES_TABLES = ['favorite_import_batches','favorite_source_items','favorite_import_rows','favorite_capture_jobs','favorite_captures','favorite_candidates','favorite_classifications'];
 const ADOPTION_TABLES = ['ingredient_revisions','recipe_approvals'];
 const KITCHEN_TABLES = ['kitchen_batches','kitchen_results','ingredient_identities'];
+const TRANSLATION_TABLES = ['content_translation_batches','content_translations'];
 const INTEGRATION_TABLES = ['legacy_imports', 'legacy_files', 'legacy_bindings', 'ingredient_knowledge', 'techniques', 'legacy_recipe_evidence'];
 const fail = (message) => { throw new Error(message); };
 const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -88,7 +89,7 @@ function inspectDb(file) {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r => r.name));
     for (const table of TABLES) if (!tables.has(table)) fail(`Missing knowledge-base table: ${table}`);
     const migrations = tables.has('schema_migrations') ? db.prepare('SELECT version,name,sha256 FROM schema_migrations ORDER BY version').all() : [];
-    const includedTables = [...TABLES, ...(migrations.at(-1)?.version >= 2 ? INTEGRATION_TABLES : []), ...(migrations.at(-1)?.version >= 3 ? FAVORITES_TABLES : []), ...(migrations.at(-1)?.version >= 4 ? ['favorite_candidate_illustrations'] : []), ...(migrations.at(-1)?.version >= 5 ? ADOPTION_TABLES : []), ...(migrations.at(-1)?.version >= 6 ? ['technique_revisions'] : []), ...(migrations.at(-1)?.version >= 7 ? KITCHEN_TABLES : [])];
+    const includedTables = [...TABLES, ...(migrations.at(-1)?.version >= 2 ? INTEGRATION_TABLES : []), ...(migrations.at(-1)?.version >= 3 ? FAVORITES_TABLES : []), ...(migrations.at(-1)?.version >= 4 ? ['favorite_candidate_illustrations'] : []), ...(migrations.at(-1)?.version >= 5 ? ADOPTION_TABLES : []), ...(migrations.at(-1)?.version >= 6 ? ['technique_revisions'] : []), ...(migrations.at(-1)?.version >= 7 ? KITCHEN_TABLES : []), ...(migrations.at(-1)?.version >= 8 ? TRANSLATION_TABLES : [])];
     for (const table of includedTables) if (!tables.has(table)) fail(`Missing knowledge-base table: ${table}`);
     const counts = Object.fromEntries(includedTables.map(table => [table, db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count]));
     const assets = db.prepare("SELECT id, object_key, sha256, byte_size FROM assets WHERE storage='local' AND status='ready' ORDER BY id").all();

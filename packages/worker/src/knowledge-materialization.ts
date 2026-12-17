@@ -161,7 +161,8 @@ const UNIT: Record<string, { unit: string; baseUnit: 'g' | 'ml' | 'pcs'; factor?
 
 /** ADR-0012 §3 as published (sign-off A2): measured and specified values say only "chef" and the date; a rule value only its id. */
 type ValueSource = { kind: 'measured' | 'specified'; by: 'chef'; date: string } | { kind: 'rule'; ruleId: string };
-function publicSource(source: unknown): ValueSource {
+/** ADR-0012 §3: a value source is published with 'chef' instead of the person's name. Shared with the team view. */
+export function publicSource(source: unknown): ValueSource {
   const value=(source??{}) as KnowledgeSource;
   if(value.kind==='rule'&&typeof value.ruleId==='string')return {kind:'rule',ruleId:value.ruleId};
   if((value.kind==='measured'||value.kind==='specified')&&typeof value.by==='string'&&value.by.trim()&&typeof value.date==='string')return {kind:value.kind,by:'chef',date:value.date};

@@ -8,8 +8,9 @@ import { chefOnly } from './chef-only';
 import { pick, type Lang } from '../i18n';
 import { action, onDetached, text } from './team-ui';
 import {componentAmounts} from './purchase-amounts';
-import {displayQuantity,quantityText,unitName} from './quantity-text';
+import {displayQuantity,localPrepSize,localRecordedAmount,quantityText,unitName} from './quantity-text';
 import {knowledgeCoverState,type KnowledgeCoverState} from './knowledge-cover-status';
+import {markContent} from './content-language';
 export {quantityText} from './quantity-text';
 const copy={
  missing:['未录','Not recorded','Не записано'],qty:['用量未录','Quantity not recorded','Кількість не записано'],taste:['适量','To taste','За смаком'],
@@ -50,6 +51,9 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
   const stop=onDetached(el,dispose);
   const missing=()=>h('span',{class:'muted'},t('missing'));
   const fact=(label:string,value:string|number|boolean|undefined)=>h('div',{class:'tm-fact'},h('dt',{},label),h('dd',{},value===undefined?missing():typeof value==='boolean'?recordValue(value,lang)!:String(value)));
+  // ADR-0013 §3: recipe text is shown in the page language when translated; still the recorded Chinese, it is marked.
+  const shown=(tag:'a'|'h2'|'p'|'span'|'dd',attrs:Record<string,string>,value:string)=>markContent(h(tag,attrs,value),value,lang);
+  const recordFact=(label:string,value:string|undefined)=>h('div',{class:'tm-fact'},h('dt',{},label),value===undefined?h('dd',{},missing()):shown('dd',{},value));
   const names=(name:I18nString)=>h('details',{class:'tm-detail-languages'},h('summary',{},t('languages')),h('dl',{class:'tm-facts'},...(['zh','en','uk'] as const).map(code=>fact(code.toUpperCase(),name[code]))));
   const link=(url:string|undefined,label:string):HTMLElement=>{const safe=safeLink(url);return safe?h('a',{href:safe,target:'_blank',rel:'noopener noreferrer'},label):h('span',{},label,': ',url??t('missing'));};
   function image(ref:ImageRef|undefined,owner:string,pointer:string,placeholder=false,read?:()=>Promise<RevisionAsset>,missingCover:KnowledgeCoverState='not-recorded'):HTMLElement {
@@ -73,12 +77,12 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
   function renderSources():void {
     el.append(h('h3',{},t('sources')));
     const sources=projection.collection.items.flatMap(item=>item.sources.filter(source=>(source.ingredientRef??item.ingredientRef)===id));
-    for(const source of sources)el.append(h('div',{class:'tm-detail-source-recipe'},`${source.date} · ${text(lang,source.mealType)} · `,h('a',{href:options.href('dish',source.dishRef)},pick(lookup(projection.dishes,source.dishRef)?.name,lang)||t('missingSource')),supportDetails(lang,`${source.menuPlanRef} / ${source.mealIndex} / ${source.componentIndex}`)));
+    for(const source of sources)el.append(h('div',{class:'tm-detail-source-recipe'},`${source.date} · ${text(lang,source.mealType)} · `,shown('a',{href:options.href('dish',source.dishRef)},pick(lookup(projection.dishes,source.dishRef)?.name,lang)||t('missingSource')),supportDetails(lang,`${source.menuPlanRef} / ${source.mealIndex} / ${source.componentIndex}`)));
   }
   const record=kind==='ingredient'?lookup(projection.ingredients,id):lookup(projection.dishes,id);
   append(el,chefOnly(()=>h('details',{class:'tm-source'},h('summary',{},word(lang,'支持用资料版本','Source version for support','Версія даних для підтримки')),h('code',{},projection.sourceRevision))));
   if(!record){el.append(h('p',{role:'alert'},t('missingSource')),supportDetails(lang,id));const current=options.current;if(current)append(el,chefOnly(()=>action(t('current'),current)));if(kind==='ingredient')renderSources();return ()=>{stop();dispose();};}
-  el.append(h('h2',{},pick(record.name,lang)),supportDetails(lang,h('p',{class:'tm-detail-id'},id)));
+  el.append(shown('h2',{},pick(record.name,lang)),supportDetails(lang,h('p',{class:'tm-detail-id'},id)));
   const owner=`data/${kind==='dish'?'dishes':'ingredients'}/${id}.json`;
   el.append(image(record.image,owner,'/image',true,undefined,kind==='dish'?knowledgeCoverState(lookup(projection.dishes,id)):'not-recorded'));
   el.append(names(record.name));
@@ -89,7 +93,7 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
     renderSources();
   }else{
     const dish=lookup(projection.dishes,id)!;
-    el.append(h('p',{},pick(dish.description,lang)||t('missing')),h('dl',{class:'tm-facts'},fact(t('baseServings'),dish.baseServings),fact(t('provenance'),recordValue(dish.provenance?.source,lang))));
+    el.append(shown('p',{},pick(dish.description,lang)||t('missing')),h('dl',{class:'tm-facts'},fact(t('baseServings'),dish.baseServings),fact(t('provenance'),recordValue(dish.provenance?.source,lang))));
     if(dish.provenance?.source==='knowledge'){
       append(el,recipeLibraryLine(lang,dish.provenance.recipeVersion));
       const provenance=dish.provenance;
@@ -112,21 +116,21 @@ export function renderTeamDetails(el:HTMLElement,options:DetailOptions):()=>void
     if(!dish.components?.length)el.append(h('p',{role:'status'},t('missing')));
     for(const [index,component] of (dish.components??[]).entries()){
       const ingredient=lookup(projection.ingredients,component.ingredientRef),prep=component.prep;
-      const {original,kitchen}=componentAmounts(dish,component,lang);
-      const card=h('section',{class:'tm-card','data-component-index':index},h('h4',{},h('a',{href:options.href('ingredient',component.ingredientRef)},ingredient?pick(ingredient.name,lang):component.ingredientRef)),
-        original?h('p',{},`${word(lang,'原方','Original','Оригінал')}: ${original}`):null,
+      const {original,kitchen}=componentAmounts(dish,component,lang,localRecordedAmount(projection.localized,id,index,'originalAmount' in component?component.originalAmount:undefined,lang));
+      const card=h('section',{class:'tm-card','data-component-index':index},h('h4',{},shown('a',{href:options.href('ingredient',component.ingredientRef)},ingredient?pick(ingredient.name,lang):component.ingredientRef)),
+        original?h('p',{},`${word(lang,'原方','Original','Оригінал')}: `,shown('span',{'data-original-amount':''},original)):null,
         kitchen?h('p',{},`${word(lang,'食堂配方','Kitchen recipe','Рецепт кухні')}: ${kitchen}`):null,
         !original&&!kitchen?h('p',{},quantityText(undefined,lang)):null,
         h('p',{class:'muted'},`${t('role')}: ${ingredient?.role?t(ingredient.role):t('missing')}`));
-      if(prep)card.append(technique(prep.techniqueRef),h('dl',{class:'tm-facts'},fact(t('size'),prep.size),fact(t('timing'),recordValue(prep.timing,lang)),fact(t('note'),prep.note?pick(prep.note,lang):undefined)),image(prep.image,owner,`/components/${index}/prep/image`));
-      if('originalPreparation' in component&&component.originalPreparation)card.append(h('p',{},`${word(lang,'原方预处理','Original preparation','Підготовка')}: ${pick(component.originalPreparation,lang)}`));
+      if(prep)card.append(technique(prep.techniqueRef),h('dl',{class:'tm-facts'},recordFact(t('size'),localPrepSize(projection.localized,id,index,prep.size,lang)),fact(t('timing'),recordValue(prep.timing,lang)),recordFact(t('note'),prep.note?pick(prep.note,lang):undefined)),image(prep.image,owner,`/components/${index}/prep/image`));
+      if('originalPreparation' in component&&component.originalPreparation)card.append(h('p',{},`${word(lang,'原方预处理','Original preparation','Підготовка')}: `,shown('span',{},pick(component.originalPreparation,lang))));
       if(component.confidence)card.append(supportDetails(lang,h('small',{},`${t('confidence')}: ${component.confidence.value} · ${component.confidence.source}`)));
       el.append(card);
     }
     el.append(h('h3',{},t('steps')));
     if(!dish.steps?.length)el.append(h('p',{class:'muted'},t('missing')));
     for(const [index,step] of (dish.steps??[]).entries()){
-      const card=h('section',{class:'tm-card','data-step-index':index},h('h4',{},String(index+1)),h('p',{},pick(step.text,lang)),names(step.text),technique(step.techniqueRef),image(step.image,owner,`/steps/${index}/image`));
+      const card=h('section',{class:'tm-card','data-step-index':index},h('h4',{},String(index+1)),shown('p',{},pick(step.text,lang)),names(step.text),technique(step.techniqueRef),image(step.image,owner,`/steps/${index}/image`));
       if(step.clip){
         const url=sourceLink(step.clip.videoUrl);
         card.append(h('p',{},`${step.clip.start}s–${step.clip.end}s`,url?h('span',{},' · ',link(url,url)):null));

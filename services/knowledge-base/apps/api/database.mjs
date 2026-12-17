@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, chmodSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { fieldFingerprint, sourceText } from './kitchen-locator.mjs';
 
 export function transaction(db, fn, write = true) {
   db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN');
@@ -46,6 +47,15 @@ export function openDatabase(dbPath, migrationsDir = fileURLToPath(new URL('../.
     const sqliteVersion = db.prepare('SELECT sqlite_version() AS version').get().version;
     assertSQLiteVersion(sqliteVersion);
     db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; PRAGMA synchronous=FULL;');
+    // Search helpers (ADR-0013 §3): SQLite lower() folds ASCII only, so matching uses JavaScript case folding for every
+    // language; kb_fingerprint(localized JSON) is the shared locator's source fingerprint (kitchen-locator.mjs), so a
+    // query can check that a borrowed translation still describes the current text.
+    db.function('kb_fingerprint', { deterministic: true }, value => {
+      let parsed = null;
+      try { parsed = typeof value === 'string' ? JSON.parse(value) : null; } catch { parsed = null; }
+      return fieldFingerprint(sourceText(parsed));
+    });
+    db.function('kb_fold', { deterministic: true }, value => typeof value === 'string' ? value.normalize('NFKC').toLowerCase() : null);
     if (db.prepare('PRAGMA journal_mode=WAL').get().journal_mode !== 'wal') throw new Error('SQLite WAL mode unavailable');
     const files = readdirSync(migrationsDir).filter(name => /^\d{3}_[a-z0-9_]+\.sql$/.test(name)).sort();
     if (!files.length) throw new Error('No bundled migrations');

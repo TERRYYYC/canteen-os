@@ -372,6 +372,16 @@ function loadCommittedInputs(root, revision) {
   const inputs={menuPlans:{},dishes:{},ingredients:{},techniques:[]};
   const {validateEntity}=createSchemaValidators({schemaDir:path.resolve(HERE,'../schemas')});
   let haveTechniques=false,chefRules=[];
+  // ADR-0013 §3: same-version translation packs are display-only, so a bad pack is reported and left out, never fatal.
+  const translations={},translationVersions={},translationIssues=[];
+  for (const file of entries.keys()) {
+    const ref=/^data\/translations\/([^/]+)\.json$/.exec(file)?.[1];
+    if (!ref) continue;
+    let value;
+    try { value=JSON.parse(read(file).toString('utf8')); } catch { value=undefined; }
+    if (value===undefined||!validateEntity('translation-pack',value).valid||value.dishRef!==ref) translationIssues.push({kind:'warning',code:'translation-invalid',ownerPath:file});
+    else {translations[ref]=value;translationVersions[ref]=entries.get(file).sha;}
+  }
   for (const file of entries.keys()) {
     const match=/^data\/(ingredients|dishes|menu-plans)\/([^/]+)\.json$/.exec(file);
     if (!match && file!=='data/techniques.json' && file!=='data/chef-rules.json') continue;
@@ -387,7 +397,7 @@ function loadCommittedInputs(root, revision) {
     else inputs[{'ingredient':'ingredients','dish':'dishes','plan':'menuPlans'}[kind]][match[2]]=value;
   }
   if (!haveTechniques) throw new Error('invalid_source: missing techniques.json');
-  return {inputs,read,entries,chefRules};
+  return {inputs,read,entries,chefRules,translations,translationVersions,translationIssues};
 }
 
 /** ADR-0012: a rule-sourced value must cite an existing rule of the matching kind (and unit for qty). */
@@ -487,7 +497,7 @@ function projectAssets(projection, source, revision, planId) {
 
 function runTeamBuild({root,outDir,at,write,commit}) {
   const source=loadCommittedInputs(root,commit),{inputs}=source;
-  const sheets={},issues=[],assetBytes=new Map();
+  const sheets={},issues=[],assetBytes=new Map(),packVersions={};
   const planIds=Object.keys(inputs.menuPlans).sort();
   const excludedDishes=Object.keys(inputs.dishes).filter(id=>inputs.dishes[id].provenance?.source==='example').sort();
   const blocking=new Set(['missing-plan','missing-dish','missing-ingredient','missing-technique']);
@@ -497,7 +507,7 @@ function runTeamBuild({root,outDir,at,write,commit}) {
     seenTechniques.add(t.id);
   }
   for (const [id,ingredient] of Object.entries(inputs.ingredients)) if (ingredient.baseUnit==='pcs'&&ingredient.yield!==undefined) issues.push({kind:'error',code:'invalid-source',message:`Ingredient ${id}: pcs cannot declare yield`});
-  issues.push(...ruleReferenceIssues(inputs,source.chefRules));
+  issues.push(...ruleReferenceIssues(inputs,source.chefRules),...source.translationIssues);
   for (const planId of planIds) {
     const plan=inputs.menuPlans[planId];
     if (plan.dateRange && (plan.dateRange.start>plan.dateRange.end || plan.meals.some(m=>m.date<plan.dateRange.start||m.date>plan.dateRange.end))) {
@@ -521,9 +531,20 @@ function runTeamBuild({root,outDir,at,write,commit}) {
     const projectedAssets=projectAssets(projection,source,commit,planId);
     issues.push(...projectedAssets.issues);
     for(const [key,value] of projectedAssets.bytes) assetBytes.set(key,value);
-    sheets[planId]={teamMeals:{...projection,estimates,assets:projectedAssets.assets,issues:issues.filter(i=>!i.planId||i.planId===planId)}};
+    // Only entries that still describe this plan's frozen dishes are published; the page checks them again.
+    // The manifest names the exact pack file (its Git blob) each published pack came from (ADR-0013 §6).
+    const translations={};
+    for (const dishId of Object.keys(projection.dishes)) {
+      const pack=Object.hasOwn(source.translations,dishId)?source.translations[dishId]:undefined;
+      if (!pack) continue;
+      const entries=core.matchingEntries(pack,dishId,inputs.dishes[dishId],inputs.ingredients);
+      if (entries.length<pack.entries.length) issues.push({planId,kind:'warning',code:'translation-mismatch',dishRef:dishId,ownerPath:`data/translations/${dishId}.json`,dropped:pack.entries.length-entries.length});
+      if (entries.length) {translations[dishId]={...pack,entries};packVersions[dishId]=source.translationVersions[dishId];}
+    }
+    sheets[planId]={teamMeals:{...projection,estimates,assets:projectedAssets.assets,...(Object.keys(translations).length?{translations}:{}),issues:issues.filter(i=>!i.planId||i.planId===planId)}};
   }
-  const build={builtAt:at,commit,plans:planIds,target:'team-meals',projectionVersion:'1'};
+  const build={builtAt:at,commit,plans:planIds,target:'team-meals',projectionVersion:'1',
+    ...(Object.keys(packVersions).length?{translationPacks:Object.fromEntries(Object.entries(packVersions).sort(([a],[b])=>a.localeCompare(b,'en')))}:{})};
   const written=[];
   if (write && !issues.some(i=>i.kind==='error')) {
     const files=new Map(planIds.map(id=>[`team-meals/${id}.json`,stringify(sheets[id].teamMeals)]));

@@ -7,6 +7,13 @@ export interface Draft {
   rightsChanged?: boolean; supportError?: unknown; workflow?: {dirty:boolean;busy:boolean;unknown:boolean};
   busy: boolean; unknown: boolean; conflict: boolean; error: string; notice: string;
   historyEpoch: number; lang?: Lang; entryLanguage?: Lang; mount?: HTMLElement; repaint?: () => void; refresh?: () => Promise<void>; generation: number; registration: AuxiliaryEditHandle; ticket?: AuxiliaryOperation;
+  /**
+   * ADR-0013 §3: false while the machine translations of `detail` are being read again, e.g. on returning to a draft
+   * kept in this tab: a batch may have been withdrawn meanwhile, so hints stay hidden until the same version is read.
+   */
+  hintsReady?: boolean;
+  /** Counts reads of the hints; a reply to an older read, or one that arrives after a save or reload, is dropped. */
+  hintsRequest?: number;
 }
 /** The whole revision document: fields this editor does not show (unknowns, later additions) go back unchanged. */
 export function editable(recipe: Recipe): Recipe { return structuredClone(recipe); }

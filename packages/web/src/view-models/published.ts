@@ -1,5 +1,6 @@
 /** Static publication reader. It consumes approved build output; it never regenerates domain results. */
-import type {BuildManifest, ImageRef, MenuSheet, PrepSheet, PurchaseSheet, ShoppingEstimate, TeamMealsProjection} from '@canteenos/core';
+import type {BuildManifest, ImageRef, MenuSheet, PrepSheet, PurchaseSheet, ShoppingEstimate, TeamMealsProjection, TranslationPack} from '@canteenos/core';
+import {isTranslationPack, localizeProjection} from '@canteenos/core';
 
 export class DataError extends Error {
   constructor(readonly url:string, readonly status:number|null, cause?:unknown) {
@@ -154,7 +155,7 @@ export function createPublishedData(options:{baseUrl:string;fetch?:typeof fetch;
     const estimates=raw.estimates;
     if(!['complete','incomplete','not-applicable'].includes(estimates.budgetStatus)||!Array.isArray(estimates.items)||!estimates.items.every((i:any)=>record(i)&&id(i.ingredientRef)&&Array.isArray(i.reasons)&&i.reasons.every((r:any)=>record(r)&&typeof r.code==='string')&&(i.status==='complete'?Array.isArray(i.lines):i.status==='unavailable'&&!own(i,'lines')))||
       !equal(estimates.items.map((i:any)=>i.ingredientRef).sort(),items.map((i:any)=>i.ingredientRef).sort())||!raw.issues.every((i:any)=>record(i)&&i.kind==='warning'&&typeof i.code==='string'))return fail();
-    const {assets,estimates:_estimates,issues:_issues,...projection}=raw;
+    const {assets,estimates:_estimates,issues:_issues,translations,...projection}=raw;
     const bindings=new Map<string,AssetBinding>(),seen=new Set<string>(),slots=imageSlots(projection as TeamMealsProjection);
     for(const asset of assets) {
       const bad=():never=>fail('asset_binding_invalid');
@@ -176,8 +177,12 @@ export function createPublishedData(options:{baseUrl:string;fetch?:typeof fetch;
       bindings.set(pointer,frozen(asset as AssetBinding));
     }
     if(bindings.size!==slots.size)return fail('asset_binding_invalid');
+    // ADR-0013 §3: published same-version packs are display-only. A pack that does not fit is left out, not fatal;
+    // localizeProjection applies an entry only where it still matches the frozen text.
+    const packs:Record<string,TranslationPack>={};
+    if(record(translations))for(const [ref,pack] of Object.entries(translations))if(own(projection.dishes,ref)&&isTranslationPack(pack)&&pack.dishRef===ref)packs[ref]=pack;
     const view:PublishedTeamPlan=frozen({[planBrand]:true,kind:'published',target:'team-meals',planId,sourceRevision:raw.sourceRevision,builtAt:publication.manifest.builtAt,
-      projection:projection as TeamMealsProjection,estimates:estimates as ShoppingEstimate,issues:raw.issues});
+      projection:localizeProjection(projection as TeamMealsProjection,packs),estimates:estimates as ShoppingEstimate,issues:raw.issues});
     return {view,bindings};
   }
   async function loadPublishedTeamPlan(publication:TeamPublication,planId:string):Promise<PublishedTeamPlan> {

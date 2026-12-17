@@ -3,10 +3,14 @@ import { h, replace } from '../../../dom';
 import { allowedImageLicense, completeKnowledgeImageRights, sourceDouyinUrl } from '@canteenos/core';
 import { getKnowledgeApi, type Media, type Source, type RecipeDetail } from '../../../api/knowledge';
 import { button, field, input, select, section, safeExternal, jsonEvidence, type Words } from './ui';
+import { readableRevision } from './recipe-view';
+import { getLang, type Lang } from '../../../i18n';
 import type { Draft } from './model';
 
 export interface MediaView {
   t: Words; current(): boolean; image(url: string, target: HTMLElement): void;
+  /** The page language; read-only revisions show machine translations for it (ADR-0013 §3). */
+  lang?: Lang;
   changed(repaint?: boolean): void; paint(): void; error(error: unknown): string;
 }
 export function showMedia(media: Media[], view: MediaView): HTMLElement {
@@ -33,7 +37,9 @@ export function readonlyDetail(detail: RecipeDetail, view: MediaView): HTMLEleme
   const { t } = view;
   // A historical revision is self-contained; never resolve its source records against current ones.
   const work = import.meta.env?.VITE_LOCAL_MODE === '1' && recipeWorkLink(detail, t);
+  // ADR-0013 §3: the revision's own machine translations (read with it, never saved into it) in the page language.
   return h('div', {}, work && h('div', {class:'kb-actions'}, h('strong', {}, `v${detail.version}`), work),
+    readableRevision(detail.recipe, detail.translations, view.lang ?? getLang(), t),
     jsonEvidence(detail.recipe, t('菜谱完整内容（只读）', 'Complete recipe (read only)', 'Повний рецепт (лише читання)')),
     showMedia(detail.media || [], view), jsonEvidence(detail.sourceRecords || detail.sources || [], t('当时的来源', 'Sources at this revision', 'Джерела цієї версії')),
     detail.legacy ? jsonEvidence(detail.legacy, t('当时的导入原文', 'Imported evidence at this revision', 'Імпортовані дані цієї версії')) : null);

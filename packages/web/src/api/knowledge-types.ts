@@ -24,13 +24,72 @@ export interface SourceRef { sourceId: string; evidence?: Record<string, unknown
 export interface Recipe { recipeFormatVersion?: '2' | '3'; title: I18n; description?: I18n; tags?: string[]; baseServings?: number; ingredients?: Ingredient[]; steps?: Step[]; sources?: SourceRef[]; assets?: AssetRef[]; unknowns?: RecipeUnknown[] }
 export interface Media { rights?: {license: string; author?: string; sourceUrl?: string}; assetId: string; kind: string; url: string; status: string; role?: AssetRef['role']; stepId?: string; clip?: AssetRef['clip'] }
 export interface Source { id: string; metadata?: {platform?: string; contentId?: string}; kind: 'web' | 'video' | 'text' | 'file'; title?: string; author?: string; url?: string; textContent?: string; assetId?: string }
-export interface RecipeDetail { douyinUrl?: string; legacy?: unknown; id: string; version: number; recipe: Recipe; createdAt: string; updatedAt?: string; archivedAt?: string | null; media?: Media[]; sources?: Source[]; sourceRecords?: Source[] }
+export interface RecipeDetail { douyinUrl?: string; legacy?: unknown; translations?: ContentTranslations; id: string; version: number; recipe: Recipe; createdAt: string; updatedAt?: string; archivedAt?: string | null; media?: Media[]; sources?: Source[]; sourceRecords?: Source[] }
 export interface SourceIllustration { assetId: string; role: 'ingredient' | 'step' | 'finished'; sourceStepId: string | null; caption?: I18n; rightsState: 'pending' | 'verified'; sourceRecordId?: string }
 export interface SourceIllustrationLinks { recipeId: string; recipeVersion: number; candidateId: string | null; approvedCandidateVersion: number | null; illustrations: SourceIllustration[]; stepLinks: { sourceStepId: string; recipeStepId: string | null }[] }
-export interface Summary { id: string; title: I18n; description?: I18n; tags?: string[]; version: number; updatedAt: string; cover?: Media }
+export interface Summary { id: string; title: I18n; description?: I18n; tags?: string[]; version: number; updatedAt: string; cover?: Media; translations?: Pick<ContentTranslations, 'title'> }
 export interface RecipeList { items: Summary[]; nextCursor: string | null }
 export interface Revision { version: number; createdAt: string }
 export const label = (value?: I18n) => value?.zh || value?.en || value?.uk || '';
+
+/**
+ * ADR-0013 §3: machine translations the KB returns beside a recipe or candidate. They never enter the document:
+ * pages merge them into display copies only, and the editor shows them as hints a person may adopt.
+ */
+export type MachineLangs = Partial<Record<'en' | 'uk', { text: string; origin: 'machine' }>>;
+/** Row fields as the shared kitchen locator names them (services/knowledge-base/apps/api/kitchen-locator.mjs). */
+export type MachineRowField = 'name' | 'preparation' | 'original' | 'rawText' | 'kitchenPrep.note' | 'kitchenPrep.size';
+export interface ContentTranslations {
+  title?: MachineLangs; description?: MachineLangs;
+  ingredients?: Record<string, Partial<Record<MachineRowField, MachineLangs>>>;
+  steps?: Record<string, { text?: MachineLangs }>;
+}
+/** The recorded value with machine text added only for languages it lacks. */
+export function withMachine(value: I18n | undefined, machine: MachineLangs | undefined): I18n | undefined {
+  if (!machine) return value;
+  const copy: I18n = { ...value };
+  for (const lang of ['en', 'uk'] as const) if (!copy[lang] && machine[lang]?.text) copy[lang] = machine[lang]!.text;
+  return copy;
+}
+/** The machine texts as an I18n, for hints. */
+export const machineText = (machine: MachineLangs | undefined): I18n =>
+  Object.fromEntries((['en', 'uk'] as const).flatMap(lang => machine?.[lang]?.text ? [[lang, machine[lang]!.text]] : []));
+/** A display copy of a recipe with machine translations merged in. Never save it back to the KB. */
+export function displayRecipe(recipe: Recipe, translations: ContentTranslations | undefined): Recipe {
+  if (!translations) return recipe;
+  const rows = translations.ingredients ?? {}, steps = translations.steps ?? {};
+  return { ...recipe, title: withMachine(recipe.title, translations.title) ?? recipe.title,
+    ...(recipe.description ? { description: withMachine(recipe.description, translations.description) } : {}),
+    ingredients: recipe.ingredients?.map(row => ({ ...row, name: withMachine(row.name, rows[row.id]?.name) ?? row.name,
+      ...(row.preparation ? { preparation: withMachine(row.preparation, rows[row.id]?.preparation) } : {}),
+      ...(row.kitchenPrep?.note ? { kitchenPrep: { ...row.kitchenPrep, note: withMachine(row.kitchenPrep.note, rows[row.id]?.['kitchenPrep.note']) } } : {}) })),
+    steps: recipe.steps?.map(step => ({ ...step, text: withMachine(step.text, steps[step.id]?.text) ?? step.text })) };
+}
+/** Machine translation of one plain row field (recorded amount words, kitchen size) in the page language, if any. */
+export function machineRowText(row: Ingredient, translations: ContentTranslations | undefined, field: MachineRowField, lang: Lang): string | undefined {
+  return lang === 'zh' ? undefined : translations?.ingredients?.[row.id]?.[field]?.[lang]?.text;
+}
+/** Machine translation of a row's recorded amount words in the page language, if any. */
+export function machineAmount(row: Ingredient, translations: ContentTranslations | undefined, lang: Lang): string | undefined {
+  return machineRowText(row, translations, 'original', lang);
+}
+/**
+ * The source text a machine translation was made from, as the KB locator reads it: the first language present in
+ * zh → en → uk, trimmed. A hint is valid only while this is unchanged.
+ */
+export function sourceText(value: I18n | undefined): string {
+  for (const lang of ['zh', 'en', 'uk'] as const) { const text = value?.[lang]?.trim(); if (text) return text; }
+  return '';
+}
+/** The recorded original amount words, as the KB locator reads them for the `original` field. */
+export function originalWords(row: Ingredient | undefined): string {
+  if (!row) return '';
+  if (typeof row.originalAmount === 'string') return row.originalAmount.trim();
+  const amount = row.amount;
+  if (!amount) return '';
+  if (amount.raw?.trim()) return amount.raw.trim();
+  return amount.kind === 'exact' ? `${amount.value} ${amount.unit}` : '';
+}
 export const newRecipe = (): Recipe => ({ title: {}, tags: [], ingredients: [], steps: [], sources: [], assets: [] });
 export function localized(value: I18n | undefined, lang: Lang, text: string): I18n {
   const copy = { ...value };

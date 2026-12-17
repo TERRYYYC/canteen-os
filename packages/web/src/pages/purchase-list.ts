@@ -1,5 +1,6 @@
 /** Presentation only: collection and numerical estimates are supplied by core/C2. */
-import {plannedNetQuantity,UNSPECIFIED_SUPPLIER,type IngredientCollection,type ShoppingEstimate,type AnyDish,type Ingredient} from '@canteenos/core';
+import {plannedNetQuantity,UNSPECIFIED_SUPPLIER,type IngredientCollection,type ShoppingEstimate,type AnyDish,type Ingredient,type LocalizedStrings} from '@canteenos/core';
+import {markContent} from './content-language';
 import {h} from '../dom';
 import {pick,type Lang} from '../i18n';
 import {displayDate} from '../display-date';
@@ -55,6 +56,8 @@ export interface CandidatesOptions {
  tabular?:boolean;
  openRows?:Set<string>;
  compact?:boolean;lang:Lang;collection:IngredientCollection;estimate:ShoppingEstimate;ingredients:Record<string,Pick<Ingredient,'name'|'role'>>;dishes:Record<string,AnyDish>;
+ /** Same-version translations of recorded amounts (ADR-0013 §3), from a localized projection. */
+ localized?:LocalizedStrings;
  href?:(kind:'ingredient'|'dish',id:string)=>string;
  controls?:(id:string)=>HTMLElement;
  /** Candidates grouped by supplier, from supplierSections(); absent keeps the flat list. */
@@ -84,7 +87,7 @@ function estimateLineText(line:EstimatedLine,lang:Lang):string {
 export function renderCandidates(options:CandidatesOptions):HTMLElement {
  const {lang,collection,estimate,ingredients,dishes}=options,t=(key:ShoppingWord)=>shoppingText(lang,key);
  const name=(kind:'ingredient'|'dish',id:string)=>pick(lookup<Pick<Ingredient,'name'|'role'>|AnyDish>(kind==='ingredient'?ingredients:dishes,id)?.name,lang)||t('missing');
- const ref=(kind:'ingredient'|'dish',id:string)=>options.href?h('a',{href:options.href(kind,id)},name(kind,id)):h('span',{},name(kind,id));
+ const ref=(kind:'ingredient'|'dish',id:string)=>markContent(options.href?h('a',{href:options.href(kind,id)},name(kind,id)):h('span',{},name(kind,id)),name(kind,id),lang);
  const result=h('div',{class:'tm-candidates'});
  const table=!!options.tabular&&!!options.sections;
  const compact=table||options.compact;
@@ -94,6 +97,10 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
  const missing=displayQuantity(undefined,lang);
  const sourceLabel=({original,kitchen,scaled}:ReturnType<typeof purchaseAmounts>)=>
   scaled?`${prepLabel} ${scaled}`:kitchen?`${kitchenLabel} ${kitchen}`:original?`${originalLabel} ${original}`:missing;
+ const originalNode=(original:string)=>markContent(h('span',{'data-original-amount':''},original),original,lang);
+ /** One source's amount as the usage cell shows it; the recorded original words are marked while still Chinese. */
+ const sourceNode=(amount:ReturnType<typeof purchaseAmounts>)=>!amount.scaled&&!amount.kitchen&&amount.original
+  ?h('span',{},`${originalLabel} `,originalNode(amount.original)):h('span',{},sourceLabel(amount));
  let rowNumber=0;
  // The estimated total sits at the top, right after the whole-list copy, before the coverage note and issues.
  const totals=options.sections?sumByCurrency(options.sections.flatMap(x=>x.group.lines.map(y=>y.line))):[];
@@ -126,13 +133,14 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
    const body=sectionLines.length?sectionLines.map(line=>h('p',{},estimateLineText(line,lang))):[h('p',{class:'muted'},sectionEntry.covered?t('covered'):reasons.join(' · ')||t('unavailable'))];
    (card??details).append(h('div',{class:'tm-material-estimate','data-estimate':sectionLines.length?'lines':sectionEntry.covered?'covered':'reason'},...body));
   }
-  const amounts=item.sources.map(s=>purchaseAmounts(dishes,item.ingredientRef,s,lang));
+  const amounts=item.sources.map(s=>purchaseAmounts(dishes,item.ingredientRef,s,lang,options.localized));
   details.append(h(compact?'section':'details',{},h(compact?'h4':'summary',{},`${t('sources')} · ${item.sources.length}`),h('ul',{},...item.sources.map((s,index)=>{
     const {original,kitchen,scaled}=amounts[index]!;
     const planned=s.plannedServings===undefined?t('unknownCount'):word(lang,`计划 ${s.plannedServings} 份`,`Planned servings: ${s.plannedServings}`,`Порцій у плані: ${s.plannedServings}`);
     const base=s.baseServings===undefined?'':word(lang,`配方 ${s.baseServings} 份`,`Recipe servings: ${s.baseServings}`,`Порцій за рецептом: ${s.baseServings}`);
-    const parts=[planned,base,original&&`${originalLabel}: ${original}`,kitchen&&`${kitchenLabel}: ${kitchen}`,scaled&&`${prepLabel}: ${scaled}`,!original&&!kitchen&&!scaled&&missing];
-    return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),` · ${parts.filter(Boolean).join(' · ')}`,s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,supportDetails(lang,s.menuPlanRef));
+    // The recorded original words stay marked while they are still the Chinese record (ADR-0013 §3).
+    const parts:(string|HTMLElement)[]=[planned,base,original?h('span',{},`${originalLabel}: `,originalNode(original)):'',kitchen&&`${kitchenLabel}: ${kitchen}`,scaled&&`${prepLabel}: ${scaled}`,!original&&!kitchen&&!scaled&&missing].filter((part):part is string|HTMLElement=>Boolean(part));
+    return h('li',{},`${displayDate(s.date,lang)} · ${text(lang,s.mealType)} · `,ref('dish',s.dishRef),...parts.flatMap(part=>[' · ',part]),s.ingredientRef?h('span',{},' · ',ref('ingredient',s.ingredientRef)):null,supportDetails(lang,s.menuPlanRef));
   }))));
   if(estimateItem?.status==='complete'){
    if(!table||estimateItem.lines.length){
@@ -162,7 +170,7 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
   else{
    if(amounts.length>1||collection.coverage.enumeration==='incomplete')
     usage.append(h('small',{},word(lang,'分项','By source','За джерелами')));
-   for(const amount of amounts)usage.append(h('span',{},sourceLabel(amount)));
+   for(const amount of amounts)usage.append(sourceNode(amount));
   }
   const quantity=h('td',{class:'tm-estimate-value'});
   if(entry.lines.length){
@@ -172,7 +180,8 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
   const label=name('ingredient',recordRef);
   const key=JSON.stringify(['ingredient',entry.ingredientRef,rowNumber]);
   const id=`tm-purchase-source-${rowNumber++}`;
-  const button=h('button',{type:'button',class:'tm-source-toggle','aria-controls':id,'aria-label':`${label} · ${detailsTitle}`},label);
+  // A name still in Chinese on an English or Ukrainian page is marked like every other fallback (ADR-0013 §3).
+  const button=h('button',{type:'button',class:'tm-source-toggle','aria-controls':id,'aria-label':`${label} · ${detailsTitle}`},markContent(h('span',{},label),label,lang));
   const source=h('tr',{class:'tm-material-source',id},h('td',{colspan:controls?4:3},details));
   const show=(open:boolean)=>{
    source.hidden=!open;

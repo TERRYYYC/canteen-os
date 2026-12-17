@@ -32,6 +32,7 @@ import { registerAuxiliaryEdits, type AuxiliaryEditHandle, type AuxiliaryOperati
 import type { ChangeItem, Changes, PublishProgress, PublishRecord, PublishResult, PublishStep, PublishStepKey } from "../../api/types";
 import { ApiError, isApiError } from "../../api/types";
 import { h, replace } from "../../dom";
+import { translationPackPanel } from './publish-translations';
 import {pick,type Lang,type TParams} from "../../i18n";
 import type { PageCtx } from "../../types";
 import { adminHref } from "../admin";
@@ -157,6 +158,7 @@ const T = {
   "pub.chg.dishDraft": { uk: "Чернетка страви · {id}", zh: "草稿菜 · {id}", en: "Draft dish · {id}" },
   "pub.chg.rollback": { uk: "Повернення до {sha}", zh: "回退到 {sha}", en: "Rollback to {sha}" },
   "pub.chg.manual": { uk: "Ручна зміна", zh: "手工改动", en: "Manual change" },
+  "pub.chg.translations": { zh: "写入固定菜谱的英乌译文（不改菜谱本身）", en: "Translations of fixed recipes (recipes unchanged)", uk: "Переклади закріплених рецептів (самі рецепти без змін)" },
   "pub.chg.files": { uk: "файлів: {n}", zh: "{n} 个文件", en: "{n} files" },
   "pub.role.chef": { uk: "шеф", zh: "师傅", en: "chef" },
   "pub.role.buyer": { uk: "закупівельник", zh: "采购", en: "buyer" },
@@ -618,6 +620,7 @@ const ENDPOINT_RE = /^(?:POST|PUT|PATCH|DELETE)\s+\/(plan|ingredient|dish|rollba
 const CONVENTIONAL_RE = /^[a-z]+(?:\([^)]*\))?!?:\s*/;
 
 function changeTitle(c: ChangeItem, lang: Lang): string {
+  if (c.endpoint === "POST /translation-packs") return tt(lang, "pub.chg.translations");
   const m = c.endpoint ? ENDPOINT_RE.exec(c.endpoint) : null;
   const kind = m?.[1];
   const id = m?.[2] ?? "";
@@ -1078,7 +1081,9 @@ export function render(el: HTMLElement, ctx: PageCtx, rest: string): void {
   const progressBox = h("div", { class: "adm-pub-section adm-pub-progress-box" });
   const logBox = h("div", { class: "adm-pub-section adm-pub-log" });
   const planContext = ctx.refreshLocalPublication ? null : h('div', { class: 'adm-pub-plan-context' });
-  const root = h("div", { class: "adm adm-pub" }, topBar({ back, title: tt(lang, "pub.title"), actions: [btn] }), planContext, notices, changesBox, progressBox, logBox);
+  // ADR-0013 §3: new same-version translations become a saved change, reviewed in the list below before publishing.
+  const translations = translationPackPanel(owner.api, lang, () => void loadChanges(true), () => live() === v);
+  const root = h("div", { class: "adm adm-pub" }, topBar({ back, title: tt(lang, "pub.title"), actions: [btn] }), planContext, notices, translations, changesBox, progressBox, logBox);
   if(plan.id)planContext?.append(h('p',{class:'muted'},word(lang,'当前计划：','Current plan: ','Поточний план: '),h('a',{href:adminHref('plan',plan.id)},pick(plan.name,lang)||teamText(lang,'plan'))));
   if(ctx.publication)planContext?.append(h('p',{class:'muted'},word(lang,'当前页面载入的资料生成于 ','Loaded page data was built at ','Дані поточної сторінки створено '),fmtWhen(ctx.publication.manifest.builtAt,lang),word(lang,'；与线上状态分别核对。','; verify live status separately.','; стан онлайн перевіряється окремо.')));
   replace(el, root);

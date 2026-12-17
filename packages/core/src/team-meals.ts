@@ -6,6 +6,7 @@ import type {
 import { DEFAULT_MARGIN, convertQuantity, expand } from './procurement/engine.js';
 import type { ProcurementLine } from './procurement/engine.js';
 import { publicDish } from './public-dish.js';
+import type { LocalizedStrings } from './translation-pack.js';
 
 export interface TeamMealInputs {
   menuPlans: Record<Id, AnyMenuPlan>;
@@ -318,6 +319,8 @@ export interface TeamMealsProjection {
   projectionVersion:'1'; sourceRevision:string; selection:ShoppingSelection[];
   menuPlans:Record<Id,AnyMenuPlan>; dishes:Record<Id,AnyDish>;
   ingredients:Record<Id,AnyIngredient>; techniques:Technique[]; collection:IngredientCollection;
+  /** Display copies only (localizeProjection, ADR-0013 §3): translations of recorded plain strings. Never persisted. */
+  localized?:LocalizedStrings;
 }
 export function projectTeamMeals(inputs: TeamMealInputs, basis: TeamProjectionContext, options: {emptyMenuPlanRefs?: Id[];identity?:'canonical'|'snapshot'} = {}): TeamMealsProjection {
   if (!/^[0-9a-f]{40}$/.test(basis.sourceRevision)) throw new TeamMealsError('invalid_revision','Projection requires a full source revision');

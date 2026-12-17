@@ -78,7 +78,8 @@ test('favorites inbox has fixed routes, private access and bounded query forward
   const f = fixture();
   const response = await send(f, 'GET', '/knowledge/favorites/items?folder=%E5%90%83%E7%9A%84&state=evidence_pending&limit=50');
   assert.equal(response.status, 200);
-  assert.equal(f.seen[0].url, 'http://127.0.0.1:4390/api/v1/favorites/items?folder=%E5%90%83%E7%9A%84&state=evidence_pending&limit=50');
+  // ADR-0013 §6: the Worker, not the caller, asks for the translation sidecar on display reads.
+  assert.equal(f.seen[0].url, 'http://127.0.0.1:4390/api/v1/favorites/items?folder=%E5%90%83%E7%9A%84&state=evidence_pending&limit=50&translations=1');
   assert.equal((await send(fixture(), 'GET', '/knowledge/favorites/items', { role: 'buyer' })).status, 403);
   assert.equal((await send(fixture(), 'GET', '/knowledge/favorites/items?sourceUrl=https://outside.invalid')).status, 400);
   assert.equal((await send(fixture(), 'POST', `/knowledge/favorites/items/${id}/captures`, { body: {} })).status, 201);
@@ -94,7 +95,7 @@ test('favorites search forwards Chinese text with filters and cursor, preserving
   const query = new URLSearchParams({ folder: '吃的', state: 'evidence_ready', q: '陈皮 排骨', cursor: 'eyJpbmRleCI6MX0', limit: '20' });
   const response = await send(f, 'GET', `/knowledge/favorites/items?${query}`);
   assert.equal(response.status, 200);
-  assert.equal(f.seen[0].url, `http://127.0.0.1:4390/api/v1/favorites/items?${query}`);
+  assert.equal(f.seen[0].url, `http://127.0.0.1:4390/api/v1/favorites/items?${query}&translations=1`);
   assert.deepEqual(await response.json(), body);
   assert.equal(f.seen[0].headers.get('x-kb-client'), 'web');
   assert.equal(f.seen[0].headers.get('authorization'), null);
@@ -105,13 +106,14 @@ test('favorites search forwards Chinese text with filters and cursor, preserving
   const forwarded = new URL(f.seen[1].url);
   assert.equal(forwarded.pathname, '/api/v1/favorites/items');
   assert.equal(forwarded.searchParams.get('q'), literal);
-  assert.deepEqual([...forwarded.searchParams.keys()], ['q']);
+  assert.deepEqual([...forwarded.searchParams.keys()], ['q', 'translations'], 'the literal stays inside q; only the Worker adds the sidecar request');
+  assert.equal(forwarded.searchParams.get('translations'), '1');
 });
 
 test('favorites search permits an empty q but rejects duplicate, control and overlong values without contacting KB', async () => {
   const empty = fixture();
   assert.equal((await send(empty, 'GET', '/knowledge/favorites/items?q=')).status, 200);
-  assert.equal(empty.seen[0].url, 'http://127.0.0.1:4390/api/v1/favorites/items?q=');
+  assert.equal(empty.seen[0].url, 'http://127.0.0.1:4390/api/v1/favorites/items?q=&translations=1');
   for (const query of ['q=a&q=b', 'q=%0Aevil', `q=${'中'.repeat(201)}`, 'q=ok&sourceUrl=https%3A%2F%2Foutside.invalid']) {
     const f = fixture();
     assert.equal((await send(f, 'GET', `/knowledge/favorites/items?${query}`)).status, 400, query);
@@ -352,6 +354,8 @@ test('Mac team can find and save recipe drafts without opening private favorites
   assert.equal(f.seen.length,0);
   const result=await send(f,'GET','/knowledge/favorites/items?state=needs_review&q=白菜&scope=recipe',buyer);
   assert.equal(result.status,200);
+  // ADR-0013 §6: a restricted team search covers only the fields the team view shows (never rawText).
+  assert.equal(new URL(f.seen.at(-1).url).searchParams.get('scope'),'visible');
   assert.deepEqual(await result.json(),{items:[{candidateSummary:summary}],nextCursor:'next'});
   assert.equal((await send(f,'GET',path,buyer)).status,200);
   const detail=await (await send(f,'GET',path,buyer)).json();
@@ -389,8 +393,8 @@ test('Mac recipe edits preserve exactly the hidden records from If-Match, includ
   const recipe={title:{zh:'白菜'},ingredients:[],steps:[],recipeFormatVersion:'3',assets:[{assetId:'PRIVATE'}],
     sources:[{sourceId:'PRIVATE',evidence:{text:'PRIVATE'}}],unknowns:[{kind:'other',text:'PRIVATE'}]};
   const source={id,version:2,recipe,legacy:'PRIVATE',media:[{url:'PRIVATE'}],sourceRecords:[{textContent:'PRIVATE'}]};
-  const f=fixture(async req=>asJson(req.url.endsWith('/recipes')?{items:[{id,title:recipe.title,cover:{url:'PRIVATE'}}],nextCursor:null}:
-    req.url.endsWith('/adoption')?{recipeId:id,recipeVersion:2,current:{version:2,archived:false},origin:{kind:'favorite',originalRecipeVersion:1},kitchenApproval:{reviewer:'PRIVATE',note:'PRIVATE'}}:source,200,{'ETag':'"v2"'}),{LOCAL_REPOSITORY:{}});
+  const f=fixture(async req=>asJson(new URL(req.url).pathname.endsWith('/recipes')?{items:[{id,title:recipe.title,cover:{url:'PRIVATE'}}],nextCursor:null}:
+    new URL(req.url).pathname.endsWith('/adoption')?{recipeId:id,recipeVersion:2,current:{version:2,archived:false},origin:{kind:'favorite',originalRecipeVersion:1},kitchenApproval:{reviewer:'PRIVATE',note:'PRIVATE'}}:source,200,{'ETag':'"v2"'}),{LOCAL_REPOSITORY:{}});
   const buyer={role:'buyer'},path='/knowledge/recipes/'+id;
   for(const uri of ['/knowledge/recipes',path,path+'/revisions/2',path+'/revisions/2/adoption']) {
     const result=await send(f,'GET',uri,buyer);
@@ -482,7 +486,7 @@ test('Mac buyers get only the Douyin work attached to the requested recipe revis
   const path='/knowledge/recipes/'+id;
   const f=fixture(req=>{
     if(req.url.includes('/items?')) return asJson({items:[candidate],nextCursor:null});
-    const old=req.url.endsWith('/revisions/1');
+    const old=new URL(req.url).pathname.endsWith('/revisions/1');
     const source=old?record:{...record,kind:'web',url:note,metadata:{platform:'douyin',contentId:note.split('/').at(-1)}};
     return asJson({id,version:old?1:2,recipe:{title:summary.title,sources:[{sourceId:id,evidence:{text:'PRIVATE'}}]},
       media:[{url:'PRIVATE'}],sourceRecords:[source],legacy:'PRIVATE'});

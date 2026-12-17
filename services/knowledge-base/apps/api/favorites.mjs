@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from './errors.mjs';
 import { canonical, hash, recipeBody, uuid } from './validation.mjs';
 import { transaction } from './database.mjs';
+import { CANDIDATES_NEWEST_FIRST, currentCandidateOf } from './candidate-order.mjs';
 
 const ID = /^[0-9]{15,22}$/;
 const text = (value, max) => typeof value === 'string' && value.length <= max;
@@ -216,7 +217,7 @@ export class FavoritesRepository {
   candidates(id) {
     this.item(id);
     // Newest first; two made in the same millisecond in the order they were made in (rowid), never by their random ids.
-    return { items: this.all('SELECT * FROM favorite_candidates WHERE source_item_id=? ORDER BY created_at DESC,rowid DESC',id).map(row => this.candidate(row.id)) };
+    return { items: this.all(`SELECT * FROM favorite_candidates WHERE source_item_id=? ORDER BY ${CANDIDATES_NEWEST_FIRST}`,id).map(row => this.candidate(row.id)) };
   }
 
   candidate(id) {
@@ -377,7 +378,7 @@ export class FavoritesRepository {
     if (typeof state !== 'string' || state.length > 40) fail(400,'INVALID_QUERY','状态不正确。');
     if (query.q !== undefined && (typeof query.q !== 'string' || query.q.length > 200 || /[\u0000-\u001f\u007f]/.test(query.q))) fail(400,'INVALID_QUERY','菜名查询不正确。');
     const q = query.q?.trim() ?? '';
-    if (query.scope !== undefined && (!['source','recipe'].includes(query.scope) || !q)) fail(400,'INVALID_QUERY','请指定搜索范围和搜索词。');
+    if (query.scope !== undefined && (!['source','recipe','visible'].includes(query.scope) || !q)) fail(400,'INVALID_QUERY','请指定搜索范围和搜索词。');
     const limit = query.limit === undefined ? 50 : Number(query.limit);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || String(limit) !== String(query.limit ?? limit)) fail(400,'INVALID_LIMIT','每页数量必须为 1 到 100。');
     const where = [], args = [];
@@ -391,17 +392,39 @@ export class FavoritesRepository {
     if (q) {
       const fields = ['zh','en','uk'].map(lang => `json_extract(c.document,'$.recipe.title.${lang}')`);
       if (query.scope === 'source') fields.push('i.card_alt','i.display_text','i.author','i.content_id');
-      const matches = fields.map(field => `instr(lower(${field}),lower(?))>0`);
+      const matches = fields.map(field => `instr(kb_fold(${field}),?)>0`);
+      // 'visible' is the recipe text a restricted team view shows (ADR-0013 §6): title, description, row names,
+      // preparations, amount words, kitchen notes and sizes, steps; never rawText, unknowns or source evidence.
+      if (query.scope === 'visible') matches.push(`EXISTS (
+        SELECT 1 FROM json_tree(c.document,'$.recipe') AS term
+        WHERE term.type='text' AND (${["'$.recipe.title.%'", "'$.recipe.description.%'", "'$.recipe.ingredients[%].name.%'", "'$.recipe.ingredients[%].preparation.%'",
+          "'$.recipe.ingredients[%].amount.raw'", "'$.recipe.ingredients[%].originalAmount'", "'$.recipe.ingredients[%].kitchenPrep.note.%'",
+          "'$.recipe.ingredients[%].kitchenPrep.size'", "'$.recipe.steps[%].text.%'"].map(pattern => `term.fullkey LIKE ${pattern}`).join(' OR ')})
+          AND instr(kb_fold(term.value),?)>0
+      )`);
       // Only the latest candidate's recipe text. Never search reviewer fields, evidence URLs or older versions.
-      if (query.scope) matches.push(`EXISTS (
+      else if (query.scope) matches.push(`EXISTS (
         SELECT 1 FROM json_tree(c.document,'$.recipe') AS term
         WHERE term.type='text'
           ${query.scope === 'recipe' ? "AND term.fullkey NOT LIKE '$.recipe.unknowns[%'" : ''}
           AND (term.key IN ('zh','en','uk','text','raw','rawText'))
-          AND instr(lower(term.value),lower(?))>0
+          AND instr(kb_fold(term.value),?)>0
       )`);
-      where.push('(' + matches.join(' OR ') + ')');
-      args.push(...matches.map(() => q));
+      // Machine translations of the latest candidate as its pages show them (ADR-0013 §3): its title, or with a scope any
+      // translated field; per field and language only the row a reader picks (the last written, by rowid). A candidate never
+      // changes and a translation is refused where it has its own text, so a stored fingerprint still matches.
+      const translated = `EXISTS (SELECT 1 FROM content_translations ct JOIN content_translation_batches cb
+        ON cb.job_id=ct.job_id AND cb.batch_id=ct.batch_id AND cb.disabled_at IS NULL
+        WHERE ct.subject_kind='candidate' AND ct.subject_id=c.id AND ct.subject_version=c.digest
+          ${query.scope ? "AND ct.field<>'rawText'" : "AND ct.field='title'"} AND instr(kb_fold(ct.text), ?) > 0
+          AND NOT EXISTS (SELECT 1 FROM content_translations b JOIN content_translation_batches bb
+            ON bb.job_id=b.job_id AND bb.batch_id=b.batch_id AND bb.disabled_at IS NULL
+            WHERE b.subject_kind='candidate' AND b.subject_id=ct.subject_id AND b.subject_version=ct.subject_version
+              AND b.target_kind=ct.target_kind AND b.target_id=ct.target_id AND b.field=ct.field AND b.lang=ct.lang
+              AND b.source_hash=ct.source_hash AND b.rowid > ct.rowid))`;
+      where.push('(' + [...matches, translated].join(' OR ') + ')');
+      const folded = q.normalize('NFKC').toLowerCase();
+      args.push(...matches.map(() => folded), folded);
     }
     // Keep old no-search cursors valid; a search term is part of the filter only when present.
     const filter = hash({ folder,state,...(q ? { q } : {}),...(query.scope ? {scope:query.scope} : {}) });
@@ -424,8 +447,7 @@ export class FavoritesRepository {
         ORDER BY CASE json_extract(ci.document,'$.role') WHEN 'finished' THEN 0 WHEN 'ingredient' THEN 1 ELSE 2 END,
           ci.created_at,ci.id LIMIT 1) AS thumbnail_asset_id
       FROM favorite_source_items AS i
-      LEFT JOIN favorite_candidates AS c ON c.id=(SELECT newer.id FROM favorite_candidates AS newer
-        WHERE newer.source_item_id=i.id ORDER BY newer.created_at DESC,newer.rowid DESC LIMIT 1)
+      LEFT JOIN favorite_candidates AS c ON c.id=${currentCandidateOf('i.id')}
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.first_index,i.id LIMIT ?`, ...args,limit+1);
     const page = rows.slice(0,limit), last = page.at(-1);
     return { items: page.map(row => ({ ...publicItem(row), ...(row.candidate_id ? {candidateSummary:{

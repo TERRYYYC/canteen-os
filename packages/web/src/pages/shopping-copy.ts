@@ -5,6 +5,7 @@ import {text} from './team-ui';
 import {displayQuantity,quantityText} from './quantity-text';
 import {purchaseAmounts} from './purchase-amounts';
 import {reasonText, shoppingText, type ShoppingWord} from './purchase-list';
+import {markCopied} from './content-language';
 
 const words={
  original:['原配方用量','Original recipe quantity','Початкова кількість рецепта'],
@@ -23,7 +24,7 @@ export function shoppingCopy(list:ShoppingList,projection:TeamMealsProjection,la
  const name=(kind:'ingredient'|'dish',id:string)=>{
   const records=kind==='ingredient'?projection.ingredients:projection.dishes;
   const value=Object.hasOwn(records,id)?pick(records[id]?.name,lang):'';
-  return value?`${value} [${id}]`:id;
+  return value?`${markCopied(value,lang)} [${id}]`:id;
  };
  // Human row numbers preserve every source occurrence, including core index zero.
  const path=(s:IngredientSource|ReferenceIssue)=>[
@@ -45,8 +46,8 @@ export function shoppingCopy(list:ShoppingList,projection:TeamMealsProjection,la
    const id=item.ingredientRef,label=name('ingredient',id),ingredient=Object.hasOwn(projection.ingredients,id)?projection.ingredients[id]:undefined;
    lines.push(`${label} — ${t(group)}${ingredient?.role?` · ${t(ingredient.role)}`:''}`);
    for(const source of projection.collection.items.find(x=>x.ingredientRef===id)?.sources??[]){
-    const amounts=purchaseAmounts(projection.dishes,id,source,lang);
-    const original=amounts.original??displayQuantity(undefined,lang);
+    const amounts=purchaseAmounts(projection.dishes,id,source,lang,projection.localized);
+    const original=amounts.original?markCopied(amounts.original,lang):displayQuantity(undefined,lang);
     const kitchen=amounts.kitchen?` · ${w('kitchen')}: ${amounts.kitchen}`:'';
     lines.push(`  ${t('sources')}: ${path(source)} · ${w('original')}: ${original}${kitchen} · ${w('planned')}: ${source.plannedServings??reason('missing-planned-servings')} · ${w('base')}: ${source.baseServings??reason('missing-base-servings')}`);
    }

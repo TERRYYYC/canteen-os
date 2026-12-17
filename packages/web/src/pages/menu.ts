@@ -8,6 +8,7 @@ import type { I18nString, ImageRef, MealType, MenuSheet, MenuSheetDay, MenuSheet
 import { append, h, replace } from "../dom";
 import { chefOnly } from "./chef-only";
 import { LANGS, LANG_TAG, pick, type Lang } from "../i18n";
+import { markContent } from "./content-language";
 import { displayDate } from "../display-date";
 import { hrefOf } from "../router";
 import type { PageCtx } from "../types";
@@ -236,7 +237,7 @@ function renderRow(dish: MenuSheetDish, day: MenuSheetDay, lang: Lang): HTMLElem
   const body = h(
     "div",
     { class: "b" },
-    h("div", { class: "n1" }, pick(dish.name, lang)),
+    markContent(h("div", { class: "n1" }, pick(dish.name, lang)), pick(dish.name, lang), lang),
     namesLine(dish.name, lang),
     h("div", { class: "ds" }, `${ui("composition", lang)}${COLON[lang]}${compositionSentence(dish, lang)}`),
     gramsNode(dish, lang, "wt"),
@@ -327,7 +328,7 @@ function openSheet(el: HTMLElement, page: HTMLElement, day: MenuSheetDay, meal: 
   const body = h(
     "div",
     { class: "body" },
-    h("h2", { class: "n1", id: titleId }, pick(dish.name, lang)),
+    markContent(h("h2", { class: "n1", id: titleId }, pick(dish.name, lang)), pick(dish.name, lang), lang),
     namesLine(dish.name, lang),
     // 无 description 时这里只放成分句
     h("p", { class: "ds" }, desc || `${ui("composition", lang)}${COLON[lang]}${compositionSentence(dish, lang)}`),
@@ -559,7 +560,7 @@ export function renderFrozenMenu(el: HTMLElement, source: FrozenMealSource, opti
     const { meal, dish, menuPlanRef, mealIndex } = row;
     const card = h("section", { class: "mlist menu-recipe-row", "data-menu-plan": menuPlanRef, "data-meal-index": mealIndex });
     const name=dish?pick(dish.name,lang):meal.dishRef,recipeHref=options.recipeHref?.(row);
-    const body=h("div",{class:"b"},h("h2",{class:"n1"},name),!compact&&dish?.description?h("p",{class:"ds"},pick(dish.description,lang)):null);
+    const body=h("div",{class:"b"},markContent(h("h2",{class:"n1"},name),name,lang),!compact&&dish?.description?h("p",{class:"ds"},pick(dish.description,lang)):null);
     const coverState=knowledgeCoverState(dish);
     const missingCover=coverState==='needs-image'?t('imageNeedsImage'):coverState==='rights-pending'?t('imageRightsPending'):coverState==='external-unpinned'?t('external'):coverState==='unavailable'?t('imageMissing'):t('imageUnrecorded');
     const photo=h('div',{class:'menu-thumbnail','data-asset-state':dish?.image?(options.asset?'loading':'unavailable'):coverState},h('span',{},dish?.image?t(options.asset?'imageLoading':'imageMissing'):missingCover));

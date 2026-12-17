@@ -1041,3 +1041,13 @@ test('explicit web sources accept only clean Douyin works and cannot fall back t
     if(url!==work)assert.ok(!h.all('a').some(a=>a.getAttribute('href')?.includes('douyin.com')));
   }
 });
+
+test('a saved recipe title still in Chinese is marked in English; a translated one is not (ADR-0013 §3, Sol review 3)',async()=>{
+  const items=[{id,title:{zh:'汤咖喱'},version:1,updatedAt:'2026-12-14T00:00:00.000Z',translations:{title:{en:{text:'Soup curry',origin:'machine'}}}},
+    {id:'2b0a1c3d-0000-4000-8000-000000000002',title:{zh:'葱油面'},version:1,updatedAt:'2026-12-14T00:00:00.000Z'}];
+  const h=await setup(url=>{assert.match(url,/\/recipes\?limit=20$/);return json({items,nextCursor:null});});
+  await h.mount('','en');
+  const walk=n=>[n,...(n.children??[]).flatMap(walk)];
+  const titles=walk(h.el).filter(n=>n.tagName==='H3').map(n=>[n.textContent,n.getAttribute('data-untranslated')!==null,n.getAttribute('lang')]);
+  assert.deepEqual(titles,[['Soup curry',false,null],['葱油面',true,'zh-Hans']]);
+});

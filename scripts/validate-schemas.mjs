@@ -21,10 +21,12 @@ const TARGETS = [
   {path:'shopping-lists', kind:'shopping-list', dir:true},
   // ADR-0012 A1. Optional so data roots that predate chef rules stay valid.
   {path:'chef-rules.json', kind:'chef-rules', dir:false, optional:true},
+  // ADR-0013 §3: same-version translation packs beside frozen dishes; absent in data roots without translations.
+  {path:'translations', kind:'translation-pack', dir:true},
 ];
 const SCHEMAS = {ingredient:'ingredient.schema.json',dish:'dish.schema.json',plan:'menu-plan.schema.json',
   'purchase-order':'purchase-order.schema.json',techniques:'techniques.schema.json','shopping-list':'shopping-list.schema.json',
-  'chef-rules':'chef-rules.schema.json'};
+  'chef-rules':'chef-rules.schema.json','translation-pack':'translation-pack.schema.json'};
 const error = (keyword,message,params={},instancePath='') => ({instancePath,keyword,message,params});
 
 /** ADR-0012 rules on a schema-valid document. Dish v2 has no qtySource field, so only v3 is checked;

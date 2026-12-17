@@ -43,8 +43,8 @@ test('backup includes committed WAL, same names, exact/unknown amounts and histo
   await fs.writeFile(path.join(f.data, 'uploads', 'orphan.tmp'), 'not in committed DB');
   const manifest = await createBackup({ dataDir: f.data, targetDir: f.out, releaseId: 'test-release' });
   assert.equal(manifest.database.counts.recipes, 2);
-  assert.equal(manifest.database.schemaVersion, 7);
-  assert.equal(manifest.database.migrations.length, 7);
+  assert.equal(manifest.database.schemaVersion, 9);
+  assert.equal(manifest.database.migrations.length, 9);
   assert.equal(manifest.database.counts.legacy_imports, 0);
   assert.equal(manifest.database.counts.techniques, 0);
   assert.equal(manifest.assets.length, 1);

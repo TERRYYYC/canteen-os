@@ -12,7 +12,7 @@ import { completeKnowledgeImageRights } from '@canteenos/core';
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KB_URL=/^http:\/\/127\.0\.0\.1:(?:4390|4391|4392)\/?$/;
 
-async function readKnowledge(ctx:Ctx,path:string):Promise<unknown>{
+export async function readKnowledge(ctx:Ctx,path:string):Promise<unknown>{
   const configured=ctx.env.KNOWLEDGE_BASE_URL;
   if(typeof configured!=='string'||!KB_URL.test(configured))throw fail('not_configured',{message:'菜谱知识库尚未连接'});
   const controller=new AbortController();

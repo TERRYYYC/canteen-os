@@ -8,6 +8,7 @@ import addFormats from 'ajv-formats';
 import { fail } from './errors.mjs';
 import { hash, recipeBody } from './validation.mjs';
 import { transaction } from './database.mjs';
+import { currentCandidateOf } from './candidate-order.mjs';
 import { ingredientBody } from './standard-ingredients.mjs';
 import { dishFingerprint, answerContext, identityKey, ingredientFields, normalizeName, rowFingerprint, sourceText, translatableFields } from './kitchen-locator.mjs';
 import { MAX_DISH_CHARS, contentRow, dishContent, dishInput, inputDigest, inputSize } from './kitchen-input.mjs';
@@ -62,7 +63,7 @@ export class KitchenCatalog {
   // made in (rowid), as the save decides it too (favorites.mjs).
   subjectKeys() {
     const candidates = this.repo.all(`SELECT c.id FROM favorite_source_items i
-      JOIN favorite_candidates c ON c.id=(SELECT n.id FROM favorite_candidates n WHERE n.source_item_id=i.id ORDER BY n.created_at DESC,n.rowid DESC LIMIT 1)
+      JOIN favorite_candidates c ON c.id=${currentCandidateOf('i.id')}
       WHERE i.state<>'non_recipe' AND c.status='needs_review'`).map(row => `candidate:${row.id}`);
     const recipes = this.repo.all('SELECT id FROM recipes WHERE archived_at IS NULL').map(row => `recipe:${row.id}`);
     return [...candidates, ...recipes].sort();

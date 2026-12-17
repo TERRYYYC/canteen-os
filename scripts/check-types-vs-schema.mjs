@@ -61,6 +61,9 @@ export const MAPPING = [
   // ---- techniques.schema.json（整个文件是数组，条目在 #/items）----
   { schema: "techniques.schema.json#/items", ts: "Technique" },
   { schema: "techniques.schema.json#/items/properties/kind", ts: "TechniqueKind" },
+  // ---- translation-pack.schema.json（同版只读译文包，ADR-0013 §3）----
+  { schema: "translation-pack.schema.json#", ts: "TranslationPack" },
+  { schema: "translation-pack.schema.json#/properties/entries/items", ts: "TranslationPackEntry" },
   // ---- chef-rules.schema.json（整个文件是数组，条目在 #/items，ADR-0012）----
   { schema: "chef-rules.schema.json#/items", ts: "ChefRule" },
   { schema: "chef-rules.schema.json#/items/properties/kind", ts: "ChefRuleKind" },

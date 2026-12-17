@@ -1,5 +1,6 @@
 /** Dual-format API for the new flow. Numeric legacy screens retain AdminApi's strict v2 boundary. */
-import type { AnyDish, AnyMenuPlan, AnyIngredient, ShoppingList } from '@canteenos/core';
+import type { AnyDish, AnyMenuPlan, AnyIngredient, ShoppingList, TranslationPack } from '@canteenos/core';
+import { isTranslationPack } from '@canteenos/core';
 import { ApiError } from './types';
 import type { ApiMode, Catalog, Source, WriteCondition, WriteResult } from './types';
 import { HttpTransport, conditionHeaders } from './transport';
@@ -29,6 +30,8 @@ export interface TeamMealsApi {
   listShoppingLists(opts?: ShoppingListIndexOptions): Promise<ShoppingListIndex>;
   getCatalog(opts?: ReadOptions): Promise<TeamCatalog>;
   getAsset(query: AssetQuery): Promise<RevisionAsset>;
+  /** Same-version translation packs for frozen KB dishes (ADR-0013 §3); display-only, optional for injected adapters. */
+  getTranslationPacks?(revision: string, dishRefs: readonly string[], opts?: { force?: boolean }): Promise<Record<string, TranslationPack>>;
   savePlan(id: string, plan: AnyMenuPlan, condition: WriteCondition): Promise<WriteResult>;
   saveDish(id: string, dish: AnyDish, condition: WriteCondition): Promise<WriteResult>;
   saveDishDraft(id: string, dish: AnyDish, condition: WriteCondition): Promise<WriteResult>;
@@ -92,19 +95,21 @@ class TeamHttpApi implements TeamMealsApi {
   readonly mode: ApiMode;
   private readonly transport: HttpTransport;
   private readonly cache = new Map<string, Promise<unknown>>();
+  /** Live reads in flight only: translation packs come from the KB now, not from the immutable revision. */
+  private readonly live = new Map<string, Promise<unknown>>();
   private writeGeneration = 0;
   private readonly unsubscribe: () => void;
   private readonly unsubscribeMutation: () => void;
   constructor(base: string, opts: TeamApiOptions) {
     this.mode = base.trim() ? opts.mode ?? 'real' : 'unconfigured';
     this.transport = new HttpTransport(base.trim(), opts);
-    this.unsubscribe = this.transport.onSessionChange(() => this.cache.clear());
-    this.unsubscribeMutation = this.transport.onMutation(() => { this.writeGeneration++; this.cache.clear(); });
+    this.unsubscribe = this.transport.onSessionChange(() => { this.cache.clear(); this.live.clear(); });
+    this.unsubscribeMutation = this.transport.onMutation(() => { this.writeGeneration++; this.cache.clear(); this.live.clear(); });
   }
   sessionKey(): number { return this.transport.sessionKey(); }
   hasSessionToken(): boolean { return this.transport.hasSessionToken(); }
   peekSessionKey(): number | null { return this.transport.peekSessionKey(); }
-  dispose(): void { this.cache.clear(); this.unsubscribe(); this.unsubscribeMutation(); this.transport.dispose(); }
+  dispose(): void { this.cache.clear(); this.live.clear(); this.unsubscribe(); this.unsubscribeMutation(); this.transport.dispose(); }
   private query(opts: ReadOptions): string {
     if (opts.revision === undefined) return '';
     requireRevision(opts.revision); return `?revision=${opts.revision}`;
@@ -122,6 +127,25 @@ class TeamHttpApi implements TeamMealsApi {
       promise.then(() => {
         if ((generation !== this.writeGeneration || session !== this.transport.sessionKey()) && this.cache.get(fullKey) === pending) this.cache.delete(fullKey);
       }, () => { if (this.cache.get(fullKey) === pending) this.cache.delete(fullKey); });
+    }
+    const result = await promise;
+    if (session !== this.transport.sessionKey()) throw new ApiError(0, 'session_changed', '');
+    return structuredClone(result);
+  }
+  /**
+   * A read whose answer can change without a new commit. Callers asking at the same time share one request; the next
+   * page that asks gets a new answer, so a CLI translation or withdrawal shows when a page is opened again.
+   */
+  private async fresh<T>(key: string, load: () => Promise<T>): Promise<T> {
+    const session = this.transport.sessionKey();
+    const fullKey = JSON.stringify([session, key]);
+    let promise = this.live.get(fullKey) as Promise<T> | undefined;
+    if (!promise) {
+      promise = load();
+      this.live.set(fullKey, promise);
+      const pending = promise;
+      const settle = () => { if (this.live.get(fullKey) === pending) this.live.delete(fullKey); };
+      promise.then(settle, settle);
     }
     const result = await promise;
     if (session !== this.transport.sessionKey()) throw new ApiError(0, 'session_changed', '');
@@ -182,6 +206,22 @@ class TeamHttpApi implements TeamMealsApi {
     const params = new URLSearchParams({revision:query.revision,owner:query.owner,pointer:query.pointer});
     const path = `/asset?${params}`;
     return this.cached(path, query.force, () => this.transport.asset(path,query.revision));
+  }
+  /** Never kept beyond the request: packs are built live from KB translations, which change for the same revision. */
+  async getTranslationPacks(revision: string, dishRefs: readonly string[], _opts: { force?: boolean } = {}): Promise<Record<string, TranslationPack>> {
+    requireRevision(revision);
+    const refs = [...new Set(dishRefs)].filter(ref => /^kb-[0-9a-f]{32}-v[1-9][0-9]*$/.test(ref)).sort();
+    const packs: Record<string, TranslationPack> = {};
+    for (let start = 0; start < refs.length; start += 60) {
+      const chunk = refs.slice(start, start + 60);
+      const path = `/translation-packs?${new URLSearchParams([['revision', revision], ...chunk.map(ref => ['dish', ref])])}`;
+      const body = await this.fresh(path, () => this.transport.request<{ commit: unknown; packs?: unknown }>({ method: 'GET', path }));
+      checkRevision(body.commit, revision);
+      if (body.packs && typeof body.packs === 'object') {
+        for (const [ref, pack] of Object.entries(body.packs as Record<string, unknown>)) if (chunk.includes(ref) && isTranslationPack(pack) && pack.dishRef === ref) packs[ref] = pack;
+      }
+    }
+    return packs;
   }
   private async write(path: string, content: unknown, condition: WriteCondition): Promise<WriteResult> {
     const result = await this.transport.request<WriteResult>({method:'POST',path,json:content,headers:conditionHeaders(condition)});
