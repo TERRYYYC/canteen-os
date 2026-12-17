@@ -31,6 +31,8 @@ export type ErrorCode =
   | "not_configured"
   | "quantity_source_required"
   | "rule_reference_invalid"
+  /** 本单参考量（ADR-0013 §4）：模板过期、行被拆并、同键异值、换基准后沿用旧参考量。 */
+  | "stale_template" | "row_changed" | "request_mismatch" | "reference_stale"
   | "recipe_unknowns_unclassified"
   | "recipe_unknowns_misplaced"
   | "recipe_unknowns_conflicting";

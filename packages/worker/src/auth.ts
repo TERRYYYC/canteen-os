@@ -82,6 +82,10 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   "POST /dish/:id/draft": ["chef", "admin"],
   "POST /dish/:id": ["chef", "admin"],
   "POST /shopping-list/:id": ["chef", "buyer", "admin"],
+  // This-list reference quantities: the same people who save the list may export, preview and confirm them.
+  "GET /shopping-list/:id/reference-template": ["chef", "buyer", "admin"],
+  "POST /shopping-list/:id/reference/preview": ["chef", "buyer", "admin"],
+  "POST /shopping-list/:id/reference": ["chef", "buyer", "admin"],
   "POST /publish": ["chef", "admin"],
   "GET /publish/latest": ["chef", "buyer", "admin"],
   "GET /publish/:runId": ["chef", "buyer", "admin"],

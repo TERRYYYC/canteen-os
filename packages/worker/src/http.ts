@@ -119,6 +119,10 @@ const MESSAGES: Record<ErrorCode, string> = {
   recipe_unknowns_unclassified: "这一版有还没分类的「视频里没说清」条目，分完类再排进菜单",
   recipe_unknowns_misplaced: "「视频里没说清」的条目指向这一版里没有的步骤或材料，改好存成新版本再排进菜单",
   recipe_unknowns_conflicting: "同一处有几件要提前做的事，请在知识库里把它们分别指到要做的那样材料上，再存成新版本",
+  stale_template: "清单已经更新，请重新导出模板再预览",
+  row_changed: "这一行被拆分或合并过，请重新导出模板",
+  request_mismatch: "这个请求编号保存过别的内容，请重新预览后再确认",
+  reference_stale: "换了资料版本，本次参考量不沿用；请重新口述或填写",
 };
 
 const STATUS: Record<ErrorCode, number> = {
@@ -145,6 +149,7 @@ const STATUS: Record<ErrorCode, number> = {
   recipe_unknowns_unclassified: 422,
   recipe_unknowns_misplaced: 422,
   recipe_unknowns_conflicting: 422,
+  stale_template: 409, row_changed: 409, request_mismatch: 409, reference_stale: 409,
 };
 
 export function fail(

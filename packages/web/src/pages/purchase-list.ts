@@ -1,11 +1,12 @@
 /** Presentation only: collection and numerical estimates are supplied by core/C2. */
-import {plannedNetQuantity,UNSPECIFIED_SUPPLIER,type IngredientCollection,type ShoppingEstimate,type AnyDish,type Ingredient,type LocalizedStrings} from '@canteenos/core';
+import {plannedNetQuantity,UNSPECIFIED_SUPPLIER,type IngredientCollection,type ShoppingEstimate,type AnyDish,type Ingredient,type LocalizedStrings,type Quantity} from '@canteenos/core';
 import {markContent} from './content-language';
 import {h} from '../dom';
 import {pick,type Lang} from '../i18n';
 import {displayDate} from '../display-date';
-import {text} from './team-ui';
+import {action,text} from './team-ui';
 import {displayQuantity,quantityText} from './quantity-text';
+import {clearReferenceLabel,referenceText} from './purchase-reference-words';
 import {purchaseAmounts} from './purchase-amounts';
 import {word,supportDetails} from './record-display';
 import {moneyText,sumByCurrency,type EstimatedLine,type SupplierSection,type SupplierSectionEntry} from './supplier-copy';
@@ -64,6 +65,8 @@ export interface CandidatesOptions {
  sections?:readonly SupplierSection[];
  /** The copy-this-section button of a section, or null when there is nothing to copy there. */
  sectionCopy?:(section:SupplierSection)=>HTMLElement|null;
+ /** This list's saved reference of a row, and on a saved list the way to ask for it to be cleared. Never part of an estimate or of a copy for suppliers. */
+ references?:{quantityOf:(ingredientRef:string)=>Quantity|undefined;onClear?:(ingredientRef:string)=>void};
 }
 /** The other reader language's own text: zh readers get uk, uk and en readers get zh; none when missing or the same. */
 export function counterpartName(name:Pick<Ingredient,'name'>['name']|undefined,lang:Lang):string {
@@ -174,8 +177,19 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
    details.append(h(compact?'section':'details',{class:'muted'},h(compact?'h4':'summary',{},t('unavailable')),
     h('p',{},reasons.join(' · '))));
   }
+  // A saved reference of this list is shown in the reference column (table) or under the card. It is none of the
+  // three amounts of the list and never reaches a supplier; clearing it goes through the same confirmed preview as setting it.
+  const savedReference=options.references?.quantityOf(item.ingredientRef);
+  const clear=options.references?.onClear?action(clearReferenceLabel(lang),()=>options.references!.onClear!(item.ingredientRef)):null;
+  if(clear){
+   clear.classList.add('tm-reference-clear');
+   clear.setAttribute('data-reference-action','clear');clear.setAttribute('data-ref',item.ingredientRef);
+   clear.setAttribute('aria-label',`${name('ingredient',recordRef)} · ${clearReferenceLabel(lang)}`);
+  }
+  const referenceLine=savedReference?h('span',{class:'tm-reference','data-reference':item.ingredientRef},referenceText(savedReference,lang),clear?' ':null,clear):null;
   if(card){
    if(reference)card.append(reference);
+   if(referenceLine)card.append(h('p',{class:'tm-reference-row'},referenceLine));
    return card;
   }
   // A row remains actionable even with no recorded price, quantity or supplier.
@@ -194,6 +208,8 @@ export function renderCandidates(options:CandidatesOptions):HTMLElement {
    for(const line of entry.lines)quantity.append(h('span',{},displayQuantity(line.qty,lang),
     line.amount?h('small',{},moneyText(line.amount.amount,line.amount.currency)):null));
   }else quantity.textContent=entry.covered?word(lang,'库存够','In stock','Є запас'):word(lang,'待定','TBD','Уточнити');
+  // Set after the cell's text is settled: textContent would wipe the line again.
+  if(referenceLine)usage.prepend(referenceLine);
   const label=name('ingredient',recordRef);
   const key=JSON.stringify(['ingredient',entry.ingredientRef,rowNumber]);
   const id=`tm-purchase-source-${rowNumber++}`;

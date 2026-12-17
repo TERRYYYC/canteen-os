@@ -520,6 +520,29 @@ export interface ShoppingSelection { menuPlanRef: Id; date: string; mealType: Me
 export interface ShoppingBasis { sourceRevision: string; selection: ShoppingSelection[] }
 export type ShoppingDecision = "check" | "buy" | "available";
 export interface ShoppingPrevious { basis: ShoppingBasis; decision: ShoppingDecision; bought?: boolean }
+/**
+ * This list's own reference quantity for one row (ADR-0013 §4), saved beside the purchase decisions.
+ * Keyed by the full basis: a basis change or a split/merged row does not carry it over.
+ * No quantity means the row was cleared; the revision keeps counting. The requestId names the confirm that wrote
+ * it last. A retry of a confirmed request is answered from the list's referenceReceipts, and nothing is written twice.
+ */
+export interface ShoppingReference {
+  revision: number;
+  requestId: string;
+  quantity?: Quantity;
+}
+/**
+ * What one confirmed reference request carried, kept with the list rather than on its rows: its key and the
+ * digest of the whole request, nothing else. A row keeps only the last request that wrote it, so a retry whose
+ * answer was lost could not be answered once the row had been edited again, cleared or moved to another basis.
+ * The same key repeats only what is recorded here. The rows are not kept, so the list does not grow with the
+ * confirms it has seen.
+ */
+export interface ShoppingReferenceReceipt {
+  requestId: string;
+  /** SHA-256 of the request's canonical text: list, version, basis, blob, key, preview digest and rows. */
+  requestDigest: string;
+}
 export interface ShoppingItem {
   ingredientRef: Id;
   decision: ShoppingDecision;
@@ -527,10 +550,13 @@ export interface ShoppingItem {
   previous?: ShoppingPrevious;
   /** List2 only: all immutable dependency files behind the stable grouping key. */
   snapshotRefs?: Id[];
+  reference?: ShoppingReference;
 }
 export interface ShoppingList {
   shoppingListVersion: "1" | "2";
   id: Id;
   basis: ShoppingBasis;
   items: ShoppingItem[];
+  /** The most recent confirmed reference requests, oldest first. Only the reference confirm writes it. */
+  referenceReceipts?: ShoppingReferenceReceipt[];
 }

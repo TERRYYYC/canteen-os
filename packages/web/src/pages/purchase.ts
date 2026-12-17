@@ -18,15 +18,17 @@ import {adminHref} from './admin';
 import {action,field,onDetached,status,text} from './team-ui';
 import {createPurchaseForm,type PurchaseConflict} from './purchase-form';
 import {shoppingText,renderCandidates,type ShoppingWord} from './purchase-list';
+import {createReferencePanelState,referencePending,REFERENCE_OUTCOME_UNKNOWN,referenceSheet,referencePendingConfirm,renderReferencePanel,referencePanelTitle,referencesClearedTitle,referenceScope,referencePicks} from './purchase-reference';
 import {shoppingCopy} from './shopping-copy';
 import type {SupplierSection} from './supplier-copy';
+import type {ReferenceFill,ReferencePanelState} from './purchase-reference';
 import {supplierCopy,previewSupplierCopy,supplierSections,supplierSectionText,hasOrder,buyItems,listDates} from './supplier-copy';
 import {pick,type Lang} from '../i18n';
 import {word,supportDetails} from './record-display';
 import {displayDate,displayDateRange} from '../display-date';
 
 interface Scope {revision:string;planIds:string;plans:Record<string,AnyMenuPlan>;options:ShoppingSelection[];selected:ShoppingSelection[]}
-interface View {listId:string;planIds:string;scope:Scope|null;baseline:{listId:string;planIds:string;scope:string};generation:number;inputGeneration:number;active:number;createdId?:string;completed?:boolean;listeners:Set<()=>void>;reload:AuxiliaryEditHandle;panels:Set<string>}
+interface View {listId:string;planIds:string;scope:Scope|null;baseline:{listId:string;planIds:string;scope:string};generation:number;inputGeneration:number;active:number;createdId?:string;completed?:boolean;listeners:Set<()=>void>;reload:AuxiliaryEditHandle;panels:Set<string>;reference:ReferencePanelState;referenceSheetAsked:string|undefined}
 export interface PurchaseAuxiliaryState {readonly ownerId:string;readonly identity:{readonly kind:'shopping-list';readonly id:string};readonly generation:number;readonly dirty:boolean;readonly phase:'idle'}
 const scopeKey=(scope:Scope|null)=>scope?JSON.stringify([scope.revision,normalizeSelection(scope.selected)]):'';
 const rawPending=(view:View)=>view.listId!==view.baseline.listId||view.planIds!==view.baseline.planIds||scopeKey(view.scope)!==view.baseline.scope;
@@ -47,8 +49,8 @@ export function createPurchaseRenderer(api:TeamMealsApi){
  const notify=(view:View)=>{for(const paint of view.listeners)paint();};
  function createView(key:string,listId:string,planIds:string):View {
   // Open disclosures are presentation state of this list view only; another list or auth gets a new view.
-  const value={listId,planIds,scope:null,baseline:{listId,planIds,scope:''},generation:++generation,inputGeneration:0,active:0,listeners:new Set<()=>void>(),panels:new Set<string>()};
-  const reload=registerAuxiliaryEdits({ownerId:`purchase-buffer/${key}`,identity:{kind:'shopping-list',id:key},boundary:api,operationTracking:'tickets',read:()=>({generation:value.generation,dirty:rawPending(view),phase:'idle'})});
+  const value={listId,planIds,scope:null,baseline:{listId,planIds,scope:''},generation:++generation,inputGeneration:0,active:0,listeners:new Set<()=>void>(),panels:new Set<string>(),reference:createReferencePanelState(),referenceSheetAsked:undefined};
+  const reload=registerAuxiliaryEdits({ownerId:`purchase-buffer/${key}`,identity:{kind:'shopping-list',id:key},boundary:api,operationTracking:'tickets',read:()=>({generation:value.generation,dirty:rawPending(view)||referencePending(view.reference),phase:'idle'})});
   const view=Object.assign(value,{reload});return view;
  }
  async function renderPurchase(el:HTMLElement,ctx:PageCtx):Promise<void>{
@@ -94,6 +96,12 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   if(creating&&previous?.completed&&!rawPending(previous)&&!previous.active){previous.reload.dispose();views.delete(key);}
   const view=views.get(key)??createView(key,creating?`shop-${new Date().toISOString().slice(0,10)}-${crypto.randomUUID().slice(0,8)}`:routeId,initialPlan);views.set(key,view);coverage='tracked';
   const live=()=>ticket===epoch&&el.isConnected&&controller===form&&auth===api.sessionKey();
+  /**
+   * A confirm that was sent belongs to the list, held under the login session and the controller that sent it. Its answer
+   * is settled there whether or not this page is still the one shown: the cook may have gone to the list's own ingredient
+   * detail and back, which is another page of this same list. Another session, controller or view ends it.
+   */
+  const requestHeld=()=>controller===form&&auth===api.sessionKey()&&views.get(key)===view;
   let error:unknown=null,errorPanel='',notFound=false,remote:PurchaseConflict|null=null,disposeDetail=()=>{},context=0;
   let index:ShoppingListIndex|null=null,indexError:unknown=null,indexBusy=false;
   const planChoices=new Map<string,PlanChoice>();let plansFailed=false;
@@ -158,6 +166,10 @@ export function createPurchaseRenderer(api:TeamMealsApi){
     replace(body,...nodes);return;
    }
    const list=s.draft!,basis=form.basis!;
+   // A preview belongs to the blob its sheet was cut from. Once the list is saved again the words stay; that preview
+   // is not confirmed. A request already sent is not the preview's: it is kept, unanswered or not, with its own refusal.
+   if(reference.preview&&reference.preview.preview.expectedBlobSha!==s.source?.blobSha)
+    Object.assign(reference,{preview:null,previewOf:null,previewError:null,requestId:null,saved:null,...(reference.pending?{}:{error:null})});
    if(s.source&&!s.dirty&&!s.operationId){const i=recent.findIndex(x=>x.id===list.id);if(i>=0)recent.splice(i,1);recent.unshift(structuredClone(list));recent.splice(5);}
    if(!view.scope){
     const selection=normalizeSelection(list.basis.selection),planIds=Object.keys(basis.projection.menuPlans).join(', ');
@@ -192,7 +204,11 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    if(s.phase==='conflict')nodes.push(conflictPanel(list));
    if(!s.source)nodes.push(h('p',{class:'tm-status'},t('first')));
    else if(!form.canDecide&&!s.operationId&&s.phase!=='conflict')nodes.push(h('p',{class:'tm-status'},t('changed')));
-   const save=action(t('save'),()=>void run(()=>form.save(s.contextId),'c1'),true);save.disabled=busy||!s.dirty||!!s.operationId||s.phase==='conflict';nodes.push(h('div',{class:'tm-purchase-actions'},save,...copyPanels(list)));
+   const save=action(t('save'),()=>void run(()=>form.save(s.contextId),'c1'),true);save.disabled=busy||!s.dirty||!!s.operationId||s.phase==='conflict';nodes.push(h('div',{class:'tm-purchase-actions'},save,...copyPanels(list)),referenceEntry());
+   // A new basis never carries a reference over (ADR-0013 §4). The rows are named here instead of falling quiet.
+   const cleared=form.review?.referencesCleared??[];
+   if(cleared.length)nodes.push(h('section',{class:'tm-card tm-references-cleared','data-references-cleared':'true',role:'status'},h('h3',{},referencesClearedTitle(lang)),
+    h('ul',{},...cleared.map(item=>h('li',{'data-ref':item.ingredientRef},pick(basis.projection.ingredients[item.ingredientRef]?.name,lang)||item.ingredientRef)))));
    const removed=form.review?.removed??[];
    if(removed.length)nodes.push(h('section',{class:'tm-card tm-removed'},h('h3',{},t('removed')),...removed.map(item=>h('p',{},`${item.ingredientRef} · ${t(item.decision)}${item.bought?` · ${t('bought')}`:''}`))));
    // Sections hold every candidate so each keeps its judgment buttons; a section copy lists only what the whole copy lists (buy, not bought).
@@ -210,11 +226,215 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    const focused=tabular?document.activeElement?.getAttribute('data-purchase-focus'):null;
    let row=0;
    nodes.push(renderCandidates({lang,...basis.projection,estimate:basis.estimate,compact:true,tabular,openRows:view.panels,sections,sectionCopy,
-    href:(kind,id)=>hrefOf('purchase',`${list.id}/${kind}/${id}`),controls:(id)=>decisions(id,list,row++)}));
+    href:(kind,id)=>hrefOf('purchase',`${list.id}/${kind}/${id}`),controls:(id)=>decisions(id,list,row++),
+    references:{quantityOf:ref=>list.items.find(item=>item.ingredientRef===ref)?.reference?.quantity,onClear:askClear}}));
    nodes.push(record,panel('scope',{class:'tm-purchase-advanced'},t('apply'),scopeForm(true)));replace(body,...nodes);
    if(focused&&/^[0-9]+-(check|buy|available|bought)$/.test(focused)){
     body.querySelector<HTMLElement>(`[data-purchase-focus="${focused}"]`)?.focus({preventScroll:true});
    }
+  }
+  // ----- This list's reference (ADR-0013 §4). The words live in this view only; the service is the only judge of them. -----
+  const reference=view.reference;
+  /** A control of the reference panel repaints the page as it is used: hand focus and caret back to it. */
+  function retype(){
+   const focused=document.activeElement instanceof HTMLElement?document.activeElement:null,active=focused?.dataset.focus;
+   const typing=focused&&'selectionStart' in focused?(focused as HTMLInputElement):null;
+   const caret=typing&&typeof typing.selectionStart==='number'?[typing.selectionStart,typing.selectionEnd]:null;
+   touch(view);paint();
+   if(!active)return;
+   const next=body.querySelector<HTMLInputElement>(`[data-focus="${active}"]`);
+   next?.focus({preventScroll:true});
+   if(next&&caret)next.setSelectionRange(caret[0]!,caret[1]!);
+  }
+  /**
+   * A typed row or a chosen row is the cook's answer on the sheet as it stands. The answer is remembered with that
+   * sheet's scope; with no answer there is no scope to remember.
+   */
+  function answered(){
+   if(!reference.fills.size&&!Object.keys(reference.picks).length)reference.answeredOn=null;
+   else if(reference.answeredOn===null&&reference.template)reference.answeredOn=referenceScope(reference.template.basis);
+  }
+  /**
+   * The sheet as the service cuts it from the list saved now. Typed rows and chosen rows were given on the sheet as it
+   * was cut. On a list saved again with the same scope they follow into the fresh sheet: the rows are the same, and a
+   * chosen row is kept only while its number on the sheet is still that row. On a list saved with another scope they
+   * say nothing about its rows: the same row may stand for more meals now, and the same number may be another row.
+   * They are dropped, and the page says so.
+   */
+  async function referenceSheetNow(){
+   const {template,fills}=reference,blob=form.session.getState().source?.blobSha;
+   if(template&&template.expectedBlobSha===blob)return template;
+   const fresh=await form.referenceTemplate(live);
+   if(!fresh)throw new ApiError(0,'session_changed','');
+   if(reference.answeredOn!==null&&reference.answeredOn!==referenceScope(fresh.basis)){
+    fills.clear();reference.picks={};reference.answeredOn=null;reference.scopeChanged=true;
+   }else{
+    for(const [name,pick] of Object.entries(reference.picks))if(fresh.items.find(item=>item.row===pick.row)?.ingredientRef!==pick.ingredientRef)delete reference.picks[name];
+    for(const ref of fills.keys())if(!fresh.items.some(item=>item.ingredientRef===ref))fills.delete(ref);
+    answered();
+   }
+   reference.template=fresh;return fresh;
+  }
+  /**
+   * The draft changed. A preview of what was there confirms nothing; a confirm already sent keeps its own request.
+   * What the service did with that request, and whether this page has read the list back, are not the draft's to end.
+   */
+  function editDraft(words=false){
+   reference.revision++;
+   // A pick is for a name in the words: new words may not hold that name any more.
+   if(words){reference.picks={};answered();}
+   if(reference.pending)return;
+   Object.assign(reference,{preview:null,previewOf:null,requestId:null,error:null,previewError:null});
+  }
+  /** A typed row joins the draft or leaves it. */
+  function fill(ingredientRef:string,fill:ReferenceFill|null){
+   if(fill)reference.fills.set(ingredientRef,fill);else reference.fills.delete(ingredientRef);
+   reference.invalid=false;reference.scopeChanged=false;answered();editDraft();
+  }
+  /**
+   * The cook picks, for a name that several rows share, which row was meant; null takes the choice back. The service
+   * judges the pick. The row is remembered as the row it is, not only as the number it had.
+   */
+  function pickRow(name:string,row:number|null,ingredientRef?:string){
+   const picks={...reference.picks};
+   if(row===null||!ingredientRef)delete picks[name];else picks[name]={row,ingredientRef};
+   reference.picks=picks;reference.scopeChanged=false;answered();editDraft();
+   void run(previewReference,'read',false,'reference');
+  }
+  /** Read only. The service judges the words and the typed rows against the saved list. */
+  async function previewReference(){
+   const transcript=reference.transcript.trim()||undefined;
+   // An emptied draft has nothing to confirm, and neither has the preview of what it held. The request already sent
+   // is not answered for good: its error stays until its retry does.
+   if(!transcript&&!reference.fills.size){
+    if(live())Object.assign(reference,{preview:null,previewOf:null,previewError:null,...(reference.pending?{}:{requestId:null,error:null})});
+    return;
+   }
+   const asked=reference.revision;
+   try{
+    const template=await referenceSheetNow();
+    const result=await form.previewReference(referenceSheet({...reference,template})!,transcript,live,referencePicks(reference));
+    // The answer is of the draft it was asked for. If the cook has typed since, it describes what is no longer there.
+    if(!live()||reference.revision!==asked)return;
+    // A preview is one content; confirmed, it gets a request ID of its own. What the service did with the request
+    // sent before it, and whether this page has read it back, are kept: they end with a retry or a reading, not a preview.
+    if(result)Object.assign(reference,{preview:result,previewOf:asked,previewError:null,...(reference.pending?{}:{requestId:null,error:null})});
+   }catch(e){
+    // A refusal of the preview is the preview's own. It is not the answer to a request already sent: that one keeps its
+    // "not known" and its retry, and the service, not the preview, says what became of it.
+    if(live()&&reference.revision===asked){reference.previewError=e;if(e instanceof ApiError&&e.status===409)await refreshAfterConflict();}
+   }
+  }
+  /**
+   * The one write. A first confirm is the ready rows of the preview of the draft as it stands, under the blob its
+   * sheet was cut from. A retry is the request that was already sent, word for word, whatever the draft is now.
+   * They are two doors: a request not answered for good is sent again only by its retry. The confirm of the draft as
+   * it stands now is another request, and waits until that one is answered for good.
+   */
+  async function confirmReference(retry=false){
+   // The request is kept apart from the draft: the cook may go on typing while it is on its way or unanswered.
+   const sent=retry?reference.pending:reference.pending?null:referencePendingConfirm(reference);
+   if(!sent||!form.canReference)return;
+   reference.requestId=sent.confirm.requestId;reference.pending=sent;reference.saved=null;
+   try{
+    // A retry goes as it was cut, under the lock it was cut from: the page may hold another saved list since, and the
+    // service knows the request by its ID. A first confirm is checked against the list the page holds.
+    // What the service answered is settled on the list's request. It is not this page's to keep or to drop: the cook may
+    // have left for the list's own detail while it was on its way, and the page shown then is told by the repaint.
+    const outcome=await form.confirmReference(sent.confirm,retry);
+    if(!requestHeld())return;
+    reference.pending=null;
+    // Nothing was sent: the list this controller holds was not the one the request was cut from.
+    if(!outcome){reference.error=new ApiError(409,'stale_template','');Object.assign(reference,{preview:null,previewOf:null});return;}
+    // The service saved what was sent. The draft goes only if the cook has not changed it since.
+    if(sent.revision===reference.revision)Object.assign(reference,{transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,preview:null,previewOf:null,invalid:false});
+    else Object.assign(reference,{preview:null,previewOf:null});
+    reference.requestId=null;reference.error=null;reference.previewError=null;
+    reference.saved={count:sent.confirm.changes.length,replayed:outcome.replayed};
+    // No page held the list when the answer came, so the saved list was not read back. The answer stands; nothing more is
+    // confirmed until a page that holds the list reads it.
+    reference.unread=outcome.reread?null:{count:reference.saved.count,replayed:outcome.replayed};
+   }catch(e){
+    if(!requestHeld())return;
+    // Without an answer the request may have landed: only this same request may be sent again, and the service knows it.
+    const lost=!(e instanceof ApiError)||e.status===0;
+    reference.error=lost?new ApiError(0,REFERENCE_OUTCOME_UNKNOWN,''):e;
+    // A refusal is the service's answer to that request: it is over, and the draft is the cook's to change.
+    if(!lost){reference.pending=null;if(e.status===409)await refreshAfterConflict();}
+   }
+  }
+  /** A refusal that names the saved list means this page holds an older one: read it again. The words and the explanation stay. */
+  async function refreshAfterConflict(){
+   // The preview was of the list this page held. It goes first: the repaint after the reread must keep the explanation.
+   Object.assign(reference,{preview:null,previewOf:null,requestId:null,saved:null});
+   // The list is read for the document the controller holds, under whichever page is bound to it now, and only while that
+   // document is this list's: the page shown when the refusal came, the page the cook comes back to while the answer is on
+   // its way, or none. A page of its own that was left meanwhile cannot make the answer void: the cook who is back on the
+   // list by then gets it there. Another list held meanwhile is neither read nor touched, and when the answer finds one
+   // held, this list is read by the next page that holds it.
+   let reread=false,failed=false;
+   try{reread=await form.refreshSavedDocument(routeId);}catch{failed=true;}
+   if(!requestHeld())return;
+   if(reread){reference.template=null;reference.unread=null;reference.older=false;return;}
+   // Not adopted. The list is still the older one when another list is held now, and when the reading itself failed
+   // (given up after its time, or the network down), whether the cook is away or on this very page: nothing is
+   // confirmed from the older one. The next page that holds this list reads it itself; a page of it that is shown
+   // now says so and offers to read it again.
+   if(!live()||failed)reference.older=true;
+  }
+  /** The saved list is read again after a confirm this page could not read back, or after a refusal that found it older while another list was held or the reading back of it failed. Until it is, nothing more is confirmed. */
+  async function rereadSaved(){
+   // Read for the list document, as after a refusal: a page of the list left while the answer is on its way does not make
+   // it void. The cook back on the list by then gets it there; another list held meanwhile is neither read nor touched,
+   // and what is still to be read is read by the next page that holds this list.
+   if(!await form.refreshSavedDocument(routeId))return;
+   if(!requestHeld())return;
+   reference.template=null;reference.unread=null;reference.older=false;
+  }
+  /** The row's own button only asks for a preview of the clearing; the confirm is the cook's, in the panel. */
+  function askClear(ingredientRef:string){
+   if(!live()||view.active)return;
+   keepPanel('reference',true);fill(ingredientRef,{operation:'clear'});
+   void run(previewReference,'read',false,'reference');
+  }
+  function referenceEntry(){
+   const busy=view.active>0;
+   // The preview was cut from the list as this page held it. Once the page holds another saved list, it is the preview of
+   // a list that is no longer: it confirms nothing, and the cook asks again.
+   if(reference.preview&&reference.template&&reference.template.expectedBlobSha!==form.session.getState().source?.blobSha)Object.assign(reference,{preview:null,previewOf:null});
+   const node=panel('reference',{class:'tm-purchase-advanced'},referencePanelTitle(lang),renderReferencePanel({
+    lang,state:reference,busy,canConfirm:!busy&&form.canReference,saved:!!form.session.getState().source,
+    // New words end the preview they no longer match, unless a confirm of it is still unanswered.
+    onTranscript:text=>{reference.transcript=text;editDraft(true);retype();},
+    onManual:patch=>{Object.assign(reference.manual,patch);reference.invalid=false;retype();},
+    onManualOpen:open=>{reference.manualOpen=open;},
+    onTypedInvalid:()=>{reference.invalid=true;retype();},
+    picks:reference.picks,onPick:pickRow,
+    // A typed row joins the draft and is judged at once, together with the words.
+    onFill:(ingredientRef,change)=>{fill(ingredientRef,change);void run(previewReference,'read',false,'reference');},
+    onPreview:()=>void run(previewReference,'read',false,'reference'),
+    onConfirm:()=>void run(confirmReference,'c1',false,'reference'),
+     // Cancel drops the draft. What the service did with the request that was sent, and the reading back it still
+     // needs, are not the draft's.
+     onCancel:()=>{const {template,unread,saved,older}=reference;Object.assign(reference,createReferencePanelState(),{template,unread,saved,older});touch(view);paint();},
+     onRetry:()=>void run(()=>confirmReference(true),'c1',false,'reference'),
+    onReread:()=>void run(rereadSaved,'read',false,'reference'),
+   }));
+   // Opening the panel is the first thing that reads about references: the typed row needs the list's rows to choose from.
+   // A panel rebuilt while it is open gets a toggle of the browser's own once it is attached, and a read paints the page
+   // again. So one saved state of the list is read once, however often the page is painted. Only the cook's own opening
+   // asks anew, which is also the way back after a refusal.
+   let byTheBrowser=node.open;
+   const sheetWanted=()=>reference.template?.expectedBlobSha!==form.session.getState().source?.blobSha;
+   node.addEventListener('toggle',()=>{
+    const cook=!byTheBrowser;byTheBrowser=false;
+    if(cook)view.referenceSheetAsked=undefined;
+    const blob=form.session.getState().source?.blobSha;
+    if(!node.open||!node.isConnected||!live()||view.active||!sheetWanted()||view.referenceSheetAsked===blob)return;
+    view.referenceSheetAsked=blob;
+    void run(referenceSheetNow,'read',false,'reference');
+   });
+   return node;
   }
   function listReference(id:string){return h('p',{class:'tm-list-reference'},w('清单编号','List number','Номер списку'),' · ',h('code',{},id));}
   function savedLink(item:ShoppingListSummary,continuing=false){
@@ -397,13 +617,19 @@ export function createPurchaseRenderer(api:TeamMealsApi){
   async function load(){await run(async()=>{if(detail&&!detailsModule){const loaded=await import('./team-details');if(!live())return;detailsModule=loaded;}const result=await form.load(routeId,live);if(live())notFound=!result;},'read',true);}
   view.listeners.add(paint);
   const unsub=form.session.subscribe(paint),stop=onDetached(el,()=>{view.listeners.delete(paint);unsub();disposeDetail();if(controller===form&&auth===api.sessionKey()&&form.session.getState().contextId===context)form.detach();});cleanup=()=>{view.listeners.delete(paint);unsub();stop();disposeDetail();};
-  if(creating){paint();if(entry)await Promise.allSettled([loadIndex(),loadPlans()]);else await Promise.allSettled([loadIndex(),...(detailId&&!view.scope&&!rawPending(view)?[run(async()=>{await readScope();if(live()&&view.scope)view.baseline.scope=scopeKey(view.scope);},'read',true)]:[])]);}else await load();
+  if(creating){paint();if(entry)await Promise.allSettled([loadIndex(),loadPlans()]);else await Promise.allSettled([loadIndex(),...(detailId&&!view.scope&&!rawPending(view)?[run(async()=>{await readScope();if(live()&&view.scope)view.baseline.scope=scopeKey(view.scope);},'read',true)]:[])]);}else{
+   await load();
+   // A confirm the service answered while no page held this list is saved, and the list was not read back; so is a list
+   // a confirm of which was refused as older while another list was held. This page holds the list now: it reads it
+   // itself, once, and nothing more is confirmed until it has.
+   if(live()&&!view.active&&(reference.unread||reference.older)&&form.canReference)void run(rereadSaved,'read',false,'reference');
+  }
   }finally{if(coverage)ctx.setReloadCoverage?.(coverage);}
  }
  return Object.assign(renderPurchase,{readAuxiliary(key:string):PurchaseAuxiliaryState|null {
   if(api.peekSessionKey?.()!==auth)return null;
   const view=views.get(key);if(!view)return null;
-  return Object.freeze({ownerId:`purchase-buffer/${key}`,identity:Object.freeze({kind:'shopping-list' as const,id:key}),generation:view.generation,dirty:rawPending(view),phase:'idle' as const});
+  return Object.freeze({ownerId:`purchase-buffer/${key}`,identity:Object.freeze({kind:'shopping-list' as const,id:key}),generation:view.generation,dirty:rawPending(view)||referencePending(view.reference),phase:'idle' as const});
  }});
 }
 /**

@@ -18,6 +18,7 @@ import { handlePublish, handlePublishLatest, handlePublishStatus } from "./endpo
 import { handleCatalog, handleChanges, handleSource } from "./endpoints/read.js";
 import { handleRollback } from "./endpoints/rollback.js";
 import { handleShoppingList } from "./endpoints/shopping-list.js";
+import { handleShoppingReferenceConfirm, handleShoppingReferencePreview, handleShoppingReferenceTemplate } from "./endpoints/shopping-reference.js";
 import { handleShoppingIndex } from "./endpoints/shopping-index.js";
 import { handleTranslate } from "./endpoints/translate.js";
 import { handleTranslationPackSubjects, handleTranslationPacksRead, handleTranslationPacksStatus, handleTranslationPacksWrite } from "./endpoints/translation-packs.js";
@@ -90,6 +91,10 @@ export const ROUTES: Route[] = [
   route("POST", "/dish/:id/draft", handleDishDraft, "write"),
   route("POST", "/dish/:id", handleDish, "write"),
   route("POST", "/shopping-list/:id", handleShoppingList, "write"),
+  route("GET", "/shopping-list/:id/reference-template", handleShoppingReferenceTemplate, "read"),
+  // A preview reads the list and judges words; it writes nothing, so it shares the read budget.
+  route("POST", "/shopping-list/:id/reference/preview", handleShoppingReferencePreview, "read"),
+  route("POST", "/shopping-list/:id/reference", handleShoppingReferenceConfirm, "write"),
   route("POST", "/publish", handlePublish, "publish"),
   route("GET", "/publish/latest", handlePublishLatest, "read"),
   route("GET", "/publish/:runId", handlePublishStatus, "read"),

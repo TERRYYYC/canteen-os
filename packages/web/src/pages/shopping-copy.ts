@@ -16,6 +16,7 @@ const words={
  'missing-plan':['计划未找到','Plan missing','План не знайдено'],
  'empty-selection':['所选餐次没有菜品记录','No dish recorded for this meal','Для цього прийому їжі страву не записано'],
  'missing-technique':['技法资料未找到','Technique missing','Техніку не знайдено'],
+ reference:['本次参考','This list’s reference','Довідкове значення'],
 } as const;
 
 export function shoppingCopy(list:ShoppingList,projection:TeamMealsProjection,lang:Lang,estimate:ShoppingEstimate):string {
@@ -45,6 +46,8 @@ export function shoppingCopy(list:ShoppingList,projection:TeamMealsProjection,la
   for(const item of items){
    const id=item.ingredientRef,label=name('ingredient',id),ingredient=Object.hasOwn(projection.ingredients,id)?projection.ingredients[id]:undefined;
    lines.push(`${label} — ${t(group)}${ingredient?.role?` · ${t(ingredient.role)}`:''}`);
+   // A reference is this list's own note for the kitchen. It is not an estimate, and a cleared row has nothing to say.
+   if(item.reference?.quantity)lines.push(`  ${label} · ${w('reference')}: ${displayQuantity(item.reference.quantity,lang)}`);
    for(const source of projection.collection.items.find(x=>x.ingredientRef===id)?.sources??[]){
     const amounts=purchaseAmounts(projection.dishes,id,source,lang,projection.localized);
     const original=amounts.original?markCopied(amounts.original,lang):displayQuantity(undefined,lang);
