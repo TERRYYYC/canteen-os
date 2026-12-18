@@ -46,7 +46,11 @@ function selectedRow(list:AnyMenuPlan['meals'],index:number):SelectedRow {
 /** What a refused first save said, to find the candidate to choose once the lists are read again. */
 interface Renewal { id?:string; source?:string; code:string; digest?:string }
 interface View { /** The cook picked a day (calendar or date field): the first read of the dish list keeps it. */ dateChosen?:boolean;
-  /** Rows whose newly chosen fixed dish is still read for its archive state: the latest choice on each row. */ swaps?:Map<number,{token:number;dishRef:string}>;
+  /**
+   * Rows whose newly chosen fixed dish is still read for its archive state: the latest choice on each row, by the row's
+   * index now (an earlier row removed moves it up), with the row as it was when chosen.
+   */
+  swaps?:Map<number,{token:number;dishRef:string;from:{date:string;mealType:MealType;dishRef:string}}>;
   /** Add's choice was replaced by the newer version of the same inbox candidate after a refused save. */
   addRenewed?:{from:string;to:string};
   /** The lists could not be read after a refused save, or showed no newer version: the refusal stays, with a re-read. */
@@ -575,11 +579,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       });
       const remove=action(tr('remove'),()=>{
         if(!isLive()||owner.session.getState().contextId!==captured)return;
-        const previous=view.invalid;
+        const previous=view.invalid,swaps=view.swaps;
         // Preserve the original row's raw text when earlier rows change its index.
         view.invalid=new Map([...previous].filter(([row])=>row!==index).map(([row,raw])=>[row>index?row-1:row,raw]));
-        if([...previous.keys()].some(row=>row>=index))touch(view);
-        if(!owner.remove(index,captured))view.invalid=previous;
+        // A choice still checked stays with its row: rows after this one move up, and this row's own choice goes with it.
+        if(swaps)view.swaps=new Map([...swaps].filter(([row])=>row!==index).map(([row,swap])=>[row>index?row-1:row,swap]));
+        if([...previous.keys(),...(swaps?.keys()??[])].some(row=>row>=index))touch(view);
+        if(!owner.remove(index,captured)){view.invalid=previous;view.swaps=swaps;}
         else if(view.addedSelection){
           const removed=selectedRow(s.draft!.meals,index);
           view.addedSelection.rows=view.addedSelection.rows.flatMap(row=>{
@@ -607,26 +613,42 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         h('p',{},refusalText(view.swapRefused.error)),h('p',{},L('这一行没换，计划没变。','This row was not changed; the plan is unchanged.','Цей рядок не змінено; план не змінено.'))));
       return node;
     }
-    /** A swap onto the draft as it was: a dish fixed from the knowledge base only while its recipe is not archived now. */
+    /**
+     * A swap onto the draft: a dish fixed from the knowledge base only while its recipe is not archived now. The choice belongs
+     * to its row (Astra's reviews of 7fc818b and 9a33aa4): it is the row's latest choice, a plain choice or the dish the row
+     * holds ends any check before it, it follows the row when an earlier row is removed and goes with the row when the row
+     * is removed, and it is laid on the same draft whichever plan page is in front when the answer comes.
+     */
     async function swapIn(index:number,dishRef:string,captured:number):Promise<void>{
       view.swapRefused=undefined;
-      // Only a read makes it wait: a plain dish, or a deployment without a knowledge base, swaps at once as before.
-      if(!knowledgeDish(dishRef)||!knowledge){owner.changeDish(index,dishRef,captured);return;}
-      const start=owner.session.getState(),row=start.draft?.meals[index],rows=start.draft?.meals.length;
-      if(!row)return;
-      // The latest choice on a row is the one that counts, whichever check answers first; Save waits for it.
+      const start=owner.session.getState(),row=start.draft?.meals[index];
+      if(!row||start.contextId!==captured)return;
+      // A new choice on the row ends the check of an earlier one: its late answer finds nothing to lay.
+      const ended=!!view.swaps?.delete(index);
+      if(ended)touch(view);
+      // Only a read makes it wait: a plain dish, a deployment without a knowledge base, or the dish the row holds goes in at once.
+      if(!knowledgeDish(dishRef)||!knowledge||dishRef===row.dishRef){
+        if(dishRef!==row.dishRef)owner.changeDish(index,dishRef,captured);else if(ended)paint();
+        return;
+      }
       const token=++swapTokens;
-      (view.swaps??=new Map()).set(index,{token,dishRef});touch(view);paint();
+      (view.swaps??=new Map()).set(index,{token,dishRef,from:{date:row.date,mealType:row.mealType,dishRef:row.dishRef}});touch(view);paint();
       const refused=await archiveCheck(dishRef);
-      if(view.swaps?.get(index)?.token!==token)return;
-      view.swaps.delete(index);touch(view);
+      // Where the choice is now: a newer choice on the row, or the row's removal, has ended it.
+      const found=[...(view.swaps??new Map())].find(([,swap])=>swap.token===token);
+      if(!found)return;
+      const [at,swap]=found;
+      view.swaps!.delete(at);touch(view);
       const now=owner.session.getState();
-      if(!isLive()||now.contextId!==captured){paint();return;}
-      if(refused!==undefined){view.swapRefused={index,error:refused,generation:now.generation};paint();return;}
-      // Laid only on the row it was chosen on: same rows, same day, meal and dish (an edited servings count stays).
-      const current=now.draft?.meals[index];
-      if(now.draft?.meals.length!==rows||!current||current.date!==row.date||current.mealType!==row.mealType||current.dishRef!==row.dishRef){paint();return;}
-      owner.changeDish(index,dishRef,captured);
+      // The same draft, even when the page has been painted anew since (a language switch gives the page a new context):
+      // the same editor and sign-in, this plan open, and the row as it was chosen on, whatever its servings now.
+      const current=now.draft?.meals[at];
+      const same=owner===form&&auth===api.sessionKey()&&now.identity?.kind==='plan'&&now.identity.id===id&&now.phase!=='closed'
+        &&!!current&&current.date===swap.from.date&&current.mealType===swap.from.mealType&&current.dishRef===swap.from.dishRef;
+      if(!same){repaint();return;}
+      if(refused!==undefined)view.swapRefused={index:at,error:refused,generation:now.generation};
+      else owner.changeDish(at,dishRef,now.contextId);
+      repaint();
     }
     const refusalText=(error:unknown)=>{const known=error instanceof KnowledgeError?error:undefined;
       return (known&&contractErrorText(known.code,lang))||known?.said(lang)[0]||known?.message||String(error);};

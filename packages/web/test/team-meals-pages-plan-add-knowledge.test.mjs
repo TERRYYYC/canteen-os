@@ -782,3 +782,109 @@ test('a swap started while the save checks archived recipes is waited for: nothi
   assert.deepEqual(mealsOf(f).map(m=>m.map(([d])=>d)),[['soup',dishRefOf(SAVED,2),'soup',dishRefOf(FIXED,1)]]);
  }finally{f.cleanup();}
 });
+
+// Astra's review of 9a33aa4 (astra-9a33aa4/README.md, P1 ×2 and P2): a swap waiting for its archive check was held by row
+// number and was laid only when the plan still had as many rows, so adding or removing another row dropped it without a
+// word; a plain choice made after it left that check standing, so its late answer replaced the choice made last; and an
+// answer reaching a page left behind by a language switch was dropped, the new page still saying it was checking. A pending
+// choice follows its own row, is that row's latest choice whatever else is edited, and is laid on the same draft whichever
+// page is in front when the answer comes.
+const removeRow=(el,index)=>{const row=rows(el).find(r=>r.attrs['data-meal-index']===String(index)),button=row&&walk(row).find(x=>x.tagName==='BUTTON'&&x.textContent==='Remove');
+ assert.ok(button,`Remove on row ${index}`);button.click();};
+const checking=el=>/Checking the recipe|Перевіряємо рецепт|正在核对这道菜谱/.test(el.textContent);
+const KG=dishRefOf(FIXED,1);
+
+test('a swap being checked follows its row while another dish is added to the plan, and is laid on that row',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','9');await f.flush();
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
+  assert.equal(rows(el).length,4,'the added dish is in the plan');
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,save(el).disabled,checking(el)],[KG,false,false]);
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1).slice(0,3),[[KG,9],['stew',12],['soup',null]],'what is sent: the new dish on its own row, the others as they were');
+  assert.equal(mealsOf(f).at(-1).length,4);
+  const again=await f.mount('week-a','en',true);
+  assert.equal(focus(again,'dish-0').value,KG,'reopened, the row holds the new dish');
+ }finally{f.cleanup();}
+});
+
+for(const [label,swapAt,removeAt,expected] of [
+ ['an earlier row is removed: the row moves up and keeps its choice',1,0,[[KG,9],['soup',null]]],
+ ['a later row is removed',0,2,[[KG,9],['stew',12]]],
+])
+test(`a swap being checked follows its row when ${label}`,async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,`servings-${swapAt}`,'9');await f.flush();
+  f.holding.add(FIXED);input(el,`dish-${swapAt}`,KG,'change');await f.flush();
+  removeRow(el,removeAt);await f.flush();
+  const moved=swapAt>removeAt?swapAt-1:swapAt;
+  assert.equal(focus(el,`dish-${moved}`).value,KG,'the row shows its pending choice where it now is');
+  assert.ok(checking(rows(el).find(r=>r.attrs['data-meal-index']===String(moved))),'the checking note is on that row');
+  assert.equal(save(el).disabled,true,'Save still waits for the check');
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([save(el).disabled,checking(el)],[false,false]);
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1),expected);
+ }finally{f.cleanup();}
+});
+
+test('the row whose swap is being checked is removed: the check is dropped with it, and the row that takes its place keeps its own dish',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','9');await f.flush();
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  removeRow(el,0);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,save(el).disabled,checking(el)],['stew',false,false],'nothing waits for a row that is gone');
+  f.release(FIXED);await f.flush();
+  assert.equal(focus(el,'dish-0').value,'stew','the late answer goes nowhere');
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1),[['stew',12],['soup',null]]);
+ }finally{f.cleanup();}
+});
+
+for(const [label,back] of [['the plain dish the row had','soup'],['another plain dish','stew']])
+test(`a swap being checked, then ${label} chosen on the same row: that last choice stays, and the late answer changes nothing`,async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','9');await f.flush();
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  input(el,'dish-0',back,'change');await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,save(el).disabled,checking(el)],[back,false,false],'a plain choice ends the check of the one before');
+  f.release(FIXED);await f.flush();
+  assert.equal(focus(el,'dish-0').value,back);
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1)[0],[back,9]);
+ }finally{f.cleanup();}
+});
+
+test('a swap being checked, then the fixed dish the row already holds chosen again: the row keeps it, and the late answer changes nothing',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'dish-0',dishRefOf(SAVED,2),'change');await f.flush();
+  assert.equal(focus(el,'dish-0').value,dishRefOf(SAVED,2),'the first swap is laid');
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  input(el,'dish-0',dishRefOf(SAVED,2),'change');await f.flush();
+  assert.deepEqual([save(el).disabled,checking(el)],[false,false],'choosing the dish the row holds ends the pending check');
+  f.release(FIXED);await f.flush();
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1)[0],[dishRefOf(SAVED,2),8]);
+ }finally{f.cleanup();}
+});
+
+test('a swap being checked when the language is switched is laid on the same draft, and the page now in front says so',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','9');await f.flush();
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  const uk=await f.mount('week-a','uk',true);
+  assert.deepEqual([focus(uk,'dish-0').value,save(uk).disabled,checking(uk)],[KG,true,true],'the new page shows the check still running');
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(uk,'dish-0').value,save(uk).disabled,checking(uk)],[KG,false,false],'the answer is laid and the page in front is painted again');
+  save(uk).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1)[0],[KG,9]);
+ }finally{f.cleanup();}
+});
