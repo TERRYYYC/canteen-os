@@ -3,13 +3,14 @@
  * service judges, and the confirm that follows it. Page memory only. The words are never stored, logged or
  * copied; a reference reaches the list only through the service's confirm, row by row.
  */
-import type { Quantity, ReferenceChange, ReferenceTemplate, ShoppingBasis } from '@canteenos/core';
+import type { I18nString, Quantity, ReferenceChange, ReferenceTemplate, ReferenceUse, ShoppingBasis, TeamMealsProjection } from '@canteenos/core';
 import type { ShoppingReferenceConfirm, ShoppingReferencePreviewResult } from '../api/team-meals';
 import { ApiError } from '../api/types';
 import { apiMessage } from '../admin/kit';
 import { displayDate } from '../display-date';
-import { h } from '../dom';
-import type { Lang } from '../i18n';
+import { h, replace } from '../dom';
+import { pick, type Lang } from '../i18n';
+import { markContent } from './content-language';
 import { displayQuantity, unitName } from './quantity-text';
 import { action } from './team-ui';
 import { clearReferenceLabel, referenceLabel, referenceText } from './purchase-reference-words';
@@ -166,6 +167,54 @@ export interface ReferencePendingConfirm{confirm:ShoppingReferenceConfirm;revisi
 export const createReferencePanelState=():ReferencePanelState=>({transcript:'',fills:new Map(),picks:{},answeredOn:null,scopeChanged:false,manual:{row:'',value:'',unit:'',operation:'set'},template:null,revision:0,preview:null,previewOf:null,requestId:null,pending:null,invalid:false,error:null,previewError:null,saved:null,unread:null,older:false,manualOpen:false});
 /** The scope of a list as its sheet states it: the revision and the slots, whatever order the slots are written in. */
 export const referenceScope=(basis:ShoppingBasis):string=>JSON.stringify([basis.sourceRevision,[...basis.selection].map(slot=>`${slot.menuPlanRef}|${slot.date}|${slot.mealType}`).sort()]);
+
+/**
+ * This list's rows named as the purchase table names them, in the reader's language (ADR-0013 §3; Astra's review of 7fc818b,
+ * P2): from the page's own projection of the list's basis, which is what the table reads. The service cuts its sheet and its
+ * preview in the recorded Chinese. Those names stay the keys of the cook's choices; they are shown, marked, only where no name
+ * of this basis answers. Display only: nothing here is sent or saved.
+ */
+export interface ReferenceNames {
+ /** The basis these names belong to, as `referenceScope` states it. They name nothing on a sheet cut from another. */
+ readonly scope:string;
+ /** A row's ingredient and the dishes it comes from, as the table shows them. */
+ row(ingredientRef:string):{label:string;dishes:string[]}|undefined;
+ /** The dish of the place of a row that `use` describes: that date and meal, and a dish recorded under that name. */
+ use(ingredientRef:string,use:ReferenceUse):string|undefined;
+}
+const own=<T>(map:Record<string,T>,id:string):T|undefined=>Object.hasOwn(map,id)?map[id]:undefined;
+/** A name as the service writes it on a sheet. */
+const recorded=(name:I18nString|undefined):string=>(name?.zh??name?.en??name?.uk??'').trim();
+export function referenceNames(basis:ShoppingBasis,projection:TeamMealsProjection,lang:Lang):ReferenceNames{
+ const items=new Map(projection.collection.items.map(item=>[item.ingredientRef,item]));
+ const dish=(ref:string)=>pick(own(projection.dishes,ref)?.name,lang);
+ return {
+  scope:referenceScope(basis),
+  row(ingredientRef){
+   const item=items.get(ingredientRef);
+   // The record the table reads for a row: its first snapshot, or the row itself.
+   const label=item?pick(own(projection.ingredients,item.snapshotRefs?.[0]??item.ingredientRef)?.name,lang):'';
+   return item&&label?{label,dishes:[...new Set(item.sources.map(source=>dish(source.dishRef)).filter(Boolean))]}:undefined;
+  },
+  use(ingredientRef,use){
+   // A place is found by what the service says of it, never by its position: the service and this page may list a row's
+   // sources in another order. Two dishes recorded under one name in one meal and named apart here leave it unsaid which one.
+   const found=new Set((items.get(ingredientRef)?.sources??[]).filter(source=>source.date===use.date&&source.mealType===use.mealType
+    &&recorded(own(projection.dishes,source.dishRef)?.name)===use.dish).map(source=>dish(source.dishRef)));
+   return found.size===1?[...found][0]||undefined:undefined;
+  },
+ };
+}
+/** The names of this basis, or none when they belong to another. */
+const namesOf=(names:ReferenceNames|undefined,basis:ShoppingBasis|undefined)=>names&&basis&&names.scope===referenceScope(basis)?names:undefined;
+interface RowName{label:string;dishes:string[]}
+/** A row as the table names it while the names describe this basis; as the service recorded it otherwise. */
+const rowName=(names:ReferenceNames|undefined,ref:string,label:string,dish:string):RowName=>(ref?names?.row(ref):undefined)??{label,dishes:dish?[dish]:[]};
+const listSep=(lang:Lang)=>lang==='zh'?'、':', ';
+/** A name on the panel. Recorded Chinese on an English or Ukrainian page is marked; the text is never changed. */
+const nameNode=(text:string,lang:Lang,tag:'span'|'b'='span')=>markContent(h(tag,{},text),text,lang);
+/** A row's dishes, each marked on its own. */
+const dishNodes=(dishes:readonly string[],lang:Lang)=>dishes.flatMap((name,index)=>index?[listSep(lang),nameNode(name,lang)]:[nameNode(name,lang)]);
 /** What the service is asked about a shared name: for each picked name, the number of its row on the sheet. */
 export const referencePicks=(state:ReferencePanelState):Record<string,number>=>Object.fromEntries(Object.entries(state.picks).map(([name,pick])=>[name,pick.row]));
 /** An unconfirmed draft that a whole-page update would lose. */
@@ -229,10 +278,14 @@ export interface ReferencePanelOptions{
  onPick(name:string,row:number|null,ingredientRef?:string):void;
  /** The rows picked so far, by the name they were picked for. */
  picks:Record<string,ReferencePick>;
+ /** The purchase table's names of this list's rows, for the basis the page holds. Without them, rows read as recorded. */
+ names?:ReferenceNames;
 }
 /** The panel of one saved list. Every control is rebuilt on each paint from `state`; nothing else is kept. */
 export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  const {lang,state,busy,canConfirm,saved}=options,t=(key:Word)=>say(lang,key),preview=state.preview?.preview??null;
+ // Rows are named as the table names them only on a sheet, or in a preview, of the basis those names describe.
+ const sheetNames=namesOf(options.names,state.template?.basis),previewNames=namesOf(options.names,preview?.basis);
  // A preview confirms only while the draft is the one it was asked for.
  const current=referenceCurrent(state),stale=!!preview&&!current;
  const count=preview?preview.changes.filter(change=>change.status==='ready').length:0,ready=current&&preview!.ready;
@@ -278,7 +331,11 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  // Each control names itself, so a repaint can hand focus and caret back to the one in use.
  const row=h('select',{'data-reference-input':'row','data-focus':'reference-row','aria-label':t('whichRow')});
  row.append(h('option',{value:''},template?t('whichRow'):'—'));
- for(const item of template?.items??[])row.append(h('option',{value:item.ingredientRef},`${item.row}. ${item.label}${item.dish?` · ${item.dish}`:''}`));
+ for(const item of template?.items??[]){
+  const name=rowName(sheetNames,item.ingredientRef,item.label,item.dish),text=`${item.row}. ${name.label}${name.dishes.length?` · ${name.dishes.join(listSep(lang))}`:''}`;
+  // An option holds text only: one that still holds recorded Chinese is marked as a whole.
+  row.append(markContent(h('option',{value:item.ingredientRef},text),text,lang));
+ }
  row.value=manual.row;
  const value=h('input',{inputmode:'decimal','data-reference-input':'value','data-focus':'reference-value','aria-label':t('value')});value.value=manual.value;
  const unit=h('select',{'data-reference-input':'unit','data-focus':'reference-unit','aria-label':t('unit')});
@@ -309,7 +366,8 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
   for(const [ref,fill] of state.fills){
    const item=template?.items.find(entry=>entry.ingredientRef===ref);
    const remove=button(t('removeFill'),()=>options.onFill(ref,null),'unfill');remove.setAttribute('data-ref',ref);remove.disabled=busy;
-   list.append(h('li',{'data-reference-fill':ref},`${item?.label??ref} · ${fill.operation==='clear'?t('clear'):referenceText(fill.quantity!,lang)} `,remove));
+   const label=item?rowName(sheetNames,ref,item.label,item.dish).label:ref;
+   list.append(h('li',{'data-reference-fill':ref},nameNode(label,lang),` · ${fill.operation==='clear'?t('clear'):referenceText(fill.quantity!,lang)} `,remove));
   }
   box.append(h('h3',{},t('fills')),list);
  }
@@ -320,7 +378,7 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
  const verdict=h('section',{class:'tm-reference-verdict','data-reference-preview':!preview?'empty':stale?'stale':!preview.changes.length?'empty':ready?'ready':'blocked'});
  verdict.append(h('h3',{},t('check')),h('p',{},!preview?t('noPreview'):stale?t('stale'):!preview.changes.length?t('nothing'):ready?t('willSave')+rows(count,lang):t('blocked')));
  if(preview){
-  const changes=h('ul',{class:'tm-reference-changes'},...preview.changes.map(change=>changeRow(change,lang,options,busy)));  verdict.append(changes);
+  const changes=h('ul',{class:'tm-reference-changes'},...preview.changes.map(change=>changeRow(change,lang,options,busy,previewNames)));  verdict.append(changes);
   if(preview.notes.length)verdict.append(h('ul',{class:'tm-reference-notes'},
    ...preview.notes.map(note=>h('li',{'data-reference-note':note.code},note.quote?`“${note.quote}” · `:'',noteText(note.code,lang)))));
  }
@@ -329,17 +387,23 @@ export function renderReferencePanel(options:ReferencePanelOptions):HTMLElement{
 }
 type Panel=ReferencePanelOptions;
 /** One requested change: what will be saved or what is missing, and the ways to answer it. */
-function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
+function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean,names:ReferenceNames|undefined){
  const t=(key:Word)=>say(lang,key);
  const item=h('li',{'data-reference-change':change.ingredientRef||'unknown','data-status':change.status});
+ // A change on a row reads as the table names that row. One that names no row yet keeps the name as it was heard.
+ const name=change.ingredientRef?rowName(names,change.ingredientRef,change.label,change.dish):undefined;
+ const dishes=name?.dishes??(change.dish?[change.dish]:[]);
  // A change that names no row (an amount or a clearing with nothing to apply it to) says so where a row's name would be.
- item.append(h('p',{class:'tm-reference-change'},...(change.label?[h('b',{},change.label)]:[t('noRow')]),change.dish?` · ${change.dish}`:'',change.label?' · ':'',changeText(change,lang)));
+ item.append(h('p',{class:'tm-reference-change'},...(change.label?[name?nameNode(name.label,lang,'b'):h('b',{},change.label)]:[t('noRow')]),
+  ...(dishes.length?[' · ',...dishNodes(dishes,lang)]:[]),change.label?' · ':'',changeText(change,lang,name?.label)));
  if(change.status!=='ready'&&change.reasons.length)item.append(h('p',{class:'muted'},change.reasons.map(code=>reasonText(code,lang)).join(lang==='zh'?'；':'; ')));
  if(change.uses?.length){
   // A row used in several places is opened up: every meal it stands for, and which of them the cook named.
   const zh=lang==='zh',mark=(on:boolean)=>`${zh?'（':' ('}${on?t('named'):t('unnamed')}${zh?'）':')'}`;
-  item.append(h('p',{class:'muted','data-reference-uses':'true'},`${t('from')}${zh?'：':': '}`,
-   change.uses.map(use=>`${displayDate(use.date,lang)} ${mealName(use.mealType,lang)} · ${use.dish}${mark(use.covered)}`).join(zh?'；':'; ')));
+  // Each place names its dish as the table does.
+  const places=change.uses.flatMap((use,index)=>[...(index?[zh?'；':'; ']:[]),`${displayDate(use.date,lang)} ${mealName(use.mealType,lang)} · `,
+   nameNode(names?.use(change.ingredientRef,use)??use.dish,lang),mark(use.covered)]);
+  item.append(h('p',{class:'muted','data-reference-uses':'true'},`${t('from')}${zh?'：':': '}`,...places));
   // What is missing decides the way out: one meal of the row was named, the day itself is unsettled, or the words named a meal the row is not used for.
   const reasons=change.reasons,widerDay=reasons.includes('row-scope-wider');
   item.append(h('p',{class:'muted'},!widerDay&&reasons.includes('ambiguous-day')?askDayText(change.uses.map(use=>use.date),lang):t(widerDay?'narrower':'offMeal')));
@@ -369,8 +433,12 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  for(const candidate of change.status==='needs-input'?(change.candidates??[]):[]){
   // The request itself names no row yet; the button of each offered row does. It is a choice, not a typed answer: the
   // service judges the chosen row under the scope the words stated, so a row that stands for more meals is still held.
-  const pick=button(`${candidate.label} · ${candidate.dish}`,()=>options.onPick(change.label,candidate.row,candidate.ingredientRef),'pick');
-  pick.setAttribute('data-ref',candidate.ingredientRef);fixes.push(pick);
+  // Each offered row reads as the table names it, so two rows recorded under one name read apart. The choice is still sent
+  // under the name as it was heard (`change.label`), with the row's number.
+  const shown=rowName(names,candidate.ingredientRef,candidate.label,candidate.dish);
+  const offer=button(`${shown.label} · ${shown.dishes.join(listSep(lang))}`,()=>options.onPick(change.label,candidate.row,candidate.ingredientRef),'pick');
+  replace(offer,nameNode(shown.label,lang),' · ',...dishNodes(shown.dishes,lang));
+  offer.setAttribute('data-ref',candidate.ingredientRef);fixes.push(offer);
  }
  // The row picked for a shared name can be taken back while the words stay; the choice of rows is offered again.
  if(change.ingredientRef&&options.picks?.[change.label]!==undefined){
@@ -380,12 +448,15 @@ function changeRow(change:ReferenceChange,lang:Lang,options:Panel,busy:boolean){
  return item;
 }
 const fillOf=(change:ReferenceChange,quantity?:Quantity):ReferenceFill=>change.operation==='clear'?{operation:'clear'}:{operation:'set',quantity:quantity!};
-/** One change in words: what will be saved, or what was said that is still missing a unit. A value that replaces a saved one says what it was. */
-function changeText(change:ReferenceChange,lang:Lang):string{
+/**
+ * One change in words: what will be saved, or what was said that is still missing a unit. A value that replaces a saved one
+ * says what it was. `label` is the row's name as the table shows it, where the change is on a row.
+ */
+function changeText(change:ReferenceChange,lang:Lang,label?:string):string|HTMLElement{
  const t=(key:Word)=>say(lang,key);
  const was=change.before?.quantity?`（${t('was')} ${displayQuantity(change.before.quantity,lang)}）`:'';
  if(change.operation==='clear')return `${clearReferenceLabel(lang)}${was}`;
  // Two amounts were heard where one was meant: the first is not shown as the value.
  if(change.quantity&&!change.reasons.includes('ambiguous-amount'))return `${referenceText(change.quantity,lang)}${was}`;
- return change.amount===undefined?(change.reasons.includes('ambiguous-amount')?'':change.label):`${referenceLabel(lang)}${lang==='zh'?' ':': '}${change.amount}${was}`;
+ return change.amount===undefined?(change.reasons.includes('ambiguous-amount')?'':label!==undefined?nameNode(label,lang):change.label):`${referenceLabel(lang)}${lang==='zh'?' ':': '}${change.amount}${was}`;
 }

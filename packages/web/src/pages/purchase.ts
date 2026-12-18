@@ -18,7 +18,8 @@ import {adminHref} from './admin';
 import {action,field,onDetached,status,text} from './team-ui';
 import {createPurchaseForm,type PurchaseConflict} from './purchase-form';
 import {shoppingText,renderCandidates,type ShoppingWord} from './purchase-list';
-import {createReferencePanelState,referencePending,REFERENCE_OUTCOME_UNKNOWN,referenceSheet,referencePendingConfirm,renderReferencePanel,referencePanelTitle,referencesClearedTitle,referenceScope,referencePicks} from './purchase-reference';
+import {createReferencePanelState,referencePending,REFERENCE_OUTCOME_UNKNOWN,referenceSheet,referencePendingConfirm,renderReferencePanel,referencePanelTitle,referencesClearedTitle,referenceScope,referencePicks,referenceNames} from './purchase-reference';
+import {markContent} from './content-language';
 import {shoppingCopy} from './shopping-copy';
 import type {SupplierSection} from './supplier-copy';
 import type {ReferenceFill,ReferencePanelState} from './purchase-reference';
@@ -208,7 +209,8 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // A new basis never carries a reference over (ADR-0013 §4). The rows are named here instead of falling quiet.
    const cleared=form.review?.referencesCleared??[];
    if(cleared.length)nodes.push(h('section',{class:'tm-card tm-references-cleared','data-references-cleared':'true',role:'status'},h('h3',{},referencesClearedTitle(lang)),
-    h('ul',{},...cleared.map(item=>h('li',{'data-ref':item.ingredientRef},pick(basis.projection.ingredients[item.ingredientRef]?.name,lang)||item.ingredientRef)))));
+    h('ul',{},...cleared.map(item=>{const name=pick(basis.projection.ingredients[item.ingredientRef]?.name,lang)||item.ingredientRef;
+     return h('li',{'data-ref':item.ingredientRef},markContent(h('span',{},name),name,lang));}))));
    const removed=form.review?.removed??[];
    if(removed.length)nodes.push(h('section',{class:'tm-card tm-removed'},h('h3',{},t('removed')),...removed.map(item=>h('p',{},`${item.ingredientRef} · ${t(item.decision)}${item.bought?` · ${t('bought')}`:''}`))));
    // Sections hold every candidate so each keeps its judgment buttons; a section copy lists only what the whole copy lists (buy, not bought).
@@ -402,8 +404,11 @@ export function createPurchaseRenderer(api:TeamMealsApi){
    // The preview was cut from the list as this page held it. Once the page holds another saved list, it is the preview of
    // a list that is no longer: it confirms nothing, and the cook asks again.
    if(reference.preview&&reference.template&&reference.template.expectedBlobSha!==form.session.getState().source?.blobSha)Object.assign(reference,{preview:null,previewOf:null});
+   const held=form.basis;
    const node=panel('reference',{class:'tm-purchase-advanced'},referencePanelTitle(lang),renderReferencePanel({
     lang,state:reference,busy,canConfirm:!busy&&form.canReference,saved:!!form.session.getState().source,
+    // The table's own names of this list's rows (ADR-0013 §3); the panel uses them only on a sheet of this same basis.
+    names:held?referenceNames({sourceRevision:held.sourceRevision,selection:held.projection.selection},held.projection,lang):undefined,
     // New words end the preview they no longer match, unless a confirm of it is still unanswered.
     onTranscript:text=>{reference.transcript=text;editDraft(true);retype();},
     onManual:patch=>{Object.assign(reference.manual,patch);reference.invalid=false;retype();},

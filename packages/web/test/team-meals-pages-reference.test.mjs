@@ -912,8 +912,8 @@ test('in each language the panel and its questions read in that language',async(
  const both=[...selection,{menuPlanRef:'team-week',date:'2026-09-14',mealType:'dinner'}];
  const dinner=data=>{data.menuPlans['team-week'].meals.push({date:'2026-09-14',mealType:'dinner',dishRef:'ribs-dish',plannedServings:2});};
  const opened={
-  en:[/This row comes from: [^.]+ Lunch · 红烧排骨 \(named\); [^.]+ Dinner · 红烧排骨 \(not named\)/,/A reference is never split/,/^Use for the whole row \(/],
-  uk:[/Цей рядок походить з: \S+ \S+ Обід · 红烧排骨 \(названо\); \S+ \S+ Вечеря · 红烧排骨 \(не названо\)/,/Довідкове значення не ділиться/,/^Для всього рядка \(/],
+  en:[/This row comes from: [^.]+ Lunch · Braised ribs \(named\); [^.]+ Dinner · Braised ribs \(not named\)/,/A reference is never split/,/^Use for the whole row \(/],
+  uk:[/Цей рядок походить з: \S+ \S+ Обід · Тушковані реберця \(названо\); \S+ \S+ Вечеря · Тушковані реберця \(не названо\)/,/Довідкове значення не ділиться/,/^Для всього рядка \(/],
  };
  for(const [lang,panel,missing] of [['en','Dictate or type this list’s reference','Unit missing'],['uk','Продиктуйте або введіть','Не вказано одиницю']]){
   const w=await withReference({lang}),el=await w.mount();
@@ -921,8 +921,8 @@ test('in each language the panel and its questions read in that language',async(
   await typed(el,'transcript','番茄 3');await preview(el);
   assert.ok(el.textContent.includes(missing),`${lang} reason`);assert.equal(action(el,'confirm').disabled,true);
   w.cleanup();
-  // A merged row spoken for one meal is opened up and offered whole in that language too. The dish name is the
-  // server's reading column, which is Chinese until translations are attached there (06).
+  // A merged row spoken for one meal is opened up and offered whole in that language too. Each place names its dish as
+  // the purchase table does (Astra's review of 7fc818b, P2), not as the server's reading column records it.
   const merged=await withReference({lang,selection:both,patch:dinner}),held=await merged.mount();
   await typed(held,'transcript','这次午餐排骨参考三公斤');await preview(held);
   const row=node(held,'data-reference-change',ribs);
@@ -1226,5 +1226,98 @@ test('a list a refusal found older, when the reading back of it fails under the 
  await typed(a,'transcript','番茄参考三公斤');await preview(a);
  assert.equal(action(a,'confirm').disabled,false,'a new draft is previewed against it at the first try');
  assert.equal(confirms(w).length,1,'nothing more was confirmed until the list was read');
+ w.cleanup();
+});
+
+// Astra's review of 7fc818b, P2 (thread_mxrzrludvw4ebupe, verification/2026-12-14/kitchen/10-kitchen-integration/astra-7fc818b/README.md,
+// her counterexample reference.inc): in English and Ukrainian the panel named rows as the service's sheet does, in the recorded
+// Chinese, even where the purchase table beside it shows a translation. The panel names a row as the table does, from the page's
+// own projection of the list's basis: by its row, and by the dish each place of the row comes from.
+for(const [lang,rib,dish,tomato,second] of [['en','Pork ribs','Braised ribs','Tomato','Plum tomato'],['uk','Свинячі реберця','Тушковані реберця','Помідор','Сливоподібний помідор']]){
+ for(const kind of ['menu','fills','preview','pick','sources'])test(`${lang}: the reference panel names this list’s rows as the purchase table does (${kind})`,async()=>{
+  const both=[...selection,{menuPlanRef:'team-week',date:'2026-09-14',mealType:'dinner'}];
+  const w=await withReference({lang,mac:true,selection:kind==='sources'?both:selection,patch(d){
+   if(kind==='pick'){d.ingredients['tomato-twin']={schemaVersion:'2',name:{zh:'番茄',en:'Plum tomato',uk:'Сливоподібний помідор'},baseUnit:'g',trackStock:false};
+    d.dishes['ribs-dish'].components.push({ingredientRef:'tomato-twin',qty:{value:200,unit:'g'}});}
+   if(kind==='sources')d.menuPlans['team-week'].meals.push({date:'2026-09-14',mealType:'dinner',dishRef:'ribs-dish',plannedServings:2});
+  }});
+  try{
+   const el=await w.mount();
+   assert.ok(el.textContent.includes(rib),'the purchase table names the row in this language');
+   await typed(el,'transcript',kind==='pick'?'番茄参考三公斤':'这次午餐排骨参考三公斤');await preview(el);
+   assert.equal(confirms(w).length,0);
+   if(kind==='pick'){
+    const p=Object.fromEntries(actions(el,'pick').map(n=>[n.attrs['data-ref'],n.textContent]));
+    assert.equal(Object.keys(p).length,2);assert.ok(action(el,'confirm').disabled);
+    assert.ok(p.tomato.includes(tomato)&&p['tomato-twin'].includes(second)&&Object.values(p).every(s=>s.includes(dish)),JSON.stringify(p));
+    assert.notEqual(p.tomato,p['tomato-twin'],'two rows with one recorded name read apart');
+   }else if(kind==='fills'){
+    const form=node(el,'data-panel','reference-manual');form.open=true;await flush();
+    await typed(el,'row',ribs,'change');await typed(el,'value','3');await typed(el,'unit','kg','change');
+    await click(el,action(el,'fill'),'fill');
+    const typedRow=node(el,'data-reference-fill',ribs)?.textContent;
+    assert.ok(typedRow?.includes(rib),String(typedRow));
+   }else{
+    const text=kind==='menu'?node(el,'data-reference-input','row').children.find(n=>n.value===ribs)?.textContent:
+     kind==='sources'?node(el,'data-reference-uses','true')?.textContent:node(el,'data-reference-change',ribs)?.textContent;
+    assert.ok(text&&(kind==='sources'||text.includes(rib))&&text.includes(dish),String(text));
+    assert.equal(/红烧排骨|排骨 ·/.test(text.replace(/“[^”]*”/g,'')),false,`no recorded name where a translation exists: ${text}`);
+   }
+  }finally{w.cleanup();}
+ });
+}
+
+test('a row name without a translation is shown as recorded and marked; the heard name stays the key of the choice, and what is sent and saved is unchanged',async()=>{
+ // Only the recorded Chinese for the second tomato: in English and Ukrainian it is shown as recorded and marked, the other
+ // row is not; in Chinese nothing is marked. The choice still travels under the name as it was heard, the confirm is the same.
+ const patch=d=>{d.ingredients['tomato-twin']={schemaVersion:'2',name:{zh:'番茄'},baseUnit:'g',trackStock:false};d.dishes['ribs-dish'].components.push({ingredientRef:'tomato-twin',qty:{value:200,unit:'g'}});};
+ const tomato=rowNamed('番茄'),marked=n=>walk(n).filter(x=>x.attrs['data-untranslated']!==undefined);
+ for(const lang of ['en','uk','zh']){
+  const w=await withReference({lang,mac:true,patch}),el=await w.mount();
+  try{
+   await typed(el,'transcript','番茄参考三公斤');await preview(el);
+   const picks=Object.fromEntries(actions(el,'pick').map(n=>[n.attrs['data-ref'],n]));
+   assert.deepEqual(Object.keys(picks).sort(),[tomato.ingredientRef,'tomato-twin'].sort(),lang);
+   const options=Object.fromEntries(node(el,'data-reference-input','row').children.filter(o=>o.value).map(o=>[o.value,o]));
+   const panel=node(el,'data-panel','reference');
+   if(lang==='zh'){
+    assert.deepEqual(marked(panel),[],'zh: nothing is marked');
+    assert.match(options['tomato-twin'].textContent,/^\d+\. 番茄 · 红烧排骨$/,'zh: the menu reads as before');
+   }else{
+    assert.deepEqual(marked(picks['tomato-twin']).map(n=>n.textContent),['番茄'],`${lang}: only the untranslated name is marked on its button`);
+    assert.deepEqual(marked(picks[tomato.ingredientRef]),[],`${lang}: a translated row is not marked`);
+    assert.deepEqual([options['tomato-twin'].attrs['data-untranslated'],options['tomato-twin'].attrs.lang],['','zh-Hans'],`${lang}: the menu entry holding recorded Chinese is marked`);
+    assert.equal(options[tomato.ingredientRef].attrs['data-untranslated'],undefined,`${lang}: a translated menu entry is not`);
+   }
+   await click(el,picks['tomato-twin'],'pick');
+   const chosen=previews(w).at(-1).body;
+   assert.deepEqual(chosen.picks,{'番茄':chosen.template.items.find(item=>item.ingredientRef==='tomato-twin').row},`${lang}: the choice goes under the name as it was heard`);
+   assert.equal(chosen.transcript,'番茄参考三公斤',`${lang}: the words go as they were said`);
+   const row=node(el,'data-reference-change','tomato-twin');
+   assert.equal(row.attrs['data-status'],'ready',lang);
+   if(lang!=='zh')assert.deepEqual(marked(row).map(n=>n.textContent),['番茄'],`${lang}: the previewed row marks its untranslated name`);
+   await click(el,action(el,'confirm'),'confirm');
+   assert.deepEqual(confirms(w).map(c=>c.body.changes.map(({ingredientRef,operation,quantity})=>({ingredientRef,operation,quantity}))),
+    [[{ingredientRef:'tomato-twin',operation:'set',quantity:{value:3,unit:'kg'}}]],`${lang}: the confirm is the chosen row and the heard amount`);
+   assert.deepEqual(w.sources.get('team-shop').content.items.find(item=>item.ingredientRef==='tomato-twin').reference.quantity,{value:3,unit:'kg'},lang);
+  }finally{w.cleanup();}
+ }
+});
+
+test('the note of references a new basis did not carry over marks a row name without a translation, and leaves a translated one',async()=>{
+ // Same family as Astra's P2 on 7fc818b: recorded Chinese on an English or Ukrainian page is marked wherever 07 names a row.
+ const w=await setup({lang:'en',patch:d=>{d.ingredients.tomato.name={zh:'番茄'};}}),tomato=rowNamed('番茄');
+ w.sources.get('team-shop').content=setOn(setOn(w.sources.get('team-shop').content,tomato.ingredientRef,{value:3,unit:'kg'}),ribs,{value:2,unit:'kg'},'req-seeded-2');
+ const el=await w.mount();
+ w.current(B);
+ await click(el,btn(el,'Read latest saved plans'),'read latest saved plans');
+ await click(el,btn(el,'Apply scope and review again'),'apply the new basis');
+ const notice=node(el,'data-references-cleared','true');
+ assert.ok(notice,'the page says which references were not carried over');
+ const items=Object.fromEntries(walk(notice).filter(n=>n.tagName==='LI').map(n=>[n.attrs['data-ref'],n]));
+ assert.deepEqual(Object.keys(items).sort(),[ribs,tomato.ingredientRef].sort(),'each row keeps its own key');
+ assert.deepEqual([items[ribs].textContent,items[tomato.ingredientRef].textContent],['Pork ribs','番茄']);
+ const marked=n=>walk(n).filter(x=>x.attrs['data-untranslated']!==undefined).map(x=>[x.textContent,x.attrs.lang]);
+ assert.deepEqual([marked(items[ribs]),marked(items[tomato.ingredientRef])],[[],[['番茄','zh-Hans']]]);
  w.cleanup();
 });
