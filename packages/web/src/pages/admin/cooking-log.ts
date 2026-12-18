@@ -28,8 +28,9 @@
  */
 import './cooking-log.css';
 import { cookingCsv, cookingWeekDays, cookingWeekStart, shiftIsoDate } from '@canteenos/core';
-import type { CookingRecord, CookingStatus, MealType } from '@canteenos/core';
+import type { CookingRecord, CookingStatus, I18nString, MealType } from '@canteenos/core';
 import { getCookingLogApi } from '../../api/cooking-log';
+import { getTeamMealsApi } from '../../api/team-meals';
 import type { CookingChange, CookingLogView, CookingRank, CookingSlot, CookingWriteResult } from '../../api/cooking-log';
 import { ApiError, isApiError } from '../../api/types';
 import type { WriteCondition } from '../../api/types';
@@ -44,6 +45,8 @@ import { localDateIso } from '../../local-date';
 import { planHref } from '../../plan-selection';
 import type { PageCtx } from '../../types';
 import { registerAuxiliaryEdits, type AuxiliaryEditHandle } from '../../view-models/reload-safety';
+import { createCatalogNames } from '../catalog-names';
+import { markContent } from '../content-language';
 import { cookingLogHref } from '../cooking-log-link';
 import { onDetached } from '../team-ui';
 
@@ -445,6 +448,16 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
 
   const revision = revisionFromHash();
   const api = getCookingLogApi();
+  // 06 的同版译名（ADR-0013 §3；Astra 对 7fc818b 的复验 P2）：按格子所依据的那一版菜单读团队目录，只取按固定引用匹配上的译文。
+  // 只影响显示：格子、记录、导出和计次都照旧；读不到就照旧显示 Worker 给的菜名，英乌界面上标明未翻译。
+  const team = getTeamMealsApi();
+  const names = createCatalogNames(team, () => { if (live()) paint(); });
+  let namesAt: string | null = null;
+  function loadNames(at: string): void {
+    if (!team.getTranslationPacks || namesAt === at) return;
+    namesAt = at;
+    team.getCatalog({ revision: at }).then((catalog) => { if (live() && namesAt === at) names.load(catalog); }, () => { /* 译名可有可无：菜名照记录 */ });
+  }
   const session = getAuthSessionVersion();
   /** 页面还在、会话没换才继续画：换了会话，后面那一下就不是这位师傅点的了。页面卸载不拦，见 writeOne。 */
   const live = () => el.isConnected && peekAuthSessionVersion() === session;
@@ -568,8 +581,24 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     if (href?.startsWith('#/')) hold(event, href);
   }, true);
   const weekday = (date: string): string => new Intl.DateTimeFormat(LANG_TAG[lang], { weekday: 'short', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`));
+  /**
+   * Worker 给的菜名，换上它的一个固定引用的同版译文：只认中文原文正是这个名字的那一份，所以确认当时的名字、次数榜上的现名都不会被
+   * 目录里别的名字顶替。没有就是原来的名字。
+   */
+  const translated = (name: I18nString | null, refs: readonly string[]): I18nString | null => {
+    if (!name?.zh) return name;
+    for (const ref of refs) { const found = names.name(ref, undefined); if (found?.zh === name.zh) return found; }
+    return name;
+  };
+  /** 本页上一道菜（同一个 recipeKey）的各个固定引用：格子里的和菜单外记录里的。 */
+  const refsOf = (recipeKey: string): string[] => [
+    ...plan.view!.slots.filter((slot) => slot.recipeKey === recipeKey).flatMap((slot) => [slot.dishRef, ...slot.refs.map((ref) => ref.dishRef)]),
+    ...plan.view!.offMenu.filter((entry) => entry.record.recipeKey === recipeKey).flatMap((entry) => entry.record.refs.map((ref) => ref.dishRef)),
+  ];
   /** 榜单里有这道菜的名字；不在榜单（从没做过）就退回它的引用。 */
-  const nameOf = (recipeKey: string, fallback: string): string => pick(plan.view!.leaderboard.find((rank) => rank.recipeKey === recipeKey)?.name, lang) || fallback;
+  const nameOf = (recipeKey: string, fallback: string): string => pick(translated(plan.view!.leaderboard.find((rank) => rank.recipeKey === recipeKey)?.name ?? null, refsOf(recipeKey)), lang) || fallback;
+  /** 显示出来的菜名：英乌界面上仍是记录的中文就标明未翻译，文字不改。 */
+  const named = (name: string): HTMLElement => markContent(h('span', {}, name), name, lang);
   /** 这一格排队中或在途的写入要写成的状态；没有就是 undefined。 */
   const savingStatus = (key: string): CookingStatus | undefined => unsettled(plan).find((write) => write.target.key === key)?.status;
 
@@ -578,9 +607,10 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     const record = recordOf(plan.view!.records, key);
     const saving = savingStatus(key);
     const state = !slot.recipeKey ? 'unavailable' : saving ? 'pending' : record?.status ?? 'unconfirmed';
+    const name = pick(translated(slot.name, [slot.dishRef, ...slot.refs.map((ref) => ref.dishRef)]), lang) || slot.dishRef;
     const input = h('input', {
       type: 'checkbox', 'data-cooking-cell': key, 'data-date': slot.date, 'data-meal': slot.mealType, 'data-dish': slot.dishRef,
-      'aria-label': `${pick(slot.name, lang) || slot.dishRef} · ${mealName(slot.mealType)} · ${weekday(slot.date)}`,
+      'aria-label': `${name} · ${mealName(slot.mealType)} · ${weekday(slot.date)}`,
       disabled: state === 'unavailable' || state === 'pending', 'aria-busy': saving ? 'true' : null,
     });
     input.checked = (saving ?? record?.status) === 'done';
@@ -593,7 +623,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
     }
     const note = state === 'undone' ? t('undone') : state === 'unavailable' ? t('unavailable') : state === 'pending' ? t('saving') : null;
     return h('label', { class: 'adm-cooking-slot', 'data-state': state }, input,
-      h('span', { class: 'adm-cooking-name' }, pick(slot.name, lang) || slot.dishRef), note === null ? null : h('small', {}, note));
+      markContent(h('span', { class: 'adm-cooking-name' }, name), name, lang), note === null ? null : h('small', {}, note));
   }
 
   function paint(): void {
@@ -636,13 +666,15 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
       h('h3', { id: 'adm-cooking-off-title' }, t('offMenu')));
     // 历史行的菜名是确认当时显示的那一个（Worker 按原确认那一版解析），不跟着别人后来的改名走；没有就退回次数榜上的现名，再退回文件 id。
     // 日期写全年份：一份计划可以跨年，同月同日同餐的两条记录不带年份就一模一样。
-    const offMenuLabels = view.offMenu.map((entry) => `${mealName(entry.record.mealType)} · ${displayDate(entry.record.date, lang, { year: true })} · ${pick(entry.name, lang) || nameOf(entry.record.recipeKey, entry.record.refs[0]!.dishRef)}`);
+    const offMenuNames = view.offMenu.map((entry) => pick(translated(entry.name, entry.record.refs.map((ref) => ref.dishRef)), lang) || nameOf(entry.record.recipeKey, entry.record.refs[0]!.dishRef));
+    const offMenuWhen = view.offMenu.map((entry) => `${mealName(entry.record.mealType)} · ${displayDate(entry.record.date, lang, { year: true })} · `);
+    const offMenuLabels = view.offMenu.map((_, at) => `${offMenuWhen[at]}${offMenuNames[at]}`);
     // 原确认的菜名本来就相同的几行，光看文字分不出该撤销哪一条：行尾各附上稳定身份。日期、餐次加稳定身份至多一条记录，附上之后一定分得开。
     const sameLabel = new Set(offMenuLabels.filter((text, at) => offMenuLabels.indexOf(text) !== at));
     for (const [at, { record, planBlobSha }] of view.offMenu.entries()) {
       const first = record.refs[0]!;
       const row = h('div', { class: 'adm-cooking-off-row', 'data-off-recipe': record.recipeKey },
-        h('span', {}, sameLabel.has(offMenuLabels[at]!) ? `${offMenuLabels[at]} · ${record.recipeKey}` : offMenuLabels[at]));
+        h('span', {}, offMenuWhen[at], named(offMenuNames[at]!), sameLabel.has(offMenuLabels[at]!) ? ` · ${record.recipeKey}` : null));
       if (planBlobSha !== null) {
         const undo = h('button', { type: 'button', class: 'adm-btn adm-btn-ghost adm-cooking-undo', 'data-cooking-undo': '',
           disabled: savingStatus(recordKey(record)) !== undefined }, t('undo'));
@@ -656,7 +688,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
       h('h3', { id: 'adm-cooking-board-title' }, t('board')));
     if (!view.leaderboard.length) board.append(h('p', { class: 'muted' }, t('boardEmpty')));
     else board.append(h('ol', {}, ...view.leaderboard.map((rank: CookingRank) => h('li', { 'data-recipe': rank.recipeKey },
-      h('span', {}, nameOf(rank.recipeKey, rank.recipeKey)), h('b', { class: 'adm-cooking-count' }, String(rank.count))))));
+      named(nameOf(rank.recipeKey, rank.recipeKey)), h('b', { class: 'adm-cooking-count' }, String(rank.count))))));
     replace(body, nav, grid, view.offMenu.length ? offMenu : null, board,
       h('details', { class: 'adm-cooking-version' }, h('summary', {}, t('version')), h('code', {}, view.revision),
         view.commit !== view.revision ? h('p', {}, t('older')) : null));
@@ -672,6 +704,7 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
       // 读取在途时这份计划有写入落定或重读过：读回来的可能比已经知道的旧（比如重开时上一页的在途写入刚好存好了），重读。
       if (plan.changed !== before) { void load(); return; }
       adopt(plan, next);
+      loadNames(next.revision);
       // 默认看计划里正在过的这一周；计划不含本周就看排菜的第一周。
       const current = cookingWeekStart(localDateIso());
       monday = week || next.plan.weeks.find((start) => start === current) || next.plan.weeks[0] || current!;

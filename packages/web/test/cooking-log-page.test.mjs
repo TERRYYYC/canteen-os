@@ -133,6 +133,9 @@ function connect(w, role) {
       return Response.json(outcome.body, { status: outcome.status });
     }
     if (url.pathname === '/cooking-logs' && method === 'GET') return Response.json(w.export());
+    // 团队目录和 06 的同版译文包：用例给了才答（实做页按格子所依据的那一版菜单读它们，只为显示译名）。
+    if (url.pathname === '/catalog' && method === 'GET' && w.catalog) return Response.json(w.catalog(url.searchParams.get('revision')));
+    if (url.pathname === '/translation-packs' && method === 'GET' && w.packs) return Response.json(w.packs(url));
     return Response.json({}, { status: 404 });
   };
 }
@@ -1488,4 +1491,46 @@ test('首笔对账读取失败、列表没补齐，排队的后一笔又被拒�
   await until(() => back.el.querySelector('[data-cooking-undo]'), '重试读到历史记录');
   assert.doesNotMatch(status().textContent, /已经保存/);
   assert.match(status().textContent, /到了保存上限/, '没存下的那一下照旧说明');
+});
+
+test('英乌界面：格子、读屏标签、菜单外的菜和次数榜按 06 的同版译名显示；没有同版译名的照记录显示并标明；身份、计次和导出不变', async () => {
+  // Astra 对 7fc818b 的复验 P2（thread_mxrzrludvw4ebupe，astra-7fc818b/README.md）：英乌界面上这四处都是 Worker 给的中文菜名，
+  // 也没标明未翻译。06 只有 kbA 这一版的译名：kbA 显示译名；kbB 和老菜番茄炒蛋照记录显示，并标明未翻译。
+  const hash = id => (id.replaceAll('-', '') + id.replaceAll('-', '')).slice(0, 64);
+  const fixed = (id, zh) => ({ schemaVersion: '3', name: { zh }, components: [], provenance: { source: 'knowledge', recipeId: id, recipeVersion: 1, snapshotHash: hash(id) } });
+  const curryIn = { en: 'Soup curry', uk: 'Суп-карі', zh: '汤咖喱' };
+  for (const lang of ['en', 'uk', 'zh']) {
+    const w = worker();
+    w.catalog = revision => ({ commit: revision, dishes: { [kbA]: fixed(A, '汤咖喱'), [kbB]: fixed(B, '古法羊腩煲'), [TOMATO]: { schemaVersion: '3', name: { zh: '番茄炒蛋' }, components: [] } },
+      ingredients: {}, techniques: [], suppliers: [], translations: { machine: 1, human: 0, stale: 0 } });
+    w.packs = url => ({ commit: url.searchParams.get('revision'), packs: Object.fromEntries(url.searchParams.getAll('dish').filter(dish => dish === kbA).map(dish =>
+      [dish, { schemaVersion: '1', dishRef: dish, snapshotHash: hash(A), recipeId: A, recipeVersion: 1, entries: [{ path: '/name', source: '汤咖喱', en: 'Soup curry', uk: 'Суп-карі' }] }])) });
+    // 14 日午餐的 kbA、晚餐的 kbB 做过；17 日午餐的 kbA 已不在这版菜单上（菜单外，仍计次）。
+    w.records = [done(...LUNCH_A.slice(0, 2), KEY_A, kbA), done('2026-12-14', 'dinner', KEY_B, kbB), done('2026-12-17', 'lunch', KEY_A, kbA)]; w.blobSha = 'f'.repeat(40);
+    const { el } = await open(w, { lang });
+    await loaded(w, el);
+    const nameOf = cell => cell.parentNode.querySelector('.adm-cooking-name');
+    await until(() => nameOf(box(el, ...LUNCH_A)).textContent === curryIn[lang], `${lang}: 同版译名到了`);
+    const marked = node => node.querySelectorAll('[data-untranslated]').map(x => [x.textContent, x.getAttribute('lang')]).sort();
+    const curry = box(el, ...LUNCH_A), lamb = box(el, '2026-12-14', 'dinner', kbB), tomato = box(el, '2026-12-14', 'lunch', TOMATO);
+    assert.ok(curry.getAttribute('aria-label').startsWith(`${curryIn[lang]} · `), `${lang}: 读屏标签也是这个名字：${curry.getAttribute('aria-label')}`);
+    assert.deepEqual([nameOf(lamb).textContent, nameOf(tomato).textContent], ['古法羊腩煲', '番茄炒蛋'], `${lang}: 没有同版译名的照记录显示`);
+    assert.ok(lamb.getAttribute('aria-label').startsWith('古法羊腩煲 · '));
+    const off = el.querySelector(`[data-off-recipe="${KEY_A}"]`);
+    assert.ok(off && off.textContent.includes(` · ${curryIn[lang]}`), `${lang}: 菜单外的那一行：${off?.textContent}`);
+    const rank = key => el.querySelector(`[data-recipe="${key}"]`).querySelector('span').textContent;
+    assert.deepEqual([rank(KEY_A), rank(KEY_B)], [curryIn[lang], '古法羊腩煲'], `${lang}: 次数榜`);
+    const body = el.querySelector('.adm-cooking-body');
+    assert.deepEqual(marked(body), lang === 'zh' ? [] : [['古法羊腩煲', 'zh-Hans'], ['古法羊腩煲', 'zh-Hans'], ['番茄炒蛋', 'zh-Hans']], `${lang}: 只标明没有译文的那几个`);
+    // 只影响显示：计次、勾选发出的请求和导出都照旧。
+    assert.deepEqual([count(el, KEY_A), count(el, KEY_B)], ['2', '1']);
+    assert.equal(curry.dataset.dish, kbA);
+    box(el, '2026-12-15', 'lunch', kbA).click();
+    await until(() => w.posts.length === 1 && w.records.length === 4, `${lang}: 勾上 15 日的午餐`);
+    assert.deepEqual([w.posts[0].body.date, w.posts[0].body.mealType, w.posts[0].body.dishRef, w.posts[0].body.status], ['2026-12-15', 'lunch', kbA, 'done']);
+    el.querySelector('[data-cooking-export="json"]').click();
+    await until(() => downloads.length === 1, `${lang}: 下载 JSON`);
+    const exported = await downloads[0].text();
+    assert.ok(exported.includes('汤咖喱') && !exported.includes('Soup curry') && !exported.includes('Суп-карі'), `${lang}: 导出照记录的菜名`);
+  }
 });
