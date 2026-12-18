@@ -13,9 +13,15 @@ const dir=await mkdtemp(join(tmpdir(),'plan-add-knowledge-'));after(()=>rm(dir,{
 const entry=join(here,'../src/pages/admin/plan.ts'),bundle=await esbuild.build({stdin:{contents:(await readFile(entry,'utf8'))+`
 export {createTeamMealsApi} from ${JSON.stringify(join(here,'../src/api/team-meals.ts'))};
 export {createKnowledgeApi} from ${JSON.stringify(join(here,'../src/api/knowledge.ts'))};
-export {inspectReloadSafety,createPageReloadCoverage} from ${JSON.stringify(join(here,'../src/view-models/reload-safety.ts'))};`,
+export {inspectReloadSafety,createPageReloadCoverage} from ${JSON.stringify(join(here,'../src/view-models/reload-safety.ts'))};
+export {applyPlanImport} from ${JSON.stringify(join(here,'../src/pages/admin/plan-import.ts'))};`,
  resolveDir:dirname(entry),loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 const file=join(dir,'page.mjs');await writeFile(file,bundle.outputFiles[0].text);
+// The import page's own merge, exposed as team-meals-pages-import.test.mjs exposes it: its source with an export added.
+const importEntry=join(here,'../src/pages/admin/import.ts'),importBundle=await esbuild.build({stdin:{contents:(await readFile(importEntry,'utf8'))+'\nexport { mergePlan };',
+ resolveDir:dirname(importEntry),loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser',loader:{'.css':'empty'},define:{'import.meta.env.VITE_WORKER_URL':'""','import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
+await writeFile(join(dir,'import.mjs'),importBundle.outputFiles[0].text);
+const {mergePlan}=await import(pathToFileURL(join(dir,'import.mjs')));
 
 class Element{
  constructor(tag='',text=''){this.tagName=tag.toUpperCase();this.text=text;this.children=[];this.attrs={};this.listeners={};this.style={};this.value='';this.disabled=false;this.validity={badInput:false};this.parentNode=null;this.classList={add:x=>this.setAttribute('class',`${this.attrs.class??''} ${x}`),remove:x=>this.setAttribute('class',(this.attrs.class??'').split(' ').filter(c=>c!==x).join(' '))};}
@@ -85,7 +91,7 @@ async function setup({knowledge=true,kbRead,review,materialize,teamRead,teamWrit
  const render=page.createPlanRenderer(api,knowledge?()=>kb:undefined),coverage=page.createPageReloadCoverage();
  const flush=async()=>{for(let i=0;i<20;i++)await tick();};
  const mount=async(id='week-a',lang='en',local=false)=>{document.body.replaceChildren();const el=new Element('main');document.body.append(el);await render(el,{lang,planId:id,route:'admin',rest:id,refreshLocalPublication:local?async()=>{}:undefined,setReloadCoverage:coverage.beginRender('admin',`plan/${id}`)},id);await flush();return el;};
- return{page,render,writes,kbWrites,head,mount,flush,fix,archived,cleanup(){api.dispose();document.body.replaceChildren();}};
+ return{page,api,render,writes,kbWrites,head,mount,flush,fix,archived,cleanup(){api.dispose();document.body.replaceChildren();}};
 }
 const groups=el=>focus(el,'add-dish').children.filter(n=>n.tagName==='OPTGROUP').map(g=>[g.attrs.label,g.children.map(o=>o.attrs.value)]);
 
@@ -957,5 +963,87 @@ test('"Keep local draft with new baseline" keeps the swap being checked: its ans
   assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el),save(el).disabled],[KG,'11',false,false]);
   save(el).click();await f.flush();
   assert.deepEqual(mealsOf(f).at(-1)[0],[KG,11]);
+ }finally{f.cleanup();}
+});
+
+// Astra's review of fd975c8 (astra-fd975c8/README.md, P1): pasting an import into the plan already open merges it into the
+// draft and re-sorts the rows (plan-form.ts, connectPlanImport); the swaps still checked stayed by their old row numbers,
+// so a late answer laid the old choice on the row the import had just set (31 servings of the old choice), a late refusal
+// left an "archived" note there, and a row moved by an earlier imported meal lost its choice. A swap follows its row through
+// the import's own row order; a row the import sets ends the swap on it; a refused import leaves the swaps as they were. And
+// whatever else changes a row, a swap is laid only on the row exactly as the cook left it.
+const imports=async(f,meals,live=()=>true)=>f.page.applyPlanImport(f.api,'week-a',base=>{let order=[];const plan=mergePlan(base,meals,'week-a','2026-09-14',new Set(),value=>{order=value;});return {plan,order};},live);
+
+for(const outcome of ['allowed','refused'])
+test(`an import that sets the row whose swap is being checked ends that swap: its late answer (${outcome}) changes nothing and leaves no note`,async()=>{
+ const f=await swapSetup(outcome==='refused'?{archived:new Set([FIXED])}:{});try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','11');await f.flush();
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  assert.equal(await imports(f,[{date:'2026-09-14',mealType:'lunch',dishRef:'soup',plannedServings:31}]),'applied');await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el)],['soup','31',false],'the imported row, and nothing being checked on it');
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el),save(el).disabled],['soup','31',false,false]);
+  assert.equal(/archived|could not be|not changed/i.test(rows(el)[0].textContent),false,'no refusal is shown on the row');
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1),[['soup',31],['stew',12],['soup',null]],'what is sent: the imported row');
+ }finally{f.cleanup();}
+});
+
+for(const order of ['the moved row answered first','the row the import set answered first'])
+test(`an earlier meal imported moves the rows: a swap being checked follows its row and is laid there, the row the import sets loses its own (${order})`,async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  f.holding.add(SAVED);input(el,'dish-1',dishRefOf(SAVED,2),'change');await f.flush();
+  f.holding.add(FIXED);input(el,'dish-2',KG,'change');await f.flush();
+  // A breakfast before every row, and the 16 September lunch set to 31 servings.
+  assert.equal(await imports(f,[{date:'2026-09-14',mealType:'breakfast',dishRef:'stew',plannedServings:5},{date:'2026-09-16',mealType:'lunch',dishRef:'soup',plannedServings:31}]),'applied');await f.flush();
+  assert.deepEqual([focus(el,'dish-2').value,focus(el,'dish-3').value],[dishRefOf(SAVED,2),'soup'],'the moved row shows its pending choice; the row the import set shows the imported dish');
+  assert.ok(checking(rows(el).find(r=>r.attrs['data-meal-index']==='2')),'the checking note moved with its row');
+  for(const id of order.startsWith('the moved')?[SAVED,FIXED]:[FIXED,SAVED]){f.release(id);await f.flush();}
+  assert.deepEqual([checking(el),save(el).disabled],[false,false]);
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1),[['stew',5],['soup',8],[dishRefOf(SAVED,2),12],['soup',31]]);
+ }finally{f.cleanup();}
+});
+
+test('an import that is refused at the last moment leaves the draft and the swaps being checked as they were',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','11');await f.flush();
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  // The page is still live when the import starts and when it merges, and gone when the edit would be made.
+  let calls=0;
+  assert.equal(await imports(f,[{date:'2026-09-14',mealType:'breakfast',dishRef:'stew',plannedServings:5}],()=>++calls<3),'rejected');await f.flush();
+  assert.deepEqual([rows(el).length,focus(el,'dish-0').value,checking(el)],[3,KG,true],'nothing was imported, and the swap is still being checked on its row');
+  f.release(FIXED);await f.flush();
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1)[0],[KG,11]);
+ }finally{f.cleanup();}
+});
+
+test('servings the cook edits on the row while its swap is checked are kept, and the swap is laid on that row',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  input(el,'servings-0','35');await f.flush();
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el)],[KG,'35',false]);
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1)[0],[KG,35]);
+ }finally{f.cleanup();}
+});
+
+test('a row changed by a path that reports it as the same row still ends the swap on it: a swap is laid only on the row exactly as the cook left it',async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','11');await f.flush();
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  // A merge that sets the first row's servings and still says every row kept its place.
+  assert.equal(await f.page.applyPlanImport(f.api,'week-a',base=>({plan:{...base,schemaVersion:'3',meals:base.meals.map((m,i)=>i===0?{...m,plannedServings:31}:m)},order:base.meals.map((_,i)=>i)}),()=>true),'applied');await f.flush();
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el),save(el).disabled],['soup','31',false,false]);
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1)[0],['soup',31]);
  }finally{f.cleanup();}
 });

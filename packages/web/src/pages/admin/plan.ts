@@ -38,6 +38,10 @@ interface AddedSelection {
   submitted?:{generation:number;rows:readonly SelectedRow[]};
 }
 const sameSlot=(a:Slot,b:Slot)=>a.date===b.date&&a.mealType===b.mealType;
+/** Two plan rows with the same content, whatever order their keys were written in. */
+const sameRow=(a:object,b:object)=>{const flat=(row:object)=>JSON.stringify(Object.entries(row).sort(([x],[y])=>x<y?-1:x>y?1:0));return flat(a)===flat(b);};
+/** A newly chosen fixed dish still read for its archive state, with the row exactly as the cook left it. */
+interface Swap { token:number; dishRef:string; row:AnyMenuPlan['meals'][number] }
 function selectedRow(list:AnyMenuPlan['meals'],index:number):SelectedRow {
   const {date,mealType}=list[index]!;
   const position=list.slice(0,index).filter(row=>sameSlot(row,{date,mealType})).length;
@@ -48,9 +52,10 @@ interface Renewal { id?:string; source?:string; code:string; digest?:string }
 interface View { /** The cook picked a day (calendar or date field): the first read of the dish list keeps it. */ dateChosen?:boolean;
   /**
    * Rows whose newly chosen fixed dish is still read for its archive state: the latest choice on each row, by the row's
-   * index now (an earlier row removed moves it up), with the row as it was when chosen.
+   * index now (it follows the row when an earlier row is removed or an import sorts the rows), with the row exactly as the
+   * cook left it (the servings the cook edits since included). The choice is laid only on that row as it is.
    */
-  swaps?:Map<number,{token:number;dishRef:string;from:{date:string;mealType:MealType;dishRef:string}}>;
+  swaps?:Map<number,Swap>;
   /** Add's choice was replaced by the newer version of the same inbox candidate after a refused save. */
   addRenewed?:{from:string;to:string};
   /** The lists could not be read after a refused save, or showed no newer version: the refusal stays, with a re-read. */
@@ -106,9 +111,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
   const touch=(view:View)=>{view.generation=++rawGeneration;};
   const createForm=()=>createPlanForm(api,{remapRows(id,order){
     const view=views.get(id);if(!view)return ()=>{};
-    const previous=view.invalid;
-    view.invalid=new Map(order.flatMap<[number,string]>((old,index)=>previous.has(old)?[[index,previous.get(old)!]]:[]));touch(view);
-    return ()=>{view.invalid=previous;touch(view);};
+    const previous=view.invalid,swaps=view.swaps;
+    view.invalid=new Map(order.flatMap<[number,string]>((old,index)=>previous.has(old)?[[index,previous.get(old)!]]:[]));
+    // A choice still checked follows its row through the import's sort; a row the import sets or adds (-1) has none, so the
+    // check of a row the import set ends there (Astra's review of fd975c8).
+    if(swaps)view.swaps=new Map(order.flatMap<[number,Swap]>((old,index)=>swaps.has(old)?[[index,swaps.get(old)!]]:[]));
+    touch(view);
+    return ()=>{view.invalid=previous;view.swaps=swaps;touch(view);};
   },beginRead(id){
     const view=views.get(id),handle=view&&auxiliary.get(view);
     if(!view||!handle)throw new Error('Plan read owner is not registered');
@@ -581,7 +590,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         if(!isLive()||owner.session.getState().contextId!==captured)return;
         touch(view);
         if(input.validity.badInput){view.invalid.set(index,input.value);paint();return;}
-        try{const invalid=view.invalid.delete(index);owner.servings(index,input.value,captured);if(invalid)paint();}catch{view.invalid.set(index,input.value);paint();}
+        try{const invalid=view.invalid.delete(index);owner.servings(index,input.value,captured);keepSwapRow(index);if(invalid)paint();}catch{view.invalid.set(index,input.value);paint();}
       });
       const remove=action(tr('remove'),()=>{
         if(!isLive()||owner.session.getState().contextId!==captured)return;
@@ -638,7 +647,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         return;
       }
       const token=++swapTokens;
-      (view.swaps??=new Map()).set(index,{token,dishRef,from:{date:row.date,mealType:row.mealType,dishRef:row.dishRef}});touch(view);paint();
+      (view.swaps??=new Map()).set(index,{token,dishRef,row:structuredClone(row)});touch(view);paint();
       const refused=await archiveCheck(dishRef);
       // Where the choice is now: a newer choice on the row, or the row's removal, has ended it.
       const found=[...(view.swaps??new Map())].find(([,swap])=>swap.token===token);
@@ -647,14 +656,20 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       view.swaps!.delete(at);touch(view);
       const now=owner.session.getState();
       // The same draft, even when the page has been painted anew since (a language switch gives the page a new context):
-      // the same editor and sign-in, this plan open, and the row as it was chosen on, whatever its servings now.
+      // the same editor and sign-in, this plan open, and the row exactly as the cook left it. Anything else that changed the
+      // row (an import, another window's plan, a path not foreseen here) ends the choice, quietly: it is not this row any more.
       const current=now.draft?.meals[at];
       const same=owner===form&&auth===api.sessionKey()&&now.identity?.kind==='plan'&&now.identity.id===id&&now.phase!=='closed'
-        &&!!current&&current.date===swap.from.date&&current.mealType===swap.from.mealType&&current.dishRef===swap.from.dishRef;
+        &&!!current&&sameRow(current,swap.row);
       if(!same){repaint();return;}
       if(refused!==undefined)view.swapRefused={index:at,error:refused,generation:now.generation};
       else owner.changeDish(at,dishRef,now.contextId);
       repaint();
+    }
+    /** The row of a pending choice as the cook leaves it: after the cook edits that row's servings, the row as it is now. */
+    function keepSwapRow(index:number):void{
+      const swap=view.swaps?.get(index),meal=owner.session.getState().draft?.meals[index];
+      if(swap&&meal)swap.row=structuredClone(meal);
     }
     const refusalText=(error:unknown)=>{const known=error instanceof KnowledgeError?error:undefined;
       return (known&&contractErrorText(known.code,lang))||known?.said(lang)[0]||known?.message||String(error);};
