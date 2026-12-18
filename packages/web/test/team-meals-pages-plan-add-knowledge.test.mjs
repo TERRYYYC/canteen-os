@@ -972,7 +972,8 @@ test('"Keep local draft with new baseline" keeps the swap being checked: its ans
 // left an "archived" note there, and a row moved by an earlier imported meal lost its choice. A swap follows its row through
 // the import's own row order; a row the import sets ends the swap on it; a refused import leaves the swaps as they were. And
 // whatever else changes a row, a swap is laid only on the row exactly as the cook left it.
-const imports=async(f,meals,live=()=>true)=>f.page.applyPlanImport(f.api,'week-a',base=>{let order=[];const plan=mergePlan(base,meals,'week-a','2026-09-14',new Set(),value=>{order=value;});return {plan,order};},live);
+// As the import page hands its merge over (import.ts): the rows' places before the import, and which rows its lines name.
+const imports=async(f,meals,live=()=>true,clear=new Set())=>f.page.applyPlanImport(f.api,'week-a',base=>{let order=[],named=[];const plan=mergePlan(base,meals,'week-a','2026-09-14',clear,(value,lines)=>{order=value;named=lines;});return {plan,order,named};},live);
 
 for(const outcome of ['allowed','refused'])
 test(`an import that sets the row whose swap is being checked ends that swap: its late answer (${outcome}) changes nothing and leaves no note`,async()=>{
@@ -987,6 +988,24 @@ test(`an import that sets the row whose swap is being checked ends that swap: it
   assert.equal(/archived|could not be|not changed/i.test(rows(el)[0].textContent),false,'no refusal is shown on the row');
   save(el).click();await f.flush();
   assert.deepEqual(mealsOf(f).at(-1),[['soup',31],['stew',12],['soup',null]],'what is sent: the imported row');
+ }finally{f.cleanup();}
+});
+
+// Astra's review of fd975c8 (astra-fd975c8/positions.inc, same-implicit and clear): a line naming a row's own dish with no
+// count keeps the row's place, so the servings typed on it stay (mergePlan); the row is still named by the import, and the
+// import is the newer choice there. Not the place alone, nor the row's content: the import says which rows it names.
+for(const count of ['no count','the count cleared'])
+test(`an import line naming the row being checked with the dish it holds (${count}) ends that swap: the import is the newer choice`,async()=>{
+ const f=await swapSetup();try{
+  const el=await f.mount('week-a','en',true);
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  assert.equal(await imports(f,[{date:'2026-09-14',mealType:'lunch',dishRef:'soup'}],undefined,new Set(count==='no count'?[]:[0])),'applied');await f.flush();
+  const servings=count==='no count'?'8':'';
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el)],['soup',servings,false],'the row the import names, and nothing being checked on it');
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el),save(el).disabled],['soup',servings,false,false]);
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1)[0],['soup',count==='no count'?8:null],'what is sent: the row as the import names it');
  }finally{f.cleanup();}
 });
 

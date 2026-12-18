@@ -109,13 +109,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
   let repaint:()=>void=()=>{};
   let cleanup:()=>void=()=>{}, renderSequence=0,rawGeneration=0;
   const touch=(view:View)=>{view.generation=++rawGeneration;};
-  const createForm=()=>createPlanForm(api,{remapRows(id,order){
+  const createForm=()=>createPlanForm(api,{remapRows(id,order,named){
     const view=views.get(id);if(!view)return ()=>{};
     const previous=view.invalid,swaps=view.swaps;
     view.invalid=new Map(order.flatMap<[number,string]>((old,index)=>previous.has(old)?[[index,previous.get(old)!]]:[]));
-    // A choice still checked follows its row through the import's sort; a row the import sets or adds (-1) has none, so the
-    // check of a row the import set ends there (Astra's review of fd975c8).
-    if(swaps)view.swaps=new Map(order.flatMap<[number,Swap]>((old,index)=>swaps.has(old)?[[index,swaps.get(old)!]]:[]));
+    // A choice still checked follows its row through the import's sort. A row an import line names takes the import's dish,
+    // the newer choice, so its check ends there, even when the row keeps its place and its content (Astra's review of fd975c8).
+    if(swaps)view.swaps=new Map(order.flatMap<[number,Swap]>((old,index)=>!named?.[index]&&swaps.has(old)?[[index,swaps.get(old)!]]:[]));
     touch(view);
     return ()=>{view.invalid=previous;view.swaps=swaps;touch(view);};
   },beginRead(id){

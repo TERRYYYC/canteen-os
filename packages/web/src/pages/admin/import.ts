@@ -541,12 +541,15 @@ function effective(line: ParsedLine, edit: LineEdit | undefined, catalog: TeamCa
   return { ...base, status: off >= 7 ? "next-week" : "ok", dishRef, importable: servingsValid };
 }
 
-/** Whole v3 draft: first matching date/meal/dish receives supplied counts or explicit clear; untouched true values survive. */
-function mergePlan(base: AnyMenuPlan | null, meals: MenuPlanMealV3[], planId: string, weekStart: string, clearServings: ReadonlySet<number> = new Set(), mapRows?: (order:number[])=>void): MenuPlanV3 {
+/** Whole v3 draft: first matching date/meal/dish receives supplied counts or explicit clear; untouched true values survive.
+ * mapRows gets, for each row of the result, its place before the import (-1: none) and whether an import line names it.
+ * A row named with no count keeps its place (its typed servings stay), so the place alone does not say it was named. */
+function mergePlan(base: AnyMenuPlan | null, meals: MenuPlanMealV3[], planId: string, weekStart: string, clearServings: ReadonlySet<number> = new Set(), mapRows?: (order:number[],named:boolean[])=>void): MenuPlanV3 {
   const plan: MenuPlanV3 = base ? { ...structuredClone(base), schemaVersion: "3" } : { schemaVersion: "3", meals: [] };
   const list = Array.isArray(plan.meals) ? [...plan.meals] : [];
   // Transient original positions follow the stable sort; no IDs enter the plan JSON.
   const positions = new Map(list.map((meal,index)=>[meal,index]));
+  const named = new Set<(typeof list)[number]>();
   for (const [index, incoming] of meals.entries()) {
     const m = structuredClone(incoming);
     // Unknown input preserves an existing true count unless the preview explicitly cleared it.
@@ -558,10 +561,11 @@ function mergePlan(base: AnyMenuPlan | null, meals: MenuPlanMealV3[], planId: st
       const old=positions.get(list[i]!);
       if(old!==undefined&&m.plannedServings===undefined&&!clearServings.has(index))positions.set(merged,old);
       list[i] = merged;
-    } else list.push(m);
+      named.add(merged);
+    } else { list.push(m); named.add(m); }
   }
   list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : MEAL_ORDER[a.mealType] - MEAL_ORDER[b.mealType]));
-  mapRows?.(list.map(meal=>positions.get(meal)??-1));
+  mapRows?.(list.map(meal=>positions.get(meal)??-1),list.map(meal=>named.has(meal)));
   plan.meals = list;
   const maxDate = list.reduce((acc, m) => (m.date > acc ? m.date : acc), addDaysIso(weekStart, 6));
   const start = plan.dateRange?.start && plan.dateRange.start < weekStart ? plan.dateRange.start : weekStart;
@@ -1043,9 +1047,9 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string, api: T
     try {
       const current=()=>live()&&inputTicket===owner.inputGeneration;
       const apply=()=>applyPlanImport(api,planId,base=>{
-        let order:number[]=[];
-        const plan=mergePlan(base,meals,planId,weekStart,clearServings,value=>{order=value;});
-        return {plan,order};
+        let order:number[]=[],named:boolean[]=[];
+        const plan=mergePlan(base,meals,planId,weekStart,clearServings,(value,lines)=>{order=value;named=lines;});
+        return {plan,order,named};
       },current);
       let result=apply();
       if(result==='absent'){

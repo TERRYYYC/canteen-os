@@ -41,7 +41,7 @@ export function planHints(plan: AnyMenuPlan): PlanHints {
   return { dishes, different: byDish.size, repeated, turns };
 }
 
-export function createPlanForm(api: TeamMealsApi, options: { beginRead?(id: string): { finish(failed: boolean): void }; remapRows?(id:string,order:number[]):()=>void } = {}) {
+export function createPlanForm(api: TeamMealsApi, options: { beginRead?(id: string): { finish(failed: boolean): void }; remapRows?(id:string,order:number[],named?:readonly boolean[]):()=>void } = {}) {
   async function read<T>(id: string, request: () => Promise<T>): Promise<T> {
     const operation = options.beginRead?.(id);
     try { const value = await request(); operation?.finish(false); return value; }
@@ -60,7 +60,7 @@ export function createPlanForm(api: TeamMealsApi, options: { beginRead?(id: stri
     session.open({kind:'plan',id},{schemaVersion:'3',meals:[]},null);
     const state=session.getState();
     if(!live()||state.phase==='closed'||state.identity?.id!==id||!state.draft)return 'rejected';
-    const {plan,order}=merge(state.draft),restore=options.remapRows?.(id,order);
+    const {plan,order,named}=merge(state.draft),restore=options.remapRows?.(id,order,named);
     let accepted=false;
     try{accepted=live()&&session.edit(plan,state.contextId);return accepted?'applied':'rejected';}
     finally{if(!accepted)restore?.();}

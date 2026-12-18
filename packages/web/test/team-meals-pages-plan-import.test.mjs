@@ -100,3 +100,9 @@ test('same ID through a different real API instance cannot read or edit the firs
 // Additional adapter boundary probe: actual C1 edit refuses an invalidated context;
 // the injected page raw-remap hook must restore its old map. Main cases above use both real renderers.
 test('a C1-refused edit rolls back the page raw remap and leaves the document intact',async()=>{const f=await setup();try{let rawMap=new Map([[0,raw]]),before=rawMap;const form=f.page.createPlanForm(f.api,{remapRows(){rawMap=new Map();form.session.invalidate();return()=>{rawMap=before;};}});await form.load('week-a');form.servings(0,'11');const result=f.page.applyPlanImport(f.api,'week-a',base=>({plan:{...base,meals:[...base.meals,{date:D(2),mealType:'lunch',dishRef:'soup'}]},order:[0,1,2,-1]}),()=>true);assert.equal(result,'rejected');assert.equal(rawMap,before);await form.load('week-a');assert.equal(form.session.getState().draft.meals[0].plannedServings,11);assert.equal(form.session.getState().draft.meals.length,3);assert.equal(f.writes.length,0);}finally{await f.cleanup();}});
+// Astra's review of fd975c8 (astra-fd975c8/README.md, 修订与验收): a line naming a row's own dish with no count keeps that
+// row's place, so the place alone cannot tell which rows an import names. The real import page says it with the order.
+test('the import page tells the open plan which rows its lines name, a row kept in place included',async()=>{const f=await setup();try{const seen=[];const form=f.page.createPlanForm(f.api,{remapRows(id,order,named){seen.push({id,order,named});return()=>{};}});await form.load('week-a');
+ // The first row (lunch on D(1), soup) named with no count; a new lunch on D(2); the two other rows not named.
+ const el=await f.importPage(`${L(1)}\n${L(2)}`);f.submit(el);await f.flush();
+ assert.deepEqual(seen,[{id:'week-a',order:[0,-1,1,2],named:[true,true,false,false]}]);assert.equal(f.writes.length,0);}finally{await f.cleanup();}});
