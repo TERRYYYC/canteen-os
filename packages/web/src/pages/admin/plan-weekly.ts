@@ -19,6 +19,7 @@ import {KnowledgeError,type I18n} from '../../api/knowledge';
 import {contractErrorText} from '../../admin/kit';
 import {h} from '../../dom';
 import {pick,type Lang} from '../../i18n';
+import {markContent} from '../content-language';
 import {displayDate} from '../../display-date';
 import {action,text} from '../team-ui';
 import {readKitchenCatalog,readVersionJudgment,type VersionJudgment} from './weekly-catalog';
@@ -60,6 +61,13 @@ export interface WeeklyHost {
   repaint():void;
   /** Closes the panel; `added` rows went into the draft. */
   close(added?:number):void;
+  /**
+   * Names in the reader's language (ADR-0013 §3; Astra's review of 7fc818b, P2): a planned dish's same-version name (06),
+   * and the machine title of exactly one recipe version, from the saved-recipe list the plan page reads. Undefined when
+   * none is known; then the recorded name is shown, marked. Display only.
+   */
+  dishName(dishRef:string):I18n|undefined;
+  recipeTitle(recipeId:string,version:number):I18n|undefined;
 }
 interface Failure {key:string;version:number;title:I18n;error:unknown}
 interface Changed {key:string;title:I18n;reason:WeeklyChangeReason|'basis';existing:boolean}
@@ -693,8 +701,13 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   const gapText=(role:WeeklyRole)=>({meat:L('缺荤菜','No meat dish','Бракує м’ясної страви'),vegetable:L('缺素菜','No vegetable dish','Бракує овочевої страви'),
     any:L('缺一道菜（荤素不限）','No dish of any kind','Бракує страви (будь-якої)'),soup:L('缺汤','No soup','Бракує супу')})[role];
   const nameOf=(title:I18n|undefined,fallback:string)=>pick(title,lang)||title?.zh||title?.en||title?.uk||fallback;
-  const catalog=host.catalog();
-  const itemName=(item:WeeklyItem)=>item.candidate?nameOf(item.candidate.title,item.key):nameOf(catalog?.dishes[item.row?.dishRef??'']?.name,item.row?.dishRef??item.key);
+  // A suggestion is named by the machine title of exactly its version, a planned dish by its same-version name; the recorded
+  // name otherwise. A recipe known only by its key (a change, a failure) is named at the version given, or the one in the pool.
+  const titleAt=(key:string,title:I18n,version?:number)=>{const c=state.pool?.find(x=>x.key===key);return nameOf((c?host.recipeTitle(c.recipeId,version??c.version):undefined)??title,key);};
+  const candidateName=(c:WeeklyCandidate)=>nameOf(host.recipeTitle(c.recipeId,c.version)??c.title,c.key);
+  const itemName=(item:WeeklyItem)=>item.candidate?candidateName(item.candidate):nameOf(item.row?host.dishName(item.row.dishRef):undefined,item.row?.dishRef??item.key);
+  /** A name as shown: recorded Chinese on an English or Ukrainian page is marked; the text is never changed. */
+  const named=(name:string,tag:'span'|'b'='span')=>markContent(h(tag,{},name),name,lang);
   const where=(slot:{date:string;mealType:MealType})=>`${displayDate(slot.date,lang,{weekday:true})} · ${text(lang,slot.mealType)}`;
   const workerWords=(error:unknown)=>{
     const known=error instanceof KnowledgeError?error:undefined;
@@ -963,7 +976,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     const tools=h('span',{class:'tm-weekly-tools'},h('small',{class:'tm-weekly-source'},source));
     const li=h('li',{class:`tm-weekly-item ${item.source}`,'data-weekly-item':item.role,'data-weekly-key':item.key,'data-weekly-source':item.source},
       h('span',{class:'tm-weekly-role'},roleName(item.role)),
-      h('span',{class:'tm-weekly-name'},h('b',{},name),item.candidate?h('small',{},`v${item.candidate.version}`):null),
+      h('span',{class:'tm-weekly-name'},named(name,'b'),item.candidate?h('small',{},`v${item.candidate.version}`):null),
       tools);
     if(item.source==='existing'||!item.candidate)return li;
     const lock=act(locked?L('已锁定','Locked','Закріплено'):L('锁定','Lock','Закріпити'),()=>{
@@ -1005,7 +1018,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
         h('small',{},L(`本餐有 ${blocked.length} 道已排菜没通过固定快照核验，保留但不计入菜位：`,
           `${blocked.length} planned ${blocked.length===1?'dish did':'dishes did'} not pass the fixed-snapshot check; kept, but not counted in a place:`,
           `Тут страв, що не пройшли перевірку зафіксованого знімка: ${blocked.length}; залишаються, але місце не займають:`)),
-        h('ul',{},...blocked.map(item=>h('li',{},`${itemName(item)} v${item.row!.version} · ${why(item)}`)))):null,
+        h('ul',{},...blocked.map(item=>h('li',{},named(itemName(item)),` v${item.row!.version} · ${why(item)}`)))):null,
     ];
   }
   function notes(result:WeeklyResult):HTMLElement[] {
@@ -1029,12 +1042,12 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
         h('ul',{},...mine.map(entry=>{
           const refusal=entry.reason==='unfixable'?state.unfixable.get(idOf(entry.candidate.key,entry.candidate.version)):undefined;
           const why=entry.reason!=='unfixable'?reasonText(entry.reason):refusal!==undefined?workerWords(refusal):L('没有食材行','no ingredient rows','немає рядків продуктів');
-          return h('li',{'data-weekly-reason':entry.reason},`${nameOf(entry.candidate.title,entry.candidate.key)} v${entry.candidate.version} · ${why}`);
+          return h('li',{'data-weekly-reason':entry.reason},named(candidateName(entry.candidate)),` v${entry.candidate.version} · ${why}`);
         }))));
     }
     if(result.alreadyPlanned.length)list.push(h('p',{class:'tm-plan-note'},L(`计划里已有 ${result.alreadyPlanned.length} 道，不再重复建议。`,`${result.alreadyPlanned.length} ${result.alreadyPlanned.length===1?'is':'are'} already in this plan and not suggested again.`,`Уже в плані: ${result.alreadyPlanned.length}; повторно не пропонуємо.`)));
     if(result.planRepeats.length)list.push(h('p',{class:'tm-plan-note'},L('计划里原有重复的菜，保持不动：','This plan already repeats, left as is: ','У плані вже повторюються (без змін): '),
-      result.planRepeats.map(repeat=>`${itemName({role:'extra',source:'existing',key:repeat.key,row:repeat.rows[0]})} ×${repeat.rows.length}`).join(L('、',', ',', '))));
+      ...result.planRepeats.flatMap((repeat,index)=>[...(index?[L('、',', ',', ')]:[]),named(itemName({role:'extra',source:'existing',key:repeat.key,row:repeat.rows[0]})),` ×${repeat.rows.length}`])));
     if(state.exclude.length){
       // A draw still under way is set aside here, and the dishes it took from this week are not turned down again by the next change: they are let back.
       const restore=act(L('恢复','Restore','Повернути'),()=>{
@@ -1053,13 +1066,15 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
   /** A lock that cannot stay, with what the cook can do: unlock it, or lock what the library has now. */
   function conflictBlock(conflict:WeeklyConflict):HTMLElement {
     const candidate=state.pool?.find(c=>c.key===conflict.pin.key);
-    const name=candidate?nameOf(candidate.title,conflict.pin.key):conflict.kind==='lock-repeat'?itemName({role:'extra',source:'existing',key:conflict.pin.key,row:conflict.rows[0]}):conflict.pin.key;
-    const words=conflict.kind==='lock-repeat'?L(`锁定的「${name}」已排在 ${conflict.rows.map(where).join('、')}，没有再放进建议。`,`Locked “${name}” is already planned on ${conflict.rows.map(where).join(', ')}; it was not added again.`,`Закріплена «${name}» уже є в плані (${conflict.rows.map(where).join(', ')}); повторно не додано.`)
-      :conflict.kind==='lock-duplicate'?L(`「${name}」锁定了两次，只保留 ${where(conflict.first)}。`,`“${name}” is locked twice; only ${where(conflict.first)} is kept.`,`«${name}» закріплено двічі; залишено лише ${where(conflict.first)}.`)
-      :conflict.kind==='lock-no-room'?L(`锁定的「${name}」在 ${where(conflict.pin)} 没有空位，这道菜先不排。`,`Locked “${name}” has no free place on ${where(conflict.pin)}; it is held back.`,`Для закріпленої «${name}» немає місця: ${where(conflict.pin)}; страву поки не додано.`)
-      :conflict.kind==='lock-version'?L(`锁定的「${name}」是 v${conflict.pin.version}，菜谱库现在是 v${conflict.current}；没有自动换版，这道菜先不排。`,`Locked “${name}” is v${conflict.pin.version}; the library now has v${conflict.current}. It was not switched and is held back.`,`Закріплена «${name}» — v${conflict.pin.version}, у бібліотеці вже v${conflict.current}. Версію не замінено, страву поки не додано.`)
-      :conflict.kind==='lock-judgment'?L(`锁定的「${name}」这一版的判断变了；这道菜先不排。`,`The judgment of locked “${name}” changed for this version; it is held back.`,`Оцінка закріпленої «${name}» для цієї версії змінилася; страву поки не додано.`)
-      :L(`锁定的「${name}」现在不能用：${reasonText(conflict.reason)}。`,`Locked “${name}” cannot be used now: ${reasonText(conflict.reason)}.`,`Закріплену «${name}» зараз не можна використати: ${reasonText(conflict.reason)}.`);
+    const name=candidate?candidateName(candidate):conflict.kind==='lock-repeat'?itemName({role:'extra',source:'existing',key:conflict.pin.key,row:conflict.rows[0]}):conflict.pin.key;
+    // The sentence is written around a mark where the name goes, so the name can be its own node, marked when still recorded Chinese.
+    const NAME='\u0000';
+    const words=conflict.kind==='lock-repeat'?L(`锁定的「${NAME}」已排在 ${conflict.rows.map(where).join('、')}，没有再放进建议。`,`Locked “${NAME}” is already planned on ${conflict.rows.map(where).join(', ')}; it was not added again.`,`Закріплена «${NAME}» уже є в плані (${conflict.rows.map(where).join(', ')}); повторно не додано.`)
+      :conflict.kind==='lock-duplicate'?L(`「${NAME}」锁定了两次，只保留 ${where(conflict.first)}。`,`“${NAME}” is locked twice; only ${where(conflict.first)} is kept.`,`«${NAME}» закріплено двічі; залишено лише ${where(conflict.first)}.`)
+      :conflict.kind==='lock-no-room'?L(`锁定的「${NAME}」在 ${where(conflict.pin)} 没有空位，这道菜先不排。`,`Locked “${NAME}” has no free place on ${where(conflict.pin)}; it is held back.`,`Для закріпленої «${NAME}» немає місця: ${where(conflict.pin)}; страву поки не додано.`)
+      :conflict.kind==='lock-version'?L(`锁定的「${NAME}」是 v${conflict.pin.version}，菜谱库现在是 v${conflict.current}；没有自动换版，这道菜先不排。`,`Locked “${NAME}” is v${conflict.pin.version}; the library now has v${conflict.current}. It was not switched and is held back.`,`Закріплена «${NAME}» — v${conflict.pin.version}, у бібліотеці вже v${conflict.current}. Версію не замінено, страву поки не додано.`)
+      :conflict.kind==='lock-judgment'?L(`锁定的「${NAME}」这一版的判断变了；这道菜先不排。`,`The judgment of locked “${NAME}” changed for this version; it is held back.`,`Оцінка закріпленої «${NAME}» для цієї версії змінилася; страву поки не додано.`)
+      :L(`锁定的「${NAME}」现在不能用：${reasonText(conflict.reason)}。`,`Locked “${NAME}” cannot be used now: ${reasonText(conflict.reason)}.`,`Закріплену «${NAME}» зараз не можна використати: ${reasonText(conflict.reason)}.`);
     const same=(pin:WeeklyPin)=>pin.key===conflict.pin.key&&pin.date===conflict.pin.date&&pin.mealType===conflict.pin.mealType;
     const unlock=act(L('解锁','Unlock','Відкріпити'),()=>{if(!host.live()||busy)return;state.locks=state.locks.filter(pin=>!same(pin));state.keep=pinsOf(state.result);refresh(host,state);again();host.repaint();});
     unlock.setAttribute('data-weekly-unlock',conflict.pin.key);unlock.disabled=busy;
@@ -1070,7 +1085,8 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
       state.keep=pinsOf(state.result);refresh(host,state);again();host.repaint();
     }):null;
     if(relock){relock.setAttribute('data-weekly-relock',conflict.pin.key);relock.disabled=busy;}
-    return h('div',{class:'tm-error',role:'alert','data-weekly-conflict':conflict.kind},h('p',{},words),h('div',{class:'tm-weekly-actions'},unlock,relock));
+    const [before,after]=words.split(NAME);
+    return h('div',{class:'tm-error',role:'alert','data-weekly-conflict':conflict.kind},h('p',{},before,after===undefined?null:named(name),after),h('div',{class:'tm-weekly-actions'},unlock,relock));
   }
   function changedBlock(changed:Changed[]):HTMLElement {
     const reason=(c:Changed)=>({gone:L('已不在菜谱库','no longer in the library','немає в бібліотеці'),version:L('有了新版本','has a new version','має нову версію'),
@@ -1079,7 +1095,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     return h('div',{class:'tm-error',role:'alert','data-weekly-result':'','data-weekly-changed':String(changed.length)},
       h('p',{},L('预览后有变化，计划没变；建议已按最新情况重排，请核对后再采用。','Things changed after the preview and the plan is unchanged; the suggestion was redrawn. Check it, then adopt again.','Після перегляду щось змінилося, план не змінено; пропозицію перераховано. Перевірте й додайте ще раз.')),
       h('ul',{},...changed.map(c=>h('li',{'data-weekly-change':c.reason,...(c.existing?{'data-weekly-change-existing':''}:{})},
-        `${c.existing?L('已排的','planned ','заплановане '):''}${c.key?nameOf(c.title,c.key):''}${c.key?'：':''}${reason(c)}`))));
+        c.existing?L('已排的','planned ','заплановане '):'',c.key?named(titleAt(c.key,c.title)):'',c.key?'：':'',reason(c)))));
   }
   function failuresBlock(failures:Failure[]):HTMLElement {
     const unknown=failures.filter(f=>uncertain(f.error)),refused=failures.filter(f=>!uncertain(f.error));
@@ -1093,7 +1109,7 @@ export function renderWeekly(host:WeeklyHost,state:WeeklyState,days:readonly str
     replace.setAttribute('data-focus','weekly-replace-failed');replace.disabled=busy||!refused.length;
     return h('div',{class:'tm-error tm-weekly-failures',role:'alert','data-weekly-result':''},
       h('p',{},L(`${failures.length} 道菜没能排进菜单，计划没变。`,`${failures.length} ${failures.length===1?'dish':'dishes'} could not be put on a menu; the plan is unchanged.`,`Не вдалося додати в меню страв: ${failures.length}; план не змінено.`)),
-      h('ul',{},...failures.map(f=>h('li',{},`${nameOf(f.title,f.key)}：${uncertain(f.error)?L('结果还没确认','result not confirmed yet','результат ще не підтверджено'):workerWords(f.error)}`))),
+      h('ul',{},...failures.map(f=>h('li',{},named(titleAt(f.key,f.title,f.version)),`：${uncertain(f.error)?L('结果还没确认','result not confirmed yet','результат ще не підтверджено'):workerWords(f.error)}`))),
       unknown.length?h('p',{},L('再点「采用」会用原来的请求确认，不会重复写。','Adopt again to check with the original request; nothing is written twice.','Натисніть «Додати» ще раз, щоб перевірити тим самим запитом; нічого не запишеться двічі.')):null,
       refused.length?replace:null);
   }

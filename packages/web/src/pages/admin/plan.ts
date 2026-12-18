@@ -408,6 +408,10 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         live:isLive,
         repaint:()=>repaint(),
         close:added=>{view.weeklyOpen=false;view.weekly=undefined;if(added)view.weeklyNotice=added;repaint();},
+        // Names in the reader's language, as the plan above shows them (ADR-0013 §3): a planned dish's same-version name, and
+        // the machine title of exactly one recipe version from the saved-recipe list this page reads for Add.
+        dishName:ref=>{const dish=catalog&&Object.hasOwn(catalog.dishes,ref)?catalog.dishes[ref]:undefined;return dish?catalogNames.name(ref,dish)??dish.name:undefined;},
+        recipeTitle:(id,version)=>(choices?.auth===api.sessionKey()?choices:undefined)?.recipes.find(recipe=>recipe.id===id&&recipe.version===version)?.title,
       };
     }
     /**

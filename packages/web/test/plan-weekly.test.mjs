@@ -67,7 +67,7 @@ const SNAPSHOT_CHANGED=words('snapshot_changed','这一版要固定的内容和�
 let serial=0;
 
 /** A controlled week: plan week-2026-51 (or another id), one fixed knowledge dish on Monday, a paged recipe list. */
-async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2026-12-20'},meals,recipes=fixture.recipes,materialize,check,eligibility,teamRead,pageSize=15,incomplete=false}={}){
+async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2026-12-20'},meals,recipes=fixture.recipes,materialize,check,eligibility,teamRead,pageSize=15,incomplete=false,packs}={}){
  globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:`#/admin/plan/${planId}`};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
@@ -78,7 +78,7 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
  let deps='0';
  const snap=(id,version)=>`${id.replaceAll('-','')}${String(version).padStart(16,'0')}${deps.padStart(16,'0')}`;
  const fixedDish=(id,version,name,hash=snap(id,version))=>({schemaVersion:'3',name,components:[],provenance:{source:'knowledge',recipeId:id,recipeVersion:version,snapshotHash:hash}});
- const head={commit:A,dishes:{[dishRefOf(MEAT05.id,1)]:fixedDish(MEAT05.id,1,MEAT05.title),'tomato-egg-stir-fry':{schemaVersion:'3',name:{zh:'番茄炒蛋',en:'Tomato and egg'},components:[]}}};
+ const head={commit:A,dishes:{[dishRefOf(MEAT05.id,1)]:fixedDish(MEAT05.id,1,(recipes.find(r=>r.id===MEAT05.id)??MEAT05).title),'tomato-egg-stir-fry':{schemaVersion:'3',name:{zh:'番茄炒蛋',en:'Tomato and egg'},components:[]}}};
  let saved={content:{schemaVersion:'3',name:{zh:'本周'},dateRange,meals:meals??[{date:dateRange.start,mealType:'lunch',dishRef:dishRefOf(MEAT05.id,1)}]},commit:A,blobSha:'before'};
  let commits=0;const nextCommit=()=>(++commits).toString(16).padStart(40,'c');
  // The Worker's rule: a version fixed before is answered unchanged with its original snapshot; a new one is fixed now.
@@ -91,6 +91,10 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
  const teamFetch=async(url,init)=>{const u=new URL(url);
   if(init.method==='POST'){const body=JSON.parse(init.body);teamWrites.push({path:u.pathname,body});const commit=nextCommit();saved={content:body,commit,blobSha:`after-${commit}`};head.commit=commit;return Response.json({ok:true,commit,blobSha:saved.blobSha,unchanged:false,warnings:[]});}
   if(teamRead){const response=await teamRead(u);if(response)return response;}
+  // 06's same-version packs: a name for each fixed knowledge dish the case names, keyed to that dish's own snapshot.
+  if(u.pathname==='/translation-packs'&&packs)return Response.json({commit:u.searchParams.get('revision'),packs:Object.fromEntries(u.searchParams.getAll('dish').flatMap(ref=>{
+   const dish=head.dishes[ref],named=dish?.provenance&&packs(ref,dish);
+   return named?[[ref,{schemaVersion:'1',dishRef:ref,snapshotHash:dish.provenance.snapshotHash,recipeId:dish.provenance.recipeId,recipeVersion:dish.provenance.recipeVersion,entries:[{path:'/name',source:dish.name.zh,...named}]}]]:[];}))});
   if(u.pathname==='/catalog')return Response.json({commit:u.searchParams.get('revision')??head.commit,dishes:{...head.dishes},ingredients:{},techniques:[],suppliers:[],translations:{machine:0,human:0,stale:0}});
   return Response.json(structuredClone(saved));};
  const kbFetch=async(url,init={})=>{const u=new URL(url),method=init.method??'GET';
@@ -98,7 +102,9 @@ async function setup({planId='week-2026-51',dateRange={start:'2026-12-14',end:'2
    kbReads.push(u.pathname+u.search);
    // The service may return fewer than asked: the page must follow every cursor.
    const page=list=>{const start=Number(u.searchParams.get('cursor')?.slice(1)??0);return {list:list.slice(start,start+pageSize),nextCursor:start+pageSize<list.length?`p${start+pageSize}`:null};};
-   if(u.pathname==='/knowledge/recipes'){const {list,nextCursor}=page(recipes);return Response.json({items:list.map(r=>({id:r.id,title:r.title,tags:[],version:r.version,updatedAt:'2026-12-13T00:00:00.000Z'})),nextCursor});}
+   if(u.pathname==='/knowledge/recipes'){const {list,nextCursor}=page(recipes);return Response.json({items:list.map(r=>({id:r.id,title:r.title,tags:[],version:r.listedVersion??r.version,updatedAt:'2026-12-13T00:00:00.000Z',
+    // As the Worker asks for them (translations=1): the KB's machine title of the version listed, beside the document.
+    ...(r.machine?{translations:{title:{en:{text:r.machine.en,origin:'machine'},uk:{text:r.machine.uk,origin:'machine'}}}}:{})})),nextCursor});}
    if(u.pathname==='/knowledge/kitchen/catalog'){const {list,nextCursor}=page([...recipes].sort((a,b)=>a.id<b.id?-1:1));return Response.json({items:list.map(r=>catalogItem(r,{incomplete})),nextCursor});}
    const checked=/^\/knowledge-materializations\/recipes\/([0-9a-f-]{36})\/versions\/(\d+)$/.exec(u.pathname);
    if(checked){
@@ -2227,5 +2233,66 @@ test('Astra 十三审复验 (her walk over the pairs): recheck all previously re
   const writes=[f.teamWrites.length,f.kbWrites.length];
   t.diagnostic(JSON.stringify({seed,absent:absent.length,shared:both.length,ran,writes,failures}));
   assert.equal(ran,absent.length*both.length*2);assert.deepEqual(writes,[0,0]);assert.equal(failures.length,0,'returned dish in the newly displayed menu');
+ }finally{f.cleanup();}
+});
+
+// Astra's review of 7fc818b, P2 (thread_mxrzrludvw4ebupe, verification/2026-12-14/kitchen/10-kitchen-integration/astra-7fc818b/README.md):
+// in English and Ukrainian the panel showed 05's recorded titles and the catalog's recorded names, unmarked, while the plan
+// above it showed translations. A suggestion is named by the machine title of exactly its version; a planned dish by its
+// same-version name (06). Anything else is shown as recorded and marked. Display only: keys, versions and the draw stay.
+test('in English and Ukrainian the weekly panel names a suggestion by the machine title of exactly its version and a planned dish by its same-version name; anything else is shown as recorded and marked',async()=>{
+ const tag=r=>r.id.slice(-6),HAN=/\p{Script=Han}/u;
+ // Recorded titles in Chinese only, as 05 lists them; the KB's machine titles beside the listed version, one recipe listed at another.
+ const served=other=>fixture.recipes.map(r=>({...r,title:{zh:r.title.zh},machine:{en:`Machine dish ${tag(r)}`,uk:`Машинна страва ${tag(r)}`},...(r.id===other?{listedVersion:r.version+1}:{})}));
+ const packs=(ref,dish)=>({en:`Fixed dish ${dish.provenance.recipeId.slice(-6)}`,uk:`Зафіксована страва ${dish.provenance.recipeId.slice(-6)}`});
+ const nameIn=row=>walk(row).find(x=>x.attrs.class==='tm-weekly-name').children[0];
+ const marked=n=>walk(n).filter(x=>x.attrs['data-untranslated']!==undefined);
+ for(const lang of ['en','uk']){
+  const machine=r=>lang==='en'?`Machine dish ${tag(r)}`:`Машинна страва ${tag(r)}`,fixed=lang==='en'?`Fixed dish ${tag(MEAT05)}`:`Зафіксована страва ${tag(MEAT05)}`;
+  let first,keys;
+  {const f=await setup({recipes:served(),packs});try{
+   const el=await f.mount(lang);await openWeekly(f,el);await generate(f,el);
+   const rows=all(el,'data-weekly-key');keys=rows.map(row=>row.attrs['data-weekly-key']);
+   assert.equal(rows.length,20,lang);
+   for(const row of rows){
+    const key=row.attrs['data-weekly-key'],r=f.recipes.find(x=>recipeKey(x.id)===key),existing=row.attrs['data-weekly-source']==='existing';
+    assert.equal(nameIn(row).textContent,existing?fixed:machine(r),`${lang}: ${key}`);
+    const lock=by(row,'data-weekly-lock',key);
+    if(lock)assert.ok(lock.attrs['aria-label'].endsWith(`: ${machine(r)}`),`${lang}: the lock says which dish (${lock.attrs['aria-label']})`);
+   }
+   const excluded=all(el,'data-weekly-reason');
+   assert.ok(excluded.length>0&&excluded.every(li=>!HAN.test(li.textContent)),`${lang}: dishes not used are named too: ${excluded.map(li=>li.textContent).join(' | ')}`);
+   assert.deepEqual(marked(panel(el)).map(x=>x.textContent),[],`${lang}: nothing is marked when every name has its translation`);
+   first=rows.find(row=>row.attrs['data-weekly-source']==='suggested').attrs['data-weekly-key'];
+  }finally{f.cleanup();}}
+  // The same week, with the first suggestion's recipe listed at another version than 05's, and no pack for Monday's dish.
+  {const other=fixture.recipes.find(r=>recipeKey(r.id)===first),f=await setup({recipes:served(other.id)});try{
+   const el=await f.mount(lang);await openWeekly(f,el);await generate(f,el);
+   assert.deepEqual(all(el,'data-weekly-key').map(row=>row.attrs['data-weekly-key']),keys,`${lang}: the same week is drawn`);
+   const name=nameIn(by(el,'data-weekly-key',first));
+   assert.deepEqual([name.textContent,name.attrs['data-untranslated'],name.attrs.lang],[other.title.zh,'','zh-Hans'],`${lang}: a machine title of another version is not used`);
+   const monday=nameIn(by(el,'data-weekly-source','existing'));
+   assert.deepEqual([monday.textContent,monday.attrs['data-untranslated'],monday.attrs.lang],[MEAT05.title.zh,'','zh-Hans'],`${lang}: a planned dish without its same-version name`);
+   assert.deepEqual(marked(panel(el)).map(x=>x.textContent).sort(),[MEAT05.title.zh,other.title.zh].sort(),`${lang}: only those two are marked`);
+  }finally{f.cleanup();}}
+ }
+});
+
+test('a lock conflict names the dish inside its sentence by the same title as its row, in a node of its own',async()=>{
+ // The sentence is built around the name; the name is its own node, so it can carry a mark when it is still recorded Chinese.
+ const tag=r=>r.id.slice(-6);
+ const recipes=fixture.recipes.map(r=>({...(r.id===MEAT05.id?{...r,version:3}:r),title:{zh:r.title.zh},machine:{en:`Machine dish ${tag(r)}`,uk:`Машинна страва ${tag(r)}`}}));
+ const f=await setup({recipes});try{
+  const el=await f.mount('en');
+  await openWeekly(f,el);await generate(f,el);
+  const target=suggested(el).find(item=>item.slot==='2026-12-17|lunch'&&item.role==='vegetable');
+  by(el,'data-weekly-lock',target.key).click();await f.flush();
+  const id=target.key.slice('recipe:'.length);
+  const select=focus(el,'dish-0');select.value=dishRefOf(id,1);select.dispatch('change');await f.flush();
+  const sentence=by(el,'data-weekly-conflict','lock-repeat')?.children[0];
+  assert.ok(sentence,'the lock conflict is shown');
+  assert.match(sentence.textContent,new RegExp(`^Locked “Machine dish ${tag({id})}” is already planned on .+; it was not added again\\.$`));
+  assert.deepEqual(sentence.children.filter(x=>x.tagName==='SPAN').map(x=>x.textContent),[`Machine dish ${tag({id})}`]);
+  assert.equal(walk(sentence).some(x=>x.attrs['data-untranslated']!==undefined),false);
  }finally{f.cleanup();}
 });
