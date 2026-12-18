@@ -44,7 +44,7 @@ const QUANTITY={zh:'份数按每份记的菜，每个用量都要写明出处：
 const UNCLASSIFIED={zh:'这一版有还没分类的「视频里没说清」条目，分完类再排进菜单',en:'This version has unsorted unclear items; sort them before putting it on a menu',uk:'У цій версії є несортовані неясні пункти; відсортуйте їх перед додаванням у меню'};
 let serial=0;
 
-async function setup({knowledge=true,kbRead,review,materialize,teamRead,archived=new Set()}={}){
+async function setup({knowledge=true,kbRead,review,materialize,teamRead,teamWrite,archived=new Set()}={}){
  globalThis.HTMLElement=Element;globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.window={addEventListener(){}};globalThis.location={hash:'#/admin/plan/week-a'};
  globalThis.document={body:new Element('body'),createElement:t=>new Element(t),createTextNode:t=>new Element('',t),activeElement:null};
  const storage=new Map();globalThis.localStorage=globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
@@ -56,7 +56,8 @@ async function setup({knowledge=true,kbRead,review,materialize,teamRead,archived
  const inbox=[{id:'item-1',candidateSummary:{candidateId:CANDIDATE,title:{en:'Tomato and egg soup',zh:'番茄蛋汤'},status:'needs_review'}},{id:'item-2',candidateSummary:null},{id:'item-3',candidateSummary:{candidateId:DONE,title:{en:'Old'},status:'approved'}}];
  const fix=(id,version)=>{const dishRef=dishRefOf(id,version);head.commit=C;head.dishes[dishRef]={schemaVersion:'3',name:{en:`Recipe ${id.slice(0,4)}`},components:[],provenance:{source:'knowledge',recipeId:id,recipeVersion:version,snapshotHash:'h'}};return {dishRef,recipeId:id,recipeVersion:version,commit:C,unchanged:false};};
  const api=page.createTeamMealsApi('https://plan-add-fixture.invalid',{mode:'mock',token:()=>'explicit-local-fixture',identity:()=>1,fetch:async(url,init)=>{const u=new URL(url);
-  if(init.method==='POST'){writes.push({id:u.pathname,body:JSON.parse(init.body)});return Response.json({ok:true,commit:'b'.repeat(40),blobSha:'after',unchanged:false,warnings:[]});}
+  if(init.method==='POST'){const body=JSON.parse(init.body);if(teamWrite){const response=await teamWrite(u,body);if(response)return response;}
+   writes.push({id:u.pathname,body});return Response.json({ok:true,commit:'b'.repeat(40),blobSha:'after',unchanged:false,warnings:[]});}
   if(teamRead){const response=await teamRead(u);if(response)return response;}
   if(u.pathname==='/catalog')return Response.json({commit:u.searchParams.get('revision')??head.commit,dishes:{...head.dishes},ingredients:{},techniques:[],suppliers:[],translations:{machine:0,human:0,stale:0}});
   return Response.json({content:seed(),commit:A,blobSha:'before'});}});
@@ -886,5 +887,75 @@ test('a swap being checked when the language is switched is laid on the same dra
   assert.deepEqual([focus(uk,'dish-0').value,save(uk).disabled,checking(uk)],[KG,false,false],'the answer is laid and the page in front is painted again');
   save(uk).click();await f.flush();
   assert.deepEqual(mealsOf(f).at(-1)[0],[KG,9]);
+ }finally{f.cleanup();}
+});
+
+// Astra's review of 1481f91 (astra-1481f91/README.md, P1): after a save conflict, "Use remote content" replaced the draft,
+// but the swaps still checked for the old draft stayed, and a late answer laid the old choice on the remote row (23 servings
+// of the old choice were about to be saved). Replacing the draft ends every check made on the one it replaces; keeping the
+// local draft keeps them, since its rows are the same.
+const REMOTE='c'.repeat(40);
+/** A plan saved elsewhere meanwhile: the next save is refused as a conflict, and reading the plan then gives the remote one. */
+const conflictSetup=async(options={})=>{
+ const held=new Map(),remote={content:{schemaVersion:'3',meals:[{date:'2026-09-14',mealType:'lunch',dishRef:'soup',plannedServings:23},{date:'2026-09-15',mealType:'dinner',dishRef:'stew',plannedServings:12},{date:'2026-09-16',mealType:'lunch',dishRef:'soup'}]},commit:REMOTE,blobSha:'remote'};
+ let refuseNext=false,latest=null;
+ const f=await setup({...options,
+  kbRead:u=>{const m=/\/recipes\/([0-9a-f-]{36})\/revisions\/\d+\/adoption$/.exec(u.pathname);if(m&&f.holding?.has(m[1])){f.holding.delete(m[1]);return new Promise(resolve=>held.set(m[1],resolve));}},
+  teamWrite:(u,body)=>{if(refuseNext){refuseNext=false;return Response.json({ok:false,errors:[{path:'',code:'conflict',message:'saved elsewhere'}]},{status:409});}
+   latest={content:body,commit:'d'.repeat(40),blobSha:`saved-${f.writes.length+1}`};},
+  teamRead:u=>u.pathname==='/catalog'?undefined:latest?Response.json(latest):f.remoteSaved?Response.json(remote):undefined});
+ f.holding=new Set();f.release=id=>{const go=held.get(id);held.delete(id);go?.();};f.fix(SAVED,2);
+ /** The plan is saved elsewhere; this page's next save meets the conflict and the cook reads the remote plan. */
+ f.conflict=async el=>{f.remoteSaved=true;refuseNext=true;save(el).click();await f.flush();
+  const compare=walk(el).find(x=>x.tagName==='BUTTON'&&x.textContent==='Read remote and compare');assert.ok(compare,'the conflict offers to compare');compare.click();await f.flush();};
+ f.choose=(el,label)=>{const button=walk(el).find(x=>x.tagName==='BUTTON'&&x.textContent===label);assert.ok(button,label);button.click();};
+ return f;
+};
+
+for(const outcome of ['allowed','refused'])
+test(`"Use remote content" ends the swap checked on the replaced draft: its late answer (${outcome}) changes nothing, and Save waits for a new edit`,async()=>{
+ const f=await conflictSetup(outcome==='refused'?{archived:new Set([FIXED])}:{});try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','11');await f.flush();
+  await f.conflict(el);
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  assert.equal(checking(el),true,'the swap is being checked');
+  f.choose(el,'Use remote content');await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el)],['soup','23',false],'the remote row, and nothing being checked for the old draft');
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el),save(el).disabled],['soup','23',false,true],'the late answer changes nothing; nothing to save');
+  assert.equal(/could not be|not changed|archived/i.test(rows(el)[0].textContent),false,'no refusal is left on the row');
+  input(el,'servings-1','13');await f.flush();save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1),[['soup',23],['stew',13],['soup',null]],'what is sent: the remote row as it is, and the new edit');
+  const again=await f.mount('week-a','en',true);
+  assert.deepEqual([focus(again,'dish-0').value,focus(again,'servings-0').value],['soup','23'],'reopened, the row is the remote one');
+ }finally{f.cleanup();}
+});
+
+test('"Use remote content" ends both swaps checked on two rows of the replaced draft, whichever answers first',async()=>{
+ const f=await conflictSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','11');await f.flush();
+  await f.conflict(el);
+  f.holding.add(FIXED);f.holding.add(SAVED);
+  input(el,'dish-0',KG,'change');await f.flush();input(el,'dish-1',dishRefOf(SAVED,2),'change');await f.flush();
+  f.choose(el,'Use remote content');await f.flush();
+  f.release(SAVED);await f.flush();f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'dish-1').value,checking(el),save(el).disabled],['soup','stew',false,true]);
+ }finally{f.cleanup();}
+});
+
+test('"Keep local draft with new baseline" keeps the swap being checked: its answer is laid on the local row, which is then saved',async()=>{
+ const f=await conflictSetup();try{
+  const el=await f.mount('week-a','en',true);
+  input(el,'servings-0','11');await f.flush();
+  await f.conflict(el);
+  f.holding.add(FIXED);input(el,'dish-0',KG,'change');await f.flush();
+  f.choose(el,'Keep local draft with new baseline');await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,checking(el),save(el).disabled],[KG,true,true],'the local draft keeps its pending choice');
+  f.release(FIXED);await f.flush();
+  assert.deepEqual([focus(el,'dish-0').value,focus(el,'servings-0').value,checking(el),save(el).disabled],[KG,'11',false,false]);
+  save(el).click();await f.flush();
+  assert.deepEqual(mealsOf(f).at(-1)[0],[KG,11]);
  }finally{f.cleanup();}
 });

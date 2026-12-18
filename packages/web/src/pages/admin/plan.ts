@@ -166,7 +166,13 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const sourceKey=()=>owner.session.getState().source?.commit??'current-unsaved';
     // Bind what actually arrived, never whichever source happens to be current after an await.
     const catalogKey=(value:TeamCatalog|null)=>sourceKey()==='current-unsaved'?'current-unsaved':value?.commit;
-    const imported=()=>{view.addedSelection=undefined;drafts.clearDraftPlan(id);};
+    /**
+     * The draft was replaced as a whole (the remote plan adopted after a conflict, or an imported plan): what this page held
+     * for the rows of the draft it replaces goes with it. A swap still checked for one of those rows is ended, so its late
+     * answer, allowed or refused, never reaches the new draft (Astra's review of 1481f91).
+     */
+    const draftReplaced=()=>{view.addedSelection=undefined;view.swapRefused=undefined;if(view.swaps?.size){view.swaps=undefined;touch(view);}};
+    const imported=()=>{draftReplaced();drafts.clearDraftPlan(id);};
     // Adding a dish holds the page from its first request until the dish is in the plan or definitely not (fixAndAdd).
     // A save in between wrote the plan without it and said it was saved, so Save and the save itself both wait.
     const adding=()=>!!fixing.get(view)?.busy;
@@ -945,7 +951,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         card.append(h('div',{class:'tm-compare'},comparePlan(tr('local'),s.draft),comparePlan(tr('remote'),remote?.content??null)));
         card.append(h('p',{},lang==='zh'?'保留本地稿会更新保存基线，仍需再次保存；采用远端会替换本地稿。':lang==='en'?'Keeping local changes updates the baseline and requires another save. Using remote content replaces the local draft.':'Локальні зміни отримають нову базу й потребуватимуть збереження. Віддалені дані замінять локальну чернетку.'));
         card.append(action(tr('keep'),()=>{if(s.draft)owner.session.replace(s.draft,remote??null,captured);}),action(tr('adopt'),()=>{
-          if(owner.session.replace(remote?toSavePlan({plan:remote.content}):{schemaVersion:'3',meals:[]},remote??null,captured))view.addedSelection=undefined;
+          if(owner.session.replace(remote?toSavePlan({plan:remote.content}):{schemaVersion:'3',meals:[]},remote??null,captured)){draftReplaced();paint();}
         }));
       }return card;
     }
