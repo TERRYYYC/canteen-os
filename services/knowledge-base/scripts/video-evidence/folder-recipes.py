@@ -25,7 +25,7 @@ from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 ZH = re.compile('[\u3400-\u9fff]')
-VERSION = 'mac-reading-6'
+VERSION = 'mac-reading-7'
 
 
 def dump(path, value):
@@ -131,12 +131,33 @@ def resolve_observations(reading, rows):
             ref=str(ref).strip()
             quote=normalize(ref)
             if len(quote)>=2 and not quote.isdigit():
-                found.extend(key for text,key in texts if quote in text)
+                # A full line may also occur inside a later, longer line.
+                # Only fall back to substring search for a partial quote.
+                exact = [key for text,key in texts if quote==text]
+                found.extend(exact or (key for text,key in texts if quote in text))
         return list(dict.fromkeys(found))[:12]
 
     reading['titleRefs'] = resolve(reading['titleRefs'])
-    for field in reading['ingredients'] + reading['steps']:
-        field['refs'] = resolve(field['refs'])
+    by_id = {r['id']:r for r in rows}
+    for fields in (reading['ingredients'],reading['steps']):
+        repeated = collections.defaultdict(list)
+        for field in fields:
+            ids = field['refs'] = resolve(field['refs'])
+            if len(ids)>1:
+                repeated[field.get('name'),field.get('amount'),field.get('action'),tuple(sorted(ids))].append(field)
+        # An exact quote can recur in a later step. Match identical claims to
+        # distinct occurrences, keeping speech and captions together.
+        for duplicates in repeated.values():
+            if len(duplicates)<2:
+                continue
+            ids = duplicates[0]['refs']
+            events = _event_groups([(None,[k]) for k in ids],by_id)
+            if len(events)==1:
+                continue
+            if len(events)!=len(duplicates):
+                raise ValueError('重复引句与原片用次不符，需核对原片')
+            for field,(refs,_) in zip(duplicates,events):
+                field['refs'] = [k for k in by_id if k in refs]
     return reading
 
 
@@ -193,7 +214,9 @@ def read_segments(manifest, directory, reader, title_hint=None):
             # are passed into resolve_observations and can support a field.
             hint = ' '.join(title_hint.split())[:140]
             body += f'收藏卡片的定位线索（不可作引文）：{hint}。菜名仍须出现在原片中。\n'
-        body += ('口播与字幕同处但字不同时，看清画面再取词；不要把两种听写列为两种食材。'
+        body += ('同一食材分次使用时逐次列出各自用量和对应动作的原句。'
+                 '同一处口播与字幕的用量冲突时，分别引用两种读数，不要猜哪一个对。'
+                 '口播与字幕同处但字不同时，看清画面再取词；不要把两种听写列为两种食材。'
                  '从动作句提取食材，成串调味分项列出且都引用该句；无法判断的字词不要猜。\n')
         body += '\n'.join(('【字幕】' if r['kind']=='subtitle' else '【口播】')+r['text'] for r in rows)
         reading = command([reader],json.dumps({'text':body,'image':str(sheet) if sheet.exists() else None}),timeout=240)
@@ -203,9 +226,162 @@ def read_segments(manifest, directory, reader, title_hint=None):
     return raw,readings
 
 
+def _compact(text):
+    return ''.join(unicodedata.normalize('NFKC',text).split())
+
+
+def _same_event(left, right, allow_drift=True):
+    # Allow speech one sample (2 Hz) of drift against subtitles. Unlocated
+    # mentions cannot establish distinct additions.
+    if not all('startMs' in row and 'endMs' in row for row in (left,right)):
+        return True
+    if allow_drift and {left.get('kind'),right.get('kind')}=={'spoken','subtitle'}:
+        return left['startMs'] <= right['endMs']+500 and right['startMs'] <= left['endMs']+500
+    # Same-track segments are half-open. A single OCR sample is still a point.
+    def end(row):
+        return max(row['endMs'],row['startMs']+1)
+    return left['startMs'] < end(right) and right['startMs'] < end(left)
+
+
+def _same_use(left, right, observations):
+    # A caption cannot bridge two disjoint utterances. Multiple captions
+    # can, however, describe the same utterance without overlapping each other.
+    a = [observations[k] for k in left if observations[k].get('kind')=='spoken']
+    b = [observations[k] for k in right if observations[k].get('kind')=='spoken']
+    if a and b:
+        return any(_same_event(x,y) for x in a for y in b)
+    return any(_same_event(observations[a],observations[b]) for a in left for b in right)
+
+
+def _matching_events(groups, ids, observations, timed=True):
+    # Compare all channels when looking for corroboration or a conflict.
+    # Direct citations and actual overlap outrank the 2 Hz drift allowance.
+    matches = [i for i,(refs,_) in enumerate(groups) if refs.intersection(ids)]
+    if not matches and timed:
+        for drift in (False,True):
+            matches = [i for i,(refs,_) in enumerate(groups)
+                       if any(_same_event(observations[a],observations[b],drift) for a in refs for b in ids)]
+            if matches:
+                break
+    return matches
+
+
+# Source comparison only. Never supply a dose to a candidate from this
+# pattern and never convert between units to reconcile a disagreement.
+_NUMBER = r'(?:\d+(?:\.\d+)?|[一二两三四五六七八九十百千万零〇半]+)'
+_DOSE = (r'(?:大约|大概|约|近|至少|至多|差不多)?(?:' + _NUMBER + r'(?:[-~至到]' + _NUMBER + r')?'
+         r'(?:千克|公斤|毫升|克|斤|两|升|[大小]?(?:杯|勺|匙|碗|把|撮)|茶匙|汤匙|滴|颗|只|个|根|块|片|段|瓣|条|张|罐|包|瓶|%|倍|成|kg|g|ml|L)'
+         r'(?:左右|上下|以上|以下|以内|多)?|适量|少许|一点|若干)')
+
+
+_COOKING_VERBS = re.compile('烧油|燒油|烧开|燒開|控干|控乾|打散|打蓉|炝锅|熗鍋|慢烘|揭开锅盖|揭開鍋蓋|晾凉|晾涼|来点|來點|下锅|下鍋|出锅|出鍋|收汁|煎|煮|蒸|烤|炒|炸|焖|燜|炖|燉|泡|洗|切|拌|搅|攪|加|放|倒|入|翻|捞|撈|撒|刷|淋|腌|醃|压|壓|剥|剝|煸|煨|摊|攤|煲|烫|燙|焯|揉|擀|夹|夾|挤|擠|盛|裝|装|沥|瀝|捏|煸|剁')
+
+
+def _event_groups(mentions, observations):
+    # Establish the spoken intervals before attaching any caption-only
+    # claims. Otherwise drift can win just because a subtitle arrived first.
+    def source_order(mention):
+        amount,ids = mention
+        caption_only = all(observations[k].get('kind')=='subtitle' for k in ids)
+        return caption_only,min(observations[k].get('startMs',0) for k in ids),sorted(ids),amount or ''
+
+    groups = []
+    for amount,ids in sorted(mentions,key=source_order):
+        refs = set(ids)
+        amounts = {_compact(amount):amount} if amount else {}
+        for i in reversed(_matching_events(groups,ids,observations)):
+            if not _same_use(groups[i][0],refs,observations):
+                continue
+            prior_refs,prior_amounts = groups.pop(i)
+            refs.update(prior_refs)
+            amounts.update(prior_amounts)
+        groups.append((refs,amounts))
+    return sorted(groups,key=lambda group:min(observations[k].get('startMs',0) for k in group[0]))
+
+
+def _use_groups(name, groups, steps, observations):
+    """Keep separately evidenced additions, not each reference in an ingredient list or recap."""
+    if len(groups)==1:
+        return groups
+
+    # A later use of the prepared garlic need not be another quantity of
+    # garlic. Split only when a distinct operation supports each addition.
+    distinct = set()
+    for step in steps:
+        matches = _matching_events(groups,step['evidenceIds'],observations,timed=name in step['action'])
+        if len(matches)==1:
+            distinct.add(matches[0])
+    uses = [i for i,(refs,amounts) in enumerate(groups)
+            if i in distinct and (amounts or any(re.search('[另再][取加放]',observations[k]['text'])
+                                                 for k in refs))]
+    # An explicit second addition does not supply a missing first amount.
+    if uses and min(distinct)<uses[0]:
+        uses.insert(0,min(distinct))
+    uses = [groups[i] for i in uses]
+    all_amounts = {k:v for _,amounts in groups for k,v in amounts.items()}
+    if uses and all_amounts.keys()=={k for _,amounts in uses for k in amounts}:
+        return uses
+    # A lone recap can corroborate a dose. A conflicting one is reviewed
+    # together with the action, not silently added or chosen by input order.
+    return [(set().union(*(refs for refs,_ in groups)),all_amounts)]
+
+
+def _ingredient_uses(name, mentions, steps, observations):
+    label = re.escape(_compact(name))
+    dose = re.compile(r'(?:^|[,。;、:取用加放把将先]|加入|放入|倒入|准备)'
+                      r'(?:'+label+'(?P<pause>,)?[:为共用]?[(]?('+_DOSE+')|('+_DOSE+')的?'+label+')')
+    # Check even an omitted channel. Unrelated numbers and ingredients
+    # with a shared suffix (such as 油 and 酱油) are not competing quantities.
+    groups = _event_groups(mentions,observations)
+    named = {}
+    ambiguous = set()
+    nearby = [set() for _ in groups]
+    for key,obs in observations.items():
+        text = _compact(obs['text'])
+        found = []
+        for match in dose.finditer(text):
+            found.append(match[2] or match[3])
+            # A pause can start a new item ("大蒜，15克生姜"). Keep that
+            # number for conflict detection but do not use it as proof.
+            tail = text[match.end():]
+            if match['pause'] and re.match(r'\w',tail) and not _COOKING_VERBS.match(tail):
+                ambiguous.add(key)
+        if found:
+            named[key] = found
+            for i in _matching_events(groups,[key],observations):
+                nearby[i].add(key)
+
+    def checked_row(refs, amounts, sources):
+        # A nearby number may describe a different ingredient in the same
+        # utterance. Require a complete name-and-dose match in a cited row.
+        supported = all(any(a in named.get(k,()) for k in refs-ambiguous) for a in amounts)
+        checked = set(amounts).union(*(named[k] for k in sources))
+        # Two doses inside one utterance cannot be split by timestamp. Keep
+        # their multiplicity even when their wording and quantities agree.
+        repeated = any(len(named[k])>1 for k in sources)
+        pending = repeated or not supported or len(checked)>1 or (not amounts and bool(checked))
+        if pending:
+            refs = refs.union(sources)
+        amount = None if pending else next(iter(amounts.values()),None)
+        row = dict(name=name,rawQuantity=amount,quantityState='stated' if amount else 'not_stated',
+                   evidenceIds=[k for k in observations if k in refs])
+        if pending:
+            reason = '同段多次用量需核对原片：' if repeated else '用量需核对原片：'
+            row.update(quantityState='not_checked', uncertainty=dict(kind='amount',
+                       text=reason+' / '.join(sorted(checked))))
+        return row
+
+    # A blank model amount is not evidence that the source was silent. Only
+    # discard recaps once every cited event has passed its own source check.
+    rows = [checked_row(refs,amounts,sources) for (refs,amounts),sources in zip(groups,nearby)]
+    if len(rows)==1 or any(row['quantityState']=='not_checked' for row in rows):
+        return rows
+    return [checked_row(refs,amounts,()) for refs,amounts in _use_groups(name,groups,steps,observations)]
+
+
 def combine(raw, readings, source):
     observations_by_id = {r['id']:r for r in raw}
-    ingredients, steps, titles = {},[],[]
+    ingredients, steps, titles = collections.defaultdict(list),[],[]
     uncited_ingredients, uncited_steps = set(), set()
     for part, allowed in readings:
         def valid(refs):
@@ -221,19 +397,16 @@ def combine(raw, readings, source):
                 if name:
                     uncited_ingredients.add(name)
                 continue
-            amount = unicodedata.normalize('NFKC',row['amount'].strip())
-            cited = ''.join(unicodedata.normalize('NFKC',observations_by_id[key]['text']) for key in refs)
-            is_measure = re.search(r'[克斤两公斤毫升杯勺匙碗把撮滴颗只个根块片段瓣条张罐包瓶%％倍成]|适量|少许|一点|若干',amount)
-            amount = amount if is_measure and amount in cited else None
-            old = ingredients.get(name)
-            if old is None or (not old['rawQuantity'] and amount):
-                ingredients[name] = dict(name=name,rawQuantity=amount,quantityState='stated' if amount else 'not_stated',evidenceIds=refs)
+            amount = row['amount'].strip()
+            is_measure = re.search(r'[克斤两公斤毫升杯勺匙碗把撮滴颗只个根块片段瓣条张罐包瓶%％倍成]|适量|少许|一点|若干|\d\s*(?:kg|g|ml|L)',amount)
+            ingredients[name].append((amount if is_measure else None,refs))
         for row in part['steps']:
             refs = valid(row['refs'])
             action = row['action'].strip()
             if action and not refs:
                 uncited_steps.add(action)
-            if refs and action and not any(s['action']==action for s in steps):
+            if refs and action and not any(s['action']==action and _same_use(s['evidenceIds'],refs,observations_by_id)
+                                           for s in steps):
                 steps.append(dict(order=len(steps)+1,action=action,evidenceIds=refs))
     missing_names = sorted(uncited_ingredients - ingredients.keys())
     missing_actions = sorted(uncited_steps - {s['action'] for s in steps})
@@ -247,9 +420,12 @@ def combine(raw, readings, source):
         steps.sort(key=lambda step:min(observations_by_id[k]['startMs'] for k in step['evidenceIds']))
         for order, step in enumerate(steps, 1):
             step['order'] = order
+    uses = [row for name,mentions in ingredients.items() for row in _ingredient_uses(name,mentions,steps,observations_by_id)]
+    if all('startMs' in r for r in raw):
+        uses.sort(key=lambda row:min(observations_by_id[k]['startMs'] for k in row['evidenceIds']))
     title,refs = titles[0]
     return dict(status='needs_human_review',classification='recipe',sourceSha256=source['sha256'],title=title,titleEvidenceIds=refs,
-                ingredients=list(ingredients.values()),steps=steps,approvedForMenu=False,approvedForProcurement=False,
+                ingredients=uses,steps=steps,approvedForMenu=False,approvedForProcurement=False,
                 unresolved=['本机模型整理的候选，食材名称、字幕误识和用量请对照原片核实。'])
 
 
@@ -307,17 +483,18 @@ def audit(candidate,raw,author=None):
         if issue:
             defects.append(issue)
     for row in candidate['ingredients']:
+        if row.get('quantityState')=='not_checked':
+            defects.append(row['name']+'用量需核对原片')
         if len(row['name'])==1 and row['name'] not in '油盐鹽糖醋水葱蔥姜薑蒜蛋面麵粉米肉鱼魚虾蝦茶酒奶酱醬瓜豆':
             defects.append('单字食材需看原片：'+row['name'])
         name=characters(row['name'])
         words=characters(cited(row))
         if not name or len(name & words)<max(1,0.65*len(name)):
             defects.append('食材未核对：'+row['name'])
-    verbs = re.compile('烧油|燒油|烧开|燒開|控干|控乾|打散|慢烘|揭开锅盖|揭開鍋蓋|晾凉|晾涼|来点|來點|下锅|下鍋|出锅|出鍋|收汁|煎|煮|蒸|烤|炒|炸|焖|燜|炖|燉|泡|洗|切|拌|搅|攪|加|放|倒|入|翻|捞|撈|撒|刷|淋|腌|醃|压|壓|剥|剝|煸|煨|摊|攤|煲|烫|燙|焯|揉|擀|夹|夾|挤|擠|盛|裝|装|沥|瀝|捏|煸|剁')
     for row in candidate['steps']:
         action=characters(row['action'])
         text=cited(row)
-        if not verbs.search(text) or not action or len(action & characters(text))<0.55*len(action):
+        if not _COOKING_VERBS.search(text) or not action or len(action & characters(text))<0.55*len(action):
             defects.append('步骤未核对：'+row['action'])
     # Different named additions at the same instant are often a Whisper
     # homophone versus an on-screen caption. Keep the clip for direct reading.
