@@ -1297,6 +1297,168 @@ async function finderWithDetail(dish, recipe, translations, lang) {
   } };
 }
 
+test('only explicit review filters also search substrings of recorded and translated ingredient names', async () => {
+  const dish = { ...indexSaved, ingredients: [
+    { name: { zh: '疑似蒜瓣' }, translatedName: { en: 'Possibly a garlic clove', uk: 'Можливо, зубчик часнику' } },
+    { name: { zh: '青蒜', en: 'Green garlic', uk: 'Молодий часник' }, state: 'bound', standard: { zh: '蒜薹' } },
+    ...ingredientsOf(['大蒜', '洋葱', '羊腩（示例用整扇羊排）', '羊排']),
+  ] };
+  const { panel, set, click } = await finderWithDetail(dish, undefined, undefined, 'zh');
+  const reads = fixture.calls.length;
+  const select = (key, value) => {
+    const control = panel.querySelector('.kb-index-' + key);
+    control.value = value; control.dispatchEvent({ type: 'change' });
+  };
+  const results = text => {
+    set(panel.querySelector('.kb-index-query'), text);
+    return panel.querySelectorAll('.kb-index-row').map(row => row.querySelector('strong').textContent);
+  };
+  const queries = ['蒜', ' GARLIC ', 'Часник'];
+  for (const text of queries) assert.deepEqual(results(text), ['大蒜'], text);
+  select('owner', 'ask');
+  assert.deepEqual(results('蒜'), []);
+  select('sub', '?');
+  for (const text of queries) assert.deepEqual(results(text), ['疑似蒜瓣', '蒜苗'], text);
+  assert.match(panel.querySelector('.kb-index-count').textContent, /原称.*译名/);
+  assert.match(panel.querySelector('.kb-index-results').textContent, /食材待辨认.*先问主厨.*青蒜.*子类待核.*先问主厨/);
+  assert.deepEqual(results('蒜薹'), []);
+  select('group', '?');
+  for (const text of queries) assert.deepEqual(results(text), ['疑似蒜瓣'], text);
+  click('蒜');
+  assert.equal(panel.querySelector('.kb-index-group').value, '?');
+  assert.equal(panel.querySelectorAll('.kb-index-row').length, 1);
+  assert.deepEqual(results('蒜头'), []);
+  click('改查“蒜”');
+  assert.equal(panel.querySelector('.kb-index-group').value, '?');
+  assert.equal(panel.querySelector('.kb-index-row').querySelector('strong').textContent, '疑似蒜瓣');
+  select('owner', 'helper');
+  assert.deepEqual(results('蒜头'), []);
+  assert.equal(panel.querySelector('.kb-index-results').querySelector('button'), null);
+  click('清空筛选');
+  assert.doesNotMatch(panel.querySelector('.kb-index-count').textContent, /原称/);
+  assert.deepEqual(results('葱'), []);
+  assert.deepEqual(results('羊排'), ['羊排']);
+  assert.equal(fixture.calls.length, reads);
+});
+
+test('contradictory translations cannot override a catalog search and remain visible for review', async () => {
+  const dish = { ...indexSaved, ingredients: [
+    { name: { zh: '羊前腿肉' }, translatedName: { en: 'Hind leg of lamb or mutton' } },
+    { name: { zh: '羊肚菌' }, translatedName: { en: 'Lamb' } },
+    { name: { zh: '羊腩（示范羊排）' }, translatedName: { en: 'Lamb ribs' } },
+    { name: { zh: '生抽' }, translatedName: { en: 'Dark soy sauce' } },
+    { name: { zh: '蒜瓣' }, translatedName: { en: 'Garlic bulb' } },
+    { name: { zh: '未注明香草' }, translatedName: { en: 'Unnamed herb' } },
+  ] };
+  const { panel, set } = await finderWithDetail(dish, undefined, undefined, 'en');
+  const rows = text => {
+    set(panel.querySelector('.kb-index-query'), text);
+    return panel.querySelectorAll('.kb-index-row').map(row => row.querySelector('strong').textContent);
+  };
+  for (const q of ['Hind leg of lamb or mutton', 'Lamb ribs', 'Dark soy sauce', 'Garlic bulb']) assert.deepEqual(rows(q), [], q);
+  assert.deepEqual(rows('Lamb'), ['Lamb or mutton foreleg meat', '羊腩（示范羊排）']);
+  assert.deepEqual(rows('羊肚菌'), ['Morels']);
+  assert.deepEqual(rows('生抽'), ['Light soy sauce']);
+  assert.deepEqual(rows('蒜瓣'), ['Garlic cloves']);
+  assert.deepEqual(rows('Unnamed herb'), ['Unnamed herb']);
+  const sub = panel.querySelector('.kb-index-sub');
+  sub.value = '?'; sub.dispatchEvent({ type: 'change' });
+  assert.deepEqual(rows('Lamb ribs'), ['羊腩（示范羊排）']);
+  assert.match(panel.querySelector('.kb-index-row').textContent, /Lamb ribs.*Check subtype.*Ask the chef/);
+  assert.deepEqual(rows('Hind leg'), ['Lamb or mutton foreleg meat']);
+});
+
+test('a conflicting translation requires the chef across languages in the finder and the opened recipe', async () => {
+  const wrong = 'Hind leg of lamb or mutton';
+  for (const handwritten of [true, false]) {
+    const name = handwritten ? { zh: '羊前腿肉', en: wrong } : { zh: '羊前腿肉' };
+    const dish = { ...indexSaved, ingredients: [{ name, translatedName: handwritten ? undefined : { en: wrong } }] };
+    const recipe = { title: dish.title, ingredients: [{ id, name, amount: { kind: 'exact', value: '200', unit: 'g' } }] };
+    const translations = handwritten ? undefined : { ingredients: { [id]: { name: { en: { text: wrong, origin: 'machine' } } } } };
+    for (const [lang, title, warning] of [['zh', '羊前腿肉', '译名待核'], ['en', 'Lamb or mutton foreleg meat', 'Check translation'],
+      ['uk', "М'ясо передньої баранячої ноги", 'Уточнити переклад']]) {
+      const { panel, expand } = await finderWithDetail(dish, recipe, translations, lang);
+      await expand();
+      for (const selector of ['.kb-index-row', '.kb-recipe-ingredient']) {
+        const row = panel.querySelector(selector);
+        assert.equal(row.querySelector('strong').textContent, title);
+        assert(row.querySelector('[data-kitchen-owner="ask"]'), lang);
+        assert(row.querySelector('[data-kitchen-subcategory=""]'), lang);
+        assert(row.textContent.includes(warning) && row.textContent.includes(wrong), row.textContent);
+        assert(row.textContent.includes('羊前腿肉'));
+      }
+      assert.equal(panel.querySelector('.kb-recipe-amount').textContent, '200 g');
+    }
+  }
+});
+
+test('a recipe without index access checks its own sidecar without guessing a missing translation', async () => {
+  const recipe = { title: indexSaved.title, ingredients: [{ id, name: { zh: '羊前腿肉' } }, { id: id2, name: { zh: '洋葱' } }] };
+  const translations = { ingredients: { [id]: { name: { uk: { text: 'Задня бараняча нога', origin: 'machine' } } } } };
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(false);
+    if (url.endsWith('/revisions/3')) return json(detail({ recipe, version: 3, translations }));
+    throw Error(url);
+  }, {}, '1');
+  await h.mount(id + '/revisions/3', 'uk');
+  const [bad, missing] = h.all('.kb-recipe-ingredient');
+  assert(bad.querySelector('[data-kitchen-owner="ask"]'));
+  assert.equal(bad.querySelector('strong').textContent, "М'ясо передньої баранячої ноги");
+  assert.match(bad.textContent, /Уточнити переклад.*Задня бараняча нога/);
+  assert.equal(missing.querySelector('strong').textContent, '洋葱');
+  assert(missing.querySelector('[data-untranslated]'));
+  assert(missing.querySelector('[data-kitchen-owner="helper"]'));
+  assert(!fixture.calls.some(call => call.url.includes('/ingredient-index')));
+});
+
+test('general labels, compatible specifications and authored names retain their usable bindings', async () => {
+  const dish = { ...indexSaved, ingredients: [
+    { name: { zh: '羊前腿肉' }, translatedName: { en: 'Lamb' } },
+    { name: { zh: '羊腿' }, translatedName: { en: 'Leg of lamb or mutton' }, state: 'bound', standard: { zh: '羊前腿肉' } },
+    { name: { zh: '羊前腿', en: 'Foreleg of lamb or mutton' }, translatedName: { en: 'Hind leg of lamb or mutton' } },
+    { name: { zh: '葱' }, translatedName: { en: 'Spring onion' } },
+    { name: { zh: '辣椒' }, translatedName: { en: 'Dried chilies' }, state: 'bound', standard: { zh: '干辣椒' } },
+  ] };
+  const { panel, set } = await finderWithDetail(dish, undefined, undefined, 'en');
+  set(panel.querySelector('.kb-index-query'), '羊肉');
+  assert.equal(panel.querySelectorAll('[data-kitchen-owner="helper"]').length, 3);
+  set(panel.querySelector('.kb-index-query'), '葱');
+  assert.equal(panel.querySelector('.kb-index-row').querySelector('strong').textContent, 'Spring onion');
+  set(panel.querySelector('.kb-index-query'), '干辣椒');
+  assert(panel.querySelector('[data-kitchen-subcategory="dried-chilies"]'));
+  assert.doesNotMatch(panel.querySelector('.kb-index-results').textContent, /Check translation/);
+});
+
+test('a broad translation of a qualified cut is allowed, but lamb cannot become morels', async () => {
+  const dish = { ...indexSaved, ingredients: [
+    { name: { zh: '羊前腿肉（带皮）' }, translatedName: { en: 'Leg of lamb or mutton' } },
+    { name: { uk: 'Баранина' }, translatedName: { en: 'Morels' } },
+  ] };
+  const { panel } = await finderWithDetail(dish, undefined, undefined, 'en');
+  const [leg, sheep] = panel.querySelectorAll('.kb-index-row');
+  assert.equal(leg.querySelector('strong').textContent, 'Leg of lamb or mutton');
+  assert.doesNotMatch(leg.textContent, /Check translation/);
+  assert.equal(sheep.querySelector('strong').textContent, 'Баранина');
+  assert.match(sheep.textContent, /Check translation.*Morels.*Ask the chef/);
+});
+
+test('a missing garlic bulb offers a separate garlic search without assuming whole bulbs', async () => {
+  for (const [lang, bulb, broader] of [
+    ['zh', '蒜头', '大蒜'], ['en', 'Garlic bulb', 'Garlic'], ['uk', 'Головка часнику', 'Часник'],
+  ]) {
+    const { panel, set } = await finderWithDetail(indexSaved, undefined, undefined, lang);
+    const input = panel.querySelector('.kb-index-query');
+    set(input, bulb);
+    assert.equal(panel.querySelectorAll('.kb-index-row').length, 0);
+    const action = panel.querySelector('.kb-index-results').querySelector('button');
+    assert(action?.textContent.includes(broader), lang);
+    action.click();
+    assert.equal(input.value, broader);
+    assert.equal(panel.querySelectorAll('.kb-index-row').length, 1);
+    assert.equal(panel.querySelector('.kb-index-row').querySelector('strong').textContent, broader);
+  }
+});
+
 test('finder checks the visible title and each row translation against the parallel detail read', async () => {
   const machine = text => ({ text, origin: 'machine' });
   const dish = { ...indexSaved, translatedTitle: { en: 'Broth' }, ingredients: [
@@ -1409,20 +1571,57 @@ test('contradictory historical links keep the recorded ingredient searchable and
   }
 });
 
-test('the same leg subgroup cannot turn a foreleg into a hind leg, but a generic leg may be specified', async () => {
-  const bound=(zh,standard)=>({name:{zh},state:'bound',standard:{zh:standard}});
-  const dish={...indexSaved,ingredients:[bound('羊前腿','羊后腿'),bound('羊肉后腿肉','羊前腿肉'),bound('羊腿','羊前腿肉')]};
-  const recipe={title:dish.title,ingredients:dish.ingredients.map(({name},i)=>({id:String(i),name}))};
-  const {panel,set}=await finderWithDetail(dish,recipe,undefined,'zh');
-  const results=q=>{
-    set(panel.querySelector('.kb-index-query'),q);
-    return panel.querySelectorAll('.kb-index-row').map(row=>row.querySelector('[data-kitchen-owner]').getAttribute('data-kitchen-owner'));
+async function boundSearch(pairs) {
+  const ingredients = pairs.map(([zh, standard]) => ({ name: { zh }, state: 'bound', standard: { zh: standard } }));
+  const { panel, set } = await finderWithDetail({ ...indexSaved, ingredients }, undefined, undefined, 'zh');
+  return text => {
+    set(panel.querySelector('.kb-index-query'), text);
+    return panel.querySelectorAll('.kb-index-row').map(row => {
+      const tag = row.querySelector('[data-kitchen-owner]');
+      const recorded = row.querySelector('.kb-original-name')?.querySelector('span') ?? row.querySelector('strong');
+      return [recorded.textContent, tag.getAttribute('data-kitchen-subcategory'), tag.getAttribute('data-kitchen-owner')];
+    });
   };
-  for(const q of ['羊前腿','Foreleg of lamb or mutton','Передня бараняча нога'])assert.deepEqual(results(q),['ask'],q);
-  assert.deepEqual(results('羊后腿'),[]);
-  assert.deepEqual(results('羊后腿肉'),['ask']);
-  assert.deepEqual(results('羊前腿肉'),['helper']);
+}
+
+test('a shared lamb subgroup cannot resolve the alternatives in a recipe or assign them to a helper', async () => {
+  const front = '羊前腿或羊前腿肉', either = '羊前腿肉或羊后腿肉';
+  const rows = await boundSearch([[front, '羊后腿'], [either, '羊腿']]);
+  assert.deepEqual(rows('羊后腿'), [[either, 'lamb-leg', 'ask']]);
+  assert.deepEqual(rows('羊前腿'), [[front, 'lamb-leg', 'ask'], [either, 'lamb-leg', 'ask']]);
 });
+
+test('opposite soy sauce bindings cannot replace a named sauce but a generic sauce can be specified', async () => {
+  const rows = await boundSearch([['生抽', '鸡饭老抽'], ['鸡饭老抽', '海天金标生抽'], ['酱油', '鸡饭老抽'], ['生抽', '海天金标生抽']]);
+  for (const q of ['生抽', 'Light soy sauce', 'Світлий соєвий соус']) {
+    assert.deepEqual(rows(q), [['生抽', '', 'ask'], ['生抽', 'soy-sauce', 'chef']], q);
+  }
+  for (const q of ['老抽', 'Dark soy sauce', 'Темний соєвий соус']) {
+    assert.deepEqual(rows(q), [['鸡饭老抽', '', 'ask'], ['酱油', 'soy-sauce', 'chef']], q);
+  }
+  assert.deepEqual(rows('海天金标生抽'), [['生抽', 'soy-sauce', 'chef']]);
+});
+
+test('a garlic bulb and cloves conflict in either direction while generic garlic can be specified', async () => {
+  const rows = await boundSearch([['蒜头', '蒜瓣'], ['大蒜瓣', '蒜头'], ['大蒜', '蒜瓣']]);
+  for (const q of ['蒜头', 'Garlic bulb', 'Головка часнику']) assert.deepEqual(rows(q), [['蒜头', '', 'ask']], q);
+  for (const q of ['蒜瓣', 'Garlic cloves', 'Зубчики часнику']) {
+    assert.deepEqual(rows(q), [['大蒜瓣', '', 'ask'], ['大蒜', 'garlic', 'chef']], q);
+  }
+});
+
+test('the same leg subgroup cannot turn a foreleg into a hind leg, but a generic leg may be specified', async () => {
+  const rows = await boundSearch([['羊前腿', '羊后腿'], ['羊肉后腿肉', '羊前腿肉'], ['羊腿', '羊前腿肉']]);
+  for (const q of ['羊前腿', 'Foreleg of lamb or mutton', 'Передня бараняча нога']) {
+    assert.deepEqual(rows(q), [['羊前腿', '', 'ask'], ['羊腿', 'lamb-leg', 'helper']], q);
+  }
+  for (const q of ['羊后腿', 'Hind leg of lamb or mutton', 'Задня бараняча нога']) {
+    assert.deepEqual(rows(q), [['羊肉后腿肉', '', 'ask']], q);
+  }
+  assert.deepEqual(rows('羊后腿肉'), [['羊肉后腿肉', '', 'ask']]);
+  assert.deepEqual(rows('羊前腿肉'), [['羊腿', 'lamb-leg', 'helper']]);
+});
+
 test('old purchase bindings cannot settle ambiguous lamb cuts or assign them to a helper', async () => {
   const ambiguous = '羊腩（示例用整扇羊排）';
   const bound = (zh, standard) => ({ name: { zh }, state: 'bound', standard: { zh: standard } });

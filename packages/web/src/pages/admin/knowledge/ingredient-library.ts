@@ -1,14 +1,16 @@
 import {
-  kitchenGroups, kitchenSubcategories, kitchenSubcategoryById, matchesKitchenIngredient, type KitchenOwner,
+  classifyKitchenIngredient, isKitchenCatalogQuery, kitchenGroups, kitchenSubcategories,
+  kitchenSubcategoryById, matchesKitchenIngredient, type KitchenOwner,
 } from '@canteenos/core/kitchen-catalog';
 import {
-  getKnowledgeApi, KnowledgeError, type ContentTranslations, type I18n, type Lang, type Recipe,
+  getKnowledgeApi, KnowledgeError, sourceText, type ContentTranslations, type I18n, type Lang, type Recipe,
 } from '../../../api/knowledge';
 import { h, replace } from '../../../dom';
 import { pick } from '../../../i18n';
 import { markContent } from '../../content-language';
 import {
-  classifyLine, currentIndexedDish, ingredientLabel, matchesIndexedRecipe, ownerLabel, suggestion, type IndexedDish, type IngredientPage,
+  classifyLine, currentIndexedDish, ingredientLabel, matchesIndexedRecipe, ownerLabel, suggestion, translationWarning,
+  type IndexedDish, type IngredientPage,
 } from './ingredient-tags';
 import { recipeGrid } from './recipe-view';
 import { button, field, select, words } from './ui';
@@ -29,8 +31,9 @@ function prepare(dish: IndexedDish, lang: Lang) {
   return { dish, title: nameForPage(dish.title, dish.translatedTitle, lang),
     lines: dish.ingredients.map(line => {
       const named = nameForPage(line.name, line.translatedName, lang);
-      const { tag, original } = classifyLine(line);
-      return { ...ingredientLabel(original, named, lang), tag, original };
+      const classified = classifyLine(line);
+      const recordedNames = classified.tag.subcategory ? [] : Object.values({ ...line.translatedName, ...line.name }).map(s => s.toLowerCase());
+      return { ...ingredientLabel(classified, named, lang), ...classified, recordedNames };
     }) };
 }
 type Prepared = ReturnType<typeof prepare>;
@@ -39,7 +42,13 @@ type Line = Prepared['lines'][number];
 function matchesName({ tag, original, raw }: Line, text: string) {
   return matchesKitchenIngredient(tag, text) ||
     (tag !== original && (!tag.subcategory || original.subcategory?.id === tag.subcategory.id) && matchesKitchenIngredient(original, text)) ||
-    raw.toLocaleLowerCase() === text.toLocaleLowerCase();
+    // A translated label must not override the catalog's decision about the recorded ingredient.
+    (raw.toLocaleLowerCase() === text.toLocaleLowerCase() &&
+      (raw === sourceText(original.original) || !isKitchenCatalogQuery(text)));
+}
+
+function reviewing(filter: Filters) {
+  return filter.sub === '?' || filter.group === '?';
 }
 
 function matches(line: Line, filter: Filters) {
@@ -47,7 +56,9 @@ function matches(line: Line, filter: Filters) {
   if (filter.group && (tag.group?.id ?? '?') !== filter.group) return false;
   if (filter.sub && (tag.subcategory?.id ?? '?') !== filter.sub) return false;
   if (filter.owner && filter.owner !== tag.defaultOwner) return false;
-  return !filter.text || matchesName(line, filter.text);
+  // Literal mentions help the chef investigate uncertain rows without widening normal catalog searches.
+  return !filter.text || matchesName(line, filter.text) ||
+    (reviewing(filter) && line.recordedNames.some(name => name.includes(filter.text.toLowerCase())));
 }
 
 /** Read one coherent snapshot. A page change or error never leaves a partial result marked as complete. */
@@ -119,10 +130,13 @@ export function mountIngredientLibrary(host: HTMLElement, lang: Lang, signal: Ab
     ...ownerOptions.map(key => [key, ownerLabel(key, t)] as [string, string])], value => { filter.owner = value; show(); });
   owner.classList.add('kb-index-owner');
 
-  function reset(text = '') {
+  function search(text: string) {
     query.value = text; filter.text = text;
+    show();
+  }
+  function reset(text = '') {
     filter.group = filter.sub = filter.owner = group.value = owner.value = '';
-    setSubgroups(); show();
+    setSubgroups(); search(text);
   }
   const examples = [t('羊肉', 'Lamb', 'Баранина'), t('葱', 'Scallion', 'Зелена цибуля'),
     t('洋葱', 'Onion', 'Ріпчаста цибуля'), t('蒜', 'Garlic', 'Часник')];
@@ -130,7 +144,7 @@ export function mountIngredientLibrary(host: HTMLElement, lang: Lang, signal: Ab
     h('div', { class: 'kb-index-filters' },
       field(t('食材名称', 'Ingredient', 'Продукт'), query), field(t('大类', 'Group', 'Група'), group),
       field(t('子类', 'Subgroup', 'Підгрупа'), sub), field(t('建议分工', 'Suggested cook', 'Кому доручити'), owner)),
-    h('div', { class: 'kb-index-examples' }, ...examples.map(example => button(example, () => reset(example))),
+    h('div', { class: 'kb-index-examples' }, ...examples.map(example => button(example, () => reviewing(filter) ? search(example) : reset(example))),
       button(t('清空筛选', 'Clear filters', 'Очистити фільтри'), () => reset())));
   replace(host, h('div', { class: 'kb-index-scope' }, feedback, refresh), controls, stats, results);
 
@@ -171,7 +185,16 @@ export function mountIngredientLibrary(host: HTMLElement, lang: Lang, signal: Ab
     stats.textContent = rows ? t(`找到 ${hits.length} 道菜，匹配 ${rows} 行食材`,
       `${englishCount(hits.length, 'recipe')} · ${englishCount(rows, 'matching row')}`,
       `Рецепти · ${hits.length} / Збіги в рядках · ${rows}`) : t('没有匹配的食材。', 'No matching ingredients.', 'Збігів немає.');
+    if (reviewing(filter)) stats.append(' · ', t('也可查原称和译名中的部分文字。',
+      'Also matches parts of recorded names and translations.', 'Можна шукати й за частиною записаної назви чи перекладу.'));
     replace(results);
+    if (!rows && filter.text && classifyKitchenIngredient(filter.text).term === '蒜头') {
+      const text = t(reviewing(filter) ? '蒜' : '大蒜', 'Garlic', 'Часник');
+      const broader = { ...filter, text };
+      if (catalog.some(entry => entry.lines.some(row => matches(row, broader)))) {
+        results.append(button(t(`改查“${text}”`, `Search for “${text}”`, `Шукати «${text}»`), () => search(text)));
+      }
+    }
     // A recipe may name the requested cut while leaving its exact identity unresolved.
     // Offer a separate name search without counting it as an established subgroup.
     const label = kitchenSubcategoryById(filter.sub)?.name[lang];
@@ -204,7 +227,7 @@ export function mountIngredientLibrary(host: HTMLElement, lang: Lang, signal: Ab
       h('span', {}, markContent(h('strong', {}, name), name, lang), extra.length ? ' · ' + extra.join(' · ') : null,
         note ? markContent(h('small', {}, ' › ' + note), note, lang) : null,
         name !== raw ? h('small', { class: 'kb-original-name' }, t('原称', 'Original name', 'Записана назва'), ' · ',
-          markContent(h('span', {}, raw), raw, lang)) : null),
+          markContent(h('span', {}, raw), raw, lang)) : null, translationWarning(line.disputed, t)),
       suggestion(tag, lang, t, false));
   }
 

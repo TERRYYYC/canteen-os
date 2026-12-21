@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { kitchenCandidate } from "../dist/prep-assignments.js";
 import {
-  classifyKitchenIngredient as classify, kitchenGroups, kitchenSubcategories,
+  classifyKitchenIngredient as classify, isKitchenCatalogQuery, kitchenGroups, kitchenSubcategories,
   kitchenSubcategoryById, matchesKitchenIngredient as matches,
 } from "../dist/kitchen-catalog.js";
 
@@ -264,6 +265,167 @@ test("a named cut remains searchable when a qualifier or alternative prevents ch
     assert.equal(classify(row).subcategory, undefined);
     assert.equal(classify(row).defaultOwner, "ask");
   }
+});
+
+test("foreleg and hind leg searches include only meat from the named side, including pending alternatives", () => {
+  const front = ["羊前腿", "羊前腿肉", "羊肩/羊前腿", "两斤羊前腿肉（示范羊排）"];
+  const hind = ["羊后腿", "羊肉后腿肉", "羊后腿肉", "羊肩或羊后腿肉"];
+  const rows = [...front, ...hind, "羊肩", "羊腿", "羊腿肉", "羊肉", "羊排（可改羊前腿肉）"];
+  for (const q of ["羊前腿", "Foreleg of lamb or mutton", "Передня бараняча нога"]) {
+    assert.deepEqual(find(rows, q), front, q);
+  }
+  for (const q of ["羊后腿", "Hind leg of lamb or mutton", "Задня бараняча нога"]) {
+    assert.deepEqual(find(rows, q), hind, q);
+  }
+  assert.deepEqual(find(rows, "羊前腿肉"), ["羊前腿肉", "两斤羊前腿肉（示范羊排）"]);
+  assert.deepEqual(find(rows, "М’ясо задньої баранячої ноги"), ["羊肉后腿肉", "羊后腿肉", "羊肩或羊后腿肉"]);
+  for (const q of ["羊腿", "Leg of lamb or mutton", "Бараняча нога"]) {
+    assert.deepEqual(find(rows, q), ["羊前腿", "羊前腿肉", "羊后腿", "羊肉后腿肉", "羊后腿肉", "羊腿", "羊腿肉"], q);
+  }
+  const either = classify("羊前腿肉或羊后腿肉");
+  for (const q of ["羊前腿", "羊后腿", "羊腿", "Leg of lamb or mutton"]) assert(matches(either, q), q);
+  assert.equal(either.defaultOwner, "ask");
+  assert.equal(either.term, undefined);
+});
+
+test("rib aliases find named racks and skin-on ribs but do not infer a cut from an example", () => {
+  const ribs = ["羊排", "带皮带骨羊排", "整扇羊排", "整扇羊排（部位待核）", "羊肩或带皮带骨羊排"];
+  const rows = [...ribs, "羊腩（示范羊排）", "羊腩（示例用整扇羊排）", "排骨", "猪排骨", "羊腿"];
+  for (const q of ["羊排", "羊排骨", "lamb ribs", "Баранячі ребра"]) {
+    assert.deepEqual(find(rows, q), ribs, q);
+  }
+  assert.deepEqual(find(rows, "整扇羊排"), ["整扇羊排", "整扇羊排（部位待核）"]);
+  assert.deepEqual(find(rows, "带皮带骨羊排"), ["带皮带骨羊排", "羊肩或带皮带骨羊排"]);
+  for (const raw of ["整扇羊排（部位待核）", "羊肩或带皮带骨羊排", "羊腩（示范羊排）"]) {
+    const item = classify(raw);
+    assert.equal(item.name.zh, raw);
+    assert.equal(item.defaultOwner, "ask");
+    assert.equal(item.subcategory, undefined);
+  }
+});
+
+test("the animal and the cut come from the named ingredient in any language, never from an example", () => {
+  const racks = ["Whole rack of lamb or mutton (check)", "Ціле каре баранини (уточнити відруб)"];
+  const lamb = [...racks, "羊腩（示范羊排）", "羊肉（部位待核）"];
+  const rows = [...lamb, "两斤排骨（示范羊排）", "排骨（参考羊前腿）", "排骨", "羊肚菌", "羊油"];
+  for (const q of ["羊肉", "lamb", "баранина"]) assert.deepEqual(find(rows, q), lamb, q);
+  assert.deepEqual(find(rows, "羊排"), racks);
+  assert.deepEqual(find(rows, "羊前腿"), []);
+  assert.deepEqual(find(rows, "带皮带骨羊排"), []);
+});
+
+test("combined cuts stay searchable by animal and each named part without naming the example", () => {
+  const rows = ["羊腩和羊肩", "羊肩及羊排", "羊排、羊腿", "羊排和猪肉", "两斤羊肩和羊排", "羊肩和羊腿（示范羊排）", "炒菜用羊肩和猪肉"];
+  for (const q of ["羊肉", "mutton", "баранина"]) assert.deepEqual(find(rows, q), rows, q);
+  assert.deepEqual(find(rows, "羊排"), ["羊肩及羊排", "羊排、羊腿", "羊排和猪肉", "两斤羊肩和羊排"]);
+  assert.deepEqual(find(rows, "羊腿"), ["羊排、羊腿", "羊肩和羊腿（示范羊排）"]);
+  assert.deepEqual(find(rows, "羊肩"), ["羊腩和羊肩", "羊肩及羊排", "两斤羊肩和羊排", "羊肩和羊腿（示范羊排）", "炒菜用羊肩和猪肉"]);
+  for (const input of rows) assert.equal(classify(input).defaultOwner, "ask", input);
+});
+
+test("one literal amount on alternative lamb cuts never resolves their identity or permits an early cut", () => {
+  for (const [raw, name, amount] of [
+    ["两斤羊前腿肉或羊前腿", "羊前腿肉或羊前腿", "两斤"],
+    ["羊前腿肉／羊前腿 20 克", "羊前腿肉／羊前腿", "20 克"],
+    ["两斤羊前腿肉或羊前腿（部位待核）（示范羊排）", "羊前腿肉或羊前腿（部位待核）（示范羊排）", "两斤"],
+  ]) {
+    const item = classify(raw, "bound");
+    assert.equal(item.group?.id, "meat", raw);
+    assert.equal(item.subcategory?.id, "lamb-leg");
+    assert.equal(item.term, undefined);
+    assert.equal(item.defaultOwner, "ask");
+    assert.equal(item.original.zh, raw);
+    assert.equal(item.name.zh, name);
+    assert.equal(item.amount?.zh, amount);
+    assert(matches(item, "羊前腿"));
+    assert(!matches(item, "羊后腿"));
+    assert(!matches(item, "羊排"));
+    assert(!kitchenCandidate({ originalPreparation: { zh: "切块" } }, { name: { zh: raw } }).eligible);
+  }
+  for (const raw of ["两斤羊前腿肉或羊前腿 20克", "两斤三斤羊肩或羊前腿", "两斤蒜末或蒜片"]) {
+    assert.equal(classify(raw).amount, undefined, raw);
+  }
+  assert.equal(classify("两斤排骨").name.en, "Ribs (confirm the type of meat)");
+});
+
+test("consecutive notes leave the named lamb cut pending and cannot supply a missing species", () => {
+  for (const raw of ["羊肩（部位待核）（示范羊排）", "两斤羊肩（部位待核） (示范羊排)", "羊肩(示范羊排)(带骨待核)"]) {
+    const item = classify(raw, "bound");
+    assert.equal(item.group?.id, "meat", raw);
+    assert.equal(item.subcategory, undefined);
+    assert.equal(item.term, undefined);
+    assert.equal(item.defaultOwner, "ask");
+    assert.equal(item.original.zh, raw);
+    assert.equal(item.name.zh, raw.replace(/^两斤/u, ""));
+    assert.equal(item.amount?.zh, raw.startsWith("两斤") ? "两斤" : undefined);
+    assert(matches(item, "lamb"));
+    assert(matches(item, "羊肩"));
+    assert(!matches(item, "羊排"));
+    assert(!kitchenCandidate({ originalPreparation: { zh: "切块" } }, { name: { zh: raw } }).eligible);
+  }
+  const ribs = classify("排骨（肉种待核）（示范羊排）", "bound");
+  assert.equal(ribs.group?.id, "meat");
+  assert.equal(ribs.defaultOwner, "ask");
+  assert(!matches(ribs, "羊肉"));
+  assert(!matches(ribs, "羊排"));
+  assert.equal(classify("白芝麻（另用）（炒料）").subcategory, undefined);
+});
+
+test("generic sheep names are searchable across languages without specifying a cut", () => {
+  const generic = ["羊肉", "Lamb", "MUTTON", "Баранина", "баранятина"];
+  for (const q of ["羊肉", "lamb", "Баранина"]) {
+    assert.deepEqual(find([...generic, "羊肚菌", "羊油", "Lamb seasoning"], q), generic);
+  }
+  for (const raw of generic) {
+    const item = classify(raw, "bound");
+    assert.equal(item.defaultOwner, "ask");
+    assert.equal(item.subcategory, undefined);
+    assert.equal(item.term, undefined);
+    assert(!matches(item, "羊肩"));
+    assert(!matches(item, "羊腿"));
+  }
+});
+
+test("catalog searches recognize full glossary names, aliases and sheep names, not fragments", () => {
+  for (const q of ["蒜", " GArLic   bulb ", "М’ясо задньої баранячої ноги", "羊肉后腿肉", "LAMB", "баранина"]) {
+    assert(isKitchenCatalogQuery(q), q);
+  }
+  for (const q of ["", "   ", "garli", "示范羊排", "疑似蒜瓣"]) assert(!isKitchenCatalogQuery(q), q);
+});
+
+test("a contradictory translation cannot turn a catalog term into the opposite type or cut", () => {
+  for (const raw of [
+    { zh: "鸡饭老抽", en: "Light soy sauce" }, { zh: "生抽", uk: "Темний соєвий соус" },
+    { zh: "蒜头", uk: "Зубчики часнику" }, { zh: "蒜瓣", en: "Garlic bulb" },
+    { zh: "羊前腿肉", en: "Hind leg of lamb or mutton" }, { zh: "羊肚菌", en: "Lamb" },
+  ]) {
+    const item = classify(raw);
+    assert(matches(item, raw.zh), raw.zh);
+    assert(!matches(item, raw.en ?? raw.uk), raw.zh);
+    assert.deepEqual(item.original, raw);
+  }
+});
+
+test("a translation cannot give an unidentified source a catalog identity in ordinary search", () => {
+  for (const raw of [
+    { zh: "疑似蒜瓣", en: "Garlic bulb" }, { zh: "不明蔬菜", en: "Hind leg of lamb or mutton" },
+    { en: "Unknown dressing", uk: "Темний соєвий соус" },
+  ]) {
+    const item = classify(raw);
+    assert.equal(item.term, undefined);
+    assert(matches(item, raw.zh ?? raw.en));
+    assert(!matches(item, raw.uk ?? raw.en));
+  }
+  assert(matches(classify("豆面"), "豆面"), "an exact source remains searchable while its use is pending");
+});
+
+test("light and dark soy sauce searches include their specific products in one direction only", () => {
+  const light = ["生抽", "海天金标生抽"], dark = ["老抽", "鸡饭老抽"];
+  const rows = [...light, ...dark, "酱油", "红烧酱油", "蒸鱼豉油", "豆瓣酱"];
+  for (const q of ["生抽", "Light soy sauce", "Світлий соєвий соус"]) assert.deepEqual(find(rows, q), light, q);
+  for (const q of ["老抽", "Dark soy sauce", "Темний соєвий соус"]) assert.deepEqual(find(rows, q), dark, q);
+  assert.deepEqual(find(rows, "鸡饭老抽"), ["鸡饭老抽"]);
+  assert.deepEqual(find(rows, "海天金标生抽"), ["海天金标生抽"]);
 });
 
 test("glossary distinguishes rock sugar and keeps the source of skin aspic and the oil type open", () => {

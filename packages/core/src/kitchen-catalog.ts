@@ -102,6 +102,23 @@ function lookup(value: string): { term: Term; prep?: Label } | undefined {
 }
 
 type PendingHint = { category?: SubcategoryId; group?: GroupId; reason: Question };
+const plainRibs = /^(?:排骨|ribs|реберця)$/iu;
+const sheepNames = new Set(["羊", "羊肉", "lamb", "mutton", "баранина", "баранятина"]);
+
+// Only use this stem for pending meat hints and search, never for an exact term or prep instruction.
+function meatStem(value: string): string {
+  return value.replace(/(?:[（(][^()（）]+[）)]\s*)+$/u, "").trim();
+}
+
+function isPendingMeat(hint: PendingHint): boolean {
+  return hint.group === "meat" || !!hint.category?.startsWith("lamb-");
+}
+
+function listedNames(stem: string) {
+  const alternatives = stem.split(/\s*(?:或|\/|／)\s*/u);
+  if (alternatives.length > 1) return { parts: alternatives, reason: "choose" as const };
+  return { parts: stem.replace(/^(?:蘸料|炒菜)用/u, "").split(/和|、|及/u), reason: "split" as const };
+}
 
 function commonTag(parts: string[], reason: Question): PendingHint {
   const tags = parts.map(s => lookup(s.trim())?.term.id);
@@ -118,8 +135,18 @@ function pendingHint(value: string): PendingHint {
   const note = /^([^（(]+)[（(]([^()（）]+)[）)]$/u.exec(value);
   const stem = note?.[1]?.trim() ?? value;
   const comment = note?.[2] ?? "";
-  if (/^(?:排骨|ribs|реберця)$/iu.test(stem)) return { group: "meat", reason: "ribs" };
-  if (comment && lookup(stem)?.term.id.startsWith("lamb-")) return { group: "meat", reason: "sheep" };
+  const meat = note ? stem : meatStem(value);
+  if (plainRibs.test(meat)) return { group: "meat", reason: "ribs" };
+  if (meat !== value && (meat === "羊肉" || lookup(meat)?.term.id.startsWith("lamb-"))) {
+    return { group: "meat", reason: "sheep" };
+  }
+  if (meat !== stem) {
+    const { parts, reason } = listedNames(meat);
+    if (parts.length > 1) {
+      const hint = commonTag(parts, reason);
+      if (isPendingMeat(hint)) return hint;
+    }
+  }
   if (/^(?:炒料|煮料|调料|调汤用|可选)$/u.test(comment)) {
     const tagged = lookup(stem);
     if (tagged) return { category: tagged.term.id, reason: "kind" };
@@ -147,21 +174,22 @@ function pendingHint(value: string): PendingHint {
   if (stem === "粉面子") return { category: "starch", reason: "kind" };
   if (/^(?:圆粒香料|混合香料|荜拨)$/u.test(stem)) return { group: "spices", reason: "kind" };
   if (/^(?:盐水面团|面团)或.{1,8}面$/u.test(stem)) return { group: "grains", reason: "choose" };
-  const alternatives = stem.split(/\s*(?:或|\/|／)\s*/u);
-  if (alternatives.length > 1) {
-    if (alternatives.every(p => ["水", "开水", "面汤", "高汤"].includes(p))) return { group: "liquids", reason: "choose" };
-    return commonTag(alternatives, "choose");
+  const { parts, reason } = listedNames(stem);
+  if (reason === "choose" && parts.every(p => ["水", "开水", "面汤", "高汤"].includes(p))) {
+    return { group: "liquids", reason };
   }
-  const combined = stem.replace(/^(?:蘸料|炒菜)用/u, "").split(/和|、|及/u);
-  if (combined.length > 1) return commonTag(combined, "split");
+  if (parts.length > 1) return commonTag(parts, reason);
   return { reason: "identify" };
 }
 
 function pending(original: I18nString, hint: PendingHint): KitchenClassification {
   const subcategory = hint.category && kitchenSubcategoryById(hint.category);
   const groupId = subcategory?.groupId ?? hint.group;
+  const name = hint.reason === "ribs" && plainRibs.test(primaryName(original))
+    ? label(original.zh || "排骨", original.en || "Ribs (confirm the type of meat)", original.uk || "Реберця (уточнити вид м’яса)")
+    : original;
   return {
-    original, name: original, group: groupId ? kitchenGroupById(groupId) : undefined, subcategory,
+    original, name, group: groupId ? kitchenGroupById(groupId) : undefined, subcategory,
     defaultOwner: "ask", question: questions[hint.reason],
   };
 }
@@ -173,16 +201,17 @@ function asName(input: string | I18nString): I18nString {
   return { en: input };
 }
 
+function primaryName(name: I18nString): string {
+  return name.zh?.trim() || name.en?.trim() || name.uk?.trim() || "";
+}
+
 /** Give the fixed standard label for a bound row; otherwise give the recipe's own label.
  * The optional state prevents promoting uncertain suggestions to actionable defaults. */
 export function classifyKitchenIngredient(input: string | I18nString, state?: IdentityState): KitchenClassification {
   const original = asName(input);
-  const source = original.zh?.trim() || original.en?.trim() || original.uk?.trim() || "";
+  const source = primaryName(original);
   if (!source || source.length > 128) return pending(original, { reason: "identify" });
-  if (/^(?:排骨|ribs|реберця)$/iu.test(source)) {
-    const name = label(original.zh || "排骨", original.en || "Ribs (confirm the type of meat)", original.uk || "Реберця (уточнити вид м’яса)");
-    return { ...pending(original, { group: "meat", reason: "ribs" }), name };
-  }
+  if (sheepNames.has(folded(source))) return pending(original, { group: "meat", reason: "sheep" });
   if ((state === "undetermined" && source === "食用油") || (state !== "bound" && source === "豆面")) {
     return pending(original, pendingHint(source));
   }
@@ -192,10 +221,9 @@ export function classifyKitchenIngredient(input: string | I18nString, state?: Id
   const termText = split?.ingredient ?? source;
   const found = known ?? (split && lookup(termText));
   if (split && !found) {
-    const hint=pendingHint(termText);
-    if (hint.group === "meat") {
-      const short=classifyKitchenIngredient(termText,state);
-      return { ...short, original, amount:split.amount };
+    const hint = pendingHint(termText);
+    if (isPendingMeat(hint)) {
+      return { ...pending(asName(termText), hint), original, amount: split.amount };
     }
   }
   if (!found) return pending(original, pendingHint(source));
@@ -224,7 +252,28 @@ export function classifyKitchenIngredient(input: string | I18nString, state?: Id
 const familyTerms = new Map<string, SubcategoryId>([
   ["葱", "scallion"], ["生姜", "ginger"], ["大蒜", "garlic"], ["洋葱", "onion"], ["酱油", "soy-sauce"],
 ]);
-const sheepNames = new Set(["羊", "羊肉", "lamb", "mutton", "баранина", "баранятина"]);
+
+// One-way search only. The glossary resolves every language to these distinct names.
+const broaderSearchName = new Map([
+  ["羊前腿肉", "羊前腿"], ["羊后腿肉", "羊后腿"],
+  ["带皮带骨羊排", "羊排"], ["整扇羊排", "羊排"],
+  ["海天金标生抽", "生抽"], ["鸡饭老抽", "老抽"],
+]);
+
+function matchesNamedTerm(name: string | undefined, query: Term): boolean {
+  return name !== undefined && (name === query.name.zh || broaderSearchName.get(name) === query.name.zh);
+}
+
+// Listed alternatives are searchable. A parenthetical example cannot supply the animal or cut.
+function namedCuts(name: I18nString): string[] {
+  return listedNames(meatStem(primaryName(name))).parts.map(folded);
+}
+
+/** Whole terms use catalog matching even when a displayed translation says otherwise. */
+export function isKitchenCatalogQuery(query: string): boolean {
+  const q = folded(query);
+  return foods.has(q) || sheepNames.has(q);
+}
 
 export function matchesKitchenIngredient(result: KitchenClassification, query: string): boolean {
   const q = folded(query);
@@ -232,24 +281,23 @@ export function matchesKitchenIngredient(result: KitchenClassification, query: s
   const id = result.subcategory?.id;
   if (sheepNames.has(q)) {
     return !!id?.startsWith("lamb-")
-      || (result.group?.id === "meat" && /羊(?:肉|肩|腿|腩|排|前腿|后腿)/u.test(result.original.zh ?? ""));
+      || (result.group?.id === "meat" && namedCuts(result.name).some(cut =>
+        sheepNames.has(cut) || foods.get(cut)?.id.startsWith("lamb-")));
   }
   for (const tag of [result.group, result.subcategory]) {
     if (tag && Object.values(tag.name).some(t => folded(t) === q)) return true;
   }
   const term = foods.get(q);
   if (term) {
-    // A literal alternative is discoverable, but an example in parentheses never
-    // chooses a cut. Keep the result under “check subtype” until a person decides.
-    if (!id && result.group?.id === "meat" && term.id.startsWith("lamb-")) {
-      const cuts = (result.name.zh ?? result.original.zh ?? "").replace(/[（(][^()（）]+[）)]$/u, "").split(/或|\/|／/u);
-      return cuts.some(cut => foods.get(folded(cut)) === term);
+    if (result.group?.id === "meat" && term.id.startsWith("lamb-")) {
+      if (term.name.zh === result.subcategory?.name.zh) return true;
+      if (!result.term) return namedCuts(result.name).some(cut => matchesNamedTerm(foods.get(cut)?.name.zh, term));
     }
     if (term.name.zh === "豆瓣酱") return id === "bean-paste" && !!result.name.zh?.endsWith("豆瓣酱");
     const family = familyTerms.get(term.name.zh);
     if (family) return id === family;
-    if (term.name.zh === result.name.zh) return true;
-    return Object.values(result.original).some(t => folded(t) === q);
+    if (result.term) return matchesNamedTerm(result.term, term);
+    return folded(primaryName(result.original)) === q;
   }
   return [...Object.values(result.name), ...Object.values(result.original)].some(t => folded(t).includes(q));
 }

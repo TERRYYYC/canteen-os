@@ -1,5 +1,5 @@
 import {
-  classifyKitchenIngredient, type KitchenClassification, type KitchenOwner,
+  classifyKitchenIngredient, isKitchenCatalogQuery, matchesKitchenIngredient, type KitchenClassification, type KitchenOwner,
 } from '@canteenos/core/kitchen-catalog';
 import { canAccessFavorites } from '../../../admin/local-access';
 import {
@@ -73,16 +73,22 @@ export function ownerLabel(owner: KitchenOwner, t: Words): string {
     : t('先问主厨', 'Ask the chef', 'Уточнити в шеф-кухаря');
 }
 
+// A shared subgroup allows a more specific binding, but cannot reconcile opposite specifications.
+const incompatibleTerms = new Map<string, [string, string]>([
+  ['lamb-leg', ['羊前腿', '羊后腿']], ['soy-sauce', ['生抽', '老抽']], ['garlic', ['蒜头', '蒜瓣']],
+]);
+
 /** Some generic labels acquire their form from a binding, even across catalog subgroups. */
 function conflictsWithBinding(original: KitchenClassification, standard: KitchenClassification): boolean {
   const source = original.subcategory?.id, linked = standard.subcategory?.id;
-  if (source === 'lamb-leg' && linked === source) {
-    // A generic leg can be specified later, but two explicitly opposite cuts cannot agree.
-    const side = (label?: string) => label?.match(/^羊([前后])腿/)?.[1];
-    const a = side(original.term), b = side(standard.term);
-    return !!a && !!b && a !== b;
+  if (!source || !linked) return false;
+  if (source === linked) {
+    const pair = incompatibleTerms.get(source);
+    if (!pair || !original.term || !standard.term) return false;
+    const [a, b] = pair;
+    return (matchesKitchenIngredient(original, a) && matchesKitchenIngredient(standard, b)) ||
+      (matchesKitchenIngredient(original, b) && matchesKitchenIngredient(standard, a));
   }
-  if (!source || !linked || source === linked) return false;
   if (source === 'peppers' && ['hot-peppers', 'sweet-peppers', 'dried-chilies'].includes(linked)) return false;
   if (source === 'pepper' && ['whole-spices', 'ground-spices'].includes(linked) &&
     original.term && standard.term?.startsWith(original.term)) return false;
@@ -91,14 +97,51 @@ function conflictsWithBinding(original: KitchenClassification, standard: Kitchen
   return true;
 }
 
+/** Only a recognized translation can contradict a recorded term. Check every language, regardless of the current view. */
+function conflictingTranslations(row: IngredientLine, original: KitchenClassification, standard?: KitchenClassification) {
+  const source = sourceText(row.name);
+  return (['en', 'uk'] as const).flatMap(lang => {
+    const text = row.name[lang]?.trim() || row.translatedName?.[lang]?.trim();
+    if (!text || text === source || !isKitchenCatalogQuery(text)) return [];
+    const translated = classifyKitchenIngredient(text, 'bound');
+    const disagrees = (known: KitchenClassification) => {
+      if (matchesKitchenIngredient(known, text)) return false;
+      if (!known.term) {
+        if (!matchesKitchenIngredient(known, '羊肉')) return false;
+        if (!matchesKitchenIngredient(translated, '羊肉')) return true;
+        // Compare only a cut the catalog finds outside the example. Never promote the row to that cut.
+        const stem = sourceText(known.name).split(/[（(]/u, 1)[0];
+        if (stem && isKitchenCatalogQuery(stem) && matchesKitchenIngredient(known, stem)) known = classifyKitchenIngredient(stem);
+      }
+      // A generic "Lamb" is still incompatible with a known non-lamb ingredient.
+      if (!translated.term) return true;
+      return conflictsWithBinding(known, translated) && conflictsWithBinding(translated, known);
+    };
+    return disagrees(original) || (standard && disagrees(standard)) ? [{ lang, text }] : [];
+  });
+}
+
+type ClassifiedLine = { original: KitchenClassification; tag: KitchenClassification; disputed?: ReturnType<typeof conflictingTranslations> };
+
 /** Classification can use the approved name. Literal quantities and cuts always come from the recipe itself. */
-export function classifyLine(row: IngredientLine) {
+export function classifyLine(row: IngredientLine): ClassifiedLine {
   const original = classifyKitchenIngredient(row.name, row.state);
   // A historical purchase link cannot resolve an unspecified animal or a disputed cut.
-  const unresolvedMeat = original.group?.id === 'meat' && !original.subcategory;
-  if (row.state !== 'bound' || !row.standard || unresolvedMeat) return { original, tag: original };
-  const standard = classifyKitchenIngredient(row.standard, 'bound');
-  if (conflictsWithBinding(original, standard)) {
+  const unresolvedMeat = original.group?.id === 'meat' &&
+    (!original.subcategory || (!original.term && original.subcategory.id.startsWith('lamb-')));
+  const standard = row.state === 'bound' && row.standard && !unresolvedMeat ? classifyKitchenIngredient(row.standard, 'bound') : undefined;
+  const conflict = standard && conflictsWithBinding(original, standard);
+  const disputed = conflictingTranslations(row, original, conflict ? undefined : standard);
+  if (disputed.length) {
+    // The classifier normally preserves handwritten translations. Derive this heading from the primary text alone.
+    const source = classifyKitchenIngredient(sourceText(row.name), row.state);
+    return { original: source, disputed, tag: { ...source, subcategory: undefined, defaultOwner: 'ask', question: {
+      zh: '原称和译名不一致，请主厨核对。',
+      en: 'The translation differs from the recorded ingredient. Check with the chef.',
+      uk: 'Переклад не збігається із записаною назвою. Уточніть у шеф-кухаря.',
+    } } };
+  }
+  if (conflict) {
     const tag: KitchenClassification = { ...original, subcategory: undefined, defaultOwner: 'ask', question: {
       zh: '原称与绑定的标准食材不一致，请主厨核对。',
       en: 'The recorded name and linked ingredient disagree. Check with the chef.',
@@ -106,7 +149,7 @@ export function classifyLine(row: IngredientLine) {
     } };
     return { original, tag };
   }
-  return { original, tag: standard };
+  return { original, tag: standard ?? original };
 }
 
 function labelPath(tag: KitchenClassification, lang: Lang, t: Words) {
@@ -132,7 +175,8 @@ export function editorSuggestion(row: IngredientLine, lang: Lang, t: Words): HTM
 }
 
 /** A translation of the entire phrase belongs with the recorded wording, not beside the count again. */
-export function ingredientLabel(original: KitchenClassification, recorded: string, lang: Lang) {
+export function ingredientLabel({ original, disputed }: ClassifiedLine, recorded: string, lang: Lang) {
+  if (disputed) return { name: pick(original.name, lang), raw: sourceText(original.original) };
   const parsed = original.amount || original.prep;
   const name = lang === 'zh' || parsed ? pick(original.name, lang) : recorded;
   // A brief translation such as “Garlic” may already omit the source count or form.
@@ -140,14 +184,21 @@ export function ingredientLabel(original: KitchenClassification, recorded: strin
   return { name, raw };
 }
 
+export function translationWarning(disputed: ClassifiedLine['disputed'], t: Words) {
+  return disputed ? h('small', { class: 'kb-original-name' }, t('译名待核', 'Check translation', 'Уточнити переклад'),
+    ...disputed.map(({ lang, text }) => h('span', { lang }, ' · ' + text))) : null;
+}
+
 /** Keep authored and translated wording, even where a short display name can be split out. */
 export function markIngredient(
   node: HTMLElement, saved: Ingredient, shown: Ingredient, hasAmount: boolean, line: IngredientLine | undefined, lang: Lang, t: Words,
 ) {
-  const { original, tag } = classifyLine(line ?? saved);
+  // A readable recipe can include translations even when its private index is unavailable.
+  const classified = classifyLine({ ...line, name: saved.name, translatedName: shown.name });
+  const { original, tag, disputed } = classified;
   const recorded = pick(shown.name, lang);
   const parsed = original.amount || original.prep;
-  const { name: label, raw } = ingredientLabel(original, recorded, lang);
+  const { name: label, raw } = ingredientLabel(classified, recorded, lang);
   if (original.prep && !pick(shown.preparation, lang).trim()) {
     node.append(h('small', {}, t('原称中的切配', 'Preparation in the name', 'Підготовка за назвою'), ' · ', pick(original.prep, lang)));
   }
@@ -177,5 +228,7 @@ export function markIngredient(
     node.append(h('small', { class: 'kb-original-name' }, t('归类名', 'Catalog name', 'Назва в каталозі'), ' · ',
       markContent(h('span', {}, catalogName), catalogName, lang)));
   }
+  const warning = translationWarning(disputed, t);
+  if (warning) node.append(warning);
   node.append(suggestion(tag, lang, t));
 }
