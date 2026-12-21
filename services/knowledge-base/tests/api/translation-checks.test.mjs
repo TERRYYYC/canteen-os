@@ -4,6 +4,131 @@ import { checkTranslation } from '../../apps/api/translation-checks.mjs';
 
 const check = (source, text, lang = 'en', field = 'original') => checkTranslation({ field, source, text, lang });
 
+test('counted kitchen measures keep the amount, range and unit together in both languages', () => {
+  const missed = [];
+  for (const [source, en, uk, field] of [
+    ['一把蒜', '1 clove of garlic', '1 зубчик часнику', 'name'],
+    ['蒜一把', 'garlic', 'часник', 'name'],
+    ['一把', '2 handfuls', 'дві жмені'],
+    ['一小把', 'half a handful', 'пів жмені'],
+    ['两把', 'a handful', 'жменя'],
+    ['两勺', '1 spoonful', 'одна ложка'],
+    ['两勺', 'two tablespoons', 'дві чайні ложки'],
+    ['加一勺油', 'Add a tablespoon of oil.', 'Додати одну столову ложку олії.', 'text'],
+    ['一把', 'a handful (2 cloves)', 'жменя (2 зубчики)'],
+    ['一把', 'several handfuls', 'кілька жмень'],
+    ['一勺半', 'a spoonful', 'ложка'],
+    ['一勺', 'a table spoon', 'одна чайна ложка'],
+    ['一勺', 'a spoonful (1 tbsp)', 'ложка (1 ч. л.)'],
+    ['五六个', '50', '50 шт.'],
+    ['两个', 'one', 'один'],
+    ['五六个蒜片', '50 slices of garlic', '50 скибочок часнику', 'name'],
+    ['一把蒜', 'a handful of garlic (2 cloves)', 'жменя часнику (2 зубчики)', 'name'],
+    ['半勺', '2 spoonfuls', 'дві ложки'],
+    ['五六片', '50 slices', '50 скибочок'],
+    ['五六片', '5 slices', 'шість скибочок'],
+    ['两瓣蒜', '2 handfuls of garlic', '2 жмені часнику', 'name'],
+    ['2勺', '2 slices', '2 скибочки'],
+    ['3片', '3 cloves', '3 зубчики'],
+    ['加一把蒜和两勺油', 'Add two handfuls of garlic and a spoonful of oil.', 'Додати дві жмені часнику й ложку олії.', 'text'],
+    ['一把蒜加1个鸡蛋', 'a handful of garlic', 'жменя часнику', 'text'],
+    ['一把', 'two generous handfuls', 'дві добрі жмені'],
+    ['两克', 'two millilitres', 'два мілілітри'],
+    ['两克', '2 ml', '2 мл'],
+    ['20毫升', '20 g', '20 г'],
+  ]) {
+    for (const [lang, text] of [['en', en], ['uk', uk]]) {
+      if (!check(source, text, lang, field).length) missed.push([source, text]);
+    }
+  }
+  assert.deepEqual(missed, []);
+});
+
+test('a garlic head, a clove and a handful are distinct, without extra counts or invented weights', () => {
+  const missed = [];
+  for (const [source, en, uk, field = 'name'] of [
+    ['一头蒜', '2 cloves of garlic', '2 зубчики часнику'],
+    ['一头蒜', 'two bulbs of garlic', 'дві головки часнику'],
+    ['一头', '1 clove', '1 зубчик', 'original'],
+    ['两头蒜', 'a garlic head', 'головка часнику'],
+    ['一把蒜', 'a handful of garlic (1 bulb)', 'жменя часнику (одна головка)'],
+    ['一把蒜', 'a handful of garlic (two heads)', 'жменя часнику (дві головки)'],
+    ['一把蒜', 'a handful of garlic (five grams)', 'жменя часнику (п’ять грамів)'],
+    ['一把蒜', 'a handful of garlic (half a gram)', 'жменя часнику (пів грама)'],
+    ['一把蒜', 'a handful of garlic (a gram)', 'жменя часнику (один грам)'],
+    ['一把蒜', 'a handful of garlic (1 bulb)', 'жменя часнику (1 головка)', 'original'],
+    ['一把蒜', 'a handful of garlic (five grams)', 'жменя часнику (п’ять грамів)', 'original'],
+    ['一把蒜', 'a handful of garlic (two teaspoons)', 'жменя часнику (дві чайні ложки)'],
+    ['一把蒜', 'a handful of garlic (five)', 'жменя часнику (п’ять)'],
+    ['一把', 'a handful (five grams)', 'жменя (пʼять грамів)', 'original'],
+    ['一头蒜', 'a head of garlic, twenty grams', 'головка часнику, двадцять грамів'],
+    ['两瓣蒜', 'two cloves of garlic, six millilitres', 'два зубчики часнику, шість мілілітрів'],
+    ['五克蒜', 'five grams of garlic (one bulb)', 'п’ять грамів часнику (одна головка)'],
+    ['蒜五克', 'five grams of garlic (two ml)', 'п’ять грамів часнику (два мл)'],
+  ]) {
+    for (const [lang, text] of [['en', en], ['uk', uk]]) {
+      if (!check(source, text, lang, field).length) missed.push([source, text]);
+    }
+  }
+  assert.deepEqual(missed, []);
+});
+
+test('accepts kitchen wording, fractions, ranges and names with incidental numerals', () => {
+  for (const [source, en, uk, field] of [
+    ['一把蒜', 'a handful of garlic', 'жменя часнику', 'name'],
+    ['一头蒜', '1 head of garlic', 'головка часнику', 'name'],
+    ['一头蒜', 'a whole garlic bulb', 'ціла головка часнику', 'name'],
+    ['两头蒜', 'two heads of garlic', 'дві головки часнику', 'name'],
+    ['大蒜两头', '2 bulbs of garlic', '2 голівки часнику', 'name'],
+    ['半头蒜', 'half a head of garlic', 'пів головки часнику', 'name'],
+    ['一头', 'a bulb', 'головка'],
+    ['一把蒜（5克）', 'a handful of garlic (5 g)', 'жменя часнику (5 г)', 'name'],
+    ['蒜五克', 'five grams of garlic (5 g)', 'п’ять грамів часнику (5 г)', 'name'],
+    ['一公斤', 'one kilogram (1000 g)', 'один кілограм (1000 г)'],
+    ['二十五克蒜', 'twenty-five grams of garlic', 'двадцять п’ять грамів часнику', 'name'],
+    ['二百克', 'two hundred grams', 'двісті грамів'],
+    ['蒜切掉两头', 'Trim both ends of the garlic', 'Зрізати обидва кінці часнику', 'preparation'],
+    ['每碗8至12片', '8 to 12 slices per bowl', 'від 8 до 12 скибочок на миску'],
+    ['300克，两满勺', '300 g, 2 full spoonfuls', '300 г, 2 повні ложки'],
+    ['末段称两个', '2 (stated in the final segment)', '2 (сказано наприкінці)'],
+    ['两头切掉', 'Trim both ends', 'Зрізати обидва кінці', 'preparation'],
+    ['蒜一把', 'garlic, one handful', 'часник — одна жменя', 'name'],
+    ['两把', 'two handfuls', 'дві жмені'],
+    ['两瓣蒜', 'two cloves of garlic', 'два зубчики часнику', 'name'],
+    ['一小把', 'a small handful', 'невелика жменя'],
+    ['五六片', 'five or six slices', 'п’ять або шість скибочок'],
+    ['五六片', '5–6 slices', '5–6 скибок'],
+    ['两勺', 'two spoonfuls', 'дві ложки'],
+    ['两勺', 'two big spoonfuls', 'дві великі ложки'],
+    ['一勺半', 'one and a half spoonfuls', 'півтори ложки'],
+    ['一勺半', '1½ spoonfuls', '1,5 ложки'],
+    ['一个半勺', '1 1/2 spoonfuls', 'півтори ложки'],
+    ['一又二分之一勺', 'one and a half spoonfuls', '1,5 ложки'],
+    ['1/2勺', 'half a spoonful', 'пів ложки'],
+    ['半勺', 'half of a spoonful', 'половина ложки'],
+    ['2勺', 'two spoonfuls', 'дві ложки'],
+    ['2克', 'two grams', 'два грами'],
+    ['五六个', 'five or six', '5 або 6 шт.'],
+    ['半个', '½ onion', '½ цибулини'],
+    ['两根', 'two stalks', 'два стебла'],
+    ['一把蒜', 'a handful of garlic cloves', 'жменя зубчиків часнику', 'name'],
+    ['半勺', '1/2 spoonful', 'пів ложки'],
+    ['半勺', 'half a spoonful', 'половина ложки'],
+    ['一把到一把半', 'one to one and a half handfuls', 'від однієї до півтори жмені'],
+    ['三四片，又说两三片', '3 or 4 leaves, also says 2 or 3', '3 або 4 листки, також сказано 2 або 3'],
+    ['加一把蒜和两勺油', 'Add a handful of garlic and two spoonfuls of oil.', 'Додати жменю часнику й дві ложки олії.', 'text'],
+    ['两克', 'two grams', 'два грами'],
+    ['五花肉', 'pork belly', 'свиняча грудинка', 'name'],
+    ['八角', 'star anise', 'бадьян', 'name'],
+    ['十三香', 'thirteen-spice powder', 'суміш тринадцяти спецій', 'name'],
+    ['三杯鸡', 'Sanbeiji', 'Саньбейцзі', 'title'],
+    ['九大碗', 'nine-bowl banquet', 'дев’ять мисок', 'title'],
+  ]) {
+    assert.deepEqual(check(source, en, 'en', field), [], source + ' → ' + en);
+    assert.deepEqual(check(source, uk, 'uk', field), [], source + ' → ' + uk);
+  }
+});
+
 test('100%, 1%, 0.5%, 3 g and negation survive or the translation is rejected', () => {
   assert.deepEqual(check('100%（原片配方基准）', '100% (base of the original recipe)'), []);
   assert.deepEqual(check('1%（原片配方比例）', '1% (original recipe ratio)'), []);

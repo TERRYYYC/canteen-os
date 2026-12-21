@@ -76,6 +76,38 @@ async function twoVersions(app) {
 }
 const at = (place, lang, text) => ({ ...place, lang, text });
 
+test('a correction cannot replace the handful in a recipe name or original amount with another measure', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
+  const app = await buildApp({ dataDir });
+  t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const row = { id: LEG, name: { zh: '一把蒜' }, amount: { kind: 'text', raw: '一把' } };
+  const created = await request(app, 'POST', '/recipes', { title: { zh: '工程验例·量词' }, ingredients: [row], steps: [] },
+    { 'idempotency-key': 'measures-recipe' });
+  assert.equal(created.statusCode, 201, created.body);
+  const id = created.json().id;
+  const item = (await request(app, 'GET', '/translations/inventory')).json().items.find(i => i.subject.id === id);
+  const entry = (field, lang, text) => {
+    const { target, sourceHash } = item.fields.find(f => f.field === field);
+    return { subject: item.subject, target, field, sourceHash, lang, text };
+  };
+  const initial = job('measures');
+  const correct = [entry('name', 'en', 'a handful of garlic'), entry('name', 'uk', 'жменя часнику'),
+    entry('original', 'en', 'a handful'), entry('original', 'uk', 'жменя')];
+  const seed = await write(app, 'measures-seed', { job: initial, entries: correct });
+  assert.deepEqual(seed.json().counts, { written: 4 });
+  const read = async () => (await request(app, 'GET', `/recipes/${id}?translations=1`)).json().translations.ingredients[row.id];
+  const before = await read();
+  const changed = await write(app, 'measures-change', { job: { ...initial, id: initial.id + '.r1', revises: initial.id },
+    entries: [entry('name', 'en', '1 clove of garlic'), entry('name', 'uk', '1 зубчик часнику'),
+      entry('original', 'en', '2 handfuls'), entry('original', 'uk', 'дві жмені')] });
+  assert.deepEqual(changed.json().counts, { rejected: 4 });
+  const extra = await write(app, 'measures-extra', { job: { ...initial, id: initial.id + '.r2', revises: initial.id },
+    entries: [entry('name', 'en', 'a handful of garlic (1 bulb)'), entry('name', 'uk', 'жменя часнику (одна головка)'),
+      entry('original', 'en', 'a handful (five grams)'), entry('original', 'uk', 'жменя (п’ять грамів)')] });
+  assert.deepEqual(extra.json().counts, { rejected: 4 });
+  assert.deepEqual(await read(), before);
+});
+
 test('candidate translations are attached beside the document, searchable in English and Ukrainian, and carried to the saved recipe', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
   const app = await buildApp({ dataDir });

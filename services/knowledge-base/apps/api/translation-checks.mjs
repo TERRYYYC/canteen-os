@@ -176,7 +176,7 @@ function numberValue(text, lang) {
  * Quantities written with Arabic numbers, in order: {lo, hi, unit, start, end}. A single value has lo === hi; unit is
  * null when no unit follows (a count, "3 slices"). Numbers of a ratio (a:b) are left to the ratio check.
  */
-function quantities(text, lang) {
+function quantities(text, lang, countMeasures = false) {
   const numbers = new RegExp(NUMBER_AT[lang].source, 'gu'), out = [];
   const read = start => {
     let at = start, negative = false;
@@ -187,11 +187,14 @@ function quantities(text, lang) {
     const match = numbers.exec(text);
     if (!match || match.index !== at) return null;
     let value = numberValue(match[0], lang), end = at + match[0].length, unit = null;
-    let half = HALF[lang].exec(ahead(text, end));
+    // In the kitchen check read 勺 in 6勺半 as the unit before adding the trailing half.
+    let half = !(countMeasures && lang === 'zh') && HALF[lang].exec(ahead(text, end));
     if (half) { value += 0.5; end += half[0].length; }
-    const found = UNIT_AT[lang].exec(ahead(text, end));
+    const measure = countMeasures && MEASURE_AT[lang].exec(ahead(text, end));
+    const found = measure || UNIT_AT[lang].exec(ahead(text, end));
     if (found) {
-      unit = unitOf(lang, found); end += found[0].length;
+      unit = measure ? MEASURES[lang][found.slice(1).findIndex(group => group !== undefined)][1] : unitOf(lang, found);
+      end += found[0].length;
       const qian = unit === 'liang' && !half ? QIAN_AFTER_LIANG[lang].exec(ahead(text, end)) : null;
       if (qian) { value += Number(qian[1]) / 10; end += qian[0].length; }
       else if (!half && (half = HALF_AFTER_UNIT[lang].exec(ahead(text, end)))) { value += 0.5; end += half[0].length; }
@@ -224,7 +227,7 @@ function quantities(text, lang) {
   return out;
 }
 
-// Chinese numerals never have to reappear as digits (五花肉, 八角, 十三香 are names), but they allow a translation to
+// Chinese numerals need not reappear as digits (五花肉, 八角, 十三香 are names), but they allow a translation to
 // write the quantity they state: 半斤 → "half a jin (250 g)", 三四分钟 → "3–4 minutes", 七八成 → "70–80%".
 const ZH_DIGIT = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 const ZH_SIZE = { 十: 10, 百: 100, 千: 1000, 万: 10000 };
@@ -353,6 +356,151 @@ function quantityIssues(source, text, lang) {
   return issues;
 }
 
+// ---- Counted kitchen measures -----------------------------------------------------------------------------------
+// Only a numeral immediately attached to a known measure makes a count mandatory. A spoon of unspecified
+// capacity must stay unspecified. None of these measures has a conversion to grams or millilitres.
+const MEASURES = {
+  zh: [['把', 'handful'], ['勺|匙', 'spoon'], ['片(?![一二三四五六七八九十])', 'slice'], ['瓣', 'clove'], ['杯', 'cup'], ['碗', 'bowl'],
+    ['[头頭]', 'head'], ['[个個颗只根朵粒块条张](?!半|小时)', 'item']],
+  en: [['handfuls?|bunch(?:es)?', 'handful'], ['spoon(?:ful)?s?|spoonsful', 'spoon'], ['slices?|pieces?|leaves|leaf', 'slice'],
+    ['cloves?|segments?', 'clove'], ['heads?|bulbs?', 'head'], ['cup(?:ful)?s?', 'cup'], ['bowl(?:ful)?s?', 'bowl']],
+  uk: [['жмен\\p{L}*|пуч(?:ок|к\\p{L}*)', 'handful'], ['лож(?:к\\p{L}*|ок)', 'spoon'],
+    ['скиб\\p{L}*|шмат\\p{L}*|лист\\p{L}*', 'slice'], ['зуб(?:чик|ц)\\p{L}*|част(?:оч)?к\\p{L}*|часточок', 'clove'],
+    ['гол[оі]в(?:к\\p{L}*|ок|ці)', 'head'], ['чаш\\p{L}*|склян\\p{L}*', 'cup'], ['мис(?:к\\p{L}*|ок)', 'bowl']],
+};
+const MODIFIER = {
+  zh: '[小大满滿]?',
+  en: '(?:(?:a|of|whole|small|large|big|generous|scant|heaped|heaping|level|full|extra|more|thin|thick|lemon|bay|garlic|ginger)\\s+){0,3}',
+  uk: '(?:(?:ціл|маленьк|невелик|велик|добр|повн|неповн|тонк|товст|лимонн|лавров|часников|імбирн)\\p{L}*\\s+){0,3}',
+};
+const measureForm = lang => MODIFIER[lang] + alternatives(MEASURES[lang]) + (lang === 'zh' ? '' : E);
+const MEASURE_AT = Object.fromEntries(['zh', 'en', 'uk'].map(lang => [lang, new RegExp('^\\s*' + measureForm(lang), 'iu')]));
+const HAS_MEASURE = new RegExp(measureForm('zh') + '|[克升]|公斤', 'u');
+const MEASURE_NOUN = Object.fromEntries(['en', 'uk'].map(lang => [lang,
+  new RegExp('(?<!\\p{L})' + MODIFIER[lang] + '(?:' + MEASURES[lang].map(([form]) => form).join('|') + ')' + E, 'giu')]));
+const FIXED_SPOON = {
+  en: /\b(?:(?:table|tea)[\s-]*spoon(?:ful)?s?|tbsp|tsp)\b/iu,
+  uk: /(?:столов|чайн)\p{L}*\s+лож|(?:ст|ч)\.\s*л\./iu,
+};
+const METRIC = new Set(['g', 'kg', 'mg', 'ml', 'l']);
+const COUNT_UNITS = new Set(MEASURES.zh.map(([, unit]) => unit));
+
+function chineseMeasures(source) {
+  // Another/the same bowl is a container. A Chinese numeral in a name such as 五花肉 has no attached measure.
+  const plain = sourceText(source).replace(/兩/gu, '两')
+    .replace(/([一二两三四五六七八九十]{1,5})[个個]半/gu, (match, n, offset, value) =>
+      MEASURE_AT.zh.test(ahead(value, offset + match.length)) ? String(zhInteger(n) + 0.5) : match)
+    .replace(/(?:([一二两三四五六七八九十]{1,5})又)?([一二三四五六七八九十]{1,5})分之([一二三四五六七八九十]{1,5})/gu,
+      (_, whole, denominator, numerator) => String((whole ? zhInteger(whole) : 0) + zhInteger(numerator) / zhInteger(denominator)));
+  return plain.replace(/(?<![第零〇一二两三四五六七八九十百千万])(?:[零〇一二两三四五六七八九十百千万]+|半)/gu, (run, offset) => {
+    const tail = ahead(plain, offset + run.length);
+    if (!MEASURE_AT.zh.test(tail) && !/^\s*(?:[毫千]?[克升]|公斤|[~–—到至-])/u.test(tail)) return run;
+    if (run === '一' && /[另同每]/u.test(plain[offset - 1])) return run;
+    if (run === '半') return '0.5';
+    const pair = zhCandidates(run)[0];
+    return !pair ? run : pair[0] === pair[1] ? String(pair[0]) : pair.join('–');
+  });
+}
+
+const MEASURE_WORDS = {
+  en: { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+    thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+    twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100 },
+  uk: { нуль: 0, один: 1, одна: 1, одну: 1, однієї: 1, одного: 1, два: 2, дві: 2, двох: 2,
+    три: 3, трьох: 3, чотири: 4, чотирьох: 4, "п'ять": 5, "п'яти": 5, шість: 6, шести: 6, сім: 7, вісім: 8, "дев'ять": 9,
+    десять: 10, одинадцять: 11, дванадцять: 12, тринадцять: 13, чотирнадцять: 14, "п'ятнадцять": 15, шістнадцять: 16,
+    сімнадцять: 17, вісімнадцять: 18, "дев'ятнадцять": 19, двадцять: 20, тридцять: 30, сорок: 40, "п'ятдесят": 50,
+    шістдесят: 60, сімдесят: 70, вісімдесят: 80, "дев'яносто": 90, сто: 100, двісті: 200, триста: 300, чотириста: 400,
+    "п'ятсот": 500, шістсот: 600, сімсот: 700, вісімсот: 800, "дев'ятсот": 900, тисяча: 1000,
+    півтори: 1.5, півтора: 1.5, пів: 0.5, половина: 0.5, половину: 0.5 },
+};
+
+const TENS_AND_ONES = Object.fromEntries(Object.entries(MEASURE_WORDS).map(([lang, words]) => {
+  const digits = Object.keys(words).filter(w => words[w] >= 1 && words[w] <= 9 && Number.isInteger(words[w]));
+  const tens = Object.keys(words).filter(w => words[w] >= 20 && words[w] <= 90 && words[w] % 10 === 0);
+  return [lang, new RegExp(B + '(' + tens.join('|') + ')[ -](' + digits.join('|') + ')' + E, 'gu')];
+}));
+
+function translatedMeasures(text, lang) {
+  // Normalize only a working copy. The shared numeric parser still handles fractions, decimal commas and ranges.
+  const words = MEASURE_WORDS[lang];
+  let plain = translationAscii(text).toLowerCase().replace(/[’ʼ]/gu, "'")
+    .replace(TENS_AND_ONES[lang], (_, tens, ones) => String(words[tens] + words[ones]))
+    .replace(/\b(one|two|three|four|five|six|seven|eight|nine) (hundred|thousand)\b/gu,
+      (_, digit, scale) => String(MEASURE_WORDS.en[digit] * (scale === 'hundred' ? 100 : 1000)))
+    .replace(/[\p{L}']+/gu, word => Object.hasOwn(words, word) ? String(words[word]) : word)
+    .replace(/(?<=\d)\s+(?:and a half\b|з половиною(?!\p{L})|½|1\/2(?!\d))/gu, '½')
+    .replace(/(?<!and a )\bhalf\b|(?<!\d)½/gu, '0.5')
+    .replace(/(?<=\d)-(?=\p{L})/gu, ' ')
+    .replace(/(?<=\d)\s+(?:or|або|чи)\s+(?=\d)/gu, '–');
+  if (lang === 'en') plain = plain.replace(/\ba\s+/gu, (article, offset) => {
+    const unit = UNIT_AT.en.exec(ahead(plain, offset + article.length));
+    if (!unit || !METRIC.has(unitOf('en', unit))) return article;
+    return /[\d½]\s*$/u.test(behind(plain, offset)) ? '' : '1 ';
+  });
+  // Ukrainian has no indefinite article (жменя часнику). Never insert a one between a number and its noun.
+  const implied = new Set();
+  const normalized = plain.replace(MEASURE_NOUN[lang], (noun, offset) => {
+    const before = behind(plain, offset);
+    if (/[\d½]\s*$/u.test(before) || /(?:чайн\p{L}*|столов\p{L}*|кілька|декілька|багато|few|several|many)\s*$/u.test(before)) return noun;
+    if (lang === 'en' && /s$/u.test(noun)) return noun;
+    if (lang === 'uk' && /(?:ів|ок|ь|і|и)$/u.test(noun) && !/(?:листок|пучок|шматок)$/u.test(noun) && !/по\s*$/u.test(before)) return noun;
+    implied.add(offset + 2 * implied.size); // each earlier insertion added "1 " to the normalized text
+    return '1 ' + noun;
+  });
+  return { normalized, implied };
+}
+
+function measureIssues(source, text, lang, field, numericIssues) {
+  if (field === 'title' || !HAS_MEASURE.test(source)) return numericIssues;
+  const plain = chineseMeasures(source.trim());
+  const countItems = ['name', 'original', 'amount'].includes(field);
+  const checked = q => {
+    // 两头切掉 means to trim both ends. Only count heads for garlic or a standalone measure.
+    if (q.unit === 'head') return /^\s*大?蒜/u.test(ahead(plain, q.end)) ||
+      (countItems && q.end === plain.length && /^(?:大?蒜)?\s*$/u.test(plain.slice(0, q.start)));
+    return q.unit === 'item' ? countItems : COUNT_UNITS.has(q.unit) || METRIC.has(q.unit);
+  };
+  const required = quantities(plain, 'zh', true).filter(checked);
+  if (!required.length) return numericIssues;
+  const { normalized, implied } = translatedMeasures(text, lang);
+  // A written-out number may satisfy a digit only when its entire measure is also checked below.
+  if (numericIssues.length && (!numericIssues.every(issue => issue.startsWith('number_missing:')) ||
+      !quantities(sourceText(source), 'zh', true).every(checked) || quantityIssues(source, normalized, lang).length)) return numericIssues;
+  if ((countItems || required.some(q => q.unit === 'spoon')) && FIXED_SPOON[lang].test(text) && !/[茶汤][勺匙]/u.test(source)) return ['spoon_size_inferred'];
+  const written = quantities(normalized, lang, true), used = new Set(), firstMention = new Map(), issues = [];
+  for (const want of required) {
+    // A second estimate can omit the repeated noun (“3 or 4 leaves, also says 2 or 3”).
+    const at = written.findIndex((got, i) => {
+      if (used.has(i)) return false;
+      if (sameQuantity(got, want) || (METRIC.has(want.unit) && METRIC.has(got.unit) && converts(got, want))) return true;
+      if (!near(got.lo, want.lo) || !near(got.hi, want.hi)) return false;
+      if (want.unit === 'item') return !got.unit || ['slice', 'clove', 'head'].includes(got.unit);
+      return !got.unit && want.lo !== want.hi && firstMention.get(want.unit) < i;
+    });
+    if (at < 0) issues.push('measure_missing:' + render(want));
+    else {
+      used.add(at);
+      if (!firstMention.has(want.unit)) firstMention.set(want.unit, at);
+    }
+  }
+  const [first] = required;
+  const standalone = first.start === 0 && first.end === plain.length;
+  if (!issues.length && (countItems || standalone)) {
+    const extra = written.filter((q, i) => !used.has(i));
+    // In a longer amount, a bare noun such as "per bowl" or "final segment" need not be another dose.
+    const added = extra.some(q => {
+      const inParens = /\(\s*$/u.test(behind(normalized, q.start)) && /^\s*\)/u.test(ahead(normalized, q.end));
+      if (!q.unit) return inParens;
+      return COUNT_UNITS.has(q.unit) && (field === 'name' || standalone || inParens || !implied.has(q.start));
+    });
+    if (added) issues.push('measure_added');
+    // Run spelled-out weights and volumes through the same conversion and unit-definition checks as digits.
+    if (extra.some(q => METRIC.has(q.unit))) issues.push(...quantityIssues(source, normalized, lang));
+  }
+  return issues;
+}
+
 /** Problems with one translation; an empty list means it may be written. */
 export function checkTranslation({ field, source, text, lang }) {
   if (typeof text !== 'string' || !text.trim()) return ['empty'];
@@ -360,7 +508,8 @@ export function checkTranslation({ field, source, text, lang }) {
   if (text.length > 20000 || text.length > source.length * 12 + 80) issues.push('too_long');
   if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text)) issues.push('control_character');
   if (HAN.test(text)) issues.push('untranslated_chinese');
-  issues.push(...quantityIssues(source, text, lang));
+  const numericIssues = quantityIssues(source, text, lang);
+  issues.push(...(issues.length ? numericIssues : measureIssues(source, text, lang, field, numericIssues)));
   issues.push(...ratioIssues(source, text, lang));
   const negating = source.replace(ZH_NOT_NEGATION, '');
   if (NEGATION.zh.test(negating) && !NEGATION[lang].test(text)) issues.push('negation_missing');
