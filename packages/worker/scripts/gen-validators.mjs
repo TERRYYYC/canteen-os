@@ -50,6 +50,7 @@ const ROOTS = {
   validateChefRules: "chef-rules.schema.json",
   // 实做记录（ADR-0013 §5）：已存文件读写时都过正式 schema，再由 core 补身份与重复格的核对。
   validateCookingLog: "cooking-log.schema.json",
+  validatePrepBoard: "prep-board.schema.json",
 };
 
 /** 产物顶部的运行时 prelude：ucs2length + 两个 format 实现，均为本仓库自写，零依赖。 */

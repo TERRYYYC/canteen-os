@@ -88,6 +88,9 @@ test('a saved dish stays 未分类 until a batch writes its roles; bindings wait
   const byName = Object.fromEntries(current.recipe.ingredients.map(r => [r.name.zh, r]));
   assert.deepEqual(['牛里脊', '白胡椒粉', '生姜', '水'].map(n => byName[n].role), ['main', 'seasoning', 'seasoning', undefined], 'roles need no person');
   assert.ok(current.recipe.ingredients.every(r => r.ingredientId === undefined), 'a new mapping does not bind before it is adopted');
+  const index = async () => (await ok(await call(f.app, 'GET', '/kitchen/ingredient-index'))).items.find(item => item.id === first.id);
+  assert.deepEqual((await index()).ingredients, current.recipe.ingredients.map(({ name }) =>
+    ({ name, state: name.zh === '水' ? 'undetermined' : 'proposed' })));
   const before = await statuses(f.app, first.id);
   assert.deepEqual([before['牛里脊'].status, before['牛里脊'].proposal.standardName, before['水'].status], ['proposed', '牛里脊', 'unknown']);
   assert.deepEqual(current.recipe.ingredients.map(r => [r.name, r.amount, r.preparation]), first.recipe.ingredients.map(r => [r.name, r.amount, r.preparation]), 'original words untouched');
@@ -101,6 +104,8 @@ test('a saved dish stays 未分类 until a batch writes its roles; bindings wait
   const bound = await ok(await call(f.app, 'GET', `/recipes/${first.id}`));
   const ids = Object.fromEntries(bound.recipe.ingredients.map(r => [r.name.zh, r.ingredientId]));
   assert.ok(ids['牛里脊'] && ids['白胡椒粉'] && ids['生姜'] && ids['水'] === undefined);
+  assert.deepEqual((await index()).ingredients, bound.recipe.ingredients.map(({ name }) =>
+    name.zh === '水' ? { name, state: 'undetermined' } : { name, state: 'bound', standard: name }));
   const pepper = await ok(await call(f.app, 'GET', `/ingredients/${ids['白胡椒粉']}`));
   assert.deepEqual([pepper.ingredient.name, pepper.ingredient.role, pepper.ingredient.qty], [{ zh: '白胡椒粉' }, undefined, undefined], 'role is per dish, never on the shared record');
 

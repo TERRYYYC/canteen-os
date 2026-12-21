@@ -109,6 +109,10 @@ export const MAPPING = [
     .map(ts => ({ schema: `shopping-list.schema.json#/$defs/${ts}`, ts })),
   // ---- cooking-log.schema.json（实做记录，ADR-0013 §5）----
   { schema: "cooking-log.schema.json#", ts: "CookingLog" },
+  { schema: "prep-board.schema.json#", ts: "PrepBoard" },
+  ...["PrepOwner","PrepAction","PrepForm","PrepBinding","PrepTask"].map(ts => ({ schema: `prep-board.schema.json#/$defs/${ts}`, ts })),
+  { schema: "prep-board.schema.json#/$defs/PrepTask/properties/quantity", ts: "PrepQuantity" },
+  { schema: "prep-board.schema.json#/$defs/PrepTask/properties/quantity/properties/unit", ts: "PrepUnit" },
   ...["CookingStatus","CookingRecord","CookingRef"].map(ts => ({ schema: `cooking-log.schema.json#/$defs/${ts}`, ts })),
   // ---- purchase-order.schema.json ----
   { schema: "purchase-order.schema.json#", ts: "PurchaseOrder" },

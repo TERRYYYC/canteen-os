@@ -53,10 +53,11 @@ export function createWorkerServer({ worker, env, port, originals, folder }) {
         const canAccessFavorites = isAllowed('GET /knowledge/favorites/items/:id/captures', role, env);
         // 实做记录只给师傅和管理员（ADR-0013 §5）：本机团队绑定对采购的放宽不适用于它，所以单给一个标志。
         const canRecordCooking = isAllowed('GET /cooking-logs', role, env);
+        const canAssignPrep = isAllowed('POST /prep-boards/:planId', role, env);
         if (req.url === '/local/plans' && !canManageKitchen) return refuse(res,403,'forbidden','无法读取团队菜单');
         const result = req.url === '/local/plans'
           ? await (await import('./team-plans.mjs')).teamPlans(env.LOCAL_REPOSITORY)
-          : {canManageKitchen,canAccessFavorites,canRecordCooking};
+          : {canManageKitchen,canAccessFavorites,canRecordCooking,canAssignPrep};
         res.writeHead(200, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store'});
         res.end(JSON.stringify(result));
         return;

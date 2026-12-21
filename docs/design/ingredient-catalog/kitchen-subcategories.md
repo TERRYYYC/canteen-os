@@ -3,12 +3,12 @@ feature_ids: [team-meals, knowledge-base, procurement]
 topics: [ingredient-catalog, kitchen-prep, localization]
 doc_kind: design-proposal
 created: 2026-12-21
-status: proposed
+status: trial
 ---
 
 # 厨房食材子类表与备菜分工
 
-**供主厨、帮厨和采购核对的草案。** 这份表在厨房试用版 `9755d08` 的基础上提出 13 个大类、80 个子类。中文、英文和乌克兰语名称用于对照，仍待本地厨房试读。表内分工尚未写入应用，示例用量只为说明读法。
+**供主厨、帮厨和采购核对的试用目录。** 这份表以厨房试用版 `9755d08` 为起点，包含 13 个大类、80 个子类。[本机试用版](../../modules/kitchen-prep.md)按此表显示类别和分工建议。中文、英文和乌克兰语名称仍待本地厨房试读。下表用量仅为示例，正式交接由主厨确认。
 
 例如同一顿饭里，洋葱要切丝，葱白要切段，蒜要切末。帮厨负责洋葱，主厨负责葱白和蒜。两人都能从食材名后面读到用量，采购仍能看到三样东西。
 

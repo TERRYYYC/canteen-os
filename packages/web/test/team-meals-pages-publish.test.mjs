@@ -49,6 +49,18 @@ async function setup({mode='real',respond,refreshLocalPublication}={}){
 const publish=el=>byClass(el,'adm-pub-publish')[0],rollback=el=>byClass(el,'adm-pub-rollback')[0],confirm=el=>byClass(el,'adm-pub-rollback-go')[0];
 const postCount=(f,path)=>f.calls.filter(c=>c.method==='POST'&&c.path===path).length;
 
+test('the publish preview identifies a prep assignment and the affected menu in all three languages',async()=>{
+ const changed=changes();
+ Object.assign(changed.unpublished[0],{endpoint:'POST /prep-boards/week-38',subject:'Updated',files:['data/prep-boards/week-38.json']});
+ const f=await setup({respond:path=>path==='/changes'?new Response(JSON.stringify({ok:true,...changed})):undefined});
+ try {
+  for(const [lang,label] of [['zh','切配分工'],['en','Prep assignments'],['uk','Розподіл завдань']]){
+   const el=f.mount(lang);await f.flush();
+   assert.ok(el.textContent.includes(label+' · week-38'),el.textContent.slice(0,125));
+  }
+ }finally{f.cleanup();}
+});
+
 test('Mac publication goes back to the selected menu even if the worker is unavailable',async()=>{
  for(const mode of ['real','unconfigured']){
   for(const local of [true,false]){

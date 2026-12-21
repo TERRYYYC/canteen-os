@@ -17,7 +17,8 @@ import { fresh, editable, dirty, pending, validate, removeStep, saveBody, cantee
 import { originalLine, unknownsPanel } from './knowledge/canteen';
 import { mediaEditor, readonlyDetail, type MediaView } from './knowledge/media';
 import { markContent } from '../content-language';
-import {workflowPanel,kitchenFields,workflowBlocked,syncWorkflow,bindingBadge} from './knowledge/adoption';
+import {workflowPanel,kitchenFields,workflowBlocked,syncWorkflow,bindingBadge,ingredientHint} from './knowledge/adoption';
+import { cancelIngredientReads, startIngredientRead } from './knowledge/ingredient-reads';
 import {contractErrorText} from '../../admin/kit';
 import { sourceIllustrationPanel, syncSourceIllustrationLinks } from './knowledge/source-illustrations';
 
@@ -44,10 +45,12 @@ function releaseImages(preserveReferenceReads=false) {
 type CatalogSearch = { q: string };
 let catalogSearch: CatalogSearch | undefined;
 onRoute((route, rest) => {
+  cancelIngredientReads();
   releaseImages();
   if (route !== 'admin' || (rest !== 'knowledge' && rest !== 'knowledge/inbox' && rest !== 'knowledge/drafts')) catalogSearch = undefined;
 }, false);
 onAuthSessionChange(() => {
+  cancelIngredientReads();
   catalogSearch = undefined;
   for (const draft of drafts.values()) draft.registration.dispose();
   drafts.clear(); releaseImages();
@@ -70,6 +73,7 @@ const href = (id = '') => `#/admin/knowledge${id ? `/${encodeURIComponent(id)}` 
 function label(value: Record<string, string | undefined> | undefined, lang: string): string { return value?.[lang] || value?.zh || value?.en || value?.uk || ''; }
 function status(text: string, error = false): HTMLElement { return h('p', { class: 'kb-status', role: error ? 'alert' : 'status' }, text); }
 export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promise<void> {
+  cancelIngredientReads();
   releaseImages();
   const root = h('div', { class: 'kb', 'data-testid': 'knowledge-library' });
   replace(el, root); mounted = root;
@@ -141,6 +145,28 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   }
   ctx.setReloadCoverage?.('tracked');
   editor(root, ctx, draft, auth);
+}
+
+function ingredientFinder(ctx: PageCtx, active: () => boolean): HTMLElement {
+  const t = words(ctx.lang), content = h('div', { class: 'kb-index-body' });
+  const panel = h('details', { class: 'kb-ingredient-index' },
+    h('summary', {}, t('按食材找菜', 'Find recipes by ingredient', 'Знайти рецепти за продуктом'),
+      h('small', {}, t('大类、子类与建议分工 · 主厨和管理员', 'Groups, subgroups and suggested cooks · Chefs and admins',
+        'Групи, підгрупи й розподіл · Для шеф-кухарів та адміністраторів'))), content);
+  let pending: AbortController | undefined;
+  panel.addEventListener('toggle', () => {
+    pending?.abort(); replace(content);
+    if (!panel.open || !active() || !canAccessFavorites()) return;
+    const request = pending = startIngredientRead();
+    content.append(status(t('正在打开…', 'Opening…', 'Відкриваємо…')));
+    void import('./knowledge/ingredient-library.js').then(({ mountIngredientLibrary }) => {
+      if (active() && !request.signal.aborted) mountIngredientLibrary(content, ctx.lang, request.signal);
+    }).catch(() => {
+      if (active() && !request.signal.aborted) replace(content, status(t('无法打开，请收起后重试。',
+        'Could not open. Close and retry.', 'Не вдалося відкрити. Згорніть і спробуйте ще раз.'), true));
+    });
+  });
+  return panel;
 }
 
 async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, shared?: CatalogSearch) {
@@ -238,7 +264,11 @@ async function library(root: HTMLElement, ctx: PageCtx, active: () => boolean, s
   form.addEventListener('submit', event => { event.preventDefault(); void load(true); });
   if (!shared) root.append(h('div', { class: 'kb-header' }, h('h2', {}, title), h('a', { class: 'kb-link', href: href('inbox') }, t('收藏收件箱', 'Favorites inbox', 'Вхідні обраного')), h('a', { class: 'kb-link', href: href('new') }, t('＋ 收藏新做法', '＋ New recipe', '＋ Новий рецепт')), h('a', { class: 'kb-link', href: href('mappings'), 'data-testid': 'mappings-link' }, t('标准食材映射待采纳', 'Ingredient mappings to adopt', 'Зіставлення на схвалення'))),
     h('p', { class: 'kb-muted' }, t('同一道菜可以收藏多款做法，每款独立保存。这里的修改不会自动替换已发布菜单中的版本。', 'Keep several versions of a dish as independent recipes. Edits here do not replace published menu versions.', 'Зберігайте різні способи приготування як окремі рецепти. Зміни тут не замінюють версії в опублікованому меню.')));
-  if(candidates&&table)root.append(form,info,candidates.info,empty,candidates.toolbar,candidates.receipts,table,more,candidates.more);
+  if(candidates&&table) {
+    root.append(form);
+    if (canAccessFavorites()) root.append(ingredientFinder(ctx, active));
+    root.append(info,candidates.info,empty,candidates.toolbar,candidates.receipts,table,more,candidates.more);
+  }
   else root.append(form, info, results, more);
   let filter = { q: '', tag: '' }, seen = new Set<string>();
   async function load(reset: boolean) {
@@ -590,6 +620,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       ? h('table', { class: 'kb-ingredients-table', 'aria-label': group },
         h('thead', {}, h('tr', {}, ...headings.map(title => h('th', { scope: 'col' }, title))))) : null;
     if (table) ingredients.append(table);
+    const glossary = table ? import('./knowledge/ingredient-tags.js') : null;
     (recipe.ingredients || []).forEach((row, index) => {
       const amount = row.amount;
       const quantity = !amount ? originalLine(row, t) : h('div', { class: 'kb-grid' }, field(t('用量类型', 'Amount type', 'Тип кількості'), select(amount.kind, [['unknown', t('未知', 'Unknown', 'Невідомо')], ['exact', t('精确用量', 'Exact', 'Точна')], ['to_taste', t('适量', 'To taste', 'За смаком')], ['text', t('原文描述', 'Original description', 'Оригінальний опис')]], kind => {
@@ -601,7 +632,15 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       const savedRow = saved?.ingredients?.find(item => item.id === row.id), rowMachine = machine?.ingredients?.[row.id];
       // A row's preparation and amount words were translated with its name in view ("两根" of spring onion or of cinnamon).
       const sameName = () => same(row.name, savedRow?.name);
-      const name = multilingual(t('食材名称', 'Ingredient name', 'Назва інгредієнта'), row.name, value => { row.name = value; changed(); }, false, language, hintFor(row.name, savedRow?.name, rowMachine?.name), sameName);
+      const hint = h('div');
+      const updateHint = () => void glossary?.then(({ editorSuggestion }) => {
+        if (!hint.isConnected) return;
+        const record = canAccessFavorites() && sameName() ? ingredientHint(draft, row) : { name: row.name };
+        replace(hint, editorSuggestion(record, language ?? ctx.lang, words(language ?? ctx.lang)));
+      }).catch(() => { if (hint.isConnected) replace(hint); });
+      updateHint();
+      const name = multilingual(t('食材名称', 'Ingredient name', 'Назва інгредієнта'), row.name,
+        value => { row.name = value; updateHint(); changed(); }, false, language, hintFor(row.name, savedRow?.name, rowMachine?.name), sameName);
       const role = field(roleLabel, select(row.role || 'unspecified', [['unspecified', t('未分类', 'Unspecified', 'Не визначено')], ['main', t('食材', 'Ingredient', 'Інгредієнт')], ['seasoning', t('调料', 'Seasoning', 'Приправа')]], value => { row.role = value as typeof row.role; changed(); }));
       // The original line is source material: a restricted team view never receives it (the Worker restores it on save),
       // so only someone who may see sources gets the field; an empty box there would invite text that is then replaced.
@@ -670,7 +709,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       more.setAttribute('aria-controls', extras.id);
       reveal();
       const summary = h('tr', { class: 'kb-row' }, h('th', { scope: 'row' }, String(index + 1)),
-        h('td', { class: 'kb-ingredient-name' }, name, bindingBadge(draft, row, ctx)), h('td', { class: 'kb-ingredient-role' }, role),
+        h('td', { class: 'kb-ingredient-name' }, name, bindingBadge(draft, row, ctx), hint), h('td', { class: 'kb-ingredient-role' }, role),
         h('td', { class: 'kb-original-qty', 'data-label': originalLabel }, original),
         h('td', { class: 'kb-net-qty', 'data-label': perLabel }, net),
         h('td', { class: 'kb-ingredient-prep', 'data-empty': !row.preparation }, prep),

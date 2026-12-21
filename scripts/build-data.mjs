@@ -397,7 +397,29 @@ function loadCommittedInputs(root, revision) {
     else inputs[{'ingredient':'ingredients','dish':'dishes','plan':'menuPlans'}[kind]][match[2]]=value;
   }
   if (!haveTechniques) throw new Error('invalid_source: missing techniques.json');
-  return {inputs,read,entries,chefRules,translations,translationVersions,translationIssues};
+  return {inputs,read,entries,chefRules,translations,translationVersions,translationIssues,validateEntity};
+}
+
+// Only the chef's confirmed helper instructions go to guests. A later version of any
+// dependency invalidates the entire board. Do not guess a matching row after a reorder.
+function publishedPrep(planId,source,issues) {
+  const file=`data/prep-boards/${planId}.json`;
+  if(!source.entries.has(file))return {};
+  const sha=path=>source.entries.get(`data/${path}.json`)?.sha;
+  let board;
+  try{ board=JSON.parse(source.read(file).toString('utf8')); } catch { board=null; }
+  if (board && source.validateEntity('prep-board',board).valid &&
+      board.planId===planId && board.planBlobSha===sha('menu-plans/'+planId) &&
+      board.rows.every(({task,dishBlobSha,ingredientBlobSha})=>
+        dishBlobSha===sha('dishes/'+task.dishRef) && ingredientBlobSha===sha('ingredients/'+task.ingredientRef))) {
+    const tasks=board.rows.map(row=>row.task);
+    if(core.validatePrepTasks(tasks,source.inputs,planId)) {
+      const prepTasks=tasks.filter(task=>task.owner==='helper');
+      return prepTasks.length?{prepTasks}:{};
+    }
+  }
+  issues.push({planId,kind:'warning',code:'prep-board-mismatch'});
+  return {};
 }
 
 /** ADR-0012: a rule-sourced value must cite an existing rule of the matching kind (and unit for qty). */
@@ -541,7 +563,7 @@ function runTeamBuild({root,outDir,at,write,commit}) {
       if (entries.length<pack.entries.length) issues.push({planId,kind:'warning',code:'translation-mismatch',dishRef:dishId,ownerPath:`data/translations/${dishId}.json`,dropped:pack.entries.length-entries.length});
       if (entries.length) {translations[dishId]={...pack,entries};packVersions[dishId]=source.translationVersions[dishId];}
     }
-    sheets[planId]={teamMeals:{...projection,estimates,assets:projectedAssets.assets,...(Object.keys(translations).length?{translations}:{}),issues:issues.filter(i=>!i.planId||i.planId===planId)}};
+    sheets[planId]={teamMeals:{...projection,...publishedPrep(planId,source,issues),estimates,assets:projectedAssets.assets,...(Object.keys(translations).length?{translations}:{}),issues:issues.filter(i=>!i.planId||i.planId===planId)}};
   }
   const build={builtAt:at,commit,plans:planIds,target:'team-meals',projectionVersion:'1',
     ...(Object.keys(packVersions).length?{translationPacks:Object.fromEntries(Object.entries(packVersions).sort(([a],[b])=>a.localeCompare(b,'en')))}:{})};

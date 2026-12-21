@@ -6,7 +6,7 @@ import type { I18nString, Quantity, TeamMealsProjection } from '@canteenos/core'
 import { h } from '../dom';
 import { LANG_TAG, pick, type Lang } from '../i18n';
 import { prepAmounts, rawQuantityText, type FrozenMealRow } from './prep';
-import { kitchenRecipeLabel, localPrepSize } from './quantity-text';
+import { hasTrailingEquivalent, kitchenRecipeLabel, localPrepSize } from './quantity-text';
 import { markContent, untranslated } from './content-language';
 import { word } from './record-display';
 import { PREP_LIST_KINDS, PREP_LIST_SEASONING_KINDS, prepAheadLine, prepAheadOf, servingsUnrecordedLine, unknownLine, unknownsAt, type PageHint } from './recipe-unknowns';
@@ -21,7 +21,7 @@ type Shape = 'roll-cut' | 'cubes' | 'shreds' | 'slices' | 'minced' | 'strips';
 
 const sectionName: Record<Section, readonly [string, string, string]> = {
   'day-before': ['前一天', 'The day before', 'Напередодні'],
-  morning: ['当天早上', 'This morning', 'Сьогодні вранці'],
+  morning: ['当天早上', 'On the morning of the meal', 'Вранці в день подачі'],
   'before-service': ['出餐前', 'Before service', 'Перед подачею'],
   unset: ['时机未录', 'Timing not recorded', 'Час не записано'],
   seasoning: ['调料 · 备在手边', 'Seasonings · keep at hand', 'Приправи · під рукою'],
@@ -105,6 +105,19 @@ function writeDone(next: Record<string, string>, now: Date, key: string, day: st
 }
 /** Only kitchen demand belongs in a tick key. A reference-only original has no demand. */
 const demandOf = (qty: Quantity | undefined): string => qty ? (qty.value !== undefined ? `${qty.value} ${qty.unit}` : qty.unit) : '';
+
+/** Helper ticks use the existing retention policy, but a separate, task-specific key. */
+export function helperCheck(key:string,label:string,change:()=>void) {
+  const check=h('input',{type:'checkbox','aria-label':label,'data-helper-check':''});
+  check.checked=!!readDone(new Date())[key];
+  check.addEventListener('change',()=>{
+    const now=new Date(),next=readDone(now);
+    if(check.checked)next[key]=dayOf(now);else delete next[key];
+    writeDone(next,now,key,next[key]??null);
+    change();
+  });
+  return check;
+}
 
 export interface PrepListOptions {
   lang: Lang;
@@ -225,7 +238,10 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       let amount: string, original = false, wording: string | undefined, wordingOfOriginal = false, unrecorded = false;
       if (scaled && scaled.unit !== 'to-taste') { amount = rawQuantityText(scaled, lang); wording = otherWording(qty ?? kitchen) ?? otherWording(scaled); wordingOfOriginal = true; }
       else if ((scaled ?? qty)?.unit === 'to-taste') { amount = rawQuantityText({ unit: 'to-taste' }, lang); original = !kitchen; wording = otherWording({ unit: 'to-taste' }); }
-      else if (qty?.value !== undefined) { amount = rawQuantityText(qty, lang); original = true; wording = otherWording(qty); }
+      else if (qty?.value !== undefined) {
+        amount = rawQuantityText(qty, lang); original = true; wording = otherWording(qty);
+        if (wording && hasTrailingEquivalent(wording, amount)) { amount = wording; wording = undefined; }
+      }
       else if (recorded) { amount = recorded; original = true; }
       else if (kitchen?.value !== undefined) { amount = rawQuantityText(kitchen, lang); wording = kitchenRecipeLabel(lang); }
       else { amount = rawQuantityText(qty, lang); unrecorded = true; }

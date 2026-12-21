@@ -14,7 +14,7 @@ import { word } from './record-display';
 import { publishedPlanPicker } from './published-plan-picker';
 import { onDetached } from './team-ui';
 import { rawQuantityText, recordedAmountText } from './prep';
-import { kitchenRecipeLabel, originalQuantity, localPrepSize, localRecordedAmount } from './quantity-text';
+import { hasTrailingEquivalent, kitchenRecipeLabel, originalQuantity, localPrepSize, localRecordedAmount } from './quantity-text';
 import { markContent } from './content-language';
 import { ALL_KINDS, dishUnknownLine, unknownLine, unknownsAt } from './recipe-unknowns';
 
@@ -68,7 +68,9 @@ export function originalAmount(component: Component, lang: Lang, shown?: string)
   if (qty?.value !== undefined) {
     // "500 g" recorded for 500 g is the same amount in another language's words, not a different wording.
     const same = recorded !== undefined && LANG_CODES.some(code => [recorded, words].some(text => squash(rawQuantityText(qty, code)).toLowerCase() === squash(text!).toLowerCase()));
-    return { amount: rawQuantityText(qty, lang), wording: recorded && !same ? words : undefined };
+    const amount = rawQuantityText(qty, lang);
+    if (words && !same && hasTrailingEquivalent(words, amount)) return { amount: words };
+    return { amount, wording: recorded && !same ? words : undefined };
   }
   if (words) return { amount: words };
   if (component.qty && 'qtySource' in component && component.qtySource)

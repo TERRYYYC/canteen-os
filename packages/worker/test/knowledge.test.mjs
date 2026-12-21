@@ -8,7 +8,8 @@ const id = '3f4c6638-dcf8-4231-966c-1c5e2816c059';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6D4sAAAAASUVORK5CYII=', 'base64');
 const asJson = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
 
-function fixture(respond = async req => req.url.endsWith('/content') ? new Response(png, { headers: { 'Content-Type': 'image/png' } }) : asJson({ id, version: 2 }, req.method === 'POST' ? 201 : 200), overrides = {}) {
+function fixture(respond = async req => req.url.includes('/kitchen/ingredient-index?') ? asJson({ items: [], total: 0, nextCursor: null })
+  : req.url.endsWith('/content') ? new Response(png, { headers: { 'Content-Type': 'image/png' } }) : asJson({ id, version: 2 }, req.method === 'POST' ? 201 : 200), overrides = {}) {
   const seen = [];
   let gitCalls = 0;
   const { env, logs, clock } = makeEnv(null, {
@@ -551,4 +552,60 @@ test('a recipe the Mac purchase account creates starts without standard-ingredie
   const chef=fixture(async()=>asJson({id,version:1,recipe:{}},201,{'ETag':'"v1"'}),{LOCAL_REPOSITORY:{}});
   await send(chef,'POST','/knowledge/recipes',{role:'chef',headers:{'Idempotency-Key':'chef-create'},body});
   assert.equal((await chef.seen.at(-1).json()).ingredients[0].ingredientId,forged,'a chef may choose a binding when creating');
+});
+
+test('ingredient index is chef/admin only, including on Mac, with bounded requests and projected names', async () => {
+  const path = '/knowledge/kitchen/ingredient-index';
+  const item = { kind: 'candidate', id, version: 'a'.repeat(64), title: { zh: '样例' }, translatedTitle: { en: 'Example' },
+    ingredients: [{ name: { zh: '蒜' }, standard: { zh: '大蒜' }, translatedName: { uk: 'Часник' }, state: 'bound' }] };
+  const page = { total: 2, nextCursor: 'b'.repeat(64) + '_1', items: [item] };
+  const polluted = structuredClone(page);
+  polluted.source = 'PRIVATE';
+  const dish = polluted.items[0], row = dish.ingredients[0];
+  dish.title.notes = dish.translatedTitle.zh = dish.steps = dish.url = 'PRIVATE';
+  row.name.rawText = row.standard.alias = row.translatedName.quote = row.ingredientId = row.preparation = 'PRIVATE';
+  const f = fixture(async () => asJson(polluted, 200, { 'Content-Disposition': 'PRIVATE' }), { LOCAL_REPOSITORY: {} });
+  for (const role of [null, 'buyer']) assert.equal((await send(f, 'GET', path, { role })).status, role ? 403 : 401);
+  for (const query of ['q=foo', 'translations=1', 'cursor=X&cursor=X', 'limit=1&limit=1', 'limit=101', 'cursor=invalid']) {
+    assert.equal((await send(f, 'GET', path + '?' + query)).status, 400);
+  }
+  assert.equal(f.seen.length, 0);
+  for (const role of ['chef', 'admin']) {
+    const response = await send(f, 'GET', path + '?limit=1', { role });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Content-Disposition'), null);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(await response.json(), page);
+    assert.equal(f.seen.at(-1).url, 'http://127.0.0.1:4390/api/v1/kitchen/ingredient-index?limit=1&translations=1');
+  }
+});
+
+test('ingredient index fails closed on upstream errors, nested payloads and malformed IDs or cursors', async () => {
+  const path = '/knowledge/kitchen/ingredient-index';
+  const dish = { kind: 'recipe', id, version: 3, title: { zh: '样例' }, ingredients: [] };
+  const valid = { items: [dish], total: 1, nextCursor: null };
+  for (const [body, status] of [
+    [{ error: { details: 'PRIVATE' } }, 409],
+    [{ ...valid, items: [{ ...dish, id: 'PRIVATE' }] }, 200],
+    [{ ...valid, items: [{ ...dish, title: { zh: { quote: 'PRIVATE' } } }] }, 200],
+    [{ ...valid, items: [{ ...dish, ingredients: [{ name: { zh: '洋葱' }, state: 'PRIVATE' }] }] }, 200],
+    [{ ...valid, nextCursor: 'PRIVATE' }, 200],
+  ]) {
+    const f = fixture(async () => asJson(body, status));
+    const response = await send(f, 'GET', path);
+    assert.equal(response.status, status === 200 ? 502 : status);
+    assert.doesNotMatch(await response.text(), /PRIVATE/);
+  }
+});
+
+test('ingredient index only accepts a complete versioned lookup and rejects responses for another version', async () => {
+  const path = '/knowledge/kitchen/ingredient-index?kind=recipe&id=' + id;
+  const dish = { kind: 'recipe', id, version: 3, title: { zh: '样例' }, ingredients: [] };
+  const f = fixture(async () => asJson({ items: [dish], total: 1, nextCursor: null }));
+  for (const suffix of ['', '&version=0', '&version=3&limit=1', '&version=3&version=3', '&version=bad']) {
+    assert.equal((await send(f, 'GET', path + suffix)).status, 400);
+  }
+  assert.equal(f.seen.length, 0);
+  assert.equal((await send(f, 'GET', path + '&version=3')).status, 200);
+  assert.equal((await send(f, 'GET', path + '&version=2')).status, 502);
 });

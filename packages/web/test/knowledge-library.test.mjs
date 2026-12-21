@@ -1051,3 +1051,476 @@ test('a saved recipe title still in Chinese is marked in English; a translated o
   const titles=walk(h.el).filter(n=>n.tagName==='H3').map(n=>[n.textContent,n.getAttribute('data-untranslated')!==null,n.getAttribute('lang')]);
   assert.deepEqual(titles,[['Soup curry',false,null],['葱油面',true,'zh-Hans']]);
 });
+
+// The kitchen tags are read-only display hints. Exercise the real lazy page, requests and editor.
+const ingredientsOf = names => names.map(zh => ({ name: { zh } }));
+const kitchenRecipe = () => ({
+  title: { zh: '厨房样例' },
+  ingredients: [
+    { id, name: { zh: '一把蒜' }, amount: { kind: 'unknown' } },
+    { id: id2, name: { zh: '洋葱', en: 'My onion', uk: 'Моя цибуля' }, amount: { kind: 'exact', value: '3.20', unit: '克', raw: '一小块' }, preparation: { zh: '切片' } },
+    { id: assetId, name: { zh: '不详配料' }, amount: { kind: 'unknown' } },
+    { id: '30000000-0000-4000-8000-000000000001', name: { zh: '辣椒' }, amount: { kind: 'text', raw: '适量' } },
+  ],
+  steps: [{ id, text: { zh: '全部步骤仍在' } }, { id: id2, text: { zh: '最后拌匀' } }],
+});
+const caps = canAccessFavorites => json({ canManageKitchen: true, canAccessFavorites });
+
+test('readable recipe keeps the original, amount, steps, hand translations and missing indicators with multilingual suggestions', async () => {
+  for (const [lang, group, sub, owner, onion] of [
+    ['zh', '葱姜蒜与香草', '蒜头与蒜瓣', '建议主厨', '洋葱'],
+    ['en', 'Aromatics and herbs', 'Garlic bulbs and cloves', 'Chef', 'My onion'],
+    ['uk', 'Ароматичні овочі й трави', 'Головки й зубчики часнику', 'Шеф', 'Моя цибуля'],
+  ]) {
+    const recipe = kitchenRecipe(), before = structuredClone(recipe);
+    const h = await setup(url => {
+      if (url.endsWith('/local/capabilities')) return caps(true);
+      if (url.endsWith('/recipes/' + id + '/revisions/3')) return json(detail({ recipe, version: 3,
+        translations: { ingredients: { [id2]: { name: { en: { text: 'OVERRIDE' } } } } } }));
+      if (url.includes('/kitchen/ingredient-index?')) {
+        const entries = recipe.ingredients.map(({ name }) => ({ name }));
+        entries[3] = { ...entries[3], state: 'bound', standard: { zh: '干辣椒' } };
+        return json({ items: [{ id, kind: 'recipe', version: 3, title: recipe.title, ingredients: entries }], total: 1, nextCursor: null });
+      }
+      throw Error(url);
+    }, {}, '1');
+    await h.mount(id + '/revisions/3', lang);
+    const rows = h.all('.kb-recipe-ingredient');
+    assert.equal(rows.length, 4);
+    assert.equal(h.all('.kb-recipe-step').length, 2);
+    assert.match(h.all('.kb-recipe-step')[0].textContent, /全部步骤仍在/);
+    assert(rows[0].textContent.includes(group) && rows[0].textContent.includes(sub) && rows[0].textContent.includes(owner), rows[0].textContent);
+    assert.equal(rows[0].querySelector('[data-kitchen-owner]').getAttribute('data-kitchen-owner'), 'chef');
+    assert.equal(rows[1].querySelector('strong').textContent, onion);
+    assert.equal(rows[1].querySelector('[data-kitchen-owner]').getAttribute('data-kitchen-owner'), 'helper');
+    assert.match(rows[1].textContent, /3\.20/);
+    assert.match(rows[1].textContent, /一小块/);
+    assert.match(rows[1].textContent, /切片/);
+    assert.equal(rows[2].querySelector('[data-kitchen-owner]').getAttribute('data-kitchen-owner'), 'ask');
+    assert.equal(rows[3].querySelector('[data-kitchen-subcategory]').getAttribute('data-kitchen-subcategory'), 'dried-chilies');
+    if (lang === 'zh') {
+      assert.equal(rows[0].querySelector('strong').textContent, '大蒜');
+      assert.equal(rows[0].querySelector('.kb-recipe-amount').textContent, '一把');
+      assert.match(rows[0].querySelector('.kb-original-name').textContent, /一把蒜/);
+    } else {
+      assert.match(rows[2].querySelector('[data-untranslated]').textContent, /不详配料/);
+    }
+    assert.equal(fixture.calls.filter(call => call.url.includes('/kitchen/ingredient-index?')).length, 1);
+    assert.deepEqual(recipe, before);
+  }
+});
+
+test('editor hints follow renames and entry language without modifying name or binding controls', async () => {
+  const recipe = kitchenRecipe();
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(false);
+    if (url.includes('?limit=')) return json({ items: [], nextCursor: null });
+    if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: 1, origin: { originalRecipeVersion: 1 }, current: {} });
+    return json(detail({ recipe }));
+  }, {}, '1');
+  await h.mount();
+  const first = () => h.all('.kb-ingredient-name')[0];
+  const text = () => first().querySelector('input');
+  assert.equal(text().value, '一把蒜');
+  assert.match(first().textContent, /大蒜.*一把/);
+  h.set(text(), '洋葱'); await h.flush();
+  assert.equal(first().querySelector('[data-kitchen-subcategory]').getAttribute('data-kitchen-subcategory'), 'onion');
+  h.click('English'); await h.flush();
+  assert.equal(text().value, '');
+  assert.match(first().textContent, /Vegetables/);
+  h.click('中文'); await h.flush();
+  assert.equal(text().value, '洋葱');
+  assert.equal(fixture.calls.some(c => c.url.includes('/ingredient-index')), false);
+  assert.equal(fixture.calls.some(c => c.init.method === 'PUT'), false);
+});
+
+const indexSaved = { kind: 'recipe', id, version: 4, title: { zh: '甲菜', uk: 'Перша' },
+  ingredients: ingredientsOf(['羊排', '洋葱', '一把蒜', '洋葱']) };
+const indexDraft = { kind: 'candidate', id: id2, version: 'd'.repeat(64), title: { zh: '乙菜' }, translatedTitle: { uk: 'Друга' },
+  ingredients: ingredientsOf(['羊腩', '葱', '蒜苗', '不明原料']) };
+const indexPage = second => ({ items: [second ? indexDraft : indexSaved], total: 2, nextCursor: second ? null : 'c'.repeat(64) + '_1' });
+const focusPath = ({ kind, id, version }) => `/kitchen/ingredient-index?kind=${kind}&id=${id}&version=${version}`;
+const focusedPage = dish => ({ items: [dish], total: 1, nextCursor: null });
+function openFinder(h, open = true) {
+  const panel = h.el.querySelector('.kb-ingredient-index');
+  assert(panel);
+  panel.open = open;
+  panel.dispatchEvent({ type: 'toggle' });
+  return panel;
+}
+
+test('Mac kitchen finder is lazy, reads pages once and distinguishes kinds, cuts and cooks without changing the list search', async () => {
+  let stale = false;
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(true);
+    for (const dish of [indexSaved, indexDraft]) if (url.endsWith(focusPath(dish))) return json(focusedPage(dish));
+    if (url.includes('/kitchen/ingredient-index?')) return json(indexPage(url.includes('cursor=')));
+    if (url.endsWith('/recipes/' + id + '/revisions/4')) return json(detail({ version: 4, recipe: {
+      ...indexSaved, steps: [{ id, text: { zh: '查看完整步骤' } }] } }));
+    if (url.endsWith('/favorites/candidates/' + id2)) return json({ id: id2, digest: stale ? 'e'.repeat(64) : indexDraft.version,
+      status: 'needs_review', translations: { title: { uk: { text: 'Друга', origin: 'machine' } } },
+      recipe: { ...indexDraft, steps: [{ id, text: { zh: '待整理步骤' } }] }, fieldEvidence: 'PRIVATE' });
+    if (url.includes('/recipes?') || url.includes('/favorites/items?')) return json({ items: [], nextCursor: null });
+    throw Error(url);
+  }, {}, '1');
+  await h.mount('');
+  const indexReads = () => fixture.calls.filter(c => c.url.includes('/kitchen/ingredient-index?'));
+  assert.equal(indexReads().length, 0);
+  const mainQuery = h.all('input[type="search"]')[0];
+  h.set(mainQuery, '原来的词');
+  const panel = openFinder(h); await h.flush();
+  assert.equal(indexReads().length, 2);
+  assert.equal(fixture.calls.filter(c => c.url.includes('/revisions/') || c.url.includes('/candidates/')).length, 0);
+  const rows = () => panel.querySelectorAll('.kb-index-result');
+  const query = q => h.set(panel.querySelector('.kb-index-query'), q);
+  const select = (cls, value) => {
+    const el = panel.querySelector('.kb-index-' + cls);
+    el.value = value;
+    el.dispatchEvent({ type: 'change' });
+  };
+  assert.match(panel.textContent, /已入库.*待整理/);
+  query('羊肉'); assert.equal(rows().length, 2);
+  select('group', 'meat');
+  select('sub', 'lamb-ribs'); assert.equal(rows().length, 1); assert.match(rows()[0].textContent, /甲菜/);
+  select('group', ''); assert.equal(rows().length, 2);
+  for (const [q, dish] of [['蒜', '甲菜'], ['葱', '乙菜'], ['洋葱', '甲菜'], ['蒜苗', '乙菜'], ['часник', '甲菜']]) {
+    query(q);
+    assert.equal(rows().length, 1, q);
+    assert(rows()[0].textContent.includes(dish), q);
+  }
+  query('洋葱'); assert.equal(rows()[0].querySelectorAll('.kb-index-row').length, 2);
+  query('蒜'); select('owner', 'helper'); assert.equal(rows().length, 0);
+  select('owner', 'chef'); assert.equal(rows().length, 1);
+  assert.equal(indexReads().length, 2);
+  rows()[0].querySelector('.kb-index-open').click(); await h.flush();
+  assert.match(rows()[0].textContent, /查看完整步骤/);
+  assert.equal(rows()[0].querySelectorAll('.kb-recipe-ingredient').length, 4);
+  select('owner', ''); query('葱');
+  rows()[0].querySelector('.kb-index-open').click(); await h.flush();
+  assert.match(rows()[0].textContent, /待整理步骤/);
+  assert.doesNotMatch(rows()[0].textContent, /PRIVATE/);
+  stale = true; query('蒜苗');
+  rows()[0].querySelector('.kb-index-open').click(); await h.flush();
+  assert.doesNotMatch(rows()[0].textContent, /待整理步骤/);
+  assert(rows()[0].querySelector('[role="alert"]'));
+  assert.deepEqual(indexReads().slice(2).map(c => c.url.slice(c.url.indexOf('/kitchen/'))),
+    [indexSaved, indexDraft, indexDraft].map(focusPath));
+  assert.equal(mainQuery.value, '原来的词');
+  openFinder(h, false); await h.flush();
+  assert.equal(rows().length, 0);
+});
+
+test('English finder counts use singular for a single draft, recipe and ingredient row', async () => {
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(true);
+    if (url.includes('/kitchen/ingredient-index?')) return json(focusedPage({ ...indexDraft, ingredients: ingredientsOf(['葱']) }));
+    return json({ items: [], nextCursor: null });
+  }, {}, '1');
+  await h.mount('', 'en');
+  const panel = openFinder(h); await h.flush();
+  assert.equal(panel.querySelector('.kb-index-status').querySelector('strong').textContent, '0 saved · 1 draft · 1 ingredient row');
+  assert.equal(panel.querySelector('.kb-index-count').textContent, '1 recipe · 1 matching row');
+});
+
+test('finder waits for current index eligibility even when the old candidate detail still says needs_review', async () => {
+  const focused = defer();
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(true);
+    if (url.endsWith(focusPath(indexDraft))) return focused.promise;
+    if (url.includes('/kitchen/ingredient-index?limit=')) return json(focusedPage(indexDraft));
+    if (url.endsWith('/favorites/candidates/' + id2)) return json({ id: id2, digest: indexDraft.version,
+      status: 'needs_review', recipe: { ...indexDraft, steps: [{ id, text: { zh: '已过期的步骤' } }] } });
+    return json({ items: [], nextCursor: null });
+  }, {}, '1');
+  await h.mount('');
+  const panel = openFinder(h); await h.flush();
+  panel.querySelector('.kb-index-open').click(); await h.flush();
+  assert.doesNotMatch(panel.textContent, /已过期的步骤/);
+  focused.resolve(json({ error: { code: 'INDEX_CHANGED', message: 'PRIVATE' } }, 409));
+  await h.flush();
+  assert.match(panel.querySelector('[role="alert"]').textContent, /重新读取/);
+  assert.doesNotMatch(panel.textContent, /已过期的步骤|PRIVATE/);
+});
+
+test('finder rejects a changed binding even when recipe version and raw ingredient names still match', async () => {
+  const changed = { ...indexSaved, ingredients: indexSaved.ingredients.map(row =>
+    row.name.zh === '洋葱' ? { ...row, state: 'undetermined' } : row) };
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(true);
+    if (url.endsWith(focusPath(indexSaved))) return json(focusedPage(changed));
+    if (url.includes('/kitchen/ingredient-index?limit=')) return json(focusedPage(indexSaved));
+    if (url.endsWith('/recipes/' + id + '/revisions/4')) return json(detail({ version: 4, recipe: indexSaved }));
+    return json({ items: [], nextCursor: null });
+  }, {}, '1');
+  await h.mount('');
+  const panel = openFinder(h); await h.flush();
+  panel.querySelector('.kb-index-open').click(); await h.flush();
+  assert.equal(panel.querySelectorAll('.kb-recipe-ingredient').length, 0);
+  assert.match(panel.querySelector('[role="alert"]').textContent, /重新读取/);
+});
+
+async function finderWithDetail(dish, recipe, translations, lang) {
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(true);
+    if (url.includes('/kitchen/ingredient-index?')) return json(focusedPage(dish));
+    if (url.endsWith('/recipes/' + id + '/revisions/4')) return json(detail({ version: 4, recipe, translations }));
+    return json({ items: [], nextCursor: null });
+  }, {}, '1');
+  await h.mount('', lang);
+  const panel = openFinder(h); await h.flush();
+  return { ...h, panel, async expand() {
+    const start = fixture.calls.length;
+    panel.querySelector('.kb-index-open').click(); await h.flush();
+    assert.deepEqual(fixture.calls.slice(start).map(c => [c.init.method ?? 'GET', c.url.split('/knowledge')[1]]).sort(),
+      [['GET', '/recipes/' + id + '/revisions/4'], ['GET', focusPath(dish)]].sort());
+  } };
+}
+
+test('finder checks the visible title and each row translation against the parallel detail read', async () => {
+  const machine = text => ({ text, origin: 'machine' });
+  const dish = { ...indexSaved, translatedTitle: { en: 'Broth' }, ingredients: [
+    { name: { zh: '葱' }, translatedName: { en: 'Scallion' } },
+    { name: { zh: '葱' }, translatedName: { en: 'Spring onion' } },
+    { name: { zh: '姜', en: 'My ginger' } },
+  ] };
+  const recipe = { title: dish.title, ingredients: dish.ingredients.map(({ name }, i) => ({ id: [id, id2, assetId][i], name })) };
+  const translations = { title: { en: machine('Broth') }, ingredients: {
+    [id2]: { name: { en: machine('Spring onion') } }, [id]: { name: { en: machine('Scallion') } },
+    [assetId]: { name: { en: machine('Ignored by the handwritten name') } },
+  } };
+  for (const change of ['row', 'missing', 'title', 'original title', 'unchanged']) {
+    const copy = structuredClone(translations);
+    if (change === 'row') copy.ingredients[id2].name.en = machine('Onion');
+    if (change === 'missing') delete copy.ingredients[id];
+    if (change === 'title') copy.title.en = machine('Soup');
+    const saved = change === 'original title' ? { ...recipe, title: { zh: '另一道菜' } } : recipe;
+    const { panel, expand } = await finderWithDetail(dish, saved, copy, 'en');
+    await expand();
+    const preview = panel.querySelector('.kb-index-preview');
+    if (change === 'unchanged') assert.deepEqual(preview.querySelectorAll('strong').map(n => n.textContent),
+      ['Scallion', 'Spring onion', 'My ginger']);
+    else {
+      assert.equal(preview.querySelectorAll('.kb-recipe-ingredient').length, 0, change);
+      assert.match(preview.querySelector('[role="alert"]').textContent, /Refresh/);
+    }
+  }
+});
+
+test('finder and details separate the short name and count from handwritten and translated phrases', async () => {
+  const name = { zh: '两瓣蒜', en: 'Two cloves of garlic' };
+  const dish = { ...indexSaved, ingredients: [{ name, translatedName: { uk: 'Два зубчики часнику' } }] };
+  const recipe = { title: dish.title, ingredients: [{ id, name }] };
+  const translations = { ingredients: { [id]: { name: { uk: { text: 'Два зубчики часнику', origin: 'machine' } } } } };
+  for (const [lang, short, count, raw] of [
+    ['en', 'Garlic', '2 cloves', 'Two cloves of garlic'], ['uk', 'Часник', '2 зубчики', 'Два зубчики часнику'],
+  ]) {
+    const { panel, expand } = await finderWithDetail(dish, recipe, translations, lang);
+    await expand();
+    for (const selector of ['.kb-index-row', '.kb-recipe-ingredient']) {
+      const row = panel.querySelector(selector);
+      assert.equal(row.querySelector('strong').textContent, short);
+      assert.equal(row.querySelector('.kb-original-name').querySelector('span').textContent, raw);
+      assert.equal(row.textContent.split(count).length, 2);
+      assert(!row.textContent.includes(raw + ' · ' + count));
+    }
+  }
+});
+
+test('a short translation and a separate recorded weight do not hide a count in the source name', async () => {
+  const name = { zh: '两瓣蒜', en: 'Garlic' };
+  const dish = { ...indexSaved, ingredients: [{ name }] };
+  const recipe = { title: dish.title, ingredients: [{ id, name, amount: { kind: 'exact', value: '10', unit: 'g' } }] };
+  const { panel, expand } = await finderWithDetail(dish, recipe, undefined, 'en');
+  await expand();
+  const row = panel.querySelector('.kb-recipe-ingredient');
+  assert.equal(row.querySelector('.kb-recipe-amount').textContent, '10 g');
+  for (const entry of [panel.querySelector('.kb-index-row'), row]) {
+    assert.equal(entry.querySelector('strong').textContent, 'Garlic');
+    assert.match(entry.textContent, /两瓣蒜/);
+    assert.match(entry.textContent, /2 cloves/);
+  }
+});
+
+test('legacy names keep different cuts in English and Ukrainian details without duplicating explicit preparation', async () => {
+  const dish = { ...indexSaved, ingredients: ingredientsOf(['蒜片', '蒜末', '蒜片']) };
+  const recipe = { title: dish.title, ingredients: [
+    { id, name: { zh: '蒜片' } }, { id: id2, name: { zh: '蒜末' } },
+    { id: assetId, name: { zh: '蒜片' }, preparation: { en: 'Slice after steaming', uk: 'Нарізати скибочками після обробки парою' } },
+  ] };
+  for (const [lang, slice, mince] of [['en', 'Slice', 'Mince'], ['uk', 'Нарізати скибочками', 'Дрібно посікти']]) {
+    const { panel, expand } = await finderWithDetail(dish, recipe, undefined, lang);
+    await expand();
+    const rows = panel.querySelectorAll('.kb-recipe-ingredient');
+    for (const [i, form] of [slice, mince].entries()) {
+      assert(rows[i].textContent.includes(form), rows[i].textContent);
+      assert.equal(rows[i].querySelector('[data-untranslated]').textContent, recipe.ingredients[i].name.zh);
+    }
+    assert(rows[2].textContent.includes(recipe.ingredients[2].preparation[lang]));
+    assert.equal(rows[2].textContent.split(slice).length, 2);
+  }
+});
+
+test('contradictory historical links keep the recorded ingredient searchable and out of helper suggestions', async () => {
+  const bound = (zh, standard) => ({ name: { zh }, state: 'bound', standard: { zh: standard } });
+  const dish = { ...indexSaved, ingredients: [bound('葱花', '洋葱'), bound('一把蒜', '蒜薹'), bound('蒜苗', '蒜薹'),
+    bound('白胡椒', '白胡椒粒'), bound('辣椒', '干辣椒'), bound('两斤排骨', '猪排骨'),
+    bound('排骨（肉种待核）', '猪排骨'), bound('羊前腿肉（可能改用羊排）', '羊腿')] };
+  const recipe = { title: dish.title, ingredients: dish.ingredients.map(({ name }, i) => ({ id: String(i), name })) };
+  const { panel, set, expand } = await finderWithDetail(dish, recipe, undefined, 'zh');
+  const query = text => {
+    set(panel.querySelector('.kb-index-query'), text);
+    return panel.querySelectorAll('.kb-index-row').map(row => {
+      const tag = row.querySelector('[data-kitchen-owner]');
+      return [tag.getAttribute('data-kitchen-subcategory'), tag.getAttribute('data-kitchen-owner')];
+    });
+  };
+  for (const term of ['葱花', '葱', 'Scallion', '一把蒜', '蒜', 'Часник', '蒜苗']) assert.deepEqual(query(term), [['', 'ask']], term);
+  for (const term of ['洋葱', '蒜薹', '猪排骨', '羊腿', '羊排']) assert.deepEqual(query(term), [], term);
+  assert.deepEqual(query('排骨'), [['', 'ask'], ['', 'ask']]);
+  assert.deepEqual(query('羊前腿肉'), [['', 'ask']]);
+  assert.deepEqual(query('白胡椒粒'), [['whole-spices', 'chef']]);
+  assert.deepEqual(query('干辣椒'), [['dried-chilies', 'chef']]);
+  await expand();
+  const rows = panel.querySelectorAll('.kb-recipe-ingredient');
+  for (const row of rows.slice(0, 3)) {
+    assert.match(row.textContent, /子类待核.*先问主厨/);
+    assert.doesNotMatch(row.textContent, /洋葱|蒜薹/);
+  }
+});
+
+test('old purchase bindings cannot settle ambiguous lamb cuts or assign them to a helper', async () => {
+  const ambiguous = '羊腩（示例用整扇羊排）';
+  const bound = (zh, standard) => ({ name: { zh }, state: 'bound', standard: { zh: standard } });
+  const dish = { ...indexSaved, ingredients: [bound(ambiguous, '羊排'), bound(ambiguous, '羊腿'), bound('羊腩', '羊腿'),
+    bound('羊排', '羊排'), bound('羊腿', '羊腿')] };
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(true);
+    if (url.includes('/kitchen/ingredient-index?')) return json(focusedPage(dish));
+    return json({ items: [], nextCursor: null });
+  }, {}, '1');
+  await h.mount('');
+  const panel = openFinder(h); await h.flush();
+  const rows = text => {
+    h.set(panel.querySelector('.kb-index-query'), text);
+    return panel.querySelectorAll('.kb-index-row').map(row => {
+      const tag = row.querySelector('[data-kitchen-owner]');
+      return [tag.getAttribute('data-kitchen-subcategory'), tag.getAttribute('data-kitchen-owner')];
+    });
+  };
+  assert.deepEqual(rows('羊肉'), [['', 'ask'], ['', 'ask'], ['', 'ask'], ['lamb-ribs', 'ask'], ['lamb-leg', 'helper']]);
+  for (const text of ['羊腩', 'lamb breast', 'бараняча грудинка']) {
+    assert.deepEqual(rows(text), [['', 'ask'], ['', 'ask'], ['', 'ask']], text);
+    assert.match(panel.textContent, /羊腩（示例用整扇羊排）.*子类待核.*先问主厨/);
+  }
+  assert.deepEqual(rows('羊排'), [['lamb-ribs', 'ask']]);
+  assert.deepEqual(rows('羊腿'), [['lamb-leg', 'helper']]);
+  h.set(panel.querySelector('.kb-index-query'), '');
+  const sub = panel.querySelector('.kb-index-sub');
+  sub.value = 'lamb-breast'; sub.dispatchEvent({ type: 'change' });
+  assert.equal(panel.querySelectorAll('.kb-index-row').length, 0);
+  panel.querySelector('.kb-index-check-names').click();
+  assert.equal(panel.querySelectorAll('.kb-index-row').length, 3);
+});
+
+test('finder protects the buyer boundary and throws away partial results when a version changes or access ends', async () => {
+  const buyer = await setup(url => url.endsWith('/local/capabilities') ? caps(false) : json({ items: [], nextCursor: null }), {}, '1');
+  await buyer.mount('');
+  assert.equal(buyer.all('.kb-ingredient-index').length, 0);
+  assert(!fixture.calls.some(c => c.url.includes('ingredient-index')));
+  let retry = false;
+  const late = defer();
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(true);
+    if (url.includes('/kitchen/ingredient-index?')) {
+      if (retry) return late.promise;
+      return url.includes('cursor=') ? json({ error: { code: 'INDEX_CHANGED', message: 'PRIVATE' } }, 409) : json(indexPage(false));
+    }
+    return json({ items: [], nextCursor: null });
+  }, {}, '1');
+  await h.mount('');
+  const panel = openFinder(h); await h.flush();
+  assert.equal(panel.querySelectorAll('.kb-index-result').length, 0);
+  assert.doesNotMatch(panel.textContent, /PRIVATE|甲菜/);
+  assert.match(panel.querySelector('[role="alert"]').textContent, /更新/);
+  retry = true; panel.querySelector('.kb-index-refresh').click(); await h.flush();
+  const signal = fixture.calls.at(-1).init.signal;
+  fixture.auth++; fixture.authHooks.forEach(fn => fn());
+  assert(signal.aborted);
+  late.resolve(json({ items: [indexSaved], total: 1, nextCursor: null })); await h.flush();
+  assert.doesNotMatch(h.el.textContent, /甲菜/);
+});
+
+test('saved editor only uses same-version bindings and drops the suggestion when the source name changes', async () => {
+  for (const version of [1, 2]) {
+    const recipe = kitchenRecipe();
+    recipe.ingredients[3].ingredientId = id;
+    const h = await setup(url => {
+      if (url.endsWith('/local/capabilities')) return caps(true);
+      if (url.endsWith('/ingredients/' + id)) return json({ id, version: 1, ingredient: { name: { zh: '干辣椒' } } });
+      if (url.endsWith('/classification')) return json({ recipeId: id, version, rows: [{
+        rowId: recipe.ingredients[3].id, binding: { state: 'bound', ingredientId: id, standardName: '干辣椒' },
+      }] });
+      if (url.includes('?limit=')) return json({ items: [], nextCursor: null });
+      if (url.endsWith('/adoption')) return json({ recipeId: id, recipeVersion: 1, origin: { originalRecipeVersion: 1 }, current: {} });
+      return json(detail({ recipe }));
+    }, {}, '1');
+    await h.mount();
+    const cell = h.all('.kb-ingredient-name')[3];
+    const sub = () => cell.querySelector('[data-kitchen-subcategory]').getAttribute('data-kitchen-subcategory');
+    if (version === 1) assert.equal(sub(), 'dried-chilies'); else assert.notEqual(sub(), 'dried-chilies');
+    h.set(cell.querySelector('input'), '洋葱'); await h.flush();
+    assert.equal(sub(), 'onion');
+    assert(cell.querySelector('[data-testid="row-binding"]'));
+  }
+});
+
+test('buyer opens a draft and a frozen recipe with names only, without extra rows, index requests or private binding data', async () => {
+  const recipe = kitchenRecipe(), digest = 'c'.repeat(64);
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(false);
+    if (url.includes('/favorites/items?')) return json({ items: [{ candidateSummary: {
+      candidateId: id2, digest, status: 'needs_review', ingredientCount: 4, stepCount: 2, title: recipe.title,
+    } }], nextCursor: null });
+    if (url.includes('/recipes?')) return json({ items: [], nextCursor: null });
+    if (url.endsWith('/favorites/candidates/' + id2)) return json({ id: id2, digest, recipe, status: 'needs_review' });
+    if (url.endsWith('/recipes/' + id + '/revisions/3')) return json(detail({ recipe, version: 3 }));
+    throw Error('unexpected ' + url);
+  }, {}, '1');
+  await h.mount('');
+  const draft = h.el.querySelector('.kb-inbox-item');
+  draft.open = true; draft.dispatchEvent({ type: 'toggle' }); await h.flush();
+  const check = () => {
+    const list = h.el.querySelector('.kb-recipe-ingredients');
+    assert.equal(list.querySelectorAll('li').length, 4);
+    assert.equal(list.querySelectorAll('[data-kitchen-owner]').length, 4);
+    assert.equal(fixture.calls.some(c => c.url.includes('ingredient-index')), false);
+    assert(!list.querySelector('[data-kitchen-subcategory="dried-chilies"]'));
+  };
+  check();
+  await h.mount(id + '/revisions/3');
+  check();
+});
+
+test('finder offers named but unresolved cuts separately and does not present an uncertain species as known', async () => {
+  const h = await setup(url => {
+    if (url.endsWith('/local/capabilities')) return caps(true);
+    if (url.includes('/kitchen/ingredient-index?')) return json({ items: [{ ...indexSaved, ingredients: [
+      { name: { zh: '羊腩（部位待核）' }, state: 'undetermined' },
+      { name: { zh: '排骨' }, state: 'bound', standard: { zh: '猪排骨' } },
+      { name: { zh: '猪排骨' }, state: 'bound', standard: { zh: '猪排骨' } },
+    ] }], total: 1, nextCursor: null });
+    return json({ items: [], nextCursor: null });
+  }, {}, '1');
+  await h.mount('');
+  const panel = openFinder(h); await h.flush();
+  const sub = panel.querySelector('.kb-index-sub');
+  sub.value = 'lamb-breast'; sub.dispatchEvent({ type: 'change' });
+  assert.equal(panel.querySelectorAll('.kb-index-result').length, 0);
+  panel.querySelector('.kb-index-check-names').click();
+  assert.match(panel.querySelector('.kb-index-result').textContent, /羊腩.*子类待核/);
+  h.set(panel.querySelector('.kb-index-query'), '排骨');
+  assert.equal(panel.querySelectorAll('.kb-index-row').length, 2);
+  const unverified = panel.querySelector('.kb-index-row');
+  assert.match(unverified.textContent, /畜肉.*子类待核/);
+  assert.doesNotMatch(unverified.textContent, /猪排/);
+});

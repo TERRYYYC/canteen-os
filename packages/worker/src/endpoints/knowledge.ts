@@ -1,4 +1,5 @@
 import type { Ctx } from "../context.js";
+import { INDEX_CURSOR, INDEX_ENDPOINT, ingredientPage, validIndexTarget } from "./ingredient-index.js";
 import { BodyTooLarge, boundedBytes } from "../bounded-body.js";
 import { fail, HttpError } from "../http.js";
 import { restorePrivateFields, teamView, validateTeamRequest, withoutBindings } from "./local-team-knowledge.js";
@@ -27,6 +28,7 @@ function targetPath(ctx: Ctx): string {
       : sourceIllustrations ? new Map([["version", 16]])
       : canonical === "/knowledge/favorites/items" ? new Map([["folder", 200], ["state", 40], ["q", 200], ["scope", 6], ["cursor", 1000], ["limit", 3]])
       : canonical === "/knowledge/kitchen/catalog" ? new Map([["cursor", 1000], ["limit", 3]])
+      : ctx.endpoint === INDEX_ENDPOINT ? new Map([["cursor", 74], ["limit", 3], ["kind", 9], ["id", 36], ["version", 64]])
       : ctx.endpoint === "GET /knowledge/recipes/:id/revisions/:version/eligibility" ? new Map([["fingerprint", 64]])
       : ["/knowledge/ingredients", "/knowledge/techniques"].includes(canonical)
         ? new Map([["q", 200], ["cursor", 1000], ["limit", 3]]) : new Map<string, number>();
@@ -34,10 +36,12 @@ function targetPath(ctx: Ctx): string {
   ctx.url.searchParams.forEach((value, key) => {
     const max = allowed.get(key);
     if (max === undefined || seen.has(key) || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) throw fail("bad_path", { message: "知识库查询参数不正确" });
+    if (key === "cursor" && ctx.endpoint === INDEX_ENDPOINT && !INDEX_CURSOR.test(value)) throw fail("bad_path", { message: "分页游标格式不正确" });
     if (key === "limit" && (!/^[1-9][0-9]{0,2}$/.test(value) || Number(value) > 100)) throw fail("bad_path", { message: "每页数量必须为 1 到 100" });
-    if (key === "version" && (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value)))) throw fail("bad_path", { message: "菜谱版本必须是正整数" });
+    if (key === "version" && ctx.endpoint !== INDEX_ENDPOINT && (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value)))) throw fail("bad_path", { message: "菜谱版本必须是正整数" });
     seen.add(key);
   });
+  if (ctx.endpoint === INDEX_ENDPOINT && !validIndexTarget(ctx.url.searchParams)) throw fail("bad_path", { message: "请指定菜谱或候选的准确版本" });
   if (sourceIllustrations && !seen.has("version")) throw fail("bad_path", { message: "必须指定固定菜谱版本" });
   return `/api/v1${canonical.slice("/knowledge".length)}`;
 }
@@ -46,6 +50,7 @@ function targetPath(ctx: Ctx): string {
 // asks for them here, for display reads only; callers cannot. The fixer (knowledge-materializations.ts) reads without
 // them, so a translation never enters a snapshot hash, and write receipts stay byte-identical.
 const TRANSLATED_READS = new Set([
+  INDEX_ENDPOINT,
   "GET /knowledge/recipes", "GET /knowledge/recipes/:id", "GET /knowledge/recipes/:id/revisions/:version",
   "GET /knowledge/favorites/items", "GET /knowledge/favorites/candidates/:id",
   "GET /knowledge/ingredients/:id", "GET /knowledge/ingredients/:id/revisions/:version",
@@ -133,6 +138,12 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
         void upstream.body?.cancel().catch(() => {});
         return error(502, "KNOWLEDGE_BAD_RESPONSE", "菜谱知识库返回了无法识别的响应，请保留输入后重试");
       }
+      if (ctx.endpoint === INDEX_ENDPOINT && upstream.status !== 200) {
+        void upstream.body?.cancel().catch(() => {});
+        if (upstream.status === 409) return error(409, "INDEX_CHANGED", "菜谱库已更新，请重新读取食材索引");
+        if (upstream.status === 400) return error(400, "INVALID_QUERY", "请重新读取食材索引");
+        return error(502, "KNOWLEDGE_BAD_RESPONSE", "无法读取食材索引");
+      }
       const bytes = await boundedBytes(upstream.body, RESPONSE_MAX_BYTES, controller.signal);
       const contentType = upstream.headers.get("Content-Type") ?? "";
       const isImage = ctx.endpoint === "GET /knowledge/assets/:id/content" && upstream.ok;
@@ -143,6 +154,11 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
       if (!isImage) {
         try {
           const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+          if (ctx.endpoint === INDEX_ENDPOINT) {
+            return new Response(JSON.stringify(ingredientPage(value, ctx.url.searchParams)), { headers: {
+              "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            } });
+          }
           if (teamRecipe) responseBody = JSON.stringify(teamView(ctx.endpoint, value, upstream.ok));
         }
         catch { return error(502, "KNOWLEDGE_BAD_RESPONSE", "菜谱知识库返回了不完整资料，请保留输入后重试"); }

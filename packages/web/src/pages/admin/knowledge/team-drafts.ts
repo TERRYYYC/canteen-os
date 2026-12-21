@@ -616,7 +616,8 @@ export function createTeamDraftRows(ctx:PageCtx,current:()=>boolean,combined?:{
           h('p',{class:'kb-muted'},recipe.baseServings?t(`原方 ${recipe.baseServings} 份`,`Original servings · ${recipe.baseServings}`,`Порцій у рецепті · ${recipe.baseServings}`)
             :t('原方没说几份','Servings not specified','Кількість порцій не вказана')),
           // Structured amounts and the recorded words stay side by side (ADR-0013 §3); see recipe-view.ts.
-          recipeGrid(data.recipe,data.translations,ctx.lang,t),
+          recipeGrid(data.recipe,data.translations,ctx.lang,t, data.digest && data.status === 'needs_review'
+            ? { kind: 'candidate', id, version: data.digest } : undefined),
           h('div',{class:'kb-actions'},action));
       } catch(error) {
         if(current()&&row.isConnected)replace(panel,failure(error,()=>{loaded=false;void details();}));

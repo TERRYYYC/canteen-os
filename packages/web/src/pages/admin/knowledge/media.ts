@@ -39,7 +39,8 @@ export function readonlyDetail(detail: RecipeDetail, view: MediaView): HTMLEleme
   const work = import.meta.env?.VITE_LOCAL_MODE === '1' && recipeWorkLink(detail, t);
   // ADR-0013 §3: the revision's own machine translations (read with it, never saved into it) in the page language.
   return h('div', {}, work && h('div', {class:'kb-actions'}, h('strong', {}, `v${detail.version}`), work),
-    readableRevision(detail.recipe, detail.translations, view.lang ?? getLang(), t),
+    readableRevision(detail.recipe, detail.translations, view.lang ?? getLang(), t,
+      { kind: 'recipe', id: detail.id, version: detail.version }),
     jsonEvidence(detail.recipe, t('菜谱完整内容（只读）', 'Complete recipe (read only)', 'Повний рецепт (лише читання)')),
     showMedia(detail.media || [], view), jsonEvidence(detail.sourceRecords || detail.sources || [], t('当时的来源', 'Sources at this revision', 'Джерела цієї версії')),
     detail.legacy ? jsonEvidence(detail.legacy, t('当时的导入原文', 'Imported evidence at this revision', 'Імпортовані дані цієї версії')) : null);

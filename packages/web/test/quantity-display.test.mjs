@@ -15,6 +15,14 @@ const langs=['zh','en','uk'];
 // Expected strings below are written out by hand; none involves digit grouping, so they hold on every ICU version.
 const each=(qty,zh,en,uk)=>{assert.equal(d(qty,'zh'),zh);assert.equal(d(qty,'en'),en);assert.equal(d(qty,'uk'),uk);};
 
+test('a recorded conversion is printed once, only when it agrees with the original amount',()=>{
+ const qty={value:2500,unit:'g'};
+ for (const [lang,raw] of [['uk','5 цзінів (2,5 кг)'],['en','5 jin (2.5 kg)'],['zh','5斤（2.5千克）']]) {
+  assert.equal(mod.originalAmountText(raw,qty,lang),raw);
+ }
+ assert.equal(mod.originalAmountText('5 jin (3 kg)',qty,'en'),'5 jin (3 kg) (2.5 kg)');
+ assert.equal(mod.originalAmountText('5斤',qty,'zh'),'5斤 (2.5 千克)');
+});
 test('three-language unit names',()=>{
  each({value:5,unit:'g'},'5 克','5 g','5 г');
  each({value:5,unit:'ml'},'5 毫升','5 ml','5 мл');

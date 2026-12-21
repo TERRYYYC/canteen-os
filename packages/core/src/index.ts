@@ -18,3 +18,5 @@ export * from "./translation-pack.js";
 export * from "./shopping-reference.js";
 export * from "./weekly-suggestions.js";
 export * from "./cooking-log.js";
+export * from "./kitchen-catalog.js";
+export * from "./prep-assignments.js";

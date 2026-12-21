@@ -21,6 +21,7 @@ import { handleShoppingList } from "./endpoints/shopping-list.js";
 import { handleShoppingReferenceConfirm, handleShoppingReferencePreview, handleShoppingReferenceTemplate } from "./endpoints/shopping-reference.js";
 import { handleShoppingIndex } from "./endpoints/shopping-index.js";
 import { handleCookingLogExport, handleCookingLogView, handleCookingLogWrite } from "./endpoints/cooking-log.js";
+import { handlePrepBoardRead, handlePrepBoardWrite } from "./endpoints/prep-board.js";
 import { handleTranslate } from "./endpoints/translate.js";
 import { handleTranslationPackSubjects, handleTranslationPacksRead, handleTranslationPacksStatus, handleTranslationPacksWrite } from "./endpoints/translation-packs.js";
 import { handleKnowledge } from "./endpoints/knowledge.js";
@@ -98,6 +99,7 @@ export const ROUTES: Route[] = [
   route("POST", "/shopping-list/:id/reference/preview", handleShoppingReferencePreview, "read"),
   route("POST", "/shopping-list/:id/reference", handleShoppingReferenceConfirm, "write"),
   route("POST", "/cooking-logs/:planId", handleCookingLogWrite, "write"),
+  route("POST", "/prep-boards/:planId", handlePrepBoardWrite, "write"),
   route("POST", "/publish", handlePublish, "publish"),
   route("GET", "/publish/latest", handlePublishLatest, "read"),
   route("GET", "/publish/:runId", handlePublishStatus, "read"),
@@ -108,6 +110,7 @@ export const ROUTES: Route[] = [
   route("GET", "/shopping-lists", handleShoppingIndex, "read"),
   route("GET", "/cooking-logs", handleCookingLogExport, "read"),
   route("GET", "/cooking-logs/:planId", handleCookingLogView, "read"),
+  route("GET", "/prep-boards/:planId", handlePrepBoardRead, "read"),
   route("GET", "/changes", handleChanges, "read"),
   route("POST", "/translate", handleTranslate, "write"),
   route("GET", "/translation-packs", handleTranslationPacksRead, "read"),

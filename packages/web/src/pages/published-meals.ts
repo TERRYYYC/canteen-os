@@ -3,7 +3,7 @@ import { createFoodPreviews, menuReference } from './local-food-preview';
 import {renderRecordNotice} from './record-notices';
 import {publishedPlanPicker} from './published-plan-picker';
 import { getAuthSessionVersion, onAuthSessionChange, peekAuthSessionVersion } from '../admin/token';
-import { canRecordCooking } from '../admin/local-access';
+import { canAssignPrep, canRecordCooking } from '../admin/local-access';
 import { chefOnly, hasChefToken } from './chef-only';
 import { cookingLogHref } from './cooking-log-link';
 import { localTeamSelection, localTeamPicker, loadLocalSavedPlan, type LocalSavedPlan } from './local-saved-plan';
@@ -35,7 +35,7 @@ const copy = {
  missingIngredient: { zh: '此餐次未找到该材料，原引用保留', en: 'Ingredient not found in this meal; original reference retained', uk: 'Інгредієнт не знайдено в цьому прийомі їжі; посилання збережено' },
  close: { zh: '关闭原配方', en: 'Close recipe', uk: 'Закрити рецепт' },
  all: { zh: '全部时机', en: 'All preparation times', uk: 'Усі терміни підготовки' },
- morning: { zh: '当天早上', en: 'This morning', uk: 'Сьогодні вранці' },
+ morning: { zh: '当天早上', en: 'On the morning of the meal', uk: 'Вранці в день подачі' },
  'before-service': { zh: '出餐前', en: 'Before service', uk: 'Перед подачею' },
  'day-before': { zh: '前一天', en: 'The day before', uk: 'Напередодні' },
 } as const;
@@ -193,7 +193,12 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     root.append(datesNav, mealsNav, dishNav, body, publicationInfo);
   }
   let stopBody: (() => void) | undefined;
+  let stopBoard: (() => void) | undefined;
+  // An in-place repaint changes the original recipe/timing only. Retain the last confirmed
+  // board revision for this page without changing the fixed recipe or carrying it to another session.
+  const boardCursor = {revision:plan.sourceRevision};
   children.push(() => stopBody?.());
+  children.push(() => stopBoard?.());
   function options(row?: FrozenMealRow): FrozenMealRenderOptions {
     return { lang, localApp:!!ctx.refreshLocalPublication, ...(page==='prep'?{disclosureState:memory.disclosures}:{}), selection: { menuPlanRef: plan.planId, date, mealType: selectedMeal, ...(row ? { mealIndex: row.mealIndex } : {}) },
       asset: plan.kind === 'saved' ? plan.asset : query => {
@@ -237,6 +242,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     if (!current()) return;
     if(selectedMeal)ctx.planSelection?.selectSlot?.(date,selectedMeal);
     for(const link of datesNav.querySelectorAll<HTMLAnchorElement>('[data-date]'))link.setAttribute('href',href(page,link.getAttribute('data-date')!));
+    stopBoard?.();stopBoard=undefined;
     stopBody?.(); replace(body); replace(dishNav); replace(prepList);
     const rows = selectRows(source, { menuPlanRef: plan.planId, date, mealType: selectedMeal });
     if (page === 'menu') {
@@ -268,6 +274,24 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
       prepList.append(timingPanel, renderPrepList({ lang, projection: plan.projection, rows, planId: plan.planId, timing: memory.timing,
         ingredientHref: ref => href('prep', date, selectedMeal ?? '', ref),
         onOpen: mealIndex => memory.dishes.set(key, mealIndex) }));
+      const edit=saved&&canAssignPrep(),mealType=selectedMeal;
+      if(mealType&&(edit||(!saved&&(ctx.refreshLocalPublication||plan.projection.prepTasks?.length)))){
+        const slot=h('section',{class:'kp','data-kitchen-prep':''});
+        const originals=[...prepList.children,dishNav,body,publicationInfo] as HTMLElement[];
+        const original=(shown:boolean)=>{for(const node of originals)node.hidden=!shown};
+        prepList.prepend(slot);
+        if(edit)ctx.setReloadCoverage?.('tracked');
+        void import('./kitchen-prep').then(({mountKitchenPrep})=>{
+          if(!current()||!slot.isConnected)return;
+          const stop=mountKitchenPrep(slot,{lang,planId:plan.planId,projection:plan.projection,rows,date,mealType,
+            edit,navigationId:ctx.navigationId,original,boardCursor});
+          stopBoard=()=>{stop();original(true)};
+        }).catch(()=>{
+          if(!current()||!slot.isConnected)return;
+          original(true);
+          replace(slot,h('p',{role:'alert'},word(lang,'分工暂不可用，下方为全部备料。','Assignments unavailable. All ingredients follow.','Розподіл недоступний. Нижче наведено всі продукти.')));
+        });
+      }
     }
     body.append(content);
     stopBody = showRecipe(content, row);

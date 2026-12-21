@@ -22,6 +22,7 @@ import { consumeTokenFromRest, getToken, renderLockScreen } from "../admin/token
 import { h, replace } from "../dom";
 import type { Lang } from "../i18n";
 import { hrefOf } from "../router";
+import { planHref } from "../plan-selection";
 import type { PageCtx } from "../types";
 
 /** 屏的 render 签名：与 PageCtx 相同，外加剥掉屏关键字之后的 rest（见文件头的表） */
@@ -102,6 +103,12 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
   if (getToken() === null) {
     renderLockScreen(el, ctx.lang);
     ctx.setReloadCoverage?.("read-only");
+    return;
+  }
+  // Mac login shortcut. Forward only the validated plan ID, never the credential-bearing URL.
+  if (rest === 'prep' && ctx.refreshLocalPublication) {
+    ctx.setReloadCoverage?.('read-only');
+    location.replace(planHref('prep','',ctx.planId));
     return;
   }
   const target = resolve(rest);

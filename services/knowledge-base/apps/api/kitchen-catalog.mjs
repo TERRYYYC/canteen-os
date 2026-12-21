@@ -61,13 +61,14 @@ export class KitchenCatalog {
   // saved. Non-recipe sources, rejected and historical candidates never come back (ADR-0013 §2.1).
   // The current candidate of a source is its latest: newest first, two made in the same millisecond in the order they were
   // made in (rowid), as the save decides it too (favorites.mjs).
-  subjectKeys() {
-    const candidates = this.repo.all(`SELECT c.id FROM favorite_source_items i
+  subjectHeaders() {
+    return this.repo.all(`SELECT 'candidate' AS kind, c.id AS id, c.digest AS version FROM favorite_source_items i
       JOIN favorite_candidates c ON c.id=${currentCandidateOf('i.id')}
-      WHERE i.state<>'non_recipe' AND c.status='needs_review'`).map(row => `candidate:${row.id}`);
-    const recipes = this.repo.all('SELECT id FROM recipes WHERE archived_at IS NULL').map(row => `recipe:${row.id}`);
-    return [...candidates, ...recipes].sort();
+      WHERE i.state<>'non_recipe' AND c.status='needs_review'
+      UNION ALL SELECT 'recipe', id, version FROM recipes WHERE archived_at IS NULL
+      ORDER BY kind, id`);
   }
+  subjectKeys() { return this.subjectHeaders().map(row => `${row.kind}:${row.id}`); }
   entry(key) {
     const [kind, id] = key.split(':');
     if (kind === 'recipe') return this.recipeTarget(id, this.repo.recipeRow(id).version);

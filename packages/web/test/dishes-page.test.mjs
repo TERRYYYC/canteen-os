@@ -265,6 +265,8 @@ test('the original recipe shows its structured amount with or without a separate
   const kitchen={qty:{value:30,unit:'g'},qtySource:{kind:'measured',by:'chef',date:'2026-10-01'}};
   for(const [lang,amount] of [['zh','500 克'],['en','500 g'],['uk','500 г']]){
     assert.deepEqual(page.originalAmount(original,lang),{amount,wording:'一斤'});
+    const converted = lang === 'zh' ? '一斤（500 克）' : lang === 'en' ? '1 jin (500 g)' : '1 цзінь (500 г)';
+    assert.deepEqual(page.originalAmount(original,lang,converted),{amount:converted});
     assert.deepEqual(page.originalAmount({...original,...kitchen},lang),{amount,wording:'一斤'});
     assert.equal(page.originalAmount({...kitchen,originalAmount:'一把'},lang).amount,'一把');
     const onlyKitchen=page.originalAmount(kitchen,lang);

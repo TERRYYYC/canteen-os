@@ -5,6 +5,7 @@ import {pick,type Lang} from '../i18n';
 import {chefOnly} from './chef-only';
 import {supportDetails,word} from './record-display';
 const reasons:Record<string,readonly [string,string,string]>={
+ 'prep-board-mismatch':['切配分工与这版菜单不符。请主厨重新安排，暂不切配。','The prep sheet does not match this menu. Wait for a new assignment from the chef.','Завдання не відповідають цьому меню. Зачекайте на нові вказівки шеф-кухаря.'],
  'missing-plan':['排菜计划未找到，请检查安排。','Meal plan unavailable; check the schedule.','План харчування недоступний; перевірте розклад.'],
  'empty-selection':['所选餐次没有排菜。','No dishes in the selected meal.','У вибраному прийомі їжі немає страв.'],
  'missing-dish':['菜谱未找到，备料和采购可能漏项。','Recipe unavailable; preparation and shopping may be incomplete.','Рецепт недоступний; підготовка й закупівля можуть бути неповними.'],

@@ -11,6 +11,11 @@
       "types": "./src/index.ts",
       "node": "./dist/index.js",
       "default": "./src/index.ts"
+    },
+    "./kitchen-catalog": {
+      "types": "./src/kitchen-catalog.ts",
+      "node": "./dist/kitchen-catalog.js",
+      "default": "./src/kitchen-catalog.ts"
     }
   },
   "scripts": {

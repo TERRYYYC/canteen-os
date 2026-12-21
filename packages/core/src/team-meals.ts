@@ -1,7 +1,7 @@
 /** Pure reference collection and per-list manual decisions. See team-meals-contract.md. */
 import type {
   AnyDish, AnyMenuPlan, Dish, Id, Ingredient, AnyIngredient, MealType, MenuPlan, Quantity,
-  ShoppingBasis, ShoppingDecision, ShoppingItem, ShoppingList, ShoppingSelection, Technique,
+  ShoppingBasis, ShoppingDecision, ShoppingItem, ShoppingList, ShoppingSelection, Technique, PrepTask,
 } from './types.js';
 import { DEFAULT_MARGIN, convertQuantity, expand } from './procurement/engine.js';
 import type { ProcurementLine } from './procurement/engine.js';
@@ -341,6 +341,8 @@ export interface TeamMealsProjection {
   ingredients:Record<Id,AnyIngredient>; techniques:Technique[]; collection:IngredientCollection;
   /** Display copies only (localizeProjection, ADR-0013 §3): translations of recorded plain strings. Never persisted. */
   localized?:LocalizedStrings;
+  /** Only the helper tasks confirmed for this exact published plan. Never consumed by shopping or scaling. */
+  prepTasks?:PrepTask[];
 }
 export function projectTeamMeals(inputs: TeamMealInputs, basis: TeamProjectionContext, options: {emptyMenuPlanRefs?: Id[];identity?:'canonical'|'snapshot'} = {}): TeamMealsProjection {
   if (!/^[0-9a-f]{40}$/.test(basis.sourceRevision)) throw new TeamMealsError('invalid_revision','Projection requires a full source revision');

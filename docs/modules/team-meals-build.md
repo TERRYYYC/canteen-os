@@ -7,6 +7,8 @@ created: 2026-09-11
 
 # 小团队构建目标
 
+本机主厨确认的帮厨任务可随计划另行发布。分工文件、过期处理与可选的 `prepTasks` 见[本餐切配分工](kitchen-prep.md)。
+
 事实合同见 [team-meals-contract](../specs/team-meals-contract.md)。`scripts/build-data.mjs` 保留同步 `runBuild` 和默认 `legacy-numeric`，新增显式 `team-meals`。先构建 core，再执行所需目标。包依赖与 CI 接线由 RC-CI 维护。
 
 ```sh

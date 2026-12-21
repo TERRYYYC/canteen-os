@@ -14,7 +14,7 @@ import { normalize, onRoute, type Route } from "./router";
 import { mountShell } from "./shell";
 import { applyTheme } from "./theme";
 import type { PageCtx, PageRender } from "./types";
-import { createPageReloadCoverage } from './view-models/reload-safety';
+import { createPageReloadCoverage, inspectReloadSafety } from './view-models/reload-safety';
 import { consumeTokenFromRest, getAuthSessionVersion, peekAuthSessionVersion,onAuthSessionChange, peekToken } from './admin/token';
 import { ensureKitchenAccess, kitchenAccess, readTeamPlans } from './admin/local-access';
 import {createPlanSelection,routePlanId,planHref} from './plan-selection';
@@ -196,6 +196,11 @@ function boot(): void {
   function viewingMenu(){
     return current?.route==='menu'||current?.route==='prep'||current?.route==='dishes';
   }
+  // A prep page may host a short-lived editor. Refreshes can race with opening it
+  // while a read is in flight. Its own version check will reject any stale save.
+  function editingPrep(){
+    return current?.route==='prep'&&inspectReloadSafety().records.some(r=>r.kind==='prep-task');
+  }
   onAuthSessionChange(()=>{
     selection.clearPrivateNames();selectionAuth=getAuthSessionVersion();updateSelection();
     if(import.meta.env?.VITE_LOCAL_MODE==='1'&&viewingMenu()&&ready)renderPage();
@@ -206,7 +211,7 @@ function boot(): void {
       if(document.visibilityState!=='visible'||!ready||!viewingMenu()||kitchenAccess()!==true)return;
       const generation=renderGeneration;
       const next=await readTeamPlans();
-      if(generation===renderGeneration&&next&&next.revision!==selection.snapshot().teamRevision)renderPage();
+      if(generation===renderGeneration&&next&&next.revision!==selection.snapshot().teamRevision&&!editingPrep())renderPage();
     });
   }
 
@@ -240,7 +245,7 @@ function boot(): void {
     shell.setBuild(next?.manifest ?? null, next?.kind);
     updateSelection();
     // Reader updates must not replace an active editor DOM or its pending operations.
-    if (initial || !pageStarted || readOnlyPurchase || (current?.route !== 'admin' && current?.route !== 'purchase')) renderPage();
+    if (initial || !pageStarted || readOnlyPurchase || (current?.route !== 'admin' && current?.route !== 'purchase' && !editingPrep())) renderPage();
   }
   void refreshPublication();
 }

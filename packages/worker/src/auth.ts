@@ -102,6 +102,9 @@ export const PERMISSIONS: Record<string, readonly Role[]> = {
   "GET /cooking-logs": ["chef", "admin"],
   "GET /cooking-logs/:planId": ["chef", "admin"],
   "POST /cooking-logs/:planId": ["chef", "admin"],
+  // Full prep boards contain the chef's private decisions. Only confirmed helper rows may be published separately.
+  "GET /prep-boards/:planId": ["chef", "admin"],
+  "POST /prep-boards/:planId": ["chef", "admin"],
   "GET /changes": ["chef", "buyer", "admin"],
   "POST /translate": ["chef", "admin"],
   "GET /translation-packs": ["chef", "buyer", "admin"],
@@ -131,6 +134,7 @@ const LOCAL_TEAM = new Set([
 /** Endpoints whose records must stay private: allowed only where the trusted local repository binding is present. */
 const PRIVATE_STORE = new Set([
   "GET /cooking-logs", "GET /cooking-logs/:planId", "POST /cooking-logs/:planId",
+  "GET /prep-boards/:planId", "POST /prep-boards/:planId",
 ]);
 
 export function isAllowed(endpoint: string, role: Role, env?: Env): boolean {

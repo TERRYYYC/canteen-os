@@ -1,0 +1,19 @@
+.kb .kb-kitchen-tag {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.83rem;
+  line-height: 1.45;
+  font-weight: normal;
+  overflow-wrap: anywhere;
+}
+.kb .kb-kitchen-owner { color: var(--ink); font-weight: 600; }
+.kb .kb-kitchen-tag[data-kitchen-owner="helper"] .kb-kitchen-owner { color: var(--accent); }
+.kb .kb-kitchen-question { flex-basis: 100%; }
+.kb .kb-kitchen-hint, .kb .kb-original-name { color: var(--muted); font-weight: normal; overflow-wrap: anywhere; }
+.kb .kb-kitchen-hint { margin-top: 5px; }
+.kb .kb-recipe-ingredient { overflow-wrap: anywhere; }
+.kb .kb-recipe-ingredient > * { min-width: 0; }

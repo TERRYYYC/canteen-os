@@ -110,7 +110,7 @@ test('the normal Worker saves and publishes a plan to the local reader without a
     assert.equal(response.status,200);
     assert.equal(response.headers.get('cache-control'),'no-store');
     assert.equal(response.headers.get('access-control-allow-origin'),env.ALLOWED_ORIGIN);
-    assert.deepEqual(await response.json(),{canManageKitchen:true,canAccessFavorites,canRecordCooking});
+    assert.deepEqual(await response.json(),{canManageKitchen:true,canAccessFavorites,canRecordCooking,canAssignPrep:token!==buyer});
   }
   const buyerHeaders={Authorization:'Bearer '+buyer};
   for (const path of ['/knowledge/favorites/processing','/knowledge/favorites/gallery/12345/1']) {

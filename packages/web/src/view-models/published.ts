@@ -218,6 +218,10 @@ export function createPublishedData(options:{baseUrl:string;fetch?:typeof fetch;
         validated=validateProjection(repinned,publication,planId,pinned);
       }
       const {view,bindings}=validated;
+      if (own(view.projection,'prepTasks')) {
+        const {validHelperSheet}=await import('./published-prep');
+        if(!validHelperSheet(view.projection,planId))throw new PublishedDataError('invalid_data','projection',url(path,requestTag),null,pinned);
+      }
       guard(g,'projection',path);plans.set(view,{generation:g,bindings});return view;
     }),publication.manifest.commit);
   }

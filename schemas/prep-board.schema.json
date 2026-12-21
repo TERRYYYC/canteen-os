@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://canteenos.dev/schemas/prep-board.schema.json",
+  "title": "PrepBoard",
+  "description": "一份本机计划的切配分工。行定位绑定计划、菜谱与食材文件版本。本餐数量只用于切配。",
+  "type": "object",
+  "properties": {
+    "prepVersion": { "const": "1" },
+    "planId": { "$ref": "common.schema.json#/$defs/Id" },
+    "planBlobSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "rows": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/PrepBinding" } }
+  },
+  "required": ["prepVersion", "planId", "planBlobSha", "rows"],
+  "additionalProperties": false,
+  "$defs": {
+    "PrepBinding": {
+      "type": "object",
+      "properties": {
+        "dishBlobSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "ingredientBlobSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "task": { "$ref": "#/$defs/PrepTask" }
+      },
+      "required": ["dishBlobSha", "ingredientBlobSha", "task"],
+      "additionalProperties": false
+    },
+    "PrepOwner": { "enum": ["chef", "helper", "ask"] },
+    "PrepForm": { "enum": ["fresh", "dried"] },
+    "PrepAction": { "enum": ["whole","wash-whole","peel-whole","slice","shred","strips","dice","chunks","large-chunks","peel-large","skin-chunks","segments","skin-segments","mince","split","split-deseed","slit","roll-cut","peel-slice","peel-dice","peel-shred","florets","against-grain","along-grain"] },
+    "PrepTask": {
+      "type": "object",
+      "properties": {
+        "mealIndex": { "type": "integer", "minimum": 0 },
+        "componentIndex": { "type": "integer", "minimum": 0 },
+        "dishRef": { "$ref": "common.schema.json#/$defs/Id" },
+        "ingredientRef": { "$ref": "common.schema.json#/$defs/Id" },
+        "owner": { "$ref": "#/$defs/PrepOwner" },
+        "action": { "$ref": "#/$defs/PrepAction" },
+        "timing": { "$ref": "dish-v3.schema.json#/properties/components/items/properties/prep/properties/timing" },
+        "quantity": {
+          "$ref": "common.schema.json#/$defs/Quantity",
+          "properties": { "unit": { "enum": ["g","kg","pcs","pack"] }, "value": { "minimum": 0.001, "maximum": 1000000 } },
+          "required": ["unit", "value"]
+        },
+        "sizeMm": { "type": "number", "minimum": 0.1, "maximum": 1000 },
+        "form": { "$ref": "#/$defs/PrepForm" }
+      },
+      "required": ["mealIndex", "componentIndex", "dishRef", "ingredientRef", "owner"],
+      "if": { "properties": { "owner": { "const": "helper" } } },
+      "then": { "required": ["action","timing","quantity"] },
+      "else": { "properties": { "action": false, "timing": false, "quantity": false, "sizeMm": false, "form": false } },
+      "additionalProperties": false
+    }
+  }
+}

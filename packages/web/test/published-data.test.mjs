@@ -28,6 +28,31 @@ function setup(name='normal',respond,options={}) {
  }});return {api,calls};
 }
 const load=async api=>api.loadPublishedTeamPlan(await api.loadPublication(),'week-41');
+test('guest reader rejects mismatched, private and incomplete helper rows before display',async()=>{
+ const original=cases.normal.projection;
+ for(const task of [null,{owner:'chef'}, {owner:'helper',rawText:'not public'},
+   {mealIndex:10000,componentIndex:0,dishRef:'soup',ingredientRef:'onion',owner:'helper',quantity:{unit:'g',value:10},timing:'morning',action:'slice'}]) {
+   const {api}=setup('normal',url=>url.pathname.includes('/team-meals/')?json({...original,prepTasks:[task]}):undefined);
+   await assert.rejects(load(api),{code:'invalid_data'});
+ }
+});
+test('adding a same-version display translation cannot invalidate a saved task and its whole menu',async()=>{
+ const raw=copy(cases.normal.projection);
+ const recipeId='12345678-1234-1234-1234-123456789012',recipeVersion=1,snapshotHash='a'.repeat(64);
+ const dishRef='kb-'+recipeId.replaceAll('-','')+'-v1',ingredientRef='tomato',source='整颗保留';
+ raw.menuPlans['week-41'].meals[0].dishRef=dishRef;
+ raw.dishes[dishRef]={name:{zh:'汤'},components:[{ingredientRef,originalPreparation:{zh:source}}],
+  provenance:{source:'knowledge',recipeId,recipeVersion,snapshotHash}};
+ raw.prepTasks=[{mealIndex:0,componentIndex:0,dishRef,ingredientRef,owner:'helper',action:'whole',quantity:{unit:'g',value:200},timing:'morning'}];
+ for(const en of [undefined,'Keep whole','Cook whole, then slice.']){
+  raw.translations=en?{[dishRef]:{schemaVersion:'1',dishRef,recipeId,recipeVersion,snapshotHash,entries:[{path:'/components/0/originalPreparation',source,en}]}}:{};
+  const {api}=setup('normal',url=>url.pathname.includes('/team-meals/')?json(raw):undefined);
+  const view=await load(api);
+  assert.equal(view.kind,'published');
+  assert.deepEqual(view.projection.prepTasks,raw.prepTasks);
+  assert.equal(view.projection.dishes[dishRef].components[0].originalPreparation.en,en);
+ }
+});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 
 test('four approved producer cases preserve projection, original time and diagnostics',async()=>{

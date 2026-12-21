@@ -48,6 +48,15 @@ test('leaving or redrawing a shell-only loading route does not orphan page cover
  g.requests[0].resolve(publication);await flush();
  assert.equal(g.renders.length,1);assert.equal(g.runtime.inspectReloadSafety().reason,'clear');
 });
+test('a publication refresh never destroys the chef’s open prep draft, then resumes after the modal closes',async()=>{
+ const g=boot('prep');g.requests[0].resolve(publication);await flush();
+ const first=g.outlet;
+ const release=g.runtime.registerReloadRecords('edit',()=>[{ownerId:'edit',kind:'prep-task',id:'0/0',generation:1,dirty:true,phase:'idle'}]);
+ let refresh=g.pwa.refreshPublication();g.requests[1].resolve({...publication});await refresh;await flush();
+ assert.equal(g.outlet,first);
+ release();refresh=g.pwa.refreshPublication();g.requests[2].resolve({...publication});await refresh;await flush();
+ assert.notEqual(g.outlet,first);
+});
 test('loading coverage never retires an unrelated unresolved owner',async()=>{
  const g=boot('admin');g.runtime.registerReloadRecords('unresolved-owner',()=>[{ownerId:'unresolved-owner',kind:'unknown',id:'previous-session-save',generation:1,dirty:false,phase:'unknown',pending:true}]);
  g.runtime.clearToken();g.requests[0].reject(Error('Unavailable initial publication'));await flush();

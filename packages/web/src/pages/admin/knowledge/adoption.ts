@@ -1,5 +1,6 @@
 /** Chef workflow owns no Recipe store: edits stay in the existing session draft. */
 import {h,replace} from '../../../dom';
+import type { IngredientLine } from './ingredient-tags';
 import type {PageCtx} from '../../../types';
 import {weekPlanId} from '../../../plan-selection';
 import {createAttempt,getKnowledgeApi,KnowledgeError,type Adoption,type RecipeDetail,type StandardIngredient,type IngredientRevision,type StandardTechnique,type TechniqueRevision,type Attempt,type Materialization,type Ingredient,type QtyUnit,type LeadTime} from '../../../api/knowledge';
@@ -14,7 +15,7 @@ type StandardEditor={kind:'ingredients'|'techniques';id?:string;etag?:string;val
 type Operation={kind:'freeze'|'ingredients'|'techniques'|'decision';attempt:Attempt;ticket:AuxiliaryOperation;busy:boolean;unknown:boolean};
 /** bc59641: one of four states per saved row; a person's 不绑定 is a recorded decision, distinct from never bound. */
 export type RowBinding={state:'bound'|'proposed'|'unbound'|'none';by?:'person'|'rule'|'existing';ingredientId?:string;standardName?:string;reason?:string};
-interface State {version:number;epoch:number;loading:boolean;adoption?:Adoption;original?:RecipeDetail;error?:unknown;ingredients:IngredientChoice[];techniques:TechniqueChoice[];catalogLoaded:boolean;catalogValid:boolean;catalogLoading:boolean;editor?:StandardEditor;operation?:Operation;result?:Materialization;sync?:()=>void;bindings?:Map<string,RowBinding>;bindingsVersion?:number;bindingsLoading?:boolean;decide?:(rowId:string,decision:'unbind'|'auto')=>void}
+interface State {version:number;epoch:number;loading:boolean;adoption?:Adoption;original?:RecipeDetail;error?:unknown;ingredients:IngredientChoice[];techniques:TechniqueChoice[];catalogLoaded:boolean;catalogValid:boolean;catalogLoading:boolean;editor?:StandardEditor;operation?:Operation;result?:Materialization;sync?:()=>void;bindings?:Map<string,RowBinding>;bindingsVersion?:number;bindingsVerified?:boolean;bindingsLoading?:boolean;decide?:(rowId:string,decision:'unbind'|'auto')=>void}
 const states=new WeakMap<Draft,State>();
 // While a number is blank, keep its unit on the editable row only, including during a refill.
 const pendingUnits=new WeakMap<Ingredient,{qty?:string;lead?:LeadTime['unit']}>();
@@ -53,7 +54,12 @@ export function workflowPanel(draft:Draft,ctx:PageCtx,current:()=>boolean,paint:
   // Each saved row's binding state, read once per saved version (bc59641). Without it the rows fall back to the draft.
   async function bindings(){
    if(!draft.detail||s.bindingsLoading)return;const {id,version}=draft.detail;s.bindingsLoading=true;
-   try{const {data}=await api.request<{rows?:{rowId:string;binding:RowBinding}[]}>(`/recipes/${id}/classification`);if(!current()||draft.detail?.version!==version)return;s.bindings=new Map((data.rows||[]).map(row=>[row.rowId,row.binding]));}
+   try{
+    const {data}=await api.request<{recipeId?:string;version?:number;rows?:{rowId:string;binding:RowBinding}[]}>(`/recipes/${id}/classification`);
+    if(!current()||draft.detail?.version!==version)return;
+    s.bindingsVerified=data.recipeId===id&&data.version===version;
+    s.bindings=new Map((data.rows||[]).map(row=>[row.rowId,row.binding]));
+   }
    catch{if(current())s.bindings=undefined;}finally{s.bindingsVersion=version;s.bindingsLoading=false;repaint();}
   }
   // 明确不绑定 / 恢复自动匹配 from 详情 → 对应的标准食材: recorded at once on the saved version, so other edits go first.
@@ -186,6 +192,17 @@ export function kitchenFields(draft:Draft,ctx:PageCtx,changed:(repaint?:boolean)
     }))),
    field(t('厨房切配尺寸（未知留空）','Kitchen cut size (blank unknown)','Розмір нарізання (невідоме порожнє)'),input(row.kitchenPrep?.size||'',size=>{if(size.trim())prep().size=size;else if(row.kitchenPrep)delete row.kitchenPrep.size;prune();})),multilingual(t('厨房准备补充说明','Kitchen preparation notes','Примітки кухонної підготовки'),row.kitchenPrep?.note,note=>{if(Object.keys(note).length)prep().note=note;else if(row.kitchenPrep)delete row.kitchenPrep.note;prune();},true,language));}
  if(step)fields.append(technique(step.techniqueId,id=>{if(id)step.techniqueId=id;else delete step.techniqueId;update();}));return fields;
+}
+
+/** Use the editor's existing classification read only while its version, row and binding still match. */
+export function ingredientHint(draft: Draft, row: Ingredient): IngredientLine {
+  const s = states.get(draft), raw = { name: row.name };
+  if (!s?.bindingsVerified || s.bindingsVersion !== draft.detail?.version) return raw;
+  const link = s.bindings?.get(row.id);
+  if (!link || row.ingredientId !== link.ingredientId) return raw;
+  if (link.state === 'bound' && link.standardName) return { ...raw, state: 'bound', standard: { zh: link.standardName } };
+  if (link.state === 'proposed') return { ...raw, state: 'proposed' };
+  return link.state === 'unbound' || link.reason ? { ...raw, state: 'undetermined' } : raw;
 }
 
 /** bc59641: the collapsed row shows whether it is bound and to what; a person's 不绑定 differs from never bound. */

@@ -30,9 +30,15 @@ export function originalQuantity(component: NonNullable<AnyDish['components']>[n
 
 export const kitchenRecipeLabel = (lang: Lang) => word(lang,'食堂配方','Kitchen recipe','Рецепт кухні');
 
+/** A translation can already contain the metric equivalent, e.g. “5 цзінів (2,5 кг)”. */
+export function hasTrailingEquivalent(raw: string, numeric: string): boolean {
+ const text = raw.replace(/\s/g,'');
+ const amount = numeric.replace(/\s/g,'');
+ return text.endsWith(`(${amount})`) || text.endsWith(`（${amount}）`);
+}
 export function originalAmountText(raw: string | undefined, qty: Quantity | undefined, lang: Lang): string | undefined {
  const numeric = qty ? displayQuantity(qty,lang) : undefined;
- const same = raw && numeric && raw.replace(/\s/g,'')===numeric.replace(/\s/g,'');
+ const same = raw && numeric && (raw.replace(/\s/g,'')===numeric.replace(/\s/g,'') || hasTrailingEquivalent(raw,numeric));
  return raw && numeric && !same ? `${raw} (${numeric})` : raw ?? numeric;
 }
 /** 单位按语言显示：库内存符号，页面按语言换名。规则写在 docs/i18n.md §4。 */

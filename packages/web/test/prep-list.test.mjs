@@ -208,6 +208,13 @@ test('beside a scaled amount the recorded words are left out only when they say 
    const items=[{ingredientRef:'kbi-cucumber-v1',sources:[{menuPlanRef:'wk',mealIndex:2,componentIndex:0,date:'2026-10-19',mealType:'lunch',dishRef:'kb-cuke-v1',scaledQty}]}];
    return renderPrepList({lang,projection:freeze({...b.projection,collection:{items,issues:[]}}),rows:[{...b.rows[2],dish}],planId:'wk',timing:'all',ingredientHref:()=>'#',now:()=>TODAY});
   };
+  const wording='一斤（500 克）';
+  const asWritten=itemOf(render('zh',wording,undefined),'黄瓜');
+  assert.equal(byClass(asWritten,'num')[0].textContent,wording);
+  assert.equal(byClass(asWritten,'prep-list-wording').length,0);
+  const scaled=itemOf(render('zh',wording,{value:1000,unit:'g'}),'黄瓜');
+  assert.equal(byClass(scaled,'num')[0].textContent,'1 千克');
+  assert.equal(byClass(scaled,'prep-list-wording')[0]?.textContent,'原方: '+wording);
   for(const recorded of ['500 g','500 克','500 г'])for(const [lang,[name,amount,label]] of Object.entries(shown)){
    const doubled=itemOf(render(lang,recorded,{value:1000,unit:'g'}),name);
    assert.equal(byClass(doubled,'num')[0].textContent,amount,`${lang}/${recorded}: this meal’s amount`);

@@ -11,6 +11,7 @@ import { StandardIngredients, ingredientBody } from './standard-ingredients.mjs'
 import { StandardTechniques, techniqueBody } from './standard-techniques.mjs';
 import { RecipeAdoption } from './recipe-adoption.mjs';
 import { KitchenCatalog } from './kitchen-catalog.mjs';
+import { ingredientIndex } from './ingredient-index.mjs';
 import { FavoritesRepository, prepareFavorites } from './favorites.mjs';
 import { ContentTranslations } from './content-translations.mjs';
 import { fail, handleError } from './errors.mjs';
@@ -146,6 +147,10 @@ export async function buildApp(input = {}) {
     });
     app.get('/api/v1/kitchen/batches/:id', async request => kitchen.batch(uuid(request.params.id)));
     app.get('/api/v1/kitchen/catalog', async request => kitchen.catalog(request.query));
+    app.get('/api/v1/kitchen/ingredient-index', async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      return ingredientIndex(kitchen, plain(request.query), optIn(request.query) ? translations : null);
+    });
     app.get('/api/v1/kitchen/report', async () => kitchen.report());
     app.get('/api/v1/kitchen/proposals', async request => kitchen.proposals(request.query));
     app.post('/api/v1/kitchen/adoptions', async (request, reply) => {

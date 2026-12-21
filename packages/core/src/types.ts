@@ -588,3 +588,36 @@ export interface CookingLog {
   planId: Id;
   records: CookingRecord[];
 }
+
+// prep-board.schema.json. These are per-meal instructions, never recipe or purchase quantities.
+export type PrepOwner = "chef" | "helper" | "ask";
+export type PrepForm = "fresh" | "dried";
+export type PrepAction =
+  "whole" | "wash-whole" | "peel-whole" | "slice" | "shred" | "strips" | "dice" | "chunks" | "large-chunks"
+  | "peel-large" | "skin-chunks" | "segments" | "skin-segments" | "mince" | "split" | "split-deseed" | "slit" | "roll-cut"
+  | "peel-slice" | "peel-dice" | "peel-shred" | "florets" | "against-grain" | "along-grain";
+export type PrepUnit = "g" | "kg" | "pcs" | "pack";
+export interface PrepQuantity extends Quantity { unit: PrepUnit; value: number }
+export interface PrepTask {
+  mealIndex: number;
+  componentIndex: number;
+  dishRef: Id;
+  ingredientRef: Id;
+  owner: PrepOwner;
+  action?: PrepAction;
+  timing?: PrepTiming;
+  quantity?: PrepQuantity;
+  sizeMm?: number;
+  form?: PrepForm;
+}
+export interface PrepBinding {
+  dishBlobSha: string;
+  ingredientBlobSha: string;
+  task: PrepTask;
+}
+export interface PrepBoard {
+  prepVersion: "1";
+  planId: Id;
+  planBlobSha: string;
+  rows: PrepBinding[];
+}

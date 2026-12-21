@@ -8,6 +8,8 @@ import { h } from '../../../dom';
 import { pick } from '../../../i18n';
 import { markContent } from '../../content-language';
 import type { Words } from './ui';
+import { startIngredientRead } from './ingredient-reads';
+import type { IndexedDish, IngredientTarget } from './ingredient-tags';
 
 const squash = (text: string) => text.replace(/\s+/g, '').toLowerCase();
 
@@ -58,8 +60,9 @@ export function amountView(row: Ingredient, translations: ContentTranslations | 
   return node;
 }
 
-/** The ingredients and method of a recipe, as the drafts preview and the revision history show them. */
-export function recipeGrid(saved: Recipe, translations: ContentTranslations | undefined, lang: Lang, t: Words): HTMLElement {
+type Target = IngredientTarget | IndexedDish;
+
+export function ingredientList(saved: Recipe, translations: ContentTranslations | undefined, lang: Lang, t: Words, target?: Target): HTMLElement {
   const recipe = displayRecipe(saved, translations);
   const text = (value: I18n | undefined) => pick(value, lang);
   const marked = <T extends HTMLElement>(node: T, value: string) => markContent(node, value, lang);
@@ -74,18 +77,47 @@ export function recipeGrid(saved: Recipe, translations: ContentTranslations | un
       sizeText ? h('small', { 'data-kitchen-size': '' }, `${t('切配尺寸', 'Cut size', 'Розмір нарізання')}: `, marked(h('span', {}, sizeText), sizeText)) : null,
       note ? marked(h('small', { 'data-kitchen-note': '' }, note), note) : null);
   });
+  const list = h('ul', { class: 'kb-recipe-ingredients' }, ...rows);
+  if (rows.length && import.meta.env?.VITE_LOCAL_MODE === '1') {
+    const container = h('div', { class: 'kb-ingredients-read' }, list);
+    const read = startIngredientRead();
+    const current = () => !read.signal.aborted && list.isConnected;
+    void import('./ingredient-tags.js').then(async ({ detailLines, markIngredient }) => {
+      if (!current()) return;
+      const lines = await detailLines(target, saved.ingredients ?? [], read.signal).catch(() => undefined);
+      if (!current()) return;
+      if (!lines) container.prepend(h('p', { class: 'kb-muted' },
+        t('按原称建议归类，未核对本版绑定。', 'Suggestions use the recorded names. Version links are unverified.',
+          'Поради за записаними назвами. Зв’язки цієї версії не перевірено.')));
+      rows.forEach((node, i) => {
+        const original = saved.ingredients![i]!, shown = recipe.ingredients![i]!;
+        markIngredient(node, original, shown, Boolean(structuredAmount(shown, t) || recordedWords(shown)), lines?.[i], lang, t);
+      });
+    }).catch(() => {
+      if (current()) container.prepend(h('p', { class: 'kb-muted' }, t('暂时无法显示分类建议。', 'Suggestions unavailable.', 'Поради тимчасово недоступні.')));
+    }).finally(() => read.abort());
+    return container;
+  }
+  return list;
+}
+
+/** The ingredients and method of a recipe, as the drafts preview and the revision history show them. */
+export function recipeGrid(saved: Recipe, translations: ContentTranslations | undefined, lang: Lang, t: Words, target?: Target): HTMLElement {
+  const recipe = displayRecipe(saved, translations);
+  const text = (value: I18n | undefined) => pick(value, lang);
+  const marked = <T extends HTMLElement>(node: T, value: string) => markContent(node, value, lang);
   return h('div', { class: 'kb-full-recipe-grid' },
-    h('section', {}, h('h4', {}, t('食材', 'Ingredients', 'Інгредієнти')), h('ul', { class: 'kb-recipe-ingredients' }, ...rows)),
+    h('section', {}, h('h4', {}, t('食材', 'Ingredients', 'Інгредієнти')), ingredientList(saved, translations, lang, t, target)),
     h('section', {}, h('h4', {}, t('做法', 'Method', 'Приготування')),
       h('ol', { class: 'kb-recipe-steps' }, ...(recipe.steps ?? []).map(step => marked(h('li', { class: 'kb-recipe-step' }, text(step.text)), text(step.text))))));
 }
 
 /** A saved revision for reading: title, description, ingredients and method in the page language. */
-export function readableRevision(saved: Recipe, translations: ContentTranslations | undefined, lang: Lang, t: Words): HTMLElement {
+export function readableRevision(saved: Recipe, translations: ContentTranslations | undefined, lang: Lang, t: Words, target?: Target): HTMLElement {
   const recipe = displayRecipe(saved, translations);
   const title = pick(recipe.title, lang), description = recipe.description ? pick(recipe.description, lang) : '';
   return h('div', { class: 'kb-full-recipe', 'data-readable-revision': '' },
     markContent(h('h3', {}, title), title, lang),
     description ? markContent(h('p', {}, description), description, lang) : null,
-    recipeGrid(saved, translations, lang, t));
+    recipeGrid(saved, translations, lang, t, target));
 }

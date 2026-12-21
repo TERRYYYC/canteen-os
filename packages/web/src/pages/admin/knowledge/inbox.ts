@@ -1,4 +1,5 @@
 import { favoriteDouyinUrl } from '@canteenos/core';
+import { ingredientList } from './recipe-view';
 import { douyinWorkLink } from '../../douyin-work';
 import { h, replace } from '../../../dom';
 import { onRoute } from '../../../router';
@@ -371,7 +372,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
         sourcePlayer?.element ?? null,
         !candidates.length && readyCapture?.evidence.segments?.length
           ? sourceTranscript(readyCapture.evidence.segments,sourcePlayer?.playFrom) : null,
-        ...(candidates.length?[h('h4',{},localCatalog ? t('菜谱','Recipes','Рецепти') : t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...shownCandidates.map(c=>candidateView(c,captures)),otherDrafts]:[h('p',{class:'kb-muted'},localSource ? t('原文已入箱，还没有菜谱草稿。','Source captured. No recipe draft yet.','Джерело збережено. Чернетки рецепта ще немає.') : t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
+        ...(candidates.length?[h('h4',{},localCatalog ? t('菜谱','Recipes','Рецепти') : t('待审核菜谱草稿','Recipe proposals','Чернетки рецептів')),...shownCandidates.map(c=>candidateView(c,captures,true)),otherDrafts]:[h('p',{class:'kb-muted'},localSource ? t('原文已入箱，还没有菜谱草稿。','Source captured. No recipe draft yet.','Джерело збережено. Чернетки рецепта ще немає.') : t('还没有菜谱草稿，请补充已核对的来源资料。','No recipe draft yet. Add checked source evidence.','Чернетки ще немає. Додайте перевірене джерело.'))]),
         unavailable?h('section',{class:'kb-inbox-recovery'},h('p',{role:'status'},!readyCapture?t('尚无完整来源，不能确认这份草稿。','The complete source is missing; this draft cannot be confirmed.','Повного джерела немає; чернетку не можна підтвердити.'):t('采集需要处理，可补充来源或记录失败原因。','The source needs attention. Add evidence or record the capture failure.','Джерело потребує уваги. Додайте докази або запишіть помилку.')),
           item.lastError?h('p',{role:'alert'},item.lastError):null,recovery):null,
         link?h('a',{href:link,target:'_blank',rel:'noopener noreferrer'},t('打开原作品','Open original post','Відкрити оригінал')):h('span',{},item.url),
@@ -535,7 +536,7 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
       element.append(play);
       return {element,playFrom};
     }
-    function candidateView(candidate:Candidate,captures:Capture[]):HTMLElement{
+    function candidateView(candidate:Candidate,captures:Capture[],latest=false):HTMLElement{
       const source=captures.find(c=>c.id===candidate.captureId);
       const reviewBuffer=inboxBuffer(`review:${candidate.id}`);
       reviewBuffer.refresh=refresh;
@@ -567,7 +568,9 @@ export async function renderInbox(root: HTMLElement, ctx: PageCtx, active: () =>
             source?.evidence.media?h('small',{},`${t('视频','Video','Відео')} ${duration(source.evidence.media.durationMs)}`):h('span')),
           h('div',{class:'kb-full-recipe-grid'},
             h('section',{},h('h4',{},`${t('全部食材与调料','All ingredients and seasonings','Усі інгредієнти')} · ${ingredients.length}`),
-              h('ul',{class:'kb-recipe-ingredients'},...ingredients.map(ingredient=>h('li',{class:'kb-recipe-ingredient'},
+              localCatalog ? ingredientList(candidate.recipe, undefined, ctx.lang, t, latest && candidate.digest && candidate.status === 'needs_review'
+                ? { kind: 'candidate', id: candidate.id, version: candidate.digest } : undefined)
+              : h('ul',{class:'kb-recipe-ingredients'},...ingredients.map(ingredient=>h('li',{class:'kb-recipe-ingredient'},
                 h('strong',{},titleText(ingredient.name)),
                 h('span',{},amountLabel(ingredient,t('用量未说明','Amount not stated','Кількість не вказана'))),
                 ingredient.preparation?h('small',{},titleText(ingredient.preparation)):h('span')))),h('div',{class:'kb-reference-images'},...sourceImages('ingredient'))),
