@@ -4,7 +4,8 @@ export * from './knowledge-types';
 import type {Adoption,Materialization} from './knowledge-types';
 type Said = Partial<Record<'zh' | 'en' | 'uk', string>>;
 export class KnowledgeError extends Error {
-  constructor(message: string, public status: number, public code = 'request_failed', public details?: unknown, public messages: Said[] = []) { super(message); }
+  constructor(message: string, public status: number, public code = 'request_failed', public details?: unknown, public messages: Said[] = [],
+    public retryAfterSeconds?: number) { super(message); }
   get uncertain(): boolean { return this.status === 0 || this.status >= 500; }
   /** Worker refusals word each problem in zh, en and uk (#190): the distinct lines in one language. */
   said(lang: keyof Said): string[] { return [...new Set(this.messages.map(words => words[lang]).filter((line): line is string => !!line))]; }
@@ -54,7 +55,11 @@ export function createKnowledgeApi(options: { base: string; fetch?: typeof fetch
       const value = data as { error?: { message?: string; code?: string; details?: unknown }; errors?: { message?: string; code?: string; messages?: Said }[] };
       const error = value.error ?? value.errors?.[0];
       // A Worker refusal lists every failing path: keep them all for the folded details, not just the first in Chinese.
-      throw new KnowledgeError(error?.message || `HTTP ${response.status}`, response.status, error?.code, value.error?.details ?? (value.errors?.length ? { errors: value.errors } : undefined), (value.errors || []).flatMap(item => item.messages ? [item.messages] : []));
+      const retry = response.status === 429 ? response.headers.get('Retry-After') : null;
+      const seconds = retry && /^\d{1,6}$/.test(retry) ? Number(retry) : undefined;
+      throw new KnowledgeError(error?.message || `HTTP ${response.status}`, response.status, error?.code,
+        value.error?.details ?? (value.errors?.length ? { errors: value.errors } : undefined),
+        (value.errors || []).flatMap(item => item.messages ? [item.messages] : []), seconds);
     }
     return { data: data as T, etag: response.headers.get('ETag'), replayed: response.headers.get('Idempotency-Replayed') };
   }

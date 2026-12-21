@@ -78,6 +78,14 @@ async function readAll(signal: AbortSignal, progress: (count: number, total: num
 
 export function mountIngredientLibrary(host: HTMLElement, lang: Lang, signal: AbortSignal) {
   const t = words(lang), filter: Filters = { text: '', group: '', sub: '', owner: '' };
+  function waitNotice(error: unknown) {
+    if (!(error instanceof KnowledgeError) || error.status !== 429) return;
+    const minutes = error.retryAfterSeconds && Math.ceil(error.retryAfterSeconds / 60);
+    return minutes ? t(`读取过于频繁，请约 ${minutes} 分钟后再试。`,
+      `Too many requests. Try again in about ${minutes} min.`,
+      `Забагато запитів. Повторіть спробу приблизно через ${minutes} хв.`)
+      : t('读取过于频繁，请稍后再试。', 'Too many requests. Try again later.', 'Забагато запитів. Повторіть спробу пізніше.');
+  }
   const feedback = h('div', { class: 'kb-index-status' });
   const results = h('div', { class: 'kb-index-results' });
   const stats = h('p', { role: 'status', class: 'kb-index-count' });
@@ -152,7 +160,7 @@ export function mountIngredientLibrary(host: HTMLElement, lang: Lang, signal: Ab
       const note = error instanceof KnowledgeError && error.status === 409
         ? t('菜谱库已更新，请重新读取。', 'The library changed. Refresh to search again.', 'Бібліотека змінилася. Оновіть пошук.')
         : t('无法读取完整食材列表，请重试。', 'Could not load all ingredients. Retry.', 'Не вдалося завантажити всі продукти. Спробуйте ще раз.');
-      replace(feedback, h('p', { role: 'alert' }, note));
+      replace(feedback, h('p', { role: 'alert' }, waitNotice(error) ?? note));
     } finally { refresh.disabled = false; }
   }
 
@@ -235,8 +243,8 @@ export function mountIngredientLibrary(host: HTMLElement, lang: Lang, signal: Ab
         replace(preview, recipeGrid(data.recipe, data.translations, lang, t, indexed),
           saved ? h('a', { class: 'kb-link', href: '#/admin/knowledge/' + dish.id },
             t('编辑当前菜谱', 'Edit current recipe', 'Редагувати поточний рецепт')) : null);
-      } catch {
-        if (visible()) replace(preview, h('p', { role: 'alert' }, t('无法核对这版做法，请重新读取食材列表。',
+      } catch (error) {
+        if (visible()) replace(preview, h('p', { role: 'alert' }, waitNotice(error) ?? t('无法核对这版做法，请重新读取食材列表。',
           'This version could not be verified. Refresh the list.', 'Не вдалося перевірити версію рецепта. Оновіть список.')));
       }
     }

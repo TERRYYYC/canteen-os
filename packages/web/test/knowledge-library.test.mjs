@@ -1242,6 +1242,27 @@ test('finder waits for current index eligibility even when the old candidate det
   assert.doesNotMatch(panel.textContent, /已过期的步骤|PRIVATE/);
 });
 
+test('a rate-limited finder or detail gives a localized wait instead of a stale-recipe message',async()=>{
+  for(const [lang,note] of [['zh',/读取过于频繁.*2 分钟/],['en',/Too many requests.*2 min/],['uk',/Забагато запитів.*2 хв/]]){
+    for(const step of ['library','detail','check']){
+      const refused=()=>json({errors:[{code:'rate_limited',message:'private text'}]},429,{'Retry-After':'79'});
+      const h=await setup(url=>{
+        if(url.endsWith('/local/capabilities'))return caps(true);
+        if(url.includes('/kitchen/ingredient-index?limit='))return step==='library'?refused():json(focusedPage(indexSaved));
+        if(url.endsWith(focusPath(indexSaved)))return step==='check'?refused():json(focusedPage(indexSaved));
+        if(url.endsWith('/recipes/'+id+'/revisions/4'))return step==='detail'?refused():json(detail({version:4,recipe:indexSaved}));
+        return json({items:[],nextCursor:null});
+      },{},'1');
+      await h.mount('',lang);
+      const panel=openFinder(h);await h.flush();
+      if(step!=='library'){panel.querySelector('.kb-index-open').click();await h.flush()}
+      const alert=panel.querySelector('[role="alert"]');
+      assert.match(alert.textContent,note,step+' '+lang);
+      assert.doesNotMatch(alert.textContent,/private text/);
+      assert.equal(panel.querySelectorAll('.kb-recipe-ingredient').length,0);
+    }
+  }
+});
 test('finder rejects a changed binding even when recipe version and raw ingredient names still match', async () => {
   const changed = { ...indexSaved, ingredients: indexSaved.ingredients.map(row =>
     row.name.zh === '洋葱' ? { ...row, state: 'undetermined' } : row) };
