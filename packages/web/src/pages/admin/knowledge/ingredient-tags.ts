@@ -76,6 +76,12 @@ export function ownerLabel(owner: KitchenOwner, t: Words): string {
 /** Some generic labels acquire their form from a binding, even across catalog subgroups. */
 function conflictsWithBinding(original: KitchenClassification, standard: KitchenClassification): boolean {
   const source = original.subcategory?.id, linked = standard.subcategory?.id;
+  if (source === 'lamb-leg' && linked === source) {
+    // A generic leg can be specified later, but two explicitly opposite cuts cannot agree.
+    const side = (label?: string) => label?.match(/^羊([前后])腿/)?.[1];
+    const a = side(original.term), b = side(standard.term);
+    return !!a && !!b && a !== b;
+  }
   if (!source || !linked || source === linked) return false;
   if (source === 'peppers' && ['hot-peppers', 'sweet-peppers', 'dried-chilies'].includes(linked)) return false;
   if (source === 'pepper' && ['whole-spices', 'ground-spices'].includes(linked) &&

@@ -1388,6 +1388,20 @@ test('contradictory historical links keep the recorded ingredient searchable and
   }
 });
 
+test('the same leg subgroup cannot turn a foreleg into a hind leg, but a generic leg may be specified', async () => {
+  const bound=(zh,standard)=>({name:{zh},state:'bound',standard:{zh:standard}});
+  const dish={...indexSaved,ingredients:[bound('羊前腿','羊后腿'),bound('羊肉后腿肉','羊前腿肉'),bound('羊腿','羊前腿肉')]};
+  const recipe={title:dish.title,ingredients:dish.ingredients.map(({name},i)=>({id:String(i),name}))};
+  const {panel,set}=await finderWithDetail(dish,recipe,undefined,'zh');
+  const results=q=>{
+    set(panel.querySelector('.kb-index-query'),q);
+    return panel.querySelectorAll('.kb-index-row').map(row=>row.querySelector('[data-kitchen-owner]').getAttribute('data-kitchen-owner'));
+  };
+  for(const q of ['羊前腿','Foreleg of lamb or mutton','Передня бараняча нога'])assert.deepEqual(results(q),['ask'],q);
+  assert.deepEqual(results('羊后腿'),[]);
+  assert.deepEqual(results('羊后腿肉'),['ask']);
+  assert.deepEqual(results('羊前腿肉'),['helper']);
+});
 test('old purchase bindings cannot settle ambiguous lamb cuts or assign them to a helper', async () => {
   const ambiguous = '羊腩（示例用整扇羊排）';
   const bound = (zh, standard) => ({ name: { zh }, state: 'bound', standard: { zh: standard } });
