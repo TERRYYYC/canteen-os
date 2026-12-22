@@ -5,6 +5,7 @@
   data/ingredients/*.json      → schemas/ingredient.schema.json
   data/dishes/*.json           → schemas/dish.schema.json
   data/menu-plans/*.json       → schemas/menu-plan.schema.json
+  data/prep-boards/*.json      → schemas/prep-board.schema.json
   data/purchase-orders/*.json  → schemas/purchase-order.schema.json
   data/techniques.json         → schemas/techniques.schema.json（单文件词表合集）
 
@@ -33,6 +34,7 @@ TARGETS = [
     ("ingredients", "ingredient.schema.json", True),
     ("dishes", "dish.schema.json", True),
     ("menu-plans", "menu-plan.schema.json", True),
+    ("prep-boards", "prep-board.schema.json", True),
     ("purchase-orders", "purchase-order.schema.json", True),
     ("techniques.json", "techniques.schema.json", False),
     ("shopping-lists", "shopping-list.schema.json", True),
@@ -97,10 +99,14 @@ def _type_ok(node, stype: str) -> bool:
 
 
 def validate(node, schema: dict, current_file: Path, path: str):
+    if isinstance(schema, bool):
+        if not schema:
+            fail(path, "此处不能填写该字段")
+        return
     if "$ref" in schema:
         target, tfile = resolve_ref(schema["$ref"], current_file)
         validate(node, target, tfile, path)
-        return
+        # Sibling constraints (e.g. a helper quantity's allowed units) also apply.
 
     if "const" in schema and node != schema["const"]:
         fail(path, f"const 不符: 期望 {schema['const']!r} 实际 {node!r}")
@@ -153,6 +159,12 @@ def validate(node, schema: dict, current_file: Path, path: str):
                     if key not in node:
                         fail(path, f"{trigger} requires {key}")
         props = schema.get("properties", {})
+        if "sizeMm" in props and "action" in props:
+            qty = node.get("quantity")
+            for field, value in (("sizeMm", node.get("sizeMm")),
+                                 ("quantity.value", qty.get("value") if isinstance(qty, dict) else None)):
+                if isinstance(value, float) and round(value, 3) != value:
+                    fail(f"{path}.{field}", "切配尺寸和本餐量最多保留三位小数")
         for k, v in node.items():
             if k in props:
                 validate(v, props[k], current_file, f"{path}.{k}")
@@ -189,16 +201,15 @@ def validate(node, schema: dict, current_file: Path, path: str):
         if not ok:
             fail(path, "anyOf 无一满足")
 
+    if "if" in schema:
+        before = len(errors)
+        validate(node, schema["if"], current_file, path)
+        branch = "then" if len(errors) == before else "else"
+        del errors[before:]
+        if branch in schema:
+            validate(node, schema[branch], current_file, path)
     for sub in schema.get("allOf", []):
-        if "if" in sub:
-            before = len(errors)
-            validate(node, sub["if"], current_file, path)
-            matched = len(errors) == before
-            del errors[before:]
-            if matched and "then" in sub:
-                validate(node, sub["then"], current_file, path)
-        else:
-            validate(node, sub, current_file, path)
+        validate(node, sub, current_file, path)
 
 
 def _entity_ids(subdir: str) -> set[str]:

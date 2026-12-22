@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from './errors.mjs';
-import { hash, formatRank } from './validation.mjs';
+import { canonical, hash, formatRank } from './validation.mjs';
 import { transaction } from './database.mjs';
 import { assertAssetReady, assetUrl } from './media.mjs';
 
@@ -26,6 +26,27 @@ function sameRight(key, prior, next) {
     const newUrl = new URL(next);
     return ['http:', 'https:'].includes(oldUrl.protocol) && !oldUrl.username && !oldUrl.password && oldUrl.href === newUrl.href;
   } catch { return false; }
+}
+
+// Cut choices belong to stable ingredient rows. Background jobs can retain them (including a catalog
+// job that links a standard ingredient), but only a person can make or withdraw a choice.
+function checkPrepCuts(previous, recipe, clearedPrepCuts, actor, catalogRevision) {
+  const saved = new Map((previous?.ingredients ?? []).filter(row => row.prepCut).map(row => [row.id, row]));
+  const cleared = new Set(clearedPrepCuts);
+  const denied = () => fail(403, 'PERSON_ONLY', '菜谱切法由师傅在团队入口中选择或清除。');
+  for (const row of recipe.ingredients) {
+    const prior = saved.get(row.id);
+    if (actor !== 'web') {
+      if (cleared.has(row.id) || canonical(row.prepCut) !== canonical(prior?.prepCut)) denied();
+      if (prior && canonical(row.name) !== canonical(prior.name)) denied();
+      if (prior && row.ingredientId !== prior.ingredientId && (!catalogRevision || prior.ingredientId)) denied();
+    }
+    if (prior && !row.prepCut && !cleared.has(row.id)) {
+      fail(409, 'PREP_CUT_REQUIRED', '这行食材已有切法，请用新版编辑器保留或明确清除。', { rowId: row.id });
+    }
+    saved.delete(row.id);
+  }
+  if (actor !== 'web' && saved.size) denied();
 }
 
 export class Repository {
@@ -259,10 +280,11 @@ export class Repository {
     return { items, nextCursor: rows.length > limit ? Buffer.from(json({ after: page.at(-1).id, filter })).toString('base64url') : null };
   }
 
-  write({ method, path, headers, recipe, id, archive = false, unknownsSent = false }, { inTransaction = false, bindingHook = true } = {}) {
+  write({ method, path, headers, recipe, id, archive = false, unknownsSent = false, clearedPrepCuts = [] }, { inTransaction = false, catalogRevision = false } = {}) {
     // An explicit [] clears every unknown; it is a different request from one that leaves the field out.
     const cleared = unknownsSent && !recipe?.unknowns;
-    const requestHash = hash({ method, path, ifMatch: headers.match, body: archive ? {} : cleared ? { ...recipe, unknowns: [] } : recipe });
+    const requestHash = hash({ method, path, ifMatch: headers.match, body: archive ? {} : cleared ? { ...recipe, unknowns: [] } : recipe,
+      ...(clearedPrepCuts.length ? { clearedPrepCuts } : {}) });
     const perform = () => {
       const receipt = this.one('SELECT request_hash,http_status,response FROM write_receipts WHERE actor=? AND request_key=?', headers.actor, headers.key);
       if (receipt) {
@@ -284,7 +306,10 @@ export class Repository {
       }
       // Archive preserves a historical snapshot even if an external file was
       // removed outside the service; create/update require ready references.
-      if (!archive) this.validateReferences(recipe, id);
+      if (!archive) {
+        checkPrepCuts(previous, recipe, clearedPrepCuts, headers.actor, catalogRevision);
+        this.validateReferences(recipe, id);
+      }
       const now = new Date().toISOString();
       if (creating) {
         this.run('INSERT INTO recipes(id,title,description,tags,base_servings,version,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)', id, json(recipe.title), recipe.description ? json(recipe.description) : null, json(recipe.tags), recipe.baseServings ?? null, now, now);
@@ -297,7 +322,7 @@ export class Repository {
       const status = creating ? 201 : 200;
       this.run('INSERT INTO recipe_revisions(recipe_id,version,document,actor,created_at) VALUES(?,?,?,?,?)', id, body.version, json(body), headers.actor, now);
       // A person's save that changes a row's standard ingredient is that person's decision for the row (ADR-0013 §6).
-      if (bindingHook && headers.actor === 'web' && !archive && this.afterRecipeWrite) this.afterRecipeWrite({ id, version: body.version, previous, recipe });
+      if (!catalogRevision && headers.actor === 'web' && !archive && this.afterRecipeWrite) this.afterRecipeWrite({ id, version: body.version, previous, recipe });
       this.run('INSERT INTO write_receipts(actor,request_key,request_hash,http_status,response,created_at) VALUES(?,?,?,?,?,?)', headers.actor, headers.key, requestHash, status, json(body), now);
       return { status, body, replayed: false };
     };

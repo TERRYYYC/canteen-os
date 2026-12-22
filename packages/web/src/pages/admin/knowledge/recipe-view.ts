@@ -7,6 +7,7 @@ import { displayRecipe, machineAmount, machineRowText, type ContentTranslations,
 import { h } from '../../../dom';
 import { pick } from '../../../i18n';
 import { markContent } from '../../content-language';
+import { recipeCutText } from '../../prep-handoff';
 import type { Words } from './ui';
 import { startIngredientRead } from './ingredient-reads';
 import type { IndexedDish, IngredientTarget } from './ingredient-tags';
@@ -62,6 +63,15 @@ export function amountView(row: Ingredient, translations: ContentTranslations | 
 
 type Target = IngredientTarget | IndexedDish;
 
+/** Old free text can describe a different cut. Label both sources when they appear together. */
+export const originalPreparation = (t: Words) => t('原方处理', 'Original preparation', 'Підготовка за рецептом');
+export function savedCutText(row: Ingredient, lang: Lang, t: Words) {
+  if (!row.prepCut) return '';
+  const cut = recipeCutText(row.prepCut, lang);
+  return row.preparation || row.kitchenPrep?.size || row.kitchenPrep?.note || row.rawText
+    ? t('菜谱切法', 'Recipe cut', 'Нарізання за рецептом') + ' · ' + cut : cut;
+}
+
 export function ingredientList(saved: Recipe, translations: ContentTranslations | undefined, lang: Lang, t: Words, target?: Target): HTMLElement {
   const recipe = displayRecipe(saved, translations);
   const text = (value: I18n | undefined) => pick(value, lang);
@@ -70,12 +80,19 @@ export function ingredientList(saved: Recipe, translations: ContentTranslations 
     const size = row.kitchenPrep?.size?.trim();
     const sizeText = size ? machineRowText(row, translations, 'kitchenPrep.size', lang) ?? size : '';
     const note = row.kitchenPrep?.note ? text(row.kitchenPrep.note) : '';
+    const preparation = text(row.preparation);
+    const recorded = (attr: string, label: string, value: string) => row.prepCut
+      ? h('small', { [attr]: '' }, label + ' · ', marked(h('span', {}, value), value))
+      : marked(h('small', { [attr]: '' }, value), value);
     return h('li', { class: 'kb-recipe-ingredient' },
       marked(h('strong', {}, text(row.name)), text(row.name)),
       amountView(row, translations, lang, t),
-      row.preparation ? marked(h('small', {}, text(row.preparation)), text(row.preparation)) : null,
-      sizeText ? h('small', { 'data-kitchen-size': '' }, `${t('切配尺寸', 'Cut size', 'Розмір нарізання')}: `, marked(h('span', {}, sizeText), sizeText)) : null,
-      note ? marked(h('small', { 'data-kitchen-note': '' }, note), note) : null);
+      row.prepCut ? h('small', { 'data-recipe-cut': '', lang }, savedCutText(row, lang, t)) : null,
+      preparation ? recorded('data-original-preparation', originalPreparation(t), preparation) : null,
+      sizeText ? h('small', { 'data-kitchen-size': '' },
+        row.prepCut ? t('原有规格', 'Recorded size', 'Записаний розмір') + ' · ' : t('切配尺寸', 'Cut size', 'Розмір нарізання') + ': ',
+        marked(h('span', {}, sizeText), sizeText)) : null,
+      note ? recorded('data-kitchen-note', t('原有备注', 'Recorded note', 'Записана примітка'), note) : null);
   });
   const list = h('ul', { class: 'kb-recipe-ingredients' }, ...rows);
   if (rows.length && import.meta.env?.VITE_LOCAL_MODE === '1') {

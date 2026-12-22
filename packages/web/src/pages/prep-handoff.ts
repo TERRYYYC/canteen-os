@@ -1,5 +1,5 @@
 import { classifyKitchenIngredient, prepTimings, validatePrepTasks, type PrepAction, type PrepForm, type PrepInputs, type PrepTask,
-  type I18nString, type MealType } from '@canteenos/core';
+  type I18nString, type MealType, type RecipeCut } from '@canteenos/core';
 import { pick, type Lang } from '../i18n';
 import { untranslated } from './content-language';
 import { formatNumber, unitName } from './quantity-text';
@@ -30,6 +30,25 @@ const actionWords: Record<PrepAction,readonly [string,string,string]> = {
   florets:['掰成小朵','Separate into small florets','Розділити на невеликі суцвіття'],
   'against-grain':['逆纹切片','Slice across the grain','Нарізати скибочками поперек волокон'],
   'along-grain':['顺纹切丝','Cut into thin strips along the grain','Нарізати соломкою вздовж волокон'],
+  'thin-slice':['切薄片','Slice thinly','Нарізати тонкими скибочками'],
+  'thick-slice':['切厚片','Cut into thick slices','Нарізати товстими скибочками'],
+  'diagonal-slice':['斜切片','Slice diagonally','Нарізати навскіс скибочками'],
+  'fine-shred':['切细丝','Cut into fine matchsticks','Нарізати тонкою соломкою'],
+  'coarse-shred':['切粗丝','Cut into thick matchsticks','Нарізати грубою соломкою'],
+  'small-dice':['切小丁','Cut into small cubes','Нарізати дрібними кубиками'],
+  'small-chunks':['切小块','Cut into small chunks','Нарізати невеликими шматками'],
+  rings:['切圈','Cut into rings','Нарізати кільцями'],
+  'half-rings':['切半圈','Cut into half rings','Нарізати півкільцями'],
+  score:['划花刀，不切断','Score the surface without cutting through','Зробити надрізи на поверхні, не прорізаючи наскрізь'],
+  crush:['拍碎','Crush with the flat of the knife','Розчавити пласким боком ножа'],
+  chop:['剁碎','Chop finely','Дрібно порубати ножем'],
+  paste:['捣成泥','Pound into a paste','Розтовкти до стану пасти'],
+  grate:['擦丝','Grate','Натерти на тертці'],
+  butterfly:['片开摊平，不切断','Butterfly without cutting through','Розрізати не до кінця й розгорнути, як книжку'],
+  wedges:['切瓣','Cut into wedges','Нарізати часточками'],
+  'diagonal-segments':['斜切段','Cut into diagonal sections','Нарізати навскіс відрізками'],
+  'split-lengthwise':['纵向剖开','Split lengthwise','Розрізати вздовж'],
+  tear:['手撕','Tear by hand','Порвати руками'],
 };
 export const actionText=(a:PrepAction,l:Lang)=>word(l,...actionWords[a]);
 export const formText=(f:PrepForm,l:Lang)=>f==='fresh'?word(l,'鲜菇','Fresh mushrooms','Свіжі гриби'):word(l,'干菇','Dried mushrooms','Сушені гриби');
@@ -38,14 +57,23 @@ export const mealText=(m:MealType,l:Lang)=>m==='lunch'?word(l,'午餐','Lunch','
   m==='breakfast'?word(l,'早餐','Breakfast','Сніданок'):word(l,'晚餐','Dinner','Вечеря');
 
 export function sizeLabel(action:PrepAction,l:Lang) {
-  if(['slice','peel-slice','against-grain'].includes(action))return word(l,'厚','Thickness','Товщина');
-  if(['segments','skin-segments'].includes(action))return word(l,'长','Length','Довжина');
-  if(['strips','shred','peel-shred','along-grain'].includes(action))return word(l,'宽','Width','Ширина');
+  if(['slice','peel-slice','against-grain','thin-slice','thick-slice','diagonal-slice','rings','half-rings'].includes(action))return word(l,'厚','Thickness','Товщина');
+  if(['segments','skin-segments','diagonal-segments'].includes(action))return word(l,'长','Length','Довжина');
+  if(['strips','shred','peel-shred','along-grain','fine-shred','coarse-shred'].includes(action))return word(l,'宽','Width','Ширина');
   return word(l,'大小','Size','Розмір');
 }
+export function cutStageText(stage:RecipeCut['stage'],lang:Lang) {
+  return stage==='after-cooking' ? word(lang,'熟后再切','After cooking','Після приготування')
+    : stage==='chef-only' ? word(lang,'仅主厨','Chef only','Лише шеф-кухар')
+    : word(lang,'备菜时','During prep','Під час підготовки');
+}
+export function recipeCutText(cut:RecipeCut,lang:Lang):string {
+  const size=cut.sizeMm ? sizeLabel(cut.action,lang)+' '+formatNumber(cut.sizeMm,lang,3)+' '+word(lang,'毫米','mm','мм') : '';
+  return [cut.stage ? cutStageText(cut.stage,lang) : '',actionText(cut.action,lang),size].filter(Boolean).join(' · ');
+}
 export function prepInstruction(task:PrepTask,lang:Lang) {
-  const size=task.sizeMm&&task.action?sizeLabel(task.action,lang)+' '+formatNumber(task.sizeMm,lang,3)+' '+word(lang,'毫米','mm','мм'):'';
-  return [task.form?formText(task.form,lang):'',task.action?actionText(task.action,lang):'',size].filter(Boolean).join(' · ');
+  const cut=task.action?recipeCutText({action:task.action,sizeMm:task.sizeMm},lang):'';
+  return [task.form?formText(task.form,lang):'',cut].filter(Boolean).join(' · ');
 }
 export function assignedAmount(task:PrepTask,lang:Lang) {
   const qty=task.quantity;

@@ -7,30 +7,13 @@ import { contractHash, dependencyIds, recipeMaterializationFiles, type Conflicti
 import { inspectImage } from '../image-integrity.js';
 import { validateEntity } from '../validate.js';
 import { commitImmutableFiles } from '../write.js';
+import { KB_URL, readKnowledge } from '../knowledge-read.js';
+import { initialTranslationPack } from './translation-packs.js';
 import { completeKnowledgeImageRights } from '@canteenos/core';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A JSON answer is only read field by field once it is an object; anything else is an incomplete answer. */
 const record=(value:unknown):Record<string,unknown>|null=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
-const KB_URL=/^http:\/\/127\.0\.0\.1:(?:4390|4391|4392)\/?$/;
-
-export async function readKnowledge(ctx:Ctx,path:string):Promise<unknown>{
-  const configured=ctx.env.KNOWLEDGE_BASE_URL;
-  if(typeof configured!=='string'||!KB_URL.test(configured))throw fail('not_configured',{message:'菜谱知识库尚未连接'});
-  const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),10000);
-  try{
-    const send=ctx.env.__knowledgeFetch??fetch;
-    const response=await send(`${configured.replace(/\/$/,'')}/api/v1${path}`,{method:'GET',headers:{'X-KB-Client':'web'},redirect:'manual',signal:controller.signal});
-    if(response.status===404)throw fail('not_found');
-    if(response.status!==200||!/^application\/json(?:;|$)/i.test(response.headers.get('Content-Type')??''))throw fail('upstream_error',{message:'菜谱知识库未返回完整的审核资料'});
-    const bytes=await boundedBytes(response.body,2*1024*1024,controller.signal);
-    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
-  }catch(error){
-    if(error instanceof Error&&error.name==='HttpError')throw error;
-    throw fail('upstream_error',{message:'菜谱知识库暂时无法读取审核版本'});
-  }finally{clearTimeout(timer);}
-}
 
 async function readKnowledgeImage(ctx:Ctx,assetId:string,expectedHash:string):Promise<PinnedImage>{
   const configured=ctx.env.KNOWLEDGE_BASE_URL;
@@ -282,8 +265,11 @@ async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,can
   // Archive is checked just before writing, so a revision frozen before it was archived still replays as unchanged.
   // The answer says whether the recipe is archived: a replay of its history is no ground to put it in a new plan.
   const {current}=await readRecipeState(ctx,recipeId,version);
-  const detail=record(await readKnowledge(ctx,`/recipes/${recipeId}/revisions/${version}`)) as Detail|null;
-  if(!detail||detail.id!==recipeId||detail.version!==version||!record(detail.recipe))throw fail('invalid_source');
+  const stored = record(await readKnowledge(ctx,`/recipes/${recipeId}/revisions/${version}`));
+  // Even an unsolicited display attachment must not enter the immutable input or either snapshot hash.
+  const { translations: _ignored, ...original } = stored ?? {};
+  const detail = original as Detail;
+  if(detail.id!==recipeId||detail.version!==version||!record(detail.recipe))throw fail('invalid_source');
   // Shapes first: every list read below holds objects, and an image address is text, or the version is incomplete.
   if(!records(detail.recipe.ingredients)||!records(detail.recipe.steps)||!records(detail.recipe.assets,true)||!records(detail.media,true)
     ||(detail.media??[]).some(item=>item.url!==undefined&&typeof item.url!=='string'))throw fail('invalid_source',{message:INCOMPLETE});
@@ -317,8 +303,13 @@ async function materializeSavedRecipe(ctx:Ctx,recipeId:string,version:number,can
   }
   if(frozen&&materialized.snapshotHash!==frozen.dish.provenance.snapshotHash)throw unverifiable();
   if(expectedSnapshotHash!==undefined&&materialized.snapshotHash!==expectedSnapshotHash)throw snapshotChanged();
+  // A display pack is independent of the recipe hash and never part of restoring a fixed dish.
+  const firstPack = !dryRun && !frozen && !current.archived && (ctx.role === 'chef' || ctx.role === 'admin') &&
+    detail.recipe.ingredients.some(row => row.prepCut !== undefined)
+    ? { dishRef: materialized.dishRef, load: () => initialTranslationPack(ctx, materialized.dishRef, materialized.files) }
+    : undefined;
   const outcome=await commitImmutableFiles(gh,[...materialized.files.map(file=>({path:file.path,bytes:new TextEncoder().encode(file.text)})),...materialized.imageFiles],
-    {subject:`data(knowledge): 固定菜谱 ${materialized.dishRef}`,role:ctx.role,endpoint:ctx.endpointConcrete,techniques:materialized.techniques,dryRun,beforeWrite:async head=>{
+    {subject:`data(knowledge): 固定菜谱 ${materialized.dishRef}`,role:ctx.role,endpoint:ctx.endpointConcrete,techniques:materialized.techniques,dryRun,firstPack,beforeWrite:async head=>{
       // Recheck just before the write: a recipe archived in the meantime is never frozen.
       if((await readRecipeState(ctx,recipeId,version)).current.archived)throw fail('review_required',{message:ARCHIVED});
       // ADR-0012 §1: a legacy revision whose servings say 1 has qty taken from the original recipe, with no source.

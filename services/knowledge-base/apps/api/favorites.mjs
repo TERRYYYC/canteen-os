@@ -37,6 +37,7 @@ function candidateBody(body, capture) {
   if (recipe.sources.length || recipe.assets.length) fail(400,'INVALID_CANDIDATE','候选中的来源和图片由审核流程单独关联。');
   // ADR-0012 §1/§5: a candidate is the original only. Canteen quantities come later from a chef, with a source.
   if (recipe.ingredients.some(row => row.qty || row.qtySource)) fail(400,'INVALID_CANDIDATE','候选只记原方；食堂用量由师傅在菜谱修订里补。');
+  if (recipe.ingredients.some(row => row.prepCut)) fail(400, 'INVALID_CANDIDATE', '候选保留原方处理说明。切法由师傅在菜谱中选择。');
   if (capture.method === 'video_analysis' && recipe.baseServings !== undefined) fail(400,'INVALID_CANDIDATE','视频候选的原方份数须由师傅在审核后的菜谱修订中核定。');
   const fields = body.fieldEvidence;
   if (Object.keys(fields).some(k => !['title','ingredients','steps'].includes(k)) ||

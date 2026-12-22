@@ -1,6 +1,6 @@
 /** 一份计划的私有分工。版本绑定由本机生成，保存不触发发布。 */
 import type { AnyDish, AnyIngredient, AnyMenuPlan, PrepBinding, PrepBoard, PrepInputs, PrepTask } from '@canteenos/core';
-import { isPrepTask, prepAddress, validatePrepTasks } from '@canteenos/core';
+import { isPrepTask, prepAddress, prepTaskStatus, validatePrepTasks } from '@canteenos/core';
 import { githubClient, type Ctx } from '../context.js';
 import type { FileContent, Repository, TreeEntry } from '../github.js';
 import { fail, validationFailure } from '../http.js';
@@ -63,19 +63,26 @@ async function loadBoard(gh: Repository, tree: Tree, planId: string, current?: F
       input.ingredients[ingredientRef] ??= parseSource(await gh.getBlobText(ingredientBlobSha), 'ingredient', itemPath) as AnyIngredient;
       rows.push({ task, dishBlobSha, ingredientBlobSha });
     }
-    if (!validatePrepTasks(tasks, input, planId)) throw invalid();
+    if (!stored && !validatePrepTasks(tasks, input, planId)) throw invalid();
     return rows;
   }
 
   const blobSha = blob(tree, path) ?? null;
   if (current !== undefined && (current?.sha ?? null) !== blobSha) throw fail('conflict');
   const board = blobSha ? parseBoard(current?.text ?? await gh.getBlobText(blobSha), planId) : null;
-  const stale = board !== null && (board.planBlobSha !== planBlobSha || board.rows.some(row =>
+  let stale = board !== null && (board.planBlobSha !== planBlobSha || board.rows.some(row =>
     row.dishBlobSha !== blob(tree, entityPath('dish', row.task.dishRef)) ||
     row.ingredientBlobSha !== blob(tree, entityPath('ingredient', row.task.ingredientRef))));
   const previous = board?.rows.map(row => row.task) ?? [];
   // 旧任务只用于判断是否发生并发变化。不同版本的行绝不能显示在新菜单上。
-  if (!stale) await bind(previous, true);
+  if (!stale) {
+    // Malformed or misaddressed rows still fail. Eligibility can change when a later
+    // cooking operation becomes recognizable. Retire that board until explicit replacement.
+    await bind(previous, true);
+    const status = prepTaskStatus(previous, input, planId);
+    if (status === 'invalid') throw fail('invalid_source', { path });
+    stale = status === 'suspended';
+  }
   return { planBlobSha, blobSha, stale, previous, bind };
 }
 

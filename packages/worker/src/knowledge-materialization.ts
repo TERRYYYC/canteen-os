@@ -1,6 +1,6 @@
 /** Convert one saved SQLite revision into version-addressed Git inputs (ADR-0011: no review or approval in the app). */
 import { stableSerialize, sortKeysDeep } from './serialize.js';
-import { completeKnowledgeImageRights, type Technique } from '@canteenos/core';
+import { completeKnowledgeImageRights, isRecipeCut, type RecipeCut, type Technique } from '@canteenos/core';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 type Localized = { zh?: string; en?: string; uk?: string };
@@ -15,7 +15,7 @@ type KnowledgeSource = { kind: string; by?: string; date?: string; ruleId?: stri
  */
 type IngredientRow = { id: string; ingredientId?: string; name: Localized; amount?: Amount;
   originalAmount?: string; originalQty?: DecimalQuantity; qty?: DecimalQuantity; qtySource?: KnowledgeSource;
-  rawText?: string; role?: string; preparation?: Localized;
+  rawText?: string; role?: string; preparation?: Localized; prepCut?: RecipeCut;
   kitchenPrep?: { techniqueId?: string; timing?: string; size?: string; note?: Localized; leadTime?: DecimalQuantity } };
 type StepRow = { id: string; text: Localized; techniqueId?: string };
 type AssetRef = { assetId: string; role: string; stepId?: string };
@@ -133,6 +133,10 @@ export async function recipeMaterializationFiles(detail:Detail,dependencies:Pinn
     files.push({path:`data/ingredients/${ref}.json`,text:stableSerialize({schemaVersion:'3',...spec,...sources,...(dep?{canonicalIngredientId:dep.id,canonicalIngredientVersion:dep.version}:{})})});
     const component={...dish.components[index],ingredientRef:ref,...(dep?{canonicalIngredientId:dep.id,canonicalIngredientVersion:dep.version}:{}),...(['main','seasoning'].includes(row.role??'')?{role:row.role}:{})};
     rule(component.qtySource,'per-serving',`/recipe/ingredients/${index}/qtySource`,component.qty?.unit);
+    if (row.prepCut !== undefined) {
+      if (!isRecipeCut(row.prepCut)) throw new Error('invalid_recipe_cut');
+      component.prepCut = row.prepCut;
+    }
     if(row.kitchenPrep){const {techniqueId,leadTime,...prep}=row.kitchenPrep;component.prep={...prep,...(leadTime===undefined?{}:{leadTime:leadTimeOf(leadTime)}),...(techniqueId?{techniqueRef:techniques.find(t=>t.id.startsWith(`kbt-${techniqueId.replaceAll('-','')}-`))!.id}:{})};}
     return component;
   });
@@ -235,8 +239,10 @@ async function dishFiles(detail: Detail, pinnedImages: PinnedImage[]=[]): Promis
     return {src:`${dishRef}/images/${fileName}`,...image.rights};
   }
   const format3=detail.recipe.recipeFormatVersion==='3';
+  const rowIds = new Set<string>();
   const components=detail.recipe.ingredients.map((row,index)=>{
-    if(!UUID.test(row.id)||!row.name||(!format3&&!row.amount))throw new Error('invalid_recipe_ingredient');
+    if(!UUID.test(row.id)||rowIds.has(row.id)||!row.name||(!format3&&!row.amount))throw new Error('invalid_recipe_ingredient');
+    rowIds.add(row.id);
     const ref=`kbi-${detail.id.replaceAll('-','')}-v${detail.version}-${index+1}`;
     if(format3){
       const canteen=canteenAmounts(row);

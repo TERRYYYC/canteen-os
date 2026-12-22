@@ -16,7 +16,8 @@
 import { packSources, type AnyDish, type AnyIngredient, type TranslationPack, type TranslationPackEntry } from '@canteenos/core';
 
 type Localized = { zh?: string; en?: string; uk?: string };
-type Value = { en?: { text?: unknown }; uk?: { text?: unknown } };
+type Attachment = { text?: unknown; origin?: unknown };
+type Value = { en?: Attachment; uk?: Attachment };
 type RowField = 'name' | 'preparation' | 'original' | 'kitchenPrep.note' | 'kitchenPrep.size';
 export type KnowledgeTranslations = {
   title?: Value; description?: Value;
@@ -61,7 +62,8 @@ function originalWords(row: KbRow): string | undefined {
   if (typeof amount.raw === 'string' && amount.raw.trim()) return amount.raw.trim();
   return amount.kind === 'exact' ? `${amount.value} ${amount.unit}` : undefined;
 }
-const textOf = (value: { text?: unknown } | undefined) => typeof value?.text === 'string' && value.text.trim() ? value.text.trim() : undefined;
+const textOf = (value: Attachment | undefined) => value?.origin === 'machine' &&
+  typeof value.text === 'string' && value.text.trim() ? value.text.trim() : undefined;
 
 /**
  * The pack for one frozen dish, checked entry by entry against its frozen files (`ingredients` holds the frozen

@@ -13,10 +13,10 @@ import type { PageCtx } from '../types';
 import { word } from './record-display';
 import { publishedPlanPicker } from './published-plan-picker';
 import { onDetached } from './team-ui';
-import { rawQuantityText, recordedAmountText } from './prep';
+import { rawQuantityText, recipeCutLine, recordedAmountText, recordedSize, recordedTechnique } from './prep';
 import { hasTrailingEquivalent, kitchenRecipeLabel, originalQuantity, localPrepSize, localRecordedAmount } from './quantity-text';
 import { markContent } from './content-language';
-import { ALL_KINDS, dishUnknownLine, unknownLine, unknownsAt } from './recipe-unknowns';
+import { ALL_KINDS, dishUnknownLine, frozenRecipeCut, unknownLine, unknownsAt } from './recipe-unknowns';
 
 const copy = {
   noPlans: { zh: '本版没有发布计划', en: 'No plans in this publication', uk: 'У цій публікації немає планів' },
@@ -210,6 +210,7 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
         // How to cut: technique and size; a technique id with no record says so; the recorded size and
         // the recipe's own preparation words stay visible either way.
         const prep = component.prep, technique = techniqueOf(prep?.techniqueRef), size = localPrepSize(projection.localized, id, componentIndex, prep?.size, lang);
+        const recipeCut = frozenRecipeCut(component);
         const cut = technique ? `${pick(technique.name, lang)}${size ? `${sizeSep(lang)}${size}` : ''}` : prep?.techniqueRef ? t('techniqueMissing') : '';
         const originalPrep = 'originalPreparation' in component && component.originalPreparation ? pick(component.originalPreparation, lang) : '';
         const note = pick(prep?.note, lang);
@@ -217,8 +218,10 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
           h('div', { class: 'dishes-row-top' }, markContent(h('span', { class: record ? 'dishes-row-name' : 'dishes-row-name missing' }, name), name, lang),
             h('span', { class: 'dishes-row-qty' }, markContent(h('b', { class: 'num' }, amount), amount, lang),
               wording ? markContent(h('span', { class: 'dishes-row-wording muted' }, lang === 'zh' ? `（${wording}）` : ` (${wording})`), wording, lang) : null)),
-          cut ? h('span', { class: technique ? 'dishes-row-cut' : 'dishes-row-cut missing' }, cut) : null,
-          !technique && size ? h('span', { class: 'dishes-row-note' }, `${t('size')}: `, markContent(h('span', {}, size), size, lang)) : null,
+          recipeCut ? recipeCutLine(recipeCut, lang) : null,
+          cut ? h('span', { class: recipeCut ? 'dishes-row-note' : technique ? 'dishes-row-cut' : 'dishes-row-cut missing' },
+            recipeCut ? `${recordedTechnique(lang)}: ` : null, cut) : null,
+          !technique && size ? h('span', { class: 'dishes-row-note' }, `${recipeCut ? recordedSize(lang) : t('size')}: `, markContent(h('span', {}, size), size, lang)) : null,
           originalPrep ? h('span', { class: 'dishes-row-note' }, `${t('original')}: `, markContent(h('span', {}, originalPrep), originalPrep, lang)) : null,
           note ? h('span', { class: 'dishes-row-note muted' }, `${t('note')}: `, markContent(h('span', { 'data-prep-note': '' }, note), note, lang)) : null,
           unsaid ? h('span', { class: 'dishes-row-note', 'data-unknowns': 'component' }, unsaid) : null);

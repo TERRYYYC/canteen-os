@@ -2,14 +2,14 @@
  * 备料页「要准备的」清单（D0 合同「四条线第一批」第 1 条）。
  * 只读已发布资料：不补数、不缩放。「已备」勾只存在本机 localStorage，只存编号、这一餐要备的用量和日期，不存菜名或配方文字。
  */
-import type { I18nString, Quantity, TeamMealsProjection } from '@canteenos/core';
+import type { I18nString, PrepAction, Quantity, TeamMealsProjection } from '@canteenos/core';
 import { h } from '../dom';
 import { LANG_TAG, pick, type Lang } from '../i18n';
-import { prepAmounts, rawQuantityText, type FrozenMealRow } from './prep';
+import { prepAmounts, rawQuantityText, recipeCutDescription, recipeCutLine, recordedSize, recordedTechnique, type FrozenMealRow } from './prep';
 import { hasTrailingEquivalent, kitchenRecipeLabel, localPrepSize } from './quantity-text';
 import { markContent, untranslated } from './content-language';
 import { word } from './record-display';
-import { PREP_LIST_KINDS, PREP_LIST_SEASONING_KINDS, prepAheadLine, prepAheadOf, servingsUnrecordedLine, unknownLine, unknownsAt, type PageHint } from './recipe-unknowns';
+import { PREP_LIST_KINDS, PREP_LIST_SEASONING_KINDS, frozenRecipeCut, prepAheadLine, prepAheadOf, servingsUnrecordedLine, unknownLine, unknownsAt, type PageHint } from './recipe-unknowns';
 
 /** The store name changes with the key format; v1 keys had no amount segment and cannot be told from the new ones. */
 export const PREP_DONE_KEY = 'canteenos.prep.done.v2';
@@ -33,6 +33,12 @@ const sectionName: Record<Section, readonly [string, string, string]> = {
  */
 const SHAPE_BY_ID: Record<string, Shape> = { 'roll-cut-chunks': 'roll-cut', 'small-cubes': 'cubes', 'fine-shreds': 'shreds', 'thin-slices': 'slices', minced: 'minced', strips: 'strips' };
 const SHAPE_BY_NAME: Record<string, Shape> = { 滚刀块: 'roll-cut', 丁: 'cubes', 细丝: 'shreds', 薄片: 'slices', 末: 'minced', 条: 'strips' };
+const SHAPE_BY_ACTION: Partial<Record<PrepAction, Shape>> = {
+  'roll-cut': 'roll-cut', dice: 'cubes', 'small-dice': 'cubes', 'peel-dice': 'cubes',
+  shred: 'shreds', 'fine-shred': 'shreds', 'peel-shred': 'shreds', 'along-grain': 'shreds',
+  slice: 'slices', 'thin-slice': 'slices', 'peel-slice': 'slices', 'against-grain': 'slices',
+  mince: 'minced', strips: 'strips',
+};
 export function cutShape(technique: { id: string; kind?: string; name?: I18nString } | undefined): Shape | undefined {
   if (!technique) return undefined;
   if (Object.hasOwn(SHAPE_BY_ID, technique.id)) return SHAPE_BY_ID[technique.id];
@@ -211,16 +217,24 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       const withSize = (text: string, l: Lang) => { const shown = sizeIn(l); return shown ? `${text}${sizeSep(l)}${shown}` : text; };
       const originalPrep = 'originalPreparation' in component && component.originalPreparation ? pick(component.originalPreparation, lang) : '';
       const cut: (HTMLElement | null)[] = [];
+      const recipeCut = frozenRecipeCut(component);
+      if (recipeCut) {
+        const shape = SHAPE_BY_ACTION[recipeCut.action];
+        cut.push(h('p', { class: 'prep-list-cut' }, shape ? drawing(shape) : null, recipeCutLine(recipeCut, lang)),
+          partnerLine(recipeCutDescription(recipeCut, partner)));
+      }
       if (technique) {
-        const shape = cutShape(technique), cutMain = pick(technique.name, lang);
-        cut.push(h('p', { class: 'prep-list-cut' }, shape ? drawing(shape) : null, cutMain,
+        // A previous technique can differ from the recipe default. Only illustrate the current cut.
+        const shape = recipeCut ? undefined : cutShape(technique), cutMain = pick(technique.name, lang);
+        cut.push(h('p', { class: recipeCut ? 'prep-list-note' : 'prep-list-cut' }, shape ? drawing(shape) : null,
+          recipeCut ? `${recordedTechnique(lang)}: ` : null, cutMain,
           size ? sizeSep(lang) : null, size ? markContent(h('span', { 'data-prep-size': '' }, size), size, lang) : null));
         const cutOther = other(technique.name, cutMain);
-        cut.push(partnerLine(cutOther ? withSize(cutOther, partner) : undefined));
+        if (cutOther) cut.push(partnerLine(withSize(recipeCut ? `${recordedTechnique(partner)}: ${cutOther}` : cutOther, partner)));
       } else {
         // Seasonings are kept at hand with a rough amount: with no cut recorded there is nothing to ask the chef.
-        if (prep?.techniqueRef || section !== 'seasoning') cut.push(h('p', { class: 'prep-list-cut missing' }, prep?.techniqueRef ? w('技法资料未找到', 'Technique information unavailable', 'Дані техніки недоступні') : w('还没写怎么切 · 问师傅', 'No cut written yet · ask the chef', 'Як нарізати — ще не записано · спитайте шефа')));
-        if (size) cut.push(h('p', { class: 'prep-list-note' }, `${w('大小', 'Size', 'Розмір')}: `, markContent(h('span', { 'data-prep-size': '' }, size), size, lang)));
+        if (prep?.techniqueRef || (!recipeCut && section !== 'seasoning')) cut.push(h('p', { class: 'prep-list-cut missing' }, prep?.techniqueRef ? w('技法资料未找到', 'Technique information unavailable', 'Дані техніки недоступні') : w('还没写怎么切 · 问师傅', 'No cut written yet · ask the chef', 'Як нарізати — ще не записано · спитайте шефа')));
+        if (size) cut.push(h('p', { class: 'prep-list-note' }, `${recipeCut ? recordedSize(lang) : w('大小', 'Size', 'Розмір')}: `, markContent(h('span', { 'data-prep-size': '' }, size), size, lang)));
       }
       if (originalPrep) cut.push(h('p', { class: 'prep-list-note' }, `${w('原方', 'Original', 'За рецептом')}: `, markContent(h('span', {}, originalPrep), originalPrep, lang)));
       const note = prep?.note ? pick(prep.note, lang) : '';
@@ -252,7 +266,7 @@ export function renderPrepList(o: PrepListOptions): HTMLElement {
       // Not said in the video: this row's cut size, amount, net or gross weight and which kind; seasonings only which kind.
       // 「还没写怎么切」 and 「用量未录」 above already ask the chef, so they are not said twice (D3 §4.1).
       const hints: PageHint[] = [];
-      if (!technique && !prep?.techniqueRef && section !== 'seasoning') hints.push('cut');
+      if (!recipeCut && !technique && !prep?.techniqueRef && section !== 'seasoning') hints.push('cut');
       if (unrecorded) hints.push('amount');
       const unsaid = unknownLine(unknownsAt(dish, { component: componentIndex }, section === 'seasoning' ? PREP_LIST_SEASONING_KINDS : PREP_LIST_KINDS, hints), lang);
 

@@ -405,6 +405,7 @@ export interface DishPrepV3 {
 }
 export interface DishComponentV3 {
   ingredientRef: Id;
+  prepCut?: RecipeCut;
   qty?: Quantity;
   /** qty 的出处；份数为 1 的菜，每个有数的 qty 都必须有（ADR-0012 第 1 条） */
   qtySource?: ValueSource;
@@ -595,7 +596,17 @@ export type PrepForm = "fresh" | "dried";
 export type PrepAction =
   "whole" | "wash-whole" | "peel-whole" | "slice" | "shred" | "strips" | "dice" | "chunks" | "large-chunks"
   | "peel-large" | "skin-chunks" | "segments" | "skin-segments" | "mince" | "split" | "split-deseed" | "slit" | "roll-cut"
-  | "peel-slice" | "peel-dice" | "peel-shred" | "florets" | "against-grain" | "along-grain";
+  | "peel-slice" | "peel-dice" | "peel-shred" | "florets" | "against-grain" | "along-grain"
+  | "thin-slice" | "thick-slice" | "diagonal-slice" | "fine-shred" | "coarse-shred" | "small-dice" | "small-chunks"
+  | "rings" | "half-rings" | "score" | "crush" | "chop" | "paste" | "grate"
+  | "butterfly" | "wedges" | "diagonal-segments" | "split-lengthwise" | "tear";
+/** Absent stage means ordinary advance prep. Neither stage below is a helper task. */
+export type RecipeCutStage = 'after-cooking' | 'chef-only';
+export interface RecipeCut {
+  action: PrepAction;
+  sizeMm?: number;
+  stage?: RecipeCutStage;
+}
 export type PrepUnit = "g" | "kg" | "pcs" | "pack";
 export interface PrepQuantity extends Quantity { unit: PrepUnit; value: number }
 export interface PrepTask {

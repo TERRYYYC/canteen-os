@@ -9,7 +9,7 @@ export interface Draft {
   historyEpoch: number; lang?: Lang; entryLanguage?: Lang; mount?: HTMLElement; repaint?: () => void; refresh?: () => Promise<void>; generation: number; registration: AuxiliaryEditHandle; ticket?: AuxiliaryOperation;
   /**
    * ADR-0013 §3: false while the machine translations of `detail` are being read again, e.g. on returning to a draft
-   * kept in this tab: a batch may have been withdrawn meanwhile, so hints stay hidden until the same version is read.
+   * kept in this tab: a batch may have been withdrawn meanwhile, so hints stay hidden until the displayed version is read.
    */
   hintsReady?: boolean;
   /** Counts reads of the hints; a reply to an older read, or one that arrives after a save or reload, is dropped. */
@@ -19,7 +19,17 @@ export interface Draft {
 export function editable(recipe: Recipe): Recipe { return structuredClone(recipe); }
 export function fresh(): Recipe { return newRecipe(); }
 export function pending(draft: Draft): boolean { return Object.entries(draft.pending).some(([key, value]) => key !== 'assetKind' && value.trim()); }
-export function dirty(draft: Draft): boolean { return JSON.stringify(draft.recipe) !== draft.baseline || pending(draft) || !!draft.rightsChanged || !!draft.workflow?.dirty; }
+// Editor state belongs to the editable row object, surviving a reorder/repaint but not a new revision.
+export const cutDrafts = new WeakMap<Ingredient, { open: boolean; invalidSize?: string; ingredientChanged?: boolean; nameSource?: Lang }>();
+export function resetIngredientCut(row: Ingredient): void {
+  if (!row.prepCut) return;
+  delete row.prepCut;
+  cutDrafts.set(row, { open: false, ingredientChanged: true });
+}
+export function invalidCut(recipe: Recipe): boolean {
+  return !!recipe.ingredients?.some(row => cutDrafts.get(row)?.invalidSize !== undefined);
+}
+export function dirty(draft: Draft): boolean { return JSON.stringify(draft.recipe) !== draft.baseline || invalidCut(draft.recipe) || pending(draft) || !!draft.rightsChanged || !!draft.workflow?.dirty; }
 const decimal = /^(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$/;
 const positive = (value: string | undefined) => !!value && decimal.test(value) && value.length <= 40;
 export const QTY_UNITS: readonly QtyUnit[] = ['g', 'kg', 'ml', 'l', 'pcs', 'pack', 'tbsp', 'tsp', 'pinch', 'to-taste'];
@@ -28,6 +38,7 @@ export function sourceComplete(source: ValueSource): boolean {
   return !!source.by.trim() && /^\d{4}-\d{2}-\d{2}$/.test(source.date) && !Number.isNaN(Date.parse(source.date)) && new Date(source.date).toISOString().startsWith(source.date);
 }
 export function validate(recipe: Recipe): string | null {
+  if (invalidCut(recipe)) return 'cut-size';
   const named = (value: object | undefined) => Object.values(value || {}).some(v => typeof v === 'string' && v.trim());
   if (!named(recipe.title)) return 'title';
   if (recipe.baseServings !== undefined && (!Number.isSafeInteger(recipe.baseServings) || recipe.baseServings < 1)) return 'servings';
@@ -66,15 +77,27 @@ export function servingsHeld(recipe: Recipe, saved?: Recipe): number | null {
   const held = saved && perServing(saved) && saved.baseServings !== undefined && saved.baseServings !== 1 ? saved.baseServings : null;
   return held !== null && perServing(recipe) && recipe.baseServings !== 1 ? held : null;
 }
+/** Only this exact edit may keep a legacy serving basis. Reordering, renaming or changing any other field
+ * still follows the normal per-serving safeguards. Compare the stored document, never its display translations. */
+export function changesOnlyCuts(recipe: Recipe, saved?: Recipe): boolean {
+  if (!saved || !recipe.ingredients?.length || recipe.ingredients.length !== saved.ingredients?.length) return false;
+  const withoutCuts = ({ ingredients, ...rest }: Recipe) =>
+    JSON.stringify({ ...rest, ingredients: ingredients?.map(({ prepCut, ...row }) => row) });
+  return recipe.ingredients.some((row, i) => JSON.stringify(row.prepCut) !== JSON.stringify(saved.ingredients![i]!.prepCut))
+    && withoutCuts(recipe) === withoutCuts(saved);
+}
 /**
  * What a save sends (ADR-0012 §1, §2, KB #182). On upgrade each legacy `amount` becomes the display-only original and never
  * `qty`: canteen use comes only from what the chef entered, per serving, so servings become 1 (never worked out from the
  * original). Format 3 always names its unknowns, `[]` when none are left, because the KB refuses a save that leaves them
  * out instead of guessing (409 UNKNOWNS_REQUIRED, K7).
  */
-export function saveBody(recipe: Recipe): Recipe {
+export function saveBody(recipe: Recipe, previous?: Recipe): Recipe {
   const body = structuredClone(recipe);
-  if (!canteenFormat(body)) return body;
+  // Only a saved row can withdraw a cut. Mark the withdrawal on the PUT, never on a new row or in the draft.
+  const recorded = new Set(previous?.ingredients?.filter(row => row.prepCut).map(row => row.id));
+  for (const row of body.ingredients ?? []) if (recorded.has(row.id) && !row.prepCut) row.prepCut = null;
+  if (!canteenFormat(body) || changesOnlyCuts(recipe, previous)) return body;
   body.recipeFormatVersion = '3';
   if (perServing(body)) body.baseServings = 1;
   for (const row of body.ingredients || []) if (row.amount) { Object.assign(row, original(row.amount)); delete row.amount; }

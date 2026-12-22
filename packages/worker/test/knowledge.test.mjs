@@ -4,7 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { WORKER, makeEnv, bearer } from './helpers.mjs';
+import { GitHubClient } from '../dist/github.js';
+import { API, FakeRepo, REPO, WORKER, makeEnv, makeFetch, bearer } from './helpers.mjs';
 
 const worker = (await import(WORKER)).default;
 const { KNOWLEDGE_ROUTES, KNOWLEDGE_JSON_MAX_BYTES, KNOWLEDGE_UPLOAD_MAX_BYTES } = await import('../dist/knowledge-routes.js');
@@ -752,19 +753,23 @@ test('dish tag errors retain only known codes with their matching status', async
 });
 
 const companion = process.env.KB_SOURCE_ROOT;
-test('a Worker edit and replay against the local KB protect the original recipe and reject a stale tag edit', { skip: !companion }, async t => {
+async function localKnowledge(t) {
   const { buildApp } = await import(pathToFileURL(join(companion, 'apps/api/app.mjs')));
-  const dataDir = await mkdtemp(join(tmpdir(), 'worker-tags-'));
+  const dataDir = await mkdtemp(join(tmpdir(), 'worker-kb-'));
   let app;
   t.after(async () => { await app?.close(); await rm(dataDir, { recursive: true, force: true }); });
   app = await buildApp({ dataDir });
-  const f = fixture(async req => {
+  return fixture(async req => {
     const url = new URL(req.url);
     const answer = await app.inject({ method: req.method, url: url.pathname + url.search,
       headers: { host: url.host, ...Object.fromEntries(req.headers) },
       ...(req.method === 'GET' ? {} : { payload: await req.text() }) });
     return new Response(answer.body, { status: answer.statusCode, headers: answer.headers });
   }, { LOCAL_REPOSITORY: {} });
+}
+
+test('a Worker edit and replay against the local KB protect the original recipe and reject a stale tag edit', { skip: !companion }, async t => {
+  const f = await localKnowledge(t);
   const created = await send(f, 'POST', '/knowledge/recipes', { headers: { 'Idempotency-Key': 'tag-recipe' },
     body: { title: { zh: '试验菜' }, tags: ['PRIVATE'], ingredients: [], steps: [] } });
   assert.equal(created.status, 201);
@@ -803,4 +808,106 @@ test('a Worker edit and replay against the local KB protect the original recipe 
   const unchanged = await send(f, 'GET', '/knowledge/recipes/' + recipe.id);
   assert.deepEqual((await unchanged.json()).recipe, recipe.recipe);
   assert.equal(f.gitCalls, 0);
+});
+
+test('Worker and KB keep chef cuts through buyer edits and retries, and pin the requested revision only', { skip: !companion }, async t => {
+  const f = await localKnowledge(t);
+  const repo = new FakeRepo();
+  repo.commit({ 'README.md': 'base' });
+  f.env.LOCAL_REPOSITORY = new GitHubClient({ repo: REPO, branch: 'main', apiBase: API, token: 'fixture', fetch: makeFetch(repo) });
+  const cuts = [{ action: 'slice', sizeMm: 1.001 }, { action: 'chunks' }, { action: 'segments', stage: 'after-cooking' }];
+  const created = await send(f, 'POST', '/knowledge/recipes', { headers: { 'Idempotency-Key': 'create' }, body: {
+    recipeFormatVersion: '3', title: { zh: '试验菜' }, steps: [{ id: crypto.randomUUID(), text: { zh: '依次加入' } }],
+    ingredients: cuts.map((_, i) => ({ id: crypto.randomUUID(), name: { zh: '胡萝卜' }, rawText: '原文' + i })),
+  } });
+  assert.equal(created.status, 201);
+  const { id, recipe } = await created.json();
+  const path = '/knowledge/recipes/' + id;
+  const edit = (role, version, key, body) => send(f, 'PUT', path, { role, body,
+    headers: { 'If-Match': '"v' + version + '"', 'Idempotency-Key': key } });
+  const selected = structuredClone(recipe);
+  selected.ingredients.forEach((row, i) => { row.prepCut = cuts[i]; });
+  assert.equal((await edit('chef', 1, 'select', selected)).status, 200);
+  assert.equal((await edit('chef', 2, 'drop', recipe)).status, 409);
+  const buyerView = (await (await send(f, 'GET', path, { role: 'buyer' })).json()).recipe;
+  assert.doesNotMatch(JSON.stringify(buyerView), /rawText|prepCut/);
+  buyerView.ingredients.reverse();
+  const moved = await edit('buyer', 2, 'move', buyerView);
+  assert.equal(moved.status, 200);
+  const expected = structuredClone(selected);
+  expected.ingredients.reverse();
+  assert.deepEqual((await (await send(f, 'GET', path)).json()).recipe, expected);
+  const clear = structuredClone(expected);
+  clear.ingredients[1].prepCut = null;
+  assert.equal((await edit('admin', 3, 'clear', clear)).status, 200);
+  const replay = await edit('buyer', 2, 'move', buyerView);
+  assert.equal(replay.headers.get('Idempotency-Replayed'), 'true');
+  assert.equal(await replay.text(), await moved.text());
+  assert.equal((await edit('buyer', 2, 'stale', buyerView)).status, 409);
+  for (const version of [3, 4]) {
+    const pinned = await send(f, 'POST', '/knowledge-materializations/recipes/' + id, { body: { recipeVersion: version } });
+    assert.equal(pinned.status, 200, await pinned.clone().text());
+    const dish = JSON.parse(repo.fileText('data/dishes/' + (await pinned.json()).dishRef + '.json'));
+    assert.deepEqual(dish.components.map(row => row.prepCut), [cuts[2], version === 3 ? cuts[1] : undefined, cuts[0]]);
+    assert.deepEqual(dish.components.map(row => row.knowledgeIngredientId), expected.ingredients.map(row => row.id));
+    assert.ok(dish.components.every(row => !row.qty && !row.prep));
+  }
+});
+
+test('Mac buyer reorders rows and retains private recipe cuts only on the same unchanged ingredient', async () => {
+  const first = '00000000-0000-4000-8000-000000000001', second = '00000000-0000-4000-8000-000000000002';
+  const standard = '00000000-0000-4000-8000-000000000003';
+  const a = { id: first, name: { zh: '洋葱', uk: 'Цибуля' }, ingredientId: standard };
+  const b = { id: second, name: { zh: '洋葱' }, ingredientId: standard };
+  const prepCut = { action: 'rings', sizeMm: 3, stage: 'chef-only' };
+  const recipe = { recipeFormatVersion: '3', title: { zh: '洋葱' }, ingredients: [{ ...a, prepCut }, b], steps: [], sources: [], assets: [] };
+  const f = fixture(async () => asJson({ id, version: 2, recipe }, 200, { ETag: '"v2"' }), { LOCAL_REPOSITORY: {} });
+  const buyer = { role: 'buyer', headers: { 'If-Match': '"v2"', 'Idempotency-Key': 'buyer-save' } };
+  const path = '/knowledge/recipes/' + id;
+  for (const url of [path, path + '/revisions/2']) {
+    const response = await send(f, 'GET', url, buyer);
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(await response.text(), /prepCut|chef-only/);
+  }
+  const moved = { ...recipe, ingredients: [b, { ...a, name: { uk: 'Цибуля', zh: '洋葱' }, originalAmount: '半个' }] };
+  for (let i = 0; i < 2; i++) {
+    const response = await send(f, 'PUT', path, { ...buyer, body: moved });
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(await response.text(), /prepCut/);
+    const sent = await f.seen.at(-1).json();
+    assert.deepEqual(sent.ingredients, [b, { ...a, originalAmount: '半个', prepCut }]);
+    assert.match(f.seen.at(-2).url, /revisions\/2$/);
+  }
+  for (const ingredients of [[{ ...a, name: { zh: '黄瓜' } }, b], [{ ...a, ingredientId: first }, b],
+    [{ ...a, id: standard }, b], [a, a], [b], [], undefined]) {
+    const rejected = await send(f, 'PUT', path, { ...buyer, body: { ...recipe, ingredients } });
+    assert.equal(rejected.status, 403, JSON.stringify(ingredients));
+  }
+  assert.equal(f.seen.filter(r => r.method === 'PUT').length, 2);
+  for (const ingredients of [[{ ...a, prepCut: { action: 'bad' } }], [{ ...a, prepCut }, a]]) {
+    const broken = fixture(async () => asJson({ id, version: 2, recipe: { ...recipe, ingredients } }), { LOCAL_REPOSITORY: {} });
+    const response = await send(broken, 'PUT', path, { ...buyer, body: moved });
+    assert.equal(response.status, 502, JSON.stringify(ingredients));
+    assert.deepEqual(broken.seen.map(request => request.method), ['GET']);
+  }
+});
+
+test('Mac buyer cannot set or clear cuts through recipe creation or replacement, while chef and admin keep their writes', async () => {
+  const row = { id: '00000000-0000-4000-8000-000000000001', name: { zh: '洋葱' } };
+  const recipe = { recipeFormatVersion: '3', title: row.name, ingredients: [row], sources: [], assets: [] };
+  const f = fixture(async () => asJson({ id, version: 1, recipe }), { LOCAL_REPOSITORY: {} });
+  for (const [method, url] of [['POST', '/knowledge/recipes'], ['PUT', '/knowledge/recipes/' + id]]) {
+    const headers = { 'Idempotency-Key': 'edit', ...(method === 'PUT' ? { 'If-Match': '"v1"' } : {}) };
+    for (const prepCut of [{ action: 'rings' }, null]) {
+      const body = { ...recipe, ingredients: [{ ...row, prepCut }] };
+      const before = f.seen.length;
+      assert.equal((await send(f, method, url, { role: 'buyer', headers, body })).status, 403);
+      assert.equal(f.seen.length, before, 'denied before forwarding');
+      if (method === 'POST' && prepCut === null) continue;
+      for (const role of ['chef', 'admin']) {
+        assert.equal((await send(f, method, url, { role, headers, body })).status, 200);
+        assert.deepEqual(await f.seen.at(-1).json(), body);
+      }
+    }
+  }
 });

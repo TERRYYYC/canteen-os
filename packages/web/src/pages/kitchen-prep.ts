@@ -1,4 +1,4 @@
-import { kitchenCandidate, kitchenGroups, kitchenSubcategories, matchesKitchenIngredient, prepAddress,
+import { kitchenCandidate, kitchenGroups, kitchenSubcategories, matchesKitchenIngredient, prepAddress, type RecipeCut,
   type MealType, type PrepTask, type TeamMealsProjection, type PrepOwner } from '@canteenos/core';
 import { h, replace } from '../dom';
 import { pick, type Lang } from '../i18n';
@@ -11,9 +11,12 @@ import { planHref } from '../plan-selection';
 import { type FrozenMealRow, prepAmounts } from './prep';
 import { helperCheck } from './prep-list';
 import { markContent } from './content-language';
-import { actionText, assignedAmount, handoffText, mealText, prepHandoff, prepInstruction } from './prep-handoff';
+import { actionText, assignedAmount, handoffText, mealText, prepHandoff, prepInstruction, recipeCutText } from './prep-handoff';
 import { editCut, selector, type CutRow } from './prep-task-editor';
-import { displayQuantity } from './quantity-text';
+import { getKnowledgeApi } from '../api/knowledge';
+import { readRecipeCuts, recipeCutRef, sameCut } from '../api/recipe-cuts';
+import { editRecipeCuts } from './prep-recipe-cuts';
+import { displayQuantity, localPrepSize } from './quantity-text';
 import { recordValue, word } from './record-display';
 import './kitchen-prep.css';
 
@@ -25,7 +28,7 @@ interface Options {
   original:(shown:boolean)=>void;
 }
 type Filter='any'|PrepOwner|'saved';
-type Controls={tab:Tab;filter:Filter;group:string;sub:string;q:string;dish:string};
+type Controls={tab:Tab;filter:Filter;group:string;sub:string;q:string;dish:string;uk?:boolean;refine?:boolean};
 let previous:{navigation?:symbol;slot:string;controls:Controls}|undefined;
 onAuthSessionChange(()=>{previous=undefined});
 
@@ -44,8 +47,10 @@ function rowsFor(o: Options):CutRow[] {
         amt.scaled?word(l,'本餐计算量','Calculated for this meal','Розраховано на цей прийом їжі')+' '+displayQuantity(amt.scaled,l):''].filter(Boolean).join(' · ');
       const prep='originalPreparation' in c ? pick(c.originalPreparation,l):'';
       const technique=c.prep?.techniqueRef && p.techniques.find(t=>t.id===c.prep?.techniqueRef);
-      const note=[technique?pick(technique.name,l):'', c.prep?.size, pick(c.prep?.note,l)].filter(Boolean).join(' · ');
+      const size=localPrepSize(p.localized,row.meal.dishRef,componentIndex,c.prep?.size,l);
+      const note=[technique?pick(technique.name,l):'', size, pick(c.prep?.note,l)].filter(Boolean).join(' · ');
       rows.push({address:{mealIndex:row.mealIndex,componentIndex,dishRef:row.meal.dishRef,ingredientRef:c.ingredientRef},
+        recipe:recipeCutRef(dish,row.meal.dishRef,componentIndex),
         name,dish:pick(dish.name,l),suggestion,group:tag.group?.name[l]??'',sub:tag.subcategory?.name[l]??'',
         reference,original:[name!==originalName?originalName:'',prep].filter(Boolean).join(' · '),note,timing:c.prep?.timing});
     }
@@ -69,11 +74,17 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
   let alive=true,reading=0,dismiss:(()=>void)|undefined,notice='',loadIssue='';
   const slot=JSON.stringify([session,planId,date,mealType,editing]);
   const rows=editing?rowsFor(o):[];
+  // Keep the receipt of an explicit recipe edit separate from the frozen meal and from saved assignments.
+  type Receipt={version:number;cut?:RecipeCut;checkedOnly:boolean;saved:boolean};
+  const receipts=new Map<string,Receipt>();
+  let verifying:AbortController|undefined;
+  let cutIssue='';
   const forMeal=(t:PrepTask)=>{
     const m=p.menuPlans[planId]?.meals[t.mealIndex];
     return m?.date===date&&m.mealType===mealType;
   };
-  const controls:Controls=previous&&previous.navigation===o.navigationId&&previous.slot===slot?previous.controls:
+  const priorControls=previous&&previous.navigation===o.navigationId&&previous.slot===slot?previous.controls:undefined;
+  const controls:Controls=priorControls??
     {tab:editing?'overview':p.prepTasks?.some(forMeal)?'helper':'all',filter:'helper',group:'',sub:'',dish:'',q:''};
   previous={navigation:o.navigationId,slot,controls};
   const tasks=()=>editing?state?.tasks??[]:p.prepTasks??[];
@@ -81,11 +92,62 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
   const tabs=h('div',{class:'kp-tabs',role:'group','aria-label':w('备料视图','Preparation view','Вигляд підготовки')});
   const panel=h('div',{class:'kp-panel'});
   root.append(tabs,panel);
-  const dayTitle=date+' · '+mealText(mealType,l);
+  function forgetRecipe(id:string){
+    for(const row of rows)if(row.recipe?.id===id)receipts.delete(prepAddress(row.address));
+  }
+  function recipeEditor(selected:CutRow){
+    if(!editing||!selected.recipe||!active())return;
+    const ref=selected.recipe;
+    const siblings=rows.filter(r=>r.address.mealIndex===selected.address.mealIndex&&r.recipe?.id===ref.id);
+    let review:ReadonlySet<string>=new Set();
+    cutIssue='';
+    forgetRecipe(ref.id);paint();
+    dismiss=editRecipeCuts(root,{selected,rows,lang:l,planId,live:active,loaded(sheet){
+      review=sheet.review;
+      if(sheet.detail.version===ref.version)return;
+      for(const row of siblings){
+        const id=row.recipe!.rowId;
+        if(!sheet.rows.has(id)||review.has(id))continue;
+        const cut=sheet.rows.get(id)?.prepCut??undefined;
+        if(!sameCut(cut,row.suggestion.recipeCut))
+          receipts.set(prepAddress(row.address),{version:sheet.detail.version,cut,checkedOnly:false,saved:false});
+      }
+      paint();
+    },saved(version,changes){
+      if(!active())return;
+      for(const row of siblings){
+        const key=prepAddress(row.address),id=row.recipe!.rowId,known=receipts.get(key);
+        if(changes.has(id))receipts.set(key,{version,cut:changes.get(id),checkedOnly:review.has(id),saved:true});
+        else if(known)receipts.set(key,{...known,version});
+      }
+      paint();
+      root.querySelector<HTMLElement>('[data-kp-recipe-cut="'+prepAddress(selected.address)+'"]')?.focus();
+    }});
+  }
+  async function useRecipeCut(row:CutRow,receipt:Receipt,trigger:HTMLButtonElement){
+    const {recipe}=row,{cut}=receipt;
+    if(!active()||!recipe||!cut||receipt.checkedOnly||trigger.disabled)return;
+    // Another cook may have changed the stage or ingredient in a different tab since this receipt.
+    verifying?.abort();
+    const request=new AbortController();
+    verifying=request;trigger.disabled=true;
+    request.signal.addEventListener('abort',()=>{trigger.disabled=false},{once:true});
+    const sheet=await readRecipeCuts(getKnowledgeApi(),recipe,request.signal).catch(()=>undefined);
+    if(!active()||request.signal.aborted||!trigger.isConnected||verifying!==request)return;
+    trigger.disabled=false;verifying=undefined;
+    if(!sheet||sheet.detail.version!==receipt.version||sheet.review.has(recipe.rowId)||
+        !sameCut(sheet.rows.get(recipe.rowId)?.prepCut,cut)){
+      forgetRecipe(recipe.id);
+      cutIssue=w('无法确认最新切法。请重新打开「切法」核对。','Reopen Cut to check the current recipe.',
+        'Відкрийте «Нарізання», щоб перевірити поточний рецепт.');
+      paint();return;
+    }
+    edit({...row,suggestion:{...row.suggestion,cut:cut.action,recipeCut:cut}},undefined);
+  }
 
   function dispose(){
     if(!alive)return;
-    alive=false;reading++;dismiss?.();transport?.dispose();unsub();
+    alive=false;reading++;verifying?.abort();dismiss?.();transport?.dispose();unsub();
   }
   const unsub=onAuthSessionChange(()=>{if(editing){dispose();replace(root)}});
   const reload=()=>window.location.reload();
@@ -106,6 +168,11 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
       const result=await api.read(o.boardCursor.revision);
       if(!active()||id!==reading)return;
       state=result;
+      if(!priorControls){
+        const byRow=saved();
+        const owners=rows.map(row=>byRow.get(prepAddress(row.address))?.owner??row.suggestion.owner);
+        controls.filter=owners.includes('helper')?'helper':owners.includes('ask')?'ask':'any';
+      }
     }catch(e){
       if(!active()||id!==reading)return;
       if(isApiError(e)&&e.status===401){clearToken();return}
@@ -115,6 +182,7 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
   }
   function edit(row:CutRow,existing:PrepTask|undefined) {
     if(!active()||!api||!state)return;
+    verifying?.abort();
     const basis=state;
     const save=async(task:PrepTask|null)=>{
       if(!api||!active()||state!==basis)throw new Error('stale');
@@ -140,6 +208,7 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
   }
   function paint(){
     if(!active())return;
+    verifying?.abort();
     const n=tasks().filter(t=>t.owner==='helper'&&forMeal(t)).length;
     const views:[Tab,string][]=[];
     if(editing)views.push(['overview',w('切配分工','Assignments','Розподіл')]);
@@ -155,11 +224,12 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
       if(loadIssue)panel.append(button(w('重试','Retry','Повторити'),()=>void load()));
       return;
     }
-    if(state?.stale)panel.append(h('p',{class:'kp-warn',role:'alert'},w('菜单或食材换了版本。旧分工已停用，重新安排第一项时需确认。','The menu or ingredients changed. Old tasks are inactive. Confirm when assigning the first new task.','Меню або продукти змінилися. Старі завдання не діють. Підтвердьте перше нове призначення.')));
+    if(state?.stale)panel.append(h('p',{class:'kp-warn',role:'alert'},w('菜单或食材已更新。旧分工已停用，重新安排时请确认。','Menu or ingredients changed. Confirm when replacing old tasks.','Меню або продукти змінилися. Підтвердьте заміну старих завдань.')));
     if(editing&&state&&(notice||n>0))panel.append(h('div',{class:'kp-between kp-feedback'},
       h('span',{role:'status'},notice||w('此处显示已保存的分工，访客看到上次发布的版本。','Saved assignments. Guests see the last publication.','Тут збережені завдання. Гості бачать останню публікацію.')),
       h('a',{href:planHref('admin','publish',planId),'data-kp-publish':''},w('核对并发布','Review and publish','Перевірити й опублікувати'))));
-    if(controls.tab==='helper')renderSheet();
+    if(cutIssue&&controls.tab==='overview')panel.append(h('p',{role:'alert',class:'kp-warn'},cutIssue));
+    if(controls.tab==='helper')renderSheet(controls.uk?'uk':l);
     else renderOverview();
   }
   function renderOverview(){
@@ -196,13 +266,22 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
       sub.value=controls.sub;
     }
     updateSubs();
-    const groupBar=h('div',{class:'kp-tools'},search,types,sub,dishes);
+    const groupBar=h('div',{class:'kp-tools'},types,sub,dishes);
+    const refine=button(w('筛选','Filters','Фільтри'),()=>{
+      controls.refine=!controls.refine;showFilters();
+    },'kp-secondary',{'data-kp-refine':''});
+    function showFilters(){
+      groupBar.hidden=!controls.refine;
+      refine.setAttribute('aria-expanded',String(!!controls.refine));
+    }
+    showFilters();
     const reset=()=>{
       controls.q=search.value='';controls.dish=dishes.value='';controls.group=types.value='';controls.sub='';
       controls.filter='any';updateSubs();update();
     };
+    const clear=button(w('清除筛选','Clear filters','Скинути фільтри'),reset,'kp-link');
     function card(row:CutRow,task:PrepTask|undefined,owner:PrepOwner){
-      const {cut,classification:tag,later,needsForm}=row.suggestion;
+      const {cut,recipeCut,classification:tag,later,needsForm}=row.suggestion;
       const ref=prepAddress(row.address);
       const role=task?.owner==='helper'?w('已交帮厨','Assigned to helper','Доручено помічнику'):
         task?labels[owner]+' · '+labels.saved:owner==='helper'?w('候选','Suggested','Пропозиція'):labels[owner];
@@ -211,8 +290,13 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
         later?w('需核对下锅前后的切法。','Check whether to cut before or after cooking.','Уточніть, коли нарізати, до чи після приготування.'):
         tag.question?.[l]??(shouldCheck?w('请主厨核对原方和切法。','Verify the recipe and cut with the chef.','Уточніть рецепт і спосіб підготовки в шеф-кухаря.'):'');
       const action=task?.owner==='helper'?[assignedAmount(task,l),prepInstruction(task,l),recordValue(task.timing,l)].filter(Boolean).join(' · '):
+        recipeCut?w('菜谱切法','Recipe cut','Нарізання за рецептом')+' · '+recipeCutText(recipeCut,l):
         !task&&cut?word(l,'建议','Suggested','Пропозиція')+' · '+actionText(cut,l):'';
       const sources=[row.original,row.note].filter(Boolean).join(' · ');
+      const receipt=receipts.get(ref), latest=receipt?.cut;
+      const use:HTMLButtonElement|null=latest&&!receipt.checkedOnly&&!latest.stage&&!task&&row.suggestion.eligible&&row.suggestion.allowed.includes(latest.action)
+        ?button(w('用新切法安排','Assign with new cut','Доручити з новим способом'),()=>void useRecipeCut(row,receipt,use!),
+          'kp-secondary',{'data-kp-use-cut':ref}):null;
       const tagLabel=[row.group,row.sub].filter(Boolean).join(' › ')||w('类别待核','Group to check','Уточнити групу');
       return h('article',{class:'kp-item','data-kp-row':ref,'data-owner':owner},
         h('div',{class:'kp-id'},
@@ -220,10 +304,17 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
           h('span',{class:'kp-muted'},tagLabel)),
         h('div',{class:'kp-work'},
           action?h('strong',{class:'kp-action'},action):null,
+          receipt?h('p',{class:'kp-receipt',role:'status'},
+            (receipt.saved?w('已存入菜谱','Saved to recipe','Збережено в рецепті'):w('菜谱','Recipe','Рецепт'))+
+            w('第 '+receipt.version+' 版',' v'+receipt.version,' v'+receipt.version)+' · '+
+            (latest?recipeCutText(latest,l):w('已清除切法','Cut cleared','Спосіб видалено'))):null,
           h('p',{class:'kp-muted'},safe(row.reference,l)),
           shouldCheck&&message?h('p',{class:'kp-ask'},message):null,
           sources?h('details',{class:'kp-detail'},h('summary',{},w('原方处理','Original preparation','Підготовка за рецептом')),safe(sources,l)):null),
-        button(task?w('调整','Edit','Змінити'):w('安排','Assign','Доручити'),()=>edit(row,task),'kp-secondary',{'data-kp-edit':ref}));
+        h('div',{class:'kp-row-actions'},
+          row.recipe?button(w('切法','Cut','Нарізання'),()=>recipeEditor(row),'kp-secondary',
+            {'data-kp-recipe-cut':ref,'aria-label':row.name+' · '+w('菜谱切法','Recipe cut','Нарізання за рецептом')}):null,
+          use??button(task?w('调整','Edit','Змінити'):w('安排','Assign','Доручити'),()=>edit(row,task),'kp-secondary',{'data-kp-edit':ref})));
     }
     function update(){
       const hits=options.filter(({row,tag})=>
@@ -237,6 +328,7 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
           'kp-filter',{'aria-pressed':String(controls.filter===f),'data-kp-filter':f});
       }));
       count.textContent=w('显示 ','Showing ','Показано ')+shown.length+' / '+rows.length;
+      clear.hidden=!(controls.group||controls.dish||controls.sub||controls.q);
       replace(list);
       let dishIndex=-1;
       for(const {row,task,owner} of shown){
@@ -255,21 +347,28 @@ export function mountKitchenPrep(root:HTMLElement,o:Options):()=>void {
     types.onchange=()=>{controls.group=types.value;controls.sub='';updateSubs();update()};
     sub.onchange=()=>{controls.sub=sub.value;update()};
     dishes.onchange=()=>{controls.dish=dishes.value;update()};
-    panel.append(h('p',{class:'kp-guidance'},w('主厨负责葱姜蒜和调味。确认本餐量、切法和时间后，食材才会出现在帮厨单上。',
-      'The chef handles aromatics and seasonings. Confirm amount, cut and timing before an item appears on the helper list.',
-      'Ароматичні овочі й приправи готує шеф-кухар. Підтвердьте кількість, спосіб і час підготовки для списку помічника.')),
-      filters,groupBar,h('div',{class:'kp-between'},count,button(w('清除筛选','Clear filters','Скинути фільтри'),reset,'kp-link')),list);
+    panel.append(filters,h('div',{class:'kp-search'},search,refine,clear,count),groupBar,list,
+      h('p',{class:'kp-muted'},w('葱姜蒜和调味由主厨负责。保存切法后，另点「安排」交给帮厨。',
+        'The chef handles aromatics and seasonings. Use Assign to give the helper a task.',
+        'Ароматичні овочі й приправи готує шеф-кухар. Натисніть «Доручити», щоб передати завдання помічнику.')));
     update();
   }
 
-  function renderSheet(){
+  function renderSheet(sheetLang:Lang){
+    const l=sheetLang;
+    const w=(zh:string,en:string,uk:string)=>word(l,zh,en,uk);
+    const dayTitle=date+' · '+mealText(mealType,l);
     const items=prepHandoff(p,planId,tasks(),date,mealType,l);
     const blocked=items.some(r=>r.incomplete);
-    const sheet=h('section',{class:'kp-sheet','data-kp-sheet':''});
+    const sheet=h('section',{class:'kp-sheet','data-kp-sheet':'',lang:l});
     const progress=h('span',{role:'status',class:'kp-progress'});
     const checks:HTMLInputElement[]=[];
     const update=()=>{progress.textContent=w('已备 ','Done ','Готово ')+checks.filter(c=>c.checked).length+' / '+items.length};
     const title=h('h2',{},dayTitle);
+    if(o.lang!=='uk'&&items.length)panel.append(h('div',{class:'kp-no-print kp-sheet-toggle'},
+      button(controls.uk?(o.lang==='zh'?'中文':'English'):'Українською',()=>{
+        controls.uk=!controls.uk;paint();root.querySelector<HTMLElement>('[data-kp-uk]')?.focus();
+      },'kp-secondary',{'data-kp-uk':'',lang:controls.uk?o.lang:'uk'})));
     panel.append(sheet);
     sheet.append(h('div',{class:'kp-between'},title,progress));
     if(!items.length){

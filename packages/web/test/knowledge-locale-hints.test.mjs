@@ -24,7 +24,7 @@ const bundle = await esbuild.build({ stdin: { contents: `export {render} from '.
   build.onLoad({ filter: /.*/, namespace: 'test' }, args => ({ contents: {
     token: `export const getToken=()=>globalThis.fixture.token; export const peekToken=getToken; export const getAuthSessionVersion=()=>globalThis.fixture.auth; export const peekAuthSessionVersion=getAuthSessionVersion; export const stripTokenFromRest=x=>x; export const clearToken=()=>{}; export const renderLockScreen=()=>{}; export const onAuthSessionChange=fn=>{globalThis.fixture.authHooks.push(fn);return()=>{};};`,
     'team-meals': `export const getTeamMealsApi=()=>globalThis.fixture.teamApi;`,
-    'local-access': `export const canAccessFavorites=()=>globalThis.fixture.favorites; export const kitchenAccess=()=>true;`,
+    'local-access': `export const canAccessFavorites=()=>globalThis.fixture.favorites; export const kitchenAccess=()=>true; export const canAssignPrep=()=>false;`,
     router: `export const onRoute=fn=>{globalThis.fixture.routeHooks.push(fn);return()=>{};};`,
   }[args.path], loader: 'js' }));
 } }] });

@@ -1,7 +1,8 @@
 import {recipeLibraryLine,recordValue,translations,supportDetails,word} from './record-display';
 import { markContent } from './content-language';
 import {renderRecordNotice} from './record-notices';
-import {PREP_LIST_KINDS,PREP_STEP_KINDS,unknownLine,unknownsAt} from './recipe-unknowns';
+import {frozenRecipeCut,PREP_LIST_KINDS,PREP_STEP_KINDS,unknownLine,unknownsAt} from './recipe-unknowns';
+import { recipeCutText } from './prep-handoff';
 /**
  * /prep 备料单（issue #9）：A 版列表为主视图，点配料行进 B 版详情，C 版的时间分组做成筛选 chip。
  * UI 事实源 docs/design/screens-v2.html「备料单」三版；契约见 src/types.ts：render(el, ctx)。
@@ -37,6 +38,7 @@ import type {
   PrepSheetMeal,
   PrepSheetStep,
   Quantity,
+  RecipeCut,
   SheetIssue,
   SheetIssueCode,
   Unit,
@@ -349,6 +351,18 @@ export interface FrozenMealRow {
   readonly dish: AnyDish | undefined;
 }
 
+/** The default on this recipe version is distinct from a confirmed instruction for this meal. */
+export function recipeCutDescription(cut: RecipeCut, lang: Lang): string {
+  return word(lang, "菜谱切法", "Recipe cut", "Нарізання за рецептом") + " · " + recipeCutText(cut, lang);
+}
+
+export function recipeCutLine(cut: RecipeCut, lang: Lang): HTMLElement {
+  return h("span", { class: "frozen-recipe-cut", "data-recipe-cut": "", "data-cut-stage": cut.stage }, recipeCutDescription(cut, lang));
+}
+
+export const recordedTechnique = (lang: Lang) => word(lang, "原有技法", "Recorded technique", "Записана техніка");
+export const recordedSize = (lang: Lang) => word(lang, "原有规格", "Recorded size", "Записаний розмір");
+
 /** A frozen source can carry a scaled conversion of an old KB original. Match the exact
  * occurrence, then separate what the kitchen can prepare from what the recipe recorded. */
 export function prepAmounts(projection: TeamMealsProjection, row: FrozenMealRow, componentIndex: number,
@@ -537,9 +551,9 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
     }
     return box;
   }
-  function technique(ref: string | undefined, dishRef?: string, support?: HTMLElement, key=""): HTMLElement {
+  function technique(ref: string | undefined, dishRef?: string, support?: HTMLElement, key="", label=t("technique")): HTMLElement {
     const record = ref ? projection.techniques.find(item => item.id === ref) : undefined;
-    const result = h("div", {}, fact(t("technique"), record ? pick(record.name, lang) : ref ? t("missingRecord") : undefined));
+    const result = h("div", {}, fact(label, record ? pick(record.name, lang) : ref ? t("missingRecord") : undefined));
     if(record)(support??result).append(names(record.name));
     if(record?.note)result.append(cooking?originalNote(pick(record.note,lang),`${key}/technique-note`):fact(t("note"),pick(record.note,lang)));
     if (record?.image) result.append(image(record.image, "", "", options.techniqueAsset ? () => options.techniqueAsset!(record.id) : async () => { throw new Error("technique_asset_unavailable"); },support));
@@ -604,6 +618,8 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       const ingredientRecord = h("details", { class: "prep-ingredient-record" }, h("summary", {}, word(lang,"材料与采购资料","Ingredient and purchase record","Дані інгредієнта й закупівлі")));
       if (cooking) { card.append(h("div", { class: "prep-ingredient-heading" }, label, quantity)); ingredientRecord.append(names(ingredient?.name), fact(t("role"), ingredient?.role ? t(ingredient.role) : undefined)); }
       else card.append(label, names(ingredient?.name), quantity, fact(t("role"), ingredient?.role ? t(ingredient.role) : undefined));
+      const recipeCut = frozenRecipeCut(component);
+      if (recipeCut) card.append(recipeCutLine(recipeCut, lang));
       if('originalPreparation' in component&&component.originalPreparation){const words=pick(component.originalPreparation,lang);card.append(h('p',{'data-original-preparation':''},`${word(lang,'原方预处理','Original preparation','Підготовка')}: `,markContent(h('span',{},words),words,lang)));}
       if (ingredient?.image) (cooking ? ingredientRecord : card).append(image(ingredient.image, `data/ingredients/${component.ingredientRef}.json`, "/image"));
       if (!ingredient) card.append(cooking ? attention(word(lang,"食材资料未找到。","Ingredient information is unavailable.","Дані інгредієнта недоступні."), "ingredient", component.ingredientRef) : h("p", { role: "status" }, t("missingRecord")),supportDetails(lang,component.ingredientRef));
@@ -620,8 +636,10 @@ export function renderFrozenPrep(el: HTMLElement, source: FrozenMealSource, opti
       const purchase = h("details", {class:"prep-purchase-details"},h("summary", {},word(lang,"采购资料","Purchase information","Закупівельні дані")),fact(t("package"), ingredient?.purchase ? `${ingredient.purchase.packSize} ${ingredient.purchase.packUnit}` : undefined), fact(t("supplier"), ingredient?.purchase?.supplier));
       (cooking ? ingredientRecord : card).append(purchase);
       if (prep) {
-        (cooking && !prep.techniqueRef ? ingredientRecord : card).append(technique(prep.techniqueRef, meal.dishRef, cooking?ingredientRecord:undefined,`${rowKey}/components/${componentIndex}`));
-        (cooking && !prep.size ? ingredientRecord : card).append(recordFact(t("size"), localPrepSize(projection.localized, meal.dishRef, componentIndex, prep.size, lang)));
+        if (!recipeCut || prep.techniqueRef) (cooking && !prep.techniqueRef ? ingredientRecord : card).append(
+          technique(prep.techniqueRef, meal.dishRef, cooking ? ingredientRecord : undefined, `${rowKey}/components/${componentIndex}`, recipeCut ? recordedTechnique(lang) : t("technique")));
+        if (!recipeCut || prep.size) (cooking && !prep.size ? ingredientRecord : card).append(
+          recordFact(recipeCut ? recordedSize(lang) : t("size"), localPrepSize(projection.localized, meal.dishRef, componentIndex, prep.size, lang)));
         (cooking && !prep.timing ? ingredientRecord : card).append(fact(t("timing"), recordValue(prep.timing, lang)));
         (cooking && !prep.note ? ingredientRecord : card).append(cooking&&prep.note?originalNote(pick(prep.note,lang),`${rowKey}/components/${componentIndex}/prep-note`):recordFact(t("note"), prep.note ? pick(prep.note, lang) : undefined));
         (cooking && !prep.image ? ingredientRecord : card).append(image(prep.image, owner, `/components/${componentIndex}/prep/image`,undefined,cooking?ingredientRecord:undefined));

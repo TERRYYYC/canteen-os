@@ -12,6 +12,7 @@ import type { CompiledValidator, ValidatorError } from "../generated/validators.
 import { validateDish, validateIngredientV3, validateIngredient, validateMenuPlan, validateTechniques, validateMenuPlanV3, validateDishV3, validateShoppingList, validateChefRules, validateCookingLog } from "../generated/validators.js";
 import type { FieldError } from "./types.js";
 import { validatePrepBoard } from "../generated/validators.js";
+import { isPrepTask, isRecipeCut, type DishV3, type PrepBoard } from "@canteenos/core";
 
 export const VALIDATORS = {
   plan: validateMenuPlan as CompiledValidator,
@@ -115,5 +116,18 @@ export function validateEntity(kind: keyof typeof VALIDATORS, data: unknown, pre
     : kind === "dish" && version === "3" ? validateDishV3
     : kind === "ingredient" && version === "3" ? validateIngredientV3 : VALIDATORS[kind];
   const valid = validate(data);
+  if (valid && kind === "prep-board") {
+    const index = (data as PrepBoard).rows.findIndex(row => !isPrepTask(row.task));
+    if (index >= 0) return { valid: false, errors: [
+      { path: `/rows/${index}/task`, code: "invalid_task", message: "请核对切法、尺寸和本餐量，数值最多保留三位小数" },
+    ] };
+  }
+  if (valid && kind === "dish" && version === "3") {
+    // Decimal precision is a runtime check. A JSON Schema multipleOf 0.001 rejects valid numbers like 1.001.
+    const index = (data as DishV3).components?.findIndex(row => row.prepCut !== undefined && !isRecipeCut(row.prepCut));
+    if (index !== undefined && index >= 0) return { valid: false, errors: [
+      { path: `/components/${index}/prepCut/sizeMm`, code: "precision", message: "切配尺寸最多保留三位小数" },
+    ] };
+  }
   return { valid, errors: valid ? [] : toFieldErrors(validate.errors, precisePaths) };
 }

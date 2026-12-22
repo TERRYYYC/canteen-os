@@ -1,5 +1,6 @@
 /** Chef workflow owns no Recipe store: edits stay in the existing session draft. */
 import {h,replace} from '../../../dom';
+import {originalPreparation,savedCutText} from './recipe-view';
 import type { IngredientLine } from './ingredient-tags';
 import type {PageCtx} from '../../../types';
 import {weekPlanId} from '../../../plan-selection';
@@ -7,7 +8,7 @@ import {createAttempt,getKnowledgeApi,KnowledgeError,type Adoption,type RecipeDe
 import type {AuxiliaryOperation} from '../../../view-models/reload-safety';
 import {contractErrorText} from '../../../admin/kit';
 import {button,field,input,select,multilingual,section,jsonEvidence,words} from './ui';
-import {dirty,sourceComplete,type Draft} from './model';
+import {dirty,resetIngredientCut,sourceComplete,type Draft} from './model';
 import {originalLine,sourceFields,standardLabel,standardOptions,suggestion,nameUnsure} from './canteen';
 type IngredientChoice=StandardIngredient&{id:string;version:number};
 type TechniqueChoice=StandardTechnique&{id:string;version:number};
@@ -100,7 +101,7 @@ export function workflowPanel(draft:Draft,ctx:PageCtx,current:()=>boolean,paint:
  const origin=language?h('details',{class:'kb-origin'},h('summary',{},t('原方与版本','Original and revisions','Оригінал і версії'))):panel;
  if(language)panel.append(origin);
  origin.append(h('p',{},s.adoption?`${t('来源','Origin','Походження')}: ${s.adoption.origin.kind==='favorite'?t('收藏候选','Favorite candidate','Кандидат з обраного'):s.adoption.origin.kind==='legacy'?t('旧资料导入','Legacy import','Імпорт старих даних'):t('手工原方','Manual original','Ручний оригінал')} · ${t('原方','Original','Оригінал')} v${s.adoption.origin.originalRecipeVersion} · ${t('厨房保存版本','Saved kitchen version','Збережена кухонна версія')} v${saved.version}`:t('正在读取原方…','Reading the original…','Завантаження оригіналу…')));
- function fulltext(detail:RecipeDetail):HTMLElement {const r=detail.recipe;return h('article',{'class':'kb-comparison-column'},h('h4',{},`${title(r.title,ctx.lang)} · v${detail.version}`),h('p',{},title(r.description,ctx.lang)),h('p',{},r.baseServings===undefined?t('基础份数未知','Base servings unknown','Базові порції невідомі'):`${t('基础份数','Base servings','Базові порції')}: ${r.baseServings}`),h('ol',{},...(r.ingredients||[]).map(row=>h('li',{},h('strong',{},title(row.name,ctx.lang)),...(row.amount?[h('p',{},row.amount.kind==='exact'?`${row.amount.value} ${row.amount.unit}`:row.amount.raw||t('用量未知','Amount unknown','Кількість невідома')),row.amount.kind==='exact'&&row.amount.raw?h('p',{},row.amount.raw):null]:[originalLine(row,t),h('p',{},`${t('食堂用量','Canteen amount','Кількість для їдальні')}${t('：',': ',': ')}${row.qty?`${row.qty.value??''} ${row.qty.unit}`.trim():t('还没写','Not recorded','Не записано')}`)]),row.rawText?h('p',{},row.rawText):null,row.preparation?h('p',{},title(row.preparation,ctx.lang)):null,row.kitchenPrep?jsonEvidence(row.kitchenPrep,t('厨房切配资料','Kitchen preparation','Кухонна підготовка')):null))),h('ol',{},...(r.steps||[]).map(row=>h('li',{},h('p',{},title(row.text,ctx.lang))))),...(detail.sourceRecords||detail.sources||[]).map(source=>jsonEvidence(source,t('完整原始来源','Complete original source','Повне оригінальне джерело'))));}
+ function fulltext(detail:RecipeDetail):HTMLElement {const r=detail.recipe;return h('article',{'class':'kb-comparison-column'},h('h4',{},`${title(r.title,ctx.lang)} · v${detail.version}`),h('p',{},title(r.description,ctx.lang)),h('p',{},r.baseServings===undefined?t('基础份数未知','Base servings unknown','Базові порції невідомі'):`${t('基础份数','Base servings','Базові порції')}: ${r.baseServings}`),h('ol',{},...(r.ingredients||[]).map(row=>h('li',{},h('strong',{},title(row.name,ctx.lang)),...(row.amount?[h('p',{},row.amount.kind==='exact'?`${row.amount.value} ${row.amount.unit}`:row.amount.raw||t('用量未知','Amount unknown','Кількість невідома')),row.amount.kind==='exact'&&row.amount.raw?h('p',{},row.amount.raw):null]:[originalLine(row,t),h('p',{},`${t('食堂用量','Canteen amount','Кількість для їдальні')}${t('：',': ',': ')}${row.qty?`${row.qty.value??''} ${row.qty.unit}`.trim():t('还没写','Not recorded','Не записано')}`)]),row.prepCut?h('p',{'data-recipe-cut':''},savedCutText(row,ctx.lang,t)):null,row.rawText?h('p',{},row.prepCut?t('配料原文','Original ingredient text','Оригінальний текст інгредієнта')+' · ':'',row.rawText):null,row.preparation?h('p',{'data-original-preparation':''},row.prepCut?originalPreparation(t)+' · ':'',title(row.preparation,ctx.lang)):null,row.kitchenPrep?jsonEvidence(row.kitchenPrep,t('厨房切配资料','Kitchen preparation','Кухонна підготовка')):null))),h('ol',{},...(r.steps||[]).map(row=>h('li',{},h('p',{},title(row.text,ctx.lang))))),...(detail.sourceRecords||detail.sources||[]).map(source=>jsonEvidence(source,t('完整原始来源','Complete original source','Повне оригінальне джерело'))));}
  if(s.original)origin.append(h('details',{'class':'kb-comparison'},h('summary',{},t('展开完整原方与已保存厨房修订','Compare complete original and saved kitchen revision','Порівняти повний оригінал і збережену кухонну редакцію')),h('div',{'class':'kb-comparison-grid'},fulltext(s.original),fulltext(saved))));
  if(s.error){const error=s.error,said=error instanceof KnowledgeError?error.said(ctx.lang):[];
   // Registered words say what to do; the Worker's own lines add what exactly (a rule ID), unless they repeat it.
@@ -165,7 +166,11 @@ export function kitchenFields(draft:Draft,ctx:PageCtx,changed:(repaint?:boolean)
   const options:[string,string][]=decided?[['',t('人工明确不绑定：单独一行，不参与合并','Not linked by a person: its own line, never merged','Без прив’язки за рішенням людини: окремий рядок, не об’єднується')],...items.map(item=>[item.id,standardLabel(item,ctx.lang,t)]as[string,string])]:standardOptions(row,items,ctx.lang,t);
   if(onSaved&&saved?.state!=='unbound')options.push(['__unbind__',t('明确不绑定：单独一行，不参与合并（立即记录）','Explicitly not linked: its own line, never merged (recorded now)','Явно без прив’язки: окремий рядок, не об’єднується (фіксується одразу)')]);
   if(onSaved&&(saved?.state==='unbound'||(saved?.state==='bound'&&saved.by==='person')))options.push(['__auto__',t('恢复自动匹配（立即记录）','Back to automatic matching (recorded now)','Повернути автоматичне зіставлення (фіксується одразу)')]);
-  fields.append(field(t('对应的标准食材','Standard ingredient','Стандартний інгредієнт'),select(row.ingredientId||'',options,id=>{if(id==='__unbind__'||id==='__auto__'){s?.decide?.(row.id,id==='__unbind__'?'unbind':'auto');return;}delete selected.qty;if(id)row.ingredientId=id;else delete row.ingredientId;update(true);})));
+  fields.append(field(t('对应的标准食材','Standard ingredient','Стандартний інгредієнт'),select(row.ingredientId||'',options,id=>{
+    if(id==='__unbind__'||id==='__auto__'){s?.decide?.(row.id,id==='__unbind__'?'unbind':'auto');return;}
+    if((row.ingredientId??'')!==id)resetIngredientCut(row);
+    delete selected.qty;if(id)row.ingredientId=id;else delete row.ingredientId;update(true);
+  })));
   if(suggested)fields.append(h('p',{class:'kb-muted','data-testid':'standard-suggestion'},t(`按名字建议：${title(suggested.name,ctx.lang)}，还没选`,`Suggested by name: ${title(suggested.name,ctx.lang)}, not chosen yet`,`Пропозиція за назвою: ${title(suggested.name,ctx.lang)}, ще не вибрано`),nameUnsure(row)?t(' · 名称待核，先看原话',' · Name unclear; check the original wording first',' · Назва неточна; спершу перевірте оригінал'):''));
   // ADR-0012 §4: net amount per serving, in the bound standard's base unit.
   const base=items.find(item=>item.id===row.ingredientId)?.baseUnit;let unit:string=row.qty?.unit??selected.qty??base??'';

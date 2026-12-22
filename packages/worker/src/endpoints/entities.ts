@@ -209,6 +209,8 @@ async function dishWrite(ctx: Ctx, forceDraft: boolean): Promise<WriteResponse> 
   const components = Array.isArray(body.components)
     ? (body.components as Array<Record<string, unknown>>)
     : [];
+  // A recorded cut belongs to an immutable KB revision and is copied only when that revision is pinned.
+  if (components.some(component => Object.hasOwn(component, "prepCut"))) throw fail("forbidden");
   const steps = Array.isArray(body.steps) ? (body.steps as Array<Record<string, unknown>>) : [];
 
   const ingredientRefs = new Set(components.map((c) => String(c.ingredientRef)));

@@ -5,7 +5,7 @@
  *   2. 这一行页面上已经有等价提示，也不重复（由页面说明它这一行真的显示了哪句，不按缺字段去猜）。
  * 只决定显示不显示，不改资料。条目里只有类别和位置，没有原话；这里也不放任何后台入口。
  */
-import type { AnyDish, RecipeUnknown, RecipeUnknownKind } from '@canteenos/core';
+import { isRecipeCut, type AnyDish, type RecipeUnknown, type RecipeUnknownKind } from '@canteenos/core';
 import type { Lang } from '../i18n';
 
 /** Where an item points: one ingredient row, one step, or the whole dish (no position). */
@@ -51,6 +51,10 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const list = (words: string[], lang: Lang) => words.join(lang === 'zh' ? '、' : ', ');
 
 type Component = NonNullable<AnyDish['components']>[number];
+/** Read only a complete, valid default. A saved preview can arrive before publication checks. */
+export function frozenRecipeCut(row: Component) {
+  return 'prepCut' in row && isRecipeCut(row.prepCut) ? row.prepCut : undefined;
+}
 const position = (value: number | undefined, length: number) => value === undefined || (Number.isSafeInteger(value) && value >= 0 && value < length);
 
 /** The dish's items that point somewhere it has. An item past the last step or row is skipped, not an error (D3 §2.2). */
@@ -63,7 +67,7 @@ function itemsOf(dish: AnyDish): RecipeUnknown[] {
  * Step 1 (§4.1): the published data already holds what the item says is missing. Only a row's own fields count; an
  * item on a step or on the whole dish has no field to look at (the chef deletes it in the KB, K7).
  * - amount: the row has a number (qty.value).
- * - cut-size: the row has a size (prep.size).
+ * - cut-size: the row actually has a size. A cut or stage alone leaves this question open.
  * - net-or-gross: the row has qty with its source; ADR-0012 §4 makes every qty net.
  * - prep-ahead: the row has how far ahead (prep.leadTime); prep.timing only says when, so it does not count.
  * - identity: the row is bound to a standard ingredient (canonicalIngredientId), which fixes the kind (#178 §2.2).
@@ -74,7 +78,7 @@ export function settledByData(dish: AnyDish, item: RecipeUnknown): boolean {
   if (!row) return false;
   switch (item.kind) {
     case 'amount': return row.qty?.value !== undefined;
-    case 'cut-size': return Boolean(row.prep?.size?.trim());
+    case 'cut-size': return frozenRecipeCut(row)?.sizeMm !== undefined || Boolean(row.prep?.size?.trim());
     case 'net-or-gross': return row.qty !== undefined && row.qtySource !== undefined;
     case 'prep-ahead': return row.prep?.leadTime !== undefined;
     case 'identity': return Boolean(row.canonicalIngredientId);

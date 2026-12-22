@@ -54,6 +54,9 @@
 .kb-edit-sheet .kb-ingredients-table thead th:nth-child(3) {width:15%}
 .kb-edit-sheet .kb-ingredients-table thead th:nth-child(4) {width:12%}
 .kb-edit-sheet .kb-ingredients-table thead th:nth-child(5) {width:11%}
+.kb-edit-sheet .kb-ingredients-table[data-has-cuts] thead th:nth-child(2) {width:21%}
+.kb-edit-sheet .kb-ingredients-table[data-has-cuts] thead th:nth-child(4) {width:11%}
+.kb-edit-sheet .kb-ingredients-table[data-has-cuts] thead th:nth-child(5) {width:10%}
 .kb-edit-sheet .kb-ingredients-table thead th:last-child {width:196px;border-radius:0 8px 8px 0}
 .kb-edit-sheet .kb-ingredients-table tbody th {text-align:center}
 .kb-edit-sheet .kb-ingredients-table .kb-row>* {border-bottom:1px solid var(--line)}
@@ -73,6 +76,18 @@
 .kb-edit-sheet :is(.kb-ingredient-actions,.kb-row-order) button:hover:enabled {background:var(--surface-2);color:var(--accent)}
 .kb-edit-sheet .kb-row-order button:last-child:hover {color:var(--warn)}
 .kb-edit-sheet .kb-ingredient-extras>td {padding:12px 18px 16px;background:var(--surface-2);border-bottom:1px solid var(--line)}
+.kb-edit-sheet .kb-cut-panel>td {padding:12px 16px;background:var(--surface-2);border-bottom:1px solid var(--line)}
+.kb-edit-sheet .kb-ingredient-prep [data-cut-toggle] {
+  max-width:100%;min-height:44px;padding:6px 10px;font-size:14px;color:var(--accent);
+  overflow-wrap:anywhere;text-align:left
+}
+.kb-edit-sheet [data-cut-toggle][data-cut-state=set] {background:var(--ok-bg);font-weight:600}
+.kb-edit-sheet [data-cut-toggle][data-cut-state=check] {color:var(--warn)}
+.kb-edit-sheet [data-cut-toggle][aria-expanded=true] {border-color:var(--accent)}
+.kb-edit-sheet .kb-ingredient-prep :is([data-recipe-cut],[data-original-preparation]) {display:block;overflow-wrap:anywhere}
+.kb-edit-sheet .kb-ingredient-prep [data-recipe-cut] {font-weight:600;color:var(--ink)}
+.kb-edit-sheet .kb-row:has(.kb-ingredient-actions [aria-expanded=false]) .kb-ingredient-prep[data-empty] [data-cut-toggle]+.kb-one-language {display:none}
+.kb .kb-recipe-ingredient [data-recipe-cut] {color:var(--ink);font-size:15px;font-weight:600}
 .kb-edit-sheet .kb-step-line {display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:6px 10px;align-items:center;padding:10px 0}
 .kb-edit-sheet .kb-step-line>strong {text-align:center;color:var(--muted);font-size:14px}
 .kb-edit-sheet .kb-step-line>.kb-row-order {grid-column:3;grid-row:1}
@@ -101,8 +116,12 @@
   .kb-edit-sheet .kb-row :is(.kb-original-qty,.kb-net-qty) {font-size:14px;padding-left:6px}
   .kb-edit-sheet .kb-row :is(.kb-original-qty,.kb-net-qty)::before {content:attr(data-label) ' ';font-size:12px;color:var(--muted)}
   .kb-edit-sheet .kb-ingredient-prep {grid-column:2/-1}
-  .kb-edit-sheet .kb-row:has([aria-expanded="false"]) .kb-ingredient-prep[data-empty] {display:none}
-  .kb-edit-sheet .kb-row:has([aria-expanded="false"]) :is(.kb-original-qty,.kb-net-qty):has([data-empty]) {display:none}
+  .kb-edit-sheet .kb-row:has(.kb-ingredient-actions [aria-expanded="false"]) .kb-ingredient-prep[data-empty]:not(:has([data-cut-toggle])) {display:none}
+  .kb-edit-sheet .kb-row:has(.kb-ingredient-actions [aria-expanded="false"]) :is(.kb-original-qty,.kb-net-qty):has([data-empty]) {display:none}
+  .kb-edit-sheet .kb-cut-panel:not([hidden]),.kb-edit-sheet .kb-cut-panel>td {display:block;width:100%;min-width:0}
+  .kb-edit-sheet .kb-ingredients-table .kb-cut-panel>td {padding:10px}
+  .kb-edit-sheet .kb-ingredient-prep:has([data-cut-toggle]) {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .kb-edit-sheet .kb-ingredient-prep .kb-one-language {flex:1 1 152px}
   .kb-edit-sheet .kb-row .kb-ingredient-prep .kb-one-language>legend {float:left;position:static;clip-path:none;width:auto;height:auto;font-size:12px;color:var(--muted);margin:10px 6px}
   .kb-edit-sheet .kb-ingredient-prep .kb-field {overflow:hidden}
   .kb-edit-sheet .kb-ingredient-actions {grid-column:2/-1}

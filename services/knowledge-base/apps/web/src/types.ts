@@ -12,6 +12,8 @@ export type UnknownKind = 'prep-ahead' | 'amount' | 'net-or-gross' | 'cut-size' 
 export type PrepAheadAction = 'marinate' | 'soak' | 'brine' | 'rest' | 'cool' | 'other';
 export interface RecipeUnknown { kind?: UnknownKind; action?: PrepAheadAction; stepId?: string; ingredientRowId?: string; text: string }
 export interface Ingredient { id: string; name: I18n; ingredientId?: string; rawText?: string; role?: 'main' | 'seasoning' | 'unspecified'; amount?: Amount; preparation?: I18n; kitchenPrep?: {techniqueId?:string; timing?:'day-before'|'morning'|'before-service';size?:string;note?:I18n;leadTime?:LeadTime};
+  // Opaque in the standalone editor. Only CanteenOS offers the chef a cut picker.
+  readonly prepCut?: unknown;
   originalAmount?: string; originalQty?: Quantity; qty?: Quantity; qtySource?: ValueSource }
 export interface Step { id: string; text: I18n; techniqueId?:string }
 export interface AssetRef { assetId: string; role: 'cover' | 'reference' | 'step'; stepId?: string; clip?: { start: number; end: number } }

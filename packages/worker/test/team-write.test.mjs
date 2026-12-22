@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GitHubClient } from '../dist/github.js';
 import { FakeRepo, WORKER, bearer, call, makeEnv, planFixture } from './helpers.mjs';
 const worker = (await import(WORKER)).default;
 const path = 'data/menu-plans/week-43.json';
@@ -44,4 +45,17 @@ test('B1 write semantic reads use the attempt head, never mutable branch',async(
   const trees=repo.calls.filter(c=>c.method==='GET'&&c.path.includes('/git/trees/'));
   assert.ok(trees.length>0);assert.ok(trees.every(c=>c.path.endsWith('/'+head)));
   assert.equal(repo.calls.filter(c=>c.path.endsWith('/git/ref/heads/main')).length,1);
+});
+
+test('direct Git dish writes cannot inject recipe cuts outside the KB versioning path', async () => {
+  for (const role of ['buyer', 'chef', 'admin']) for (const path of ['/dish/plain', '/dish/plain/draft']) {
+    const { repo, env } = setup();
+    env.LOCAL_REPOSITORY = new GitHubClient({ repo: env.GITHUB_REPO, branch: 'main', apiBase: env.GITHUB_API_BASE,
+      token: env.GITHUB_PAT, fetch: env.__fetch });
+    const response = await call(worker, env, 'POST', path, {
+      headers: { ...bearer(role), 'If-None-Match': '*' }, body: { schemaVersion: '3', name: { zh: '工程样例' },
+        components: [{ ingredientRef: 'onion', prepCut: { action: 'rings' } }] } });
+    assert.equal(response.status, 403, response.text);
+    assert.equal(repo.writeCalls().length, 0);
+  }
 });

@@ -151,7 +151,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     word(lang,'实做记录','Cooking log','Журнал приготування'))):null;
   if(cookingEntry)publicationInfo.append(cookingEntry);
   const label = pick(record.name,lang)||planChoiceLabel(publishedPlanChoice(plan.planId,record),lang);
-  if (saved && page === 'prep') {
+  if (saved && page === 'prep' && !ctx.planSelection?.choices?.some(choice=>choice.id===plan.planId)) {
     const state = selected?.pending ? word(lang,'计划中','In planning','У плануванні') : word(lang,'已确定','Confirmed','Підтверджено');
     root.append(h('p',{class:'menu-plan-context'},label,' · ',state));
   } else if (!saved && page==='menu') {
@@ -191,6 +191,10 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   const body = h('div', { class: page === 'menu' ? 'menu-body' : 'list' });
   // Prep: the "what to prepare" list comes right after the date and meal, before the dish buttons and full recipes.
   const prepList = h('div', { class: 'prep-list-slot' });
+  if(page==='prep' && plan.kind==='published' && plan.prepSuspended)
+    root.append(h('p',{class:'card',role:'status','data-prep-suspended':''},word(lang,
+      '旧分工已暂停，切配前请先问主厨。','Earlier assignments are on hold. Check with the chef before preparing ingredients.',
+      'Попередні завдання призупинено. Перед підготовкою продуктів зверніться до шеф-кухаря.')));
   if (page==='prep') root.append(h('div',{class:'prep-context-controls'},datesNav,mealsNav),prepList,dishNav,body,publicationInfo);
   else if (dayMenu) {
     root.setAttribute('data-menu-day', date);

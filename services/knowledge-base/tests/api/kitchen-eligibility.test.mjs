@@ -57,6 +57,24 @@ test('the judgment fingerprint covers preparation and steps, not only names', ()
   assert.equal(fieldFingerprint('黄瓜'), fieldFingerprint('黄瓜'), '06 field fingerprints are unchanged');
 });
 
+test('editing only prepCut keeps the same weekly eligibility, row decisions and dish classification', async t => {
+  const app = await fixture(t);
+  const original = cucumber();
+  original.ingredients[1].prepCut = { action: 'mince', stage: 'chef-only' };
+  const first = await save(app, original);
+  await judge(app, first, { course: 'side', composition: 'vegetable', standalone: true, containsAnimalIngredients: false, animalBasis: '用料与步骤均无动物配料' }, vegetableRows);
+  const current = await ok(await call(app, 'GET', '/recipes/' + first.id));
+  assert.equal(current.version, 2);
+  assert.deepEqual(current.recipe.ingredients[1].prepCut, original.ingredients[1].prepCut);
+  const before = await eligibility(app, current);
+  assert.equal(before.status, 'valid');
+  const next = await edit(app, current, recipe => {
+    recipe.ingredients[0].prepCut = { action: 'crush' };
+    return recipe;
+  });
+  assert.deepEqual(await eligibility(app, next), { ...before, version: next.version });
+});
+
 test('a vegetable judgment never carries over to a version that adds shrimp or pork; it is re-judged', async t => {
   const app = await fixture(t);
   const v1 = await save(app, cucumber());

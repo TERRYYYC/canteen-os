@@ -103,7 +103,10 @@ export async function commitSingleFile(
 export async function commitImmutableFiles(
   gh: Repository,
   files: { path: string; bytes: Uint8Array }[],
-  { subject, role, endpoint, techniques=[], beforeWrite, dryRun=false }: { subject: string; role: Role; endpoint: string; techniques?:Technique[]; beforeWrite?:(head:string)=>Promise<void>; dryRun?: boolean },
+  { subject, role, endpoint, techniques=[], beforeWrite, dryRun=false, firstPack }: {
+    subject: string; role: Role; endpoint: string; techniques?: Technique[]; beforeWrite?: (head:string) => Promise<void>; dryRun?: boolean;
+    firstPack?: { dishRef: string; load: () => Promise<Uint8Array | null> };
+  },
 ): Promise<{ commit: string; unchanged: boolean; missing?: number }> {
   if(!files.length)throw fail('invalid_source');
   const unique=new Map<string,{path:string;bytes:Uint8Array;sha:string}>();
@@ -134,6 +137,18 @@ export async function commitImmutableFiles(
       if(appended){const bytes=new TextEncoder().encode(stableSerialize(dictionary));missing.push({path:'data/techniques.json',bytes,sha:await gitBlobSha(bytes)});}
     }
     if(!missing.length)return {commit:head,unchanged:true};
+    // A replaceable display pack is never compared as an immutable dependency. On every ref retry
+    // check that both paths are absent at this same head; never refresh or repair a pack here.
+    let pack: { path: string; bytes: Uint8Array } | undefined;
+    if (!dryRun && firstPack && missing.some(file => file.path === `data/dishes/${firstPack.dishRef}.json`)) {
+      const path = `data/translations/${firstPack.dishRef}.json`;
+      try {
+        if (!(await gh.getFile(path, head))) {
+          const bytes = await firstPack.load();
+          if (bytes) pack = { path, bytes };
+        }
+      } catch { /* An unavailable translation cannot block fixing the original recipe. */ }
+    }
     // Complete identical history can replay. Every new/repair write, including a CAS retry, needs current eligibility,
     // judged against the same head the write is based on.
     await beforeWrite?.(head);
@@ -142,6 +157,11 @@ export async function commitImmutableFiles(
     const entries=[];
     for(const file of missing){
       entries.push({path:file.path,mode:'100644',type:'blob',sha:await gh.createBlob(bytesToBase64(file.bytes),'base64')});
+    }
+    if (pack) {
+      try {
+        entries.push({ path: pack.path, mode: '100644', type: 'blob', sha: await gh.createBlob(bytesToBase64(pack.bytes), 'base64') });
+      } catch { /* The normal translation refresh can add the pack later. */ }
     }
     const base=await gh.getCommit(head);
     const tree=await gh.createTree(base.treeSha,entries);

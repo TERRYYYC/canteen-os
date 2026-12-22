@@ -256,6 +256,11 @@ a.src:hover { text-decoration: underline; }
 .prep-list-qty small{font-size:12px}
 .prep-list-cut{display:flex;align-items:center;gap:6px;font-size:15px}
 .prep-list-cut.missing{color:var(--warn)}
+.frozen-recipe-cut{display:block;min-width:0;overflow-wrap:anywhere;font-weight:600;line-height:1.5;color:var(--accent)}
+.frozen-recipe-cut[data-cut-stage]{color:var(--warn)}
+.menu-component-details>summary.with-recipe-cut{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:4px 10px;overflow-wrap:anywhere}
+.menu-component-details>summary.with-recipe-cut .num{white-space:normal;text-align:right}
+.menu-component-details>summary.with-recipe-cut [data-recipe-cut]{grid-column:1/-1;font-size:13px}
 .prep-list-shape{flex:none;display:inline-flex;width:24px;height:24px}
 .prep-list-shape svg{width:24px;height:24px}
 .prep-list-shape svg path{stroke:var(--qinghua,var(--accent))}

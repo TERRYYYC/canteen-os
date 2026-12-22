@@ -158,20 +158,22 @@ function labelPath(tag: KitchenClassification, lang: Lang, t: Words) {
     : t('食材待辨认', 'Identify ingredient', 'Уточнити продукт');
 }
 
-export function suggestion(tag: KitchenClassification, lang: Lang, t: Words, showQuestion = true): HTMLElement {
-  const owner = tag.defaultOwner;
+export function suggestion(tag: KitchenClassification, lang: Lang, t: Words, showQuestion = true, cut?: Ingredient['prepCut']): HTMLElement {
+  // A broad catalog suggestion must not undo a chef's restriction for this ingredient and revision.
+  const owner = cut?.stage === 'after-cooking' ? 'ask'
+    : cut?.stage === 'chef-only' && tag.defaultOwner === 'helper' ? 'chef' : tag.defaultOwner;
   return h('small', { class: 'kb-kitchen-tag', 'data-kitchen-subcategory': tag.subcategory?.id ?? '', 'data-kitchen-owner': owner },
     h('span', {}, labelPath(tag, lang, t)), h('span', { class: 'kb-kitchen-owner' }, ownerLabel(owner, t)),
     showQuestion && owner === 'ask' && tag.question ? h('span', { class: 'kb-kitchen-question' }, tag.question[lang]) : null);
 }
 
-export function editorSuggestion(row: IngredientLine, lang: Lang, t: Words): HTMLElement {
+export function editorSuggestion(row: IngredientLine, lang: Lang, t: Words, cut?: Ingredient['prepCut']): HTMLElement {
   if (!Object.values(row.name).some(name => name.trim())) return h('span');
   const { original, tag } = classifyLine(row);
   const title = [pick(tag.name, lang), pick(original.amount, lang), pick(original.prep, lang)].filter(Boolean).join(' · ');
   return h('div', { class: 'kb-kitchen-hint' },
     title !== row.name[lang] ? markContent(h('small', {}, title), title, lang) : null,
-    suggestion(tag, lang, t));
+    suggestion(tag, lang, t, true, cut));
 }
 
 /** A translation of the entire phrase belongs with the recorded wording, not beside the count again. */
@@ -230,5 +232,5 @@ export function markIngredient(
   }
   const warning = translationWarning(disputed, t);
   if (warning) node.append(warning);
-  node.append(suggestion(tag, lang, t));
+  node.append(suggestion(tag, lang, t, true, saved.prepCut));
 }

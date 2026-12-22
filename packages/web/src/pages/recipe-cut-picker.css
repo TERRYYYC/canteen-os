@@ -1,0 +1,43 @@
+.recipe-cut-picker {
+  display:grid;gap:8px;min-width:0;font-size:15px;line-height:1.4;
+  color:var(--ink);overflow-wrap:anywhere
+}
+.recipe-cut-picker :is(.rc-controls,.rc-size)[hidden] {display:none}
+.recipe-cut-picker :is(.rc-group,.rc-stages,.rc-controls,.rc-size) {
+  display:flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0
+}
+.recipe-cut-picker .rc-group>span {
+  flex:0 0 100%;margin-top:8px;font-size:13px;font-weight:600;color:var(--muted)
+}
+.recipe-cut-picker button {
+  font:inherit;min-height:44px;min-width:44px;max-width:100%;padding:7px 12px;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:10px;
+  white-space:normal;cursor:pointer
+}
+.recipe-cut-picker [data-cut-common] button {flex:1 0 auto;font-weight:600}
+.recipe-cut-picker [data-cut-common]:lang(zh) button {font-size:17px}
+.recipe-cut-picker button[aria-pressed=true] {
+  background:var(--accent);border-color:var(--accent);color:var(--accent-ink,#fff);font-weight:600
+}
+.recipe-cut-picker button:is(:hover,:focus-visible):enabled {border-color:var(--accent)}
+.recipe-cut-picker summary {cursor:pointer;color:var(--accent);padding:8px 0;min-height:40px;font-weight:600}
+.recipe-cut-picker .rc-controls {gap:8px 14px}
+.recipe-cut-picker .rc-size input {
+  font:inherit;font-size:16px;min-height:44px;width:7.2em;max-width:100%;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px
+}
+.recipe-cut-picker [data-cut-clear] {background:transparent;color:var(--muted);border:0;margin-left:auto}
+.recipe-cut-picker [data-cut-preview] {
+  border-left:3px solid var(--accent);padding:8px 12px;
+  color:var(--ink);background:var(--ok-bg);font-size:16px;font-weight:600;border-radius:0 8px 8px 0
+}
+.recipe-cut-picker .rc-measure {white-space:nowrap}
+.recipe-cut-picker .rc-size input[aria-invalid=true] {border-color:var(--warn)}
+.recipe-cut-picker .rc-error {color:var(--warn)}
+@media(max-width:640px) {
+  .recipe-cut-picker button {padding-inline:9px}
+  .recipe-cut-picker [data-cut-common] {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .recipe-cut-picker [data-cut-common]:lang(zh) {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .recipe-cut-picker [data-cut-common]:lang(zh) button {min-width:0;padding-inline:4px}
+  .recipe-cut-picker .rc-stages button {flex:auto}
+}

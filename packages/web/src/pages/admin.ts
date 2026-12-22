@@ -106,9 +106,10 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
     return;
   }
   // Mac login shortcut. Forward only the validated plan ID, never the credential-bearing URL.
-  if ((rest === 'prep' || rest === 'menu') && ctx.refreshLocalPublication) {
+  const prepSlot = /^prep\/(\d{4}-\d{2}-\d{2}\/(?:breakfast|lunch|dinner))$/.exec(rest);
+  if ((rest === 'prep' || rest === 'menu' || prepSlot) && ctx.refreshLocalPublication) {
     ctx.setReloadCoverage?.('read-only');
-    location.replace(planHref(rest,'',ctx.planId));
+    location.replace(planHref(rest==='menu'?'menu':'prep',prepSlot?.[1]??'',ctx.planId));
     return;
   }
   const target = resolve(rest);

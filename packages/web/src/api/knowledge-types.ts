@@ -1,3 +1,4 @@
+import type { RecipeCut } from '@canteenos/core';
 export type Lang = 'zh' | 'en' | 'uk';
 export type I18n = Partial<Record<Lang, string>>;
 export type Amount = { kind: 'unknown'; raw?: string } | { kind: 'exact'; value: string; unit: string; raw?: string } | { kind: 'to_taste' | 'text'; raw: string };
@@ -16,7 +17,7 @@ export interface RecipeUnknown { kind?: UnknownKind; action?: PrepAheadAction; s
  * Format 3 (ADR-0012 §1): no `amount`; the original (`originalAmount`, `originalQty`) is display only,
  * and only `qty` with its `qtySource` is what the canteen uses.
  */
-export interface Ingredient { id: string; name: I18n; ingredientId?: string; rawText?: string; role?: 'main' | 'seasoning' | 'unspecified'; amount?: Amount; originalAmount?: string; originalQty?: Qty; qty?: Qty; qtySource?: ValueSource; preparation?: I18n; kitchenPrep?: KitchenPrep }
+export interface Ingredient { id: string; name: I18n; ingredientId?: string; rawText?: string; role?: 'main' | 'seasoning' | 'unspecified'; amount?: Amount; originalAmount?: string; originalQty?: Qty; qty?: Qty; qtySource?: ValueSource; preparation?: I18n; kitchenPrep?: KitchenPrep; prepCut?: RecipeCut | null }
 export interface KitchenPrep {techniqueId?:string;timing?:'day-before'|'morning'|'before-service';size?:string;leadTime?:LeadTime;note?:I18n}
 export interface Step { id: string; text: I18n; techniqueId?:string }
 export interface AssetRef { assetId: string; role: 'cover' | 'reference' | 'step'; stepId?: string; clip?: { start: number; end: number } }

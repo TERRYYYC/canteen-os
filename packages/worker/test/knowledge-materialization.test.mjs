@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {PNG_A,PNG_B} from './image-fixtures.mjs';
 import {FakeRepo,makeEnv as baseMakeEnv,bearer,call,WORKER} from './helpers.mjs';
-import {projectTeamMeals,estimateShoppingList} from '../../core/dist/index.js';
+import {projectTeamMeals,estimateShoppingList,prepActions,prepActionHasSize} from '../../core/dist/index.js';
 
 const { recipeMaterializationFiles } = await import('../dist/knowledge-materialization.js');
 const freeze = changed => recipeMaterializationFiles(changed);
@@ -317,4 +318,95 @@ test('a frozen saved version survives menu save and publish as the exact prep an
   const shopping=estimateShoppingList(inputs,selection,'2026-10-19T09:00:00Z');
   assert.equal(shopping.budgetStatus,'incomplete');
   assert.equal(shopping.items.find(item=>item.ingredientRef===meat.ingredientRef).status,'unavailable');
+});
+
+test('prepCut actions and size rules agree in the independent KB, worker and core', () => {
+  const contract = new URL('../../../services/knowledge-base/contracts/import-batch.schema.json', import.meta.url);
+  const cut = JSON.parse(readFileSync(contract, 'utf8')).$defs.prepCut;
+  assert.deepEqual(cut.properties.action.enum, prepActions);
+  assert.deepEqual(new Set(cut.if.properties.action.enum), new Set(prepActions.filter(action => !prepActionHasSize(action))));
+  const valid = prepCut => validateEntity('dish', { schemaVersion: '3', name: { zh: '工程' },
+    components: [{ ingredientRef: 'onion', prepCut }] }).valid;
+  for (const action of prepActions) {
+    assert.equal(valid({ action }), true, action);
+    assert.equal(valid({ action, sizeMm: 1.001 }), prepActionHasSize(action), action);
+  }
+  assert.equal(valid({ action: 'slice', sizeMm: 1.2345 }), false);
+});
+
+test('prepCut is frozen by recipe row, with no anonymous rebinding or alteration of original preparation', async () => {
+  const readDish = result => JSON.parse(result.files.find(file => file.path === 'data/dishes/' + result.dishRef + '.json').text);
+  for (const format of [undefined, '2', '3']) {
+    const changed = structuredClone(detail);
+    if (format) changed.recipe.recipeFormatVersion = format;
+    const rows = changed.recipe.ingredients;
+    rows[1].name = rows[0].name;
+    rows[0].preparation = { zh: '原方处理' };
+    if (format) rows[0].kitchenPrep = { note: { zh: '保留旧说明' }, size: '原有尺寸' };
+    if (format === '3') for (const row of rows) { row.originalAmount = row.amount.raw; delete row.amount; }
+    const baseline = await freeze(changed);
+    rows[0].prepCut = { action: 'diagonal-slice', sizeMm: 1.001 };
+    rows[1].prepCut = { action: 'chop', stage: 'after-cooking' };
+    const fixed = await freeze(changed);
+    assert.notEqual(fixed.snapshotHash, baseline.snapshotHash);
+    const dish = readDish(fixed);
+    assert.equal(validateEntity('dish', dish).valid, true);
+    assert.deepEqual(dish.components, readDish(baseline).components.map((row, i) =>
+      rows[i].prepCut ? { ...row, prepCut: rows[i].prepCut } : row));
+    assert.deepEqual(fixed.files.filter(file => file.path.startsWith('data/ingredients/')),
+      baseline.files.filter(file => file.path.startsWith('data/ingredients/')));
+    assert.deepEqual(await freeze(changed), fixed);
+  }
+});
+
+test('an invalid recipe cut cannot become a published instruction or be silently dropped', async () => {
+  const repo = new FakeRepo();
+  repo.commit({ 'README.md': 'base' });
+  const changed = structuredClone(detail);
+  const { env } = makeEnv(repo, { KNOWLEDGE_BASE_URL: 'http://127.0.0.1:4390',
+    __knowledgeFetch: async () => Response.json(changed) });
+  for (const invalid of [null, { action: 'cook' }, { action: 'rings', private: 'PRIVATE' },
+    { action: 'crush', sizeMm: 3 }, { action: 'slice', sizeMm: 0.1234 }, { action: 'slice', stage: 'raw' }]) {
+    changed.recipe.ingredients[0].prepCut = invalid;
+    const response = await call(worker, env, 'POST', '/knowledge-materializations/recipes/' + recipeId,
+      { headers: bearer('chef'), body: { recipeVersion: 1 } });
+    assert.equal(response.body.errors?.[0].code, 'invalid_source', response.text);
+    assert.doesNotMatch(response.text, /PRIVATE/);
+    assert.equal(repo.writeCalls().length, 0);
+  }
+  changed.recipe.ingredients[0].prepCut = { action: 'slice' };
+  changed.recipe.ingredients[1].id = changed.recipe.ingredients[0].id;
+  const duplicate = await call(worker, env, 'POST', '/knowledge-materializations/recipes/' + recipeId,
+    { headers: bearer('chef'), body: { recipeVersion: 1 } });
+  assert.equal(duplicate.body.errors?.[0].code, 'invalid_source');
+  assert.equal(repo.writeCalls().length, 0);
+});
+
+test('new cuts are frozen under the new version only and old bytes remain replayable', async () => {
+  const repo = new FakeRepo();
+  repo.commit({ 'README.md': 'base' });
+  const next = structuredClone(detail);
+  next.version = 2;
+  next.recipe.ingredients[0].prepCut = { action: 'score', stage: 'chef-only' };
+  const { env } = makeEnv(repo, { KNOWLEDGE_BASE_URL: 'http://127.0.0.1:4390',
+    __knowledgeFetch: async url => Response.json(String(url).includes('/revisions/2') ? next : detail) });
+  const pin = async version => {
+    const response = await call(worker, env, 'POST', '/knowledge-materializations/recipes/' + recipeId,
+      { headers: bearer('admin'), body: { recipeVersion: version } });
+    assert.equal(response.status, 200, response.text);
+    return response.body;
+  };
+  const old = await pin(1);
+  const oldPath = 'data/dishes/' + old.dishRef + '.json';
+  const bytes = repo.fileText(oldPath);
+  assert.doesNotMatch(bytes, /prepCut/);
+  const newer = await pin(2);
+  const dish = JSON.parse(repo.fileText('data/dishes/' + newer.dishRef + '.json'));
+  assert.deepEqual(dish.components[0].prepCut, next.recipe.ingredients[0].prepCut);
+  assert.equal(dish.components[0].knowledgeIngredientId, ingredientId);
+  assert.notEqual(old.dishRef, newer.dishRef);
+  const head = repo.head;
+  for (const version of [1, 2]) assert.equal((await pin(version)).unchanged, true);
+  assert.equal(repo.head, head);
+  assert.equal(repo.fileText(oldPath), bytes);
 });

@@ -105,6 +105,15 @@ for f in json.load(sys.stdin):
     out.append({'valid':not m.errors,'errors':list(m.errors)})
 print(json.dumps(out))`;
   const inputs = cases.map(([file]) => ({kind: kindOf(file), value: read(file)}));
+  for(const [prepCut,expected] of [[{action:'segments',sizeMm:1.001},true],[{action:'slice',sizeMm:2.4444},false],
+    [{action:'grate',sizeMm:1},false],[{action:'whole'},true]]){
+    cases.push(['dish cut '+JSON.stringify(prepCut),expected],['helper cut '+JSON.stringify(prepCut),expected]);
+    inputs.push({kind:'dish',value:{schemaVersion:'3',name:{zh:'例'},status:'active',steps:[{text:{zh:'备料'}}],
+      components:[{ingredientRef:'onion',prepCut}]}});
+    inputs.push({kind:'prep-board',value:{prepVersion:'1',planId:'week',planBlobSha:'a'.repeat(40),rows:[
+      {dishBlobSha:'b'.repeat(40),ingredientBlobSha:'c'.repeat(40),task:{owner:'helper',mealIndex:0,componentIndex:0,dishRef:'soup',
+        ingredientRef:'onion',quantity:{unit:'g',value:5},timing:'morning',...prepCut}}]}});
+  }
   const python = JSON.parse(execFileSync('python3', ['-c', py, ROOT], {encoding: 'utf8',
     input: JSON.stringify(inputs.map(({kind, value}) => ({schema: schemaFor(kind, value), value})))}));
   cases.forEach(([file, expected], i) => {

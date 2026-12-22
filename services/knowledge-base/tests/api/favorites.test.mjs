@@ -188,6 +188,11 @@ test('review saves one evidence-linked KB recipe version and cannot approve card
     sourceUrl: video.url, text: '蜜汁叉烧。1 公斤肉，加盐，腌肉。', segments: [{ kind: 'post_text', locator: '正文', text: '蜜汁叉烧。1 公斤肉，加盐，腌肉。' }],
   } });
   assert.equal(ready.statusCode, 201, ready.body);
+  const unauthorized = proposal(ready.json().id);
+  unauthorized.recipe.ingredients[0].prepCut = { action: 'slice' };
+  const injected = await request(app, 'POST', `/favorites/items/${video.id}/candidates`, unauthorized);
+  assert.equal(injected.statusCode, 400, injected.body);
+  assert.equal(injected.json().error.code, 'INVALID_CANDIDATE');
   const candidate = await request(app, 'POST', `/favorites/items/${video.id}/candidates`, proposal(ready.json().id));
   assert.equal(candidate.statusCode, 201, candidate.body);
   const approved = await request(app, 'POST', `/favorites/candidates/${candidate.json().id}/review`, { decision: 'approve', reviewer: '师傅', note: '已对照原帖' });

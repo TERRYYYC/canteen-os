@@ -3,7 +3,7 @@ feature_ids: [knowledge-base]
 topics: [api, sqlite, compatibility]
 doc_kind: api-contract
 created: 2026-09-19
-updated: 2026-10-19
+updated: 2026-12-22
 ---
 
 > 本合同描述当前服务的接口及兼容字段；产品侧来源确认和厨房核定在 app 外进行（[ADR-0011](../../../docs/adr/0011-recipe-review-outside-app.md)）。
@@ -22,7 +22,7 @@ updated: 2026-10-19
 
 002知识管理增量合同见 [LEGACY-INTEGRATION.md](LEGACY-INTEGRATION.md)。新增GET `/ingredients`、`/techniques`、`/recipes/:id/legacy`；detail/history增加可选顶层 `legacy`，媒体可选rights/sha256/external。recipe写入body保持下列M1合同。
 
-Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/description是{zh?,en?,uk?}，至少一种非空。数组ingredients/steps/sources/assets及tags省略时归空；baseServings省略时未知。完整PUT未带的可选字段清空。JSON Schema 2020-12用Ajv2020；同名允许、ID服务端UUID。
+Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/description是{zh?,en?,uk?}，至少一种非空。数组ingredients/steps/sources/assets及tags省略时归空；baseServings省略时未知。完整 PUT 未带的可选字段清空，已有的 `unknowns` 和保留行上的 `prepCut` 需要明确清除。JSON Schema 2020-12用Ajv2020；同名允许、ID服务端UUID。
 
 ## 返回格式
 
@@ -49,6 +49,18 @@ Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/descr
 - 同批配料/步骤ID重复要拒绝。前端用crypto.randomUUID为新增配料和步骤生成稳定ID。数字量value为十进制字符串，禁止转JS Number再存。
 - 步骤素材role=step必须stepId，其他role没有stepId；clip仅适用于video且end>start。保留配料原文，source与asset必须存在且文件已ready。
 - 调整顺序需SQLite可行的两阶段序号更新或一次有序替换，并正确处理被删除步骤的素材关系，不破坏其他菜谱。
+
+## 菜谱行切法
+
+格式 1（不带版本号）、2、3 均可在 `recipe.ingredients[]` 上保存可选的 `prepCut`。切法属于这份菜谱里的食材行 ID。同一食材在不同菜里或同一道菜里出现两次，可以分别保存不同的切法。排序不改变对应关系。旧行没有这个字段时保持原样。
+
+- `action` 必填，取值见 [prepCut 合同](../contracts/import-batch.schema.json) 和 [分工工法表](../../../schemas/prep-board.schema.json)。例如 `{"action":"slice","sizeMm":2}` 表示切成 2 毫米厚的片。
+- `sizeMm` 可选，范围为 0.1 至 1000 毫米，数值最多三位小数。整用、拍碎等不适用尺寸的工法不能填写。
+- `stage` 可省略，表示可按一般备料规则判断。熟后再切用 `after-cooking`，只由主厨处理用 `chef-only`。这两种都不能派给帮厨。切法本身不产生分工、用量或备料时间。
+- 厨师或管理员通过 Worker 保存。完整 PUT 保留同一行时须带回已有切法或发送 `prepCut: null` 清除，漏传返回 409 `PREP_CUT_REQUIRED` 和 `details.rowId`。清除指令计入幂等校验，快照中去掉整个字段。删除食材行会一并删除该行切法，历史版本仍保留。POST 不接受空值。收藏候选不能指定切法。
+- 本机采购编辑看不到这个字段。Worker 根据 `If-Match` 指向的不可变版本和行 ID 恢复切法，拒绝显式写入、删除该行、更改行名或替换标准食材。后台客户端只能原样保留已有切法。厨房目录按原规则归类和绑定。
+
+切法随菜谱修订文档保存，无需迁移旧数据。仅修改切法不改变原文、`kitchenPrep`、标准食材、用途、数量、菜品分类和英乌附译的匹配依据。固定时复制到该版本的 `components[].prepCut`。后续修改不会回写已固定的菜、已安排的任务或已发布的内容。
 
 ## 前端流程
 
@@ -168,6 +180,7 @@ Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/descr
 | `unknowns[].kind` / `action` | `unknowns[].kind` / `action` | 原样 |
 | `unknowns[].stepId` / `ingredientRowId` | `stepIndex` / `componentIndex` | 行 ID 换成数组位置 |
 | `unknowns[].text` | 无 | 不发布（ADR-0010） |
+| `ingredients[].prepCut` | `components[].prepCut` | 按该版食材行原样固定，格式 1、2、3 均适用 |
 | 标准食材 `yieldSource` / `pcsToGramSource` | ingredient-v3 同名字段 | `by` 写 `"chef"` |
 
 注意：

@@ -123,9 +123,12 @@ test('a saved dish stays 未分类 until a batch writes its roles; bindings wait
 
 test('two dishes with one identity stay apart until adopted, then share one record; chicken parts never merge', async t => {
   const f = await fixture(t);
-  const beef = await saved(f.app, beefDish());
+  const beefRecipe = beefDish(), chickenRecipe = chickenDish();
+  beefRecipe.ingredients[2].prepCut = { action: 'crush', stage: 'chef-only' };
+  chickenRecipe.ingredients[4].prepCut = { action: 'fine-shred', sizeMm: 1.5 };
+  const beef = await saved(f.app, beefRecipe);
   await ok(await call(f.app, 'POST', '/kitchen/batches', beefBatch(beef)), 201);
-  const chicken = await saved(f.app, chickenDish());
+  const chicken = await saved(f.app, chickenRecipe);
   const r = chicken.recipe;
   const receipt = await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(chicken, { dish: dish(r, 'main', 'meat'), rows: [
     rowResult(r, '鸡胸', 'main', identified('poultry', '鸡', '鸡胸肉', { part: '鸡胸' })),
@@ -150,6 +153,8 @@ test('two dishes with one identity stay apart until adopted, then share one reco
   assert.equal(ids['白胡椒粉'].ingredientId, beefRows['白胡椒粉'].ingredientId, 'shared seasoning is one record');
   assert.equal(ids['姜丝'].ingredientId, beefRows['生姜'].ingredientId, 'synonym bound to the same ginger');
   assert.deepEqual([ids['姜丝'].role, beefRows['生姜'].role], ['main', 'seasoning'], 'ginger keeps its own role in each dish');
+  assert.deepEqual(ids['姜丝'].prepCut, chickenRecipe.ingredients[4].prepCut);
+  assert.deepEqual(beefRows['生姜'].prepCut, beefRecipe.ingredients[2].prepCut);
   assert.ok(ids['鸡胸'].ingredientId && ids['带骨鸡腿'].ingredientId && ids['鸡胸'].ingredientId !== ids['带骨鸡腿'].ingredientId);
   assert.equal(ids['鸡肉'].ingredientId, undefined, 'part-unknown chicken keeps its row identity');
   assert.deepEqual((await ok(await call(f.app, 'GET', `/ingredients/${ids['姜丝'].ingredientId}`))).ingredient.aliases, ['姜丝']);
@@ -158,10 +163,11 @@ test('two dishes with one identity stay apart until adopted, then share one reco
   assert.ok(registry.items.every(item => item.identity.key === identityKey(item.identity.attributes)));
 
   // An adopted rule binds later rows by itself; a different identity claiming its name is a conflict, not a merge.
-  const later = await saved(f.app, { title: { zh: '工程夹具·胡椒汤' }, ingredients: [row('白胡椒粉')], steps: [{ id: randomUUID(), text: { zh: '煮汤' } }] });
+  const later = await saved(f.app, { title: { zh: '工程夹具·胡椒汤' }, ingredients: [row('白胡椒粉', { prepCut: { action: 'whole', stage: 'chef-only' } })], steps: [{ id: randomUUID(), text: { zh: '煮汤' } }] });
   const reused = await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(later, { rows: [
     rowResult(later.recipe, '白胡椒粉', 'seasoning', identified('spice', '白胡椒', '白胡椒粉', { form: '粉' })) ] })])), 201);
   assert.deepEqual([reused.items[0].rows[0].binding, reused.items[0].rows[0].ingredientId], ['bound', ids['白胡椒粉'].ingredientId]);
+  assert.deepEqual((await ok(await call(f.app, 'GET', `/recipes/${later.id}`))).recipe.ingredients[0].prepCut, later.recipe.ingredients[0].prepCut);
   const third = await saved(f.app, { title: { zh: '工程夹具·姜粉饮' }, ingredients: [row('姜粉')], steps: [{ id: randomUUID(), text: { zh: '冲饮' } }] });
   const clash = await ok(await call(f.app, 'POST', '/kitchen/batches', batch([recipeItem(third, { rows: [
     rowResult(third.recipe, '姜粉', 'main', identified('spice', '姜', '生姜', { form: '粉' })) ] })])), 201);

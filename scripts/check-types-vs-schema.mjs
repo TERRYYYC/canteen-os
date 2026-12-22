@@ -87,6 +87,8 @@ export const MAPPING = [
   { schema: "menu-plan-v3.schema.json#/properties/meals/items", ts: "MenuPlanMealV3" },
   { schema: "dish-v3.schema.json#", ts: "DishV3" },
   { schema: "dish-v3.schema.json#/properties/components/items", ts: "DishComponentV3" },
+  { schema: "dish-v3.schema.json#/$defs/RecipeCut", ts: "RecipeCut" },
+  { schema: "dish-v3.schema.json#/$defs/RecipeCut/properties/stage", ts: "RecipeCutStage" },
   { schema: "dish-v3.schema.json#/properties/components/items/properties/prep", ts: "DishPrepV3" },
   { schema: "dish-v3.schema.json#/properties/components/items/properties/prep/properties/timing", ts: "PrepTiming" },
   { schema: "dish-v3.schema.json#/properties/components/items/properties/role", ts: "DishComponentV3.role" },

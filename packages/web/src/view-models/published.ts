@@ -24,6 +24,7 @@ export interface PublishedTeamPlan {
   readonly [planBrand]:true;readonly kind:'published';readonly target:'team-meals';readonly planId:string;
   readonly sourceRevision:string;readonly builtAt:string;readonly projection:TeamMealsProjection;
   readonly estimates:ShoppingEstimate;readonly issues:readonly PublishedIssue[];
+  readonly prepSuspended?:true;
 }
 export type PublishedAsset={kind:'available';sourceRevision:string;source:ImageRef;bytes:Blob}
   |{kind:'external-unpinned';sourceRevision:string;source:ImageRef}|{kind:'not-recorded'};
@@ -138,14 +139,27 @@ export function createPublishedData(options:{baseUrl:string;fetch?:typeof fetch;
   }
   async function probePublication():Promise<Publication> {return manifest(await json('build.json','manifest',`probe-${Date.now()}-${reader}-${++probeSequence}`));}
   function requirePublication(p:Publication){if(!p||publications.get(p)!==generation)error('publication_changed','manifest','build.json');}
-  function validateProjection(raw:unknown,publication:TeamPublication,planId:string,tag:string):{view:PublishedTeamPlan;bindings:Map<string,AssetBinding>} {
+  function validateProjection(raw:unknown,publication:TeamPublication,planId:string,tag:string):{view:PublishedTeamPlan;bindings:Map<string,AssetBinding>;hasRecipeCuts:boolean} {
     const path=`team-meals/${planId}.json`,fail=(code='invalid_data'):never=>{throw new PublishedDataError(code,'projection',url(path,tag),null,publication.manifest.commit);};
     if(!record(raw))return fail();if(raw.sourceRevision!==publication.manifest.commit)return fail('revision_mismatch');
     if(raw.projectionVersion!=='1')return fail('unsupported_version');
     if(!record(raw.menuPlans)||Object.keys(raw.menuPlans).length!==1||!own(raw.menuPlans,planId)||!record(raw.menuPlans[planId])||!Array.isArray(raw.menuPlans[planId].meals)||
       !record(raw.dishes)||!record(raw.ingredients)||!Array.isArray(raw.techniques)||!Array.isArray(raw.selection)||!record(raw.collection)||!record(raw.estimates)||!Array.isArray(raw.assets)||!Array.isArray(raw.issues))return fail();
     if(!raw.selection.every((s:any)=>record(s)&&s.menuPlanRef===planId&&typeof s.date==='string'&&['breakfast','lunch','dinner'].includes(s.mealType)))return fail();
-    for(const [key,d] of Object.entries(raw.dishes))if(!id(key)||!record(d)||!record(d.name)||(d.components!==undefined&&(!Array.isArray(d.components)||!d.components.every((c:any)=>record(c)&&id(c.ingredientRef)&&(c.prep===undefined||record(c.prep)))))||(d.steps!==undefined&&(!Array.isArray(d.steps)||!d.steps.every(record)))||!unknownsShape(d.unknowns))return fail();
+    let hasRecipeCuts=false;
+    for(const [key,d] of Object.entries(raw.dishes)) {
+      if(!id(key)||!record(d)||!record(d.name)||own(d,'prepCut')||(d.steps!==undefined&&(!Array.isArray(d.steps)||!d.steps.every(record)))||!unknownsShape(d.unknowns))return fail();
+      // A recipe default belongs to one v3 component, independently of any legacy technique or helper board.
+      if(d.components===undefined)continue;
+      if(!Array.isArray(d.components))return fail();
+      for(const c of d.components) {
+        if(!record(c)||!id(c.ingredientRef)||(c.prep!==undefined&&(!record(c.prep)||own(c.prep,'prepCut'))))return fail();
+        if(own(c,'prepCut')) {
+          if(d.schemaVersion!=='3')return fail();
+          hasRecipeCuts=true;
+        }
+      }
+    }
     // Only explicit v3 snapshots permit unknown units; older publications retain their string guard.
     for(const [key,i] of Object.entries(raw.ingredients))if(!id(key)||!record(i)||!record(i.name)||
       (i.schemaVersion==='3' ? i.baseUnit!==undefined&&i.baseUnit!=='g'&&i.baseUnit!=='ml'&&i.baseUnit!=='pcs' : typeof i.baseUnit!=='string'))return fail();
@@ -183,7 +197,7 @@ export function createPublishedData(options:{baseUrl:string;fetch?:typeof fetch;
     if(record(translations))for(const [ref,pack] of Object.entries(translations))if(own(projection.dishes,ref)&&isTranslationPack(pack)&&pack.dishRef===ref)packs[ref]=pack;
     const view:PublishedTeamPlan=frozen({[planBrand]:true,kind:'published',target:'team-meals',planId,sourceRevision:raw.sourceRevision,builtAt:publication.manifest.builtAt,
       projection:localizeProjection(projection as TeamMealsProjection,packs),estimates:estimates as ShoppingEstimate,issues:raw.issues});
-    return {view,bindings};
+    return {view,bindings,hasRecipeCuts};
   }
   async function loadPublishedTeamPlan(publication:TeamPublication,planId:string):Promise<PublishedTeamPlan> {
     requirePublication(publication);if(publication.kind!=='team-meals')error('unsupported_target','projection','build.json');
@@ -217,10 +231,18 @@ export function createPublishedData(options:{baseUrl:string;fetch?:typeof fetch;
         guard(g,'projection',path);
         validated=validateProjection(repinned,publication,planId,pinned);
       }
-      const {view,bindings}=validated;
-      if (own(view.projection,'prepTasks')) {
-        const {validHelperSheet}=await import('./published-prep');
-        if(!validHelperSheet(view.projection,planId))throw new PublishedDataError('invalid_data','projection',url(path,requestTag),null,pinned);
+      const {bindings,hasRecipeCuts}=validated;
+      let {view}=validated;
+      if (hasRecipeCuts || own(view.projection,'prepTasks')) {
+        const {publishedPrepStatus}=await import('./published-prep');
+        const status=publishedPrepStatus(view.projection,planId);
+        if(status==='invalid'||(status==='suspended'&&hasRecipeCuts))
+          throw new PublishedDataError('invalid_data','projection',url(path,requestTag),null,pinned);
+        if(status==='suspended'){
+          // This old publication is readable, but never hand out its outdated helper sheet.
+          const {prepTasks:_,...projection}=view.projection;
+          view=frozen({...view,projection,prepSuspended:true as const});
+        }
       }
       guard(g,'projection',path);plans.set(view,{generation:g,bindings});return view;
     }),publication.manifest.commit);

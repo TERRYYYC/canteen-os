@@ -1,4 +1,6 @@
-import { type kitchenCandidate, prepAddress, prepActionsFor, prepUnits, prepTimings, prepActionHasSize, isPrepTask,
+import { prepNumber } from './prep-number';
+import type { RecipeCutRef } from '../api/recipe-cuts';
+import { type kitchenCandidate, prepAddress, prepUnits, prepTimings, prepActionHasSize, isPrepTask,
   type PrepTask, type PrepOwner, type PrepAction, type PrepTiming, type PrepUnit, type PrepForm } from '@canteenos/core';
 import { h } from '../dom';
 import type { Lang } from '../i18n';
@@ -6,8 +8,30 @@ import { word, recordValue } from './record-display';
 import { unitName } from './quantity-text';
 import { actionText, formText, sizeLabel, handoffText } from './prep-handoff';
 import { registerAuxiliaryEdits } from '../view-models/reload-safety';
+import { beforeRouteChange, parseHash } from '../router';
+
+/** A hash-only Back never fires beforeunload. Run before the router can unmount a dirty dialog. */
+export function guardPrepDraft(dirty:()=>boolean,busy:()=>boolean,question:string) {
+  const canLeave=()=>!busy()&&(!dirty()||window.confirm(question));
+  const beforeUnload=(e:BeforeUnloadEvent)=>{if(dirty()||busy()){e.preventDefault();e.returnValue=''}};
+  const unguard=beforeRouteChange(e=>{
+    if(!dirty()&&!busy())return true;
+    const previous=new URL(e.oldURL),next=parseHash(new URL(e.newURL).hash);
+    if(previous.origin!==window.location.origin||parseHash(previous.hash)?.page!=='prep'||
+      (next?.page==='admin'&&next.rest.startsWith('t/'))||canLeave())return true;
+    // Back has already moved. Restore only the public prep route without another hashchange.
+    window.history.pushState(null,'',previous.hash);
+    return false;
+  });
+  window.addEventListener('beforeunload',beforeUnload);
+  return {canLeave,dispose(){
+    window.removeEventListener('beforeunload',beforeUnload);
+    unguard();
+  }};
+}
 
 export interface CutRow {
+  recipe?:RecipeCutRef;
   address: Pick<PrepTask,'mealIndex'|'componentIndex'|'dishRef'|'ingredientRef'>;
   dish:string;
   name:string;
@@ -36,18 +60,6 @@ export function selector(pairs:readonly (readonly [string,string])[],label:strin
 const field=(label:string,el:HTMLElement)=>h('label',{class:'kp-field'},h('span',{},label),el);
 let nextDialog=0;
 
-/** Validate whole groups before removing separators. A comma can also come from a decimal keyboard. */
-function prepNumber(raw:string,lang:Lang):number|'ambiguous' {
-  const text=raw.trim();
-  if(text.length>16)return NaN;
-  if(lang!=='uk'&&/^0*[1-9]\d{0,2},\d{3}$/.test(text))return 'ambiguous';
-  if(lang!=='uk'&&/^[1-9]\d{0,2}(?:,\d{3}){1,2}(?:\.\d{1,3})?$/.test(text))return Number(text.replaceAll(',',''));
-  if(lang==='uk'&&/^[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,2}(?:[.,]\d{1,3})?$/.test(text)){
-    return Number(text.replace(/[ \u00a0\u202f]/g,'').replace(',','.'));
-  }
-  return /^(?:\d+(?:[.,]\d{0,3})?|[.,]\d{1,3})$/.test(text)?Number(text.replace(',','.')):NaN;
-}
-
 /** One edit is explicit. Closing or discarding it never writes the suggestion as an assignment. */
 export function editCut(parent:HTMLElement, opts:DialogOptions):()=>void {
   const {row,existing,lang,stale}=opts;
@@ -69,7 +81,7 @@ export function editCut(parent:HTMLElement, opts:DialogOptions):()=>void {
     placeholder:w('填写本餐量','Enter amount','Укажіть кількість')});
   amount.value=existing?.quantity?String(existing.quantity.value):'';
   const unit=selector(prepUnits.map(x=>[x,unitName(x,lang)]),w('单位','Unit','Одиниця'),existing?.quantity?.unit??'g','data-cut-unit');
-  const action=selector([['',w('请选择切法','Choose a cut','Виберіть спосіб')],...prepActionsFor(classification.group?.id).map(a=>[a,actionText(a,lang)] as const)],
+  const action=selector([['',w('请选择切法','Choose a cut','Виберіть спосіб')],...row.suggestion.allowed.map(a=>[a,actionText(a,lang)] as const)],
     w('切配动作','Prep action','Як підготувати'),existing?.action??cut??'','data-cut-action');
   const timing=selector([['',w('选择时机','Choose when','Виберіть час')],...prepTimings.map(t=>[t,recordValue(t,lang)!] as const)],
     w('什么时候备','When','Коли підготувати'),existing?.timing??row.timing??'','data-cut-timing');
@@ -78,7 +90,10 @@ export function editCut(parent:HTMLElement, opts:DialogOptions):()=>void {
     w('食材状态','Ingredient form','Стан продукту'),existing?.form??'','data-cut-form');
   const size=h('input',{inputmode:'decimal',autocomplete:'off','data-cut-size':'',
     placeholder:w('如有要求请填','If specified','За потреби')});
-  size.value=existing?.sizeMm?String(existing.sizeMm):'';
+  // Never merge a chef's per-meal choice with the size of a different default.
+  const initialSize=existing?.owner==='helper' ? existing.sizeMm : cut ? row.suggestion.recipeCut?.sizeMm : undefined;
+  size.value=initialSize ? String(initialSize).replace('.',lang==='uk'?',':'.') : '';
+  action.addEventListener('change',()=>{size.value='';sync()});
   const sizeWrap=field('',size);
   const controls=h('div',{class:'kp-fields'},
     h('div',{class:'kp-pair'},field(w('本餐量','Amount for this meal','На цей прийом їжі'),amount),field(w('单位','Unit','Одиниця'),unit)),
@@ -113,18 +128,14 @@ export function editCut(parent:HTMLElement, opts:DialogOptions):()=>void {
   const dirtyChange=()=>{dirty=true;generation++;sync()};
   editor.addEventListener('input',dirtyChange);
   editor.addEventListener('change',dirtyChange);
-  const beforeUnload=(e:BeforeUnloadEvent)=>{if(dirty||busy){e.preventDefault();e.returnValue=''}};
-  window.addEventListener('beforeunload',beforeUnload);
+  const navigation=guardPrepDraft(()=>dirty,()=>busy,w('放弃本次修改？','Discard these changes?','Скасувати зміни?'));
   const dismiss=()=>{
     if(disposed)return;
     disposed=true;dirty=false;generation++;guard.dispose();
-    window.removeEventListener('beforeunload',beforeUnload);
+    navigation.dispose();
     if(dialog.open)dialog.close();dialog.remove();
   };
-  const cancel=()=>{
-    if(busy)return;
-    if(!dirty||window.confirm(w('放弃本次修改？','Discard these changes?','Скасувати зміни?')))dismiss();
-  };
+  const cancel=()=>{if(navigation.canLeave())dismiss()};
   close.onclick=cancel;
   dialog.addEventListener('cancel',e=>{e.preventDefault();cancel()});
   review.onclick=()=>{if(!busy){dismiss();opts.reload()}};

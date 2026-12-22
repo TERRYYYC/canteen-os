@@ -36,6 +36,30 @@ test('guest reader rejects mismatched, private and incomplete helper rows before
    await assert.rejects(load(api),{code:'invalid_data'});
  }
 });
+test('a once valid assignment blocked by new post-cooking rules suspends tasks only, never the menu',async()=>{
+ const raw=copy(cases.normal.projection);
+ const dishRef=raw.menuPlans['week-41'].meals[0].dishRef,ingredientRef='tomato';
+ raw.dishes[dishRef].components[0]={ingredientRef,originalPreparation:{zh:'焯软后卷起剪段'}};
+ raw.prepTasks=[{mealIndex:0,componentIndex:0,dishRef,ingredientRef,owner:'helper',action:'segments',quantity:{unit:'g',value:200},timing:'morning'}];
+ const get=()=>load(setup('normal',url=>url.pathname.includes('/team-meals/')?json(raw):undefined).api);
+ const view=await get();
+ assert.equal(view.prepSuspended,true);
+ assert.equal(view.projection.prepTasks,undefined);
+ assert(Object.isFrozen(view)&&Object.isFrozen(view.projection));
+ assert.equal(raw.prepTasks.length,1);
+ assert.equal(view.projection.dishes[dishRef].components[0].originalPreparation.zh,'焯软后卷起剪段');
+ raw.prepTasks.push({...raw.prepTasks[0],componentIndex:500});
+ await assert.rejects(get(),{code:'invalid_data'});
+ raw.prepTasks.pop();
+ raw.prepTasks[0].action='diagonal-segments';
+ await assert.rejects(get(),{code:'invalid_data'});
+ raw.prepTasks[0].action='segments';
+ raw.prepTasks[0].componentIndex=300;
+ await assert.rejects(get(),{code:'invalid_data'});
+ raw.prepTasks[0].componentIndex=0;
+ raw.dishes[dishRef].components[0].originalPreparation={zh:'焯软后切段'};
+ await assert.rejects(get(),{code:'invalid_data'});
+});
 test('adding a same-version display translation cannot invalidate a saved task and its whole menu',async()=>{
  const raw=copy(cases.normal.projection);
  const recipeId='12345678-1234-1234-1234-123456789012',recipeVersion=1,snapshotHash='a'.repeat(64);

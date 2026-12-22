@@ -29,7 +29,8 @@ export function renderMenuRecipe(el:HTMLElement,source:FrozenMealSource,options:
       }
       if(node.getAttribute('data-component-index')!==null){
         const parts=Array.from(node.children),title=parts.find(n=>n.tagName==='H4'),quantity=parts.find(n=>n.getAttribute('data-original-quantity')!==null);
-        const summary=h('summary',{},move(title),move(quantity));
+        const cut=parts.find(n=>n.getAttribute('data-recipe-cut')!==null);
+        const summary=h('summary',{class:cut?'with-recipe-cut':null},move(title),move(quantity),move(cut));
         const details=h('details',{class:'menu-component-details'},summary,h('div',{},...Array.from(node.children).map(n=>move(n)!)));
         node.replaceChildren(details);ingredients.append(move(node)!);continue;
       }

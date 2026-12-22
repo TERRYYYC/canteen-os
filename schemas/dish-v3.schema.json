@@ -37,6 +37,10 @@
             "$ref": "common.schema.json#/$defs/ValueSource",
             "description": "qty 的出处：师傅实称、师傅指定，或按师傅规则（ADR-0012 第 3 条）。份数为 1 的菜，每个有数的 qty 都必须有它"
           },
+          "prepCut": {
+            "$ref": "#/$defs/RecipeCut",
+            "description": "主厨为本菜这一行选定的默认刀工，不含本餐量、时间或分工"
+          },
           "prep": {
             "type": "object",
             "description": "该配料在本菜中的备菜规格（备料单「能教」关卡的依据）",
@@ -289,6 +293,18 @@
   ],
   "additionalProperties": false,
   "$defs": {
+    "RecipeCut": {
+      "type": "object",
+      "properties": {
+        "action": { "$ref": "prep-board.schema.json#/$defs/PrepAction" },
+        "sizeMm": { "type": "number", "minimum": 0.1, "maximum": 1000 },
+        "stage": { "enum": ["after-cooking", "chef-only"] }
+      },
+      "required": ["action"],
+      "additionalProperties": false,
+      "if": { "properties": { "action": { "enum": ["whole","wash-whole","peel-whole","split","split-deseed","slit","mince","score","crush","chop","paste","grate","butterfly","split-lengthwise","tear"] } } },
+      "then": { "properties": { "sizeMm": false } }
+    },
     "LeadTime": {
       "type": "object",
       "description": "提前时长：数值加单位。min=分钟，h=小时，d=天",

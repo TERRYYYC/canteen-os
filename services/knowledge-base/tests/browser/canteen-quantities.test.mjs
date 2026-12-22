@@ -31,9 +31,96 @@ async function editor(t) {
     assert(response.ok, JSON.stringify(body));
     return body;
   };
-  const create = recipe => api('/recipes', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-KB-Client': 'agent', 'Idempotency-Key': randomUUID() }, body: JSON.stringify(recipe) });
+  const create = (recipe, client = 'agent') => api('/recipes', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-KB-Client': client, 'Idempotency-Key': randomUUID() }, body: JSON.stringify(recipe) });
   return { base, api, create, browser };
 }
+
+test('standalone editor blocks inherited cuts on renamed rows and preserves them through new translations and reordering', { timeout: 30000 }, async t => {
+  const { base, api, create, browser } = await editor(t);
+  const onion = { id: randomUUID(), name: { zh: '洋葱' }, prepCut: { action: 'rings', sizeMm: 2 } };
+  const plain = { id: randomUUID(), name: { zh: '生姜' } };
+  const created = await create({ recipeFormatVersion: '3', title: { zh: '工程洋葱' }, ingredients: [onion, plain] }, 'web');
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await page.goto(`${base}/#${created.id}`);
+  const row = page.locator('.ingredient-row').first();
+  const name = row.getByRole('textbox', { name: '食材名称', exact: true });
+  const save = page.getByRole('button', { name: '保存修改', exact: true });
+  await name.fill('土豆');
+  await save.click();
+  await expect(page.getByRole('alert').or(page.getByText('已保存，所有资料都收好了。'))).toBeVisible();
+  assert.deepEqual((await api('/recipes/' + created.id)).recipe.ingredients[0], onion);
+  await expect(page.getByRole('alert')).toContainText('CanteenOS');
+  await name.fill('洋葱');
+  await expect(row.getByText(/已有切法/)).toBeVisible();
+  await row.locator('.ingredient-name summary').click();
+  await row.getByRole('textbox', { name: '食材名称（乌克兰语）' }).fill('Цибуля');
+  await row.getByRole('button', { name: '下移' }).click();
+  await name.fill('土豆');
+  await save.click();
+  await expect(page.getByText('已保存，所有资料都收好了。')).toBeVisible();
+  assert.deepEqual((await api('/recipes/' + created.id)).recipe.ingredients, [
+    { ...plain, name: { zh: '土豆' } }, { ...onion, name: { zh: '洋葱', uk: 'Цибуля' } },
+  ]);
+});
+
+test('standalone editor cannot transfer a cut through a restored pending request with a different standard ingredient', { timeout: 30000 }, async t => {
+  const { base, api, create, browser } = await editor(t);
+  const standard = await api('/ingredients', { method: 'POST', headers: { 'Content-Type': 'application/json',
+    'X-KB-Client': 'web', 'Idempotency-Key': randomUUID() }, body: JSON.stringify({ name: { zh: '土豆' } }) });
+  const onion = { id: randomUUID(), name: { en: 'Onion' }, prepCut: { action: 'rings' }, amount: { kind: 'unknown' } };
+  const { id, recipe } = await create({ title: { zh: '工程洋葱' }, ingredients: [onion] }, 'web');
+  recipe.ingredients[0].ingredientId = standard.id;
+  const draft = { recipe, media: [], sources: [], version: 1, attempt: { key: randomUUID(), method: 'PUT',
+    path: '/recipes/' + id, version: 1, body: JSON.stringify(recipe) } };
+  const page = await browser.newPage();
+  await page.addInitScript(({ id, draft }) => sessionStorage.setItem('shiwèi:draft:' + id, JSON.stringify(draft)), { id, draft });
+  await page.goto(`${base}/#${id}`);
+  await page.locator('.savebar').getByRole('button', { name: '核对保存结果' }).click();
+  await expect(page.getByRole('alert').or(page.getByText('已保存，所有资料都收好了。'))).toBeVisible();
+  assert.deepEqual((await api('/recipes/' + id)).recipe.ingredients[0], onion);
+  await expect(page.getByRole('alert')).toContainText('CanteenOS');
+  await expect(page.getByRole('button', { name: '放弃输入并加载最新版本' })).toBeVisible();
+});
+
+test('standalone editor keeps the original name language and can replay a lost receipt after a newer chef edit', { timeout: 30000 }, async t => {
+  const { base, api, create, browser } = await editor(t);
+  const onion = { id: randomUUID(), name: { en: 'Onion' }, prepCut: { action: 'rings' }, amount: { kind: 'unknown' } };
+  const { id } = await create({ title: { zh: '工程菜谱' }, ingredients: [onion] }, 'web');
+  const page = await browser.newPage();
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto(`${base}/#${id}`);
+  const row = page.locator('.ingredient-row').first();
+  await row.locator('.ingredient-name summary').click();
+  const english = row.getByRole('textbox', { name: '食材名称（英语）' });
+  await english.fill('Potato');
+  const save = page.getByRole('button', { name: '保存修改', exact: true });
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('CanteenOS');
+  await english.fill('Onion');
+  await row.getByRole('textbox', { name: '食材名称', exact: true }).fill('洋葱');
+  const url = base + '/api/v1/recipes/' + id;
+  await page.route(url, async route => {
+    const answer = await route.fetch();
+    assert.equal(answer.status(), 200);
+    await route.abort();
+  }, { times: 1 });
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('保存结果暂时无法确认');
+  const saved = await api('/recipes/' + id);
+  assert.deepEqual(saved.recipe.ingredients[0], { ...onion, name: { zh: '洋葱', en: 'Onion' } });
+  // A chef using the full editor can intentionally choose the same cut on the replacement ingredient.
+  saved.recipe.ingredients[0].name = { zh: '红洋葱', en: 'Red onion' };
+  await api('/recipes/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json',
+    'X-KB-Client': 'web', 'Idempotency-Key': randomUUID(), 'If-Match': '"v2"' }, body: JSON.stringify(saved.recipe) });
+  await page.reload();
+  const replay = page.waitForResponse(response => response.url() === url && response.request().method() === 'PUT');
+  await page.locator('.savebar').getByRole('button', { name: '核对保存结果' }).click();
+  assert.equal((await replay).headers()['idempotency-replayed'], 'true');
+  await expect(page.getByText('已保存，所有资料都收好了。')).toBeVisible();
+  const latest = await api('/recipes/' + id);
+  assert.equal(latest.version, 3);
+  assert.deepEqual(latest.recipe, saved.recipe);
+});
 
 test('the editor saves a format 3 recipe without dropping original, canteen quantity, source, lead time or unknowns', { timeout: 60000 }, async t => {
   const { base, api, create, browser } = await editor(t);

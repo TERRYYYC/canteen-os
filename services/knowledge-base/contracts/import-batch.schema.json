@@ -142,6 +142,38 @@
         }
       ]
     },
+    "prepCut": {
+      "description": "Chef's selection for one recipe ingredient row. sizeMm has up to three decimal places (checked by the API). The stage is omitted for ordinary preparation.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "whole", "wash-whole", "peel-whole", "slice", "shred", "strips", "dice", "chunks",
+            "large-chunks", "peel-large", "skin-chunks", "segments", "skin-segments", "mince",
+            "split", "split-deseed", "slit", "roll-cut", "peel-slice", "peel-dice", "peel-shred",
+            "florets", "against-grain", "along-grain", "thin-slice", "thick-slice", "diagonal-slice",
+            "fine-shred", "coarse-shred", "small-dice", "small-chunks", "rings", "half-rings",
+            "score", "crush", "chop", "paste", "grate", "butterfly", "wedges", "diagonal-segments",
+            "split-lengthwise", "tear"
+          ]
+        },
+        "sizeMm": { "type": "number", "minimum": 0.1, "maximum": 1000 },
+        "stage": { "enum": ["after-cooking", "chef-only"] }
+      },
+      "required": ["action"],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "whole", "wash-whole", "peel-whole", "split", "split-deseed", "slit", "mince",
+              "score", "crush", "chop", "paste", "grate", "butterfly", "split-lengthwise", "tear"
+            ]
+          }
+        }
+      },
+      "then": { "properties": { "sizeMm": false } }
+    },
     "ingredient": {
       "type": "object",
       "properties": {
@@ -177,7 +209,8 @@
         },
         "kitchenPrep": {
           "$ref": "#/$defs/kitchenPrep"
-        }
+        },
+        "prepCut": { "$ref": "#/$defs/prepCut" }
       },
       "required": [
         "id",
@@ -484,6 +517,7 @@
         "kitchenPrep": {
           "$ref": "#/$defs/kitchenPrepV3"
         },
+        "prepCut": { "$ref": "#/$defs/prepCut" },
         "originalAmount": {
           "type": "string",
           "minLength": 1,

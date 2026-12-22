@@ -16,7 +16,7 @@ import { dishTagPage, setDishTags } from './dish-tags.mjs';
 import { FavoritesRepository, prepareFavorites } from './favorites.mjs';
 import { ContentTranslations } from './content-translations.mjs';
 import { fail, handleError } from './errors.mjs';
-import { recipeBody, sourceBody, externalBody, rightsBody, writeHeaders, uuid, listQuery, knowledgeQuery, objectBody, sendsUnknowns } from './validation.mjs';
+import { recipeBody, recipeUpdate, sourceBody, externalBody, rightsBody, writeHeaders, uuid, listQuery, knowledgeQuery, objectBody, sendsUnknowns } from './validation.mjs';
 import { receiveImage, readImage, MAX_IMAGE_BYTES } from './media.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -260,8 +260,8 @@ export async function buildApp(input = {}) {
     const save = (request, reply, archive = false) => {
       const id = request.params.id ? uuid(request.params.id) : undefined;
       const headers = writeHeaders(request, Boolean(id));
-      const recipe = archive ? (objectBody(request.body, []), undefined) : recipeBody(request.body);
-      const result = repository.write({ method: request.method, path: request.url.split('?')[0], headers, recipe, id, archive, unknownsSent: !archive && sendsUnknowns(request.body) });
+      const edit = archive ? (objectBody(request.body, []), {}) : id ? recipeUpdate(request.body) : { recipe: recipeBody(request.body) };
+      const result = repository.write({ method: request.method, path: request.url.split('?')[0], headers, ...edit, id, archive, unknownsSent: !archive && sendsUnknowns(request.body) });
       // The receipt is replayed exactly as written: no sidecar, which would change as translations come and go.
       return reply.code(result.status).header('ETag', `"v${result.body.version}"`).header('Idempotency-Replayed', String(result.replayed)).send(result.body);
     };

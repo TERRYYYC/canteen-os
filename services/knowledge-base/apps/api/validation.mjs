@@ -42,6 +42,20 @@ const usesFormatThree = value => Boolean(value && typeof value === 'object' && (
   (Array.isArray(value.ingredients) && value.ingredients.some(row => row && typeof row === 'object' &&
     (v3RowFields.some(key => key in row) || (row.kitchenPrep && typeof row.kitchenPrep === 'object' && 'leadTime' in row.kitchenPrep))))));
 
+// Only a PUT may explicitly clear a cut. Keep the instruction separate from the revision
+// document, which has the same strict shape on create, read, import and materialization.
+export function recipeUpdate(value) {
+  if (!Array.isArray(value?.ingredients)) return { recipe: recipeBody(value) };
+  const clearedPrepCuts = [];
+  const ingredients = value.ingredients.map(row => {
+    if (row?.prepCut !== null) return row;
+    const { prepCut, ...rest } = row;
+    clearedPrepCuts.push(row.id);
+    return rest;
+  });
+  return { recipe: recipeBody({ ...value, ingredients }), clearedPrepCuts };
+}
+
 export function recipeBody(value) {
   if (usesFormatThree(value) && value.recipeFormatVersion !== '3') fail(400, 'RECIPE_FORMAT_REQUIRED', '原方与食堂用量分开记、提前时长和「没说清」需要 recipeFormatVersion 3。');
   if (!checkRecipe(value)) {
@@ -53,9 +67,13 @@ export function recipeBody(value) {
   if (recipe.baseServings !== undefined && !Number.isSafeInteger(recipe.baseServings)) {
     fail(400, 'INVALID_SERVINGS', '人数必须是安全范围内的正整数。');
   }
-  for (const row of recipe.ingredients) {
+  for (const [index, row] of recipe.ingredients.entries()) {
     row.id = uuid(row.id);
     if (row.ingredientId) row.ingredientId = uuid(row.ingredientId);
+    const size = row.prepCut?.sizeMm;
+    if (size !== undefined && Number(size.toFixed(3)) !== size) {
+      fail(400, 'INVALID_RECIPE', '切配尺寸最多保留三位小数。', [{ path: `/ingredients/${index}/prepCut/sizeMm`, rule: 'precision' }]);
+    }
   }
   for (const row of recipe.steps) row.id = uuid(row.id);
   for (const row of recipe.sources) row.sourceId = uuid(row.sourceId);

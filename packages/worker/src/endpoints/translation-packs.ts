@@ -22,32 +22,32 @@ import { createShoppingInputReader } from '../shopping-inputs.js';
 import { parseSource } from '../source.js';
 import { boundStandard, buildTranslationPack, dishRecipe, type KnowledgeRevision, type StandardRevision } from '../translation-packs.js';
 import { commitFileSet } from '../write.js';
-import { readKnowledge } from './knowledge-materializations.js';
+import { readKnowledge } from '../knowledge-read.js';
 
 const MAX_DISHES = 60;
 const DISH_FILE = /^data\/dishes\/(kb-[0-9a-f]{32}-v[1-9][0-9]{0,8})\.json$/;
 const PACK_FILE = /^data\/translations\/(kb-[0-9a-f]{32}-v[1-9][0-9]{0,8})\.json$/;
 const LIST_FILE = /^data\/shopping-lists\/([a-z][a-z0-9-]*)\.json$/;
 
-/** Display reads ask the KB for the sidecar; the fixer never does (its input must stay the stored revision). */
+/** Only display reads opt into the sidecar. Immutable files are built from separate untranslated reads. */
 async function optional<T>(read: Promise<unknown>): Promise<T | null> {
   try { return await read as T; }
   catch (error) { if (error instanceof HttpError && error.status === 404) return null; throw error; }
 }
-const knowledgeRevision = (ctx: Ctx, dishRef: string) => {
+const knowledgeRevision = (ctx: Ctx, dishRef: string, signal?: AbortSignal) => {
   const target = dishRecipe(dishRef)!;
-  return optional<KnowledgeRevision>(readKnowledge(ctx, `/recipes/${target.recipeId}/revisions/${target.version}?translations=1`));
+  return optional<KnowledgeRevision>(readKnowledge(ctx, `/recipes/${target.recipeId}/revisions/${target.version}?translations=1`, signal));
 };
 
 /** Standard ingredient revisions named by bound rows, read once per request. */
-function standardReader(ctx: Ctx) {
+function standardReader(ctx: Ctx, signal?: AbortSignal) {
   const cache = new Map<string, Promise<StandardRevision | null>>();
   return async (ingredients: Record<string, AnyIngredient>, dish: AnyDish): Promise<Record<string, StandardRevision | null>> => {
     const out: Record<string, StandardRevision | null> = {};
     for (const component of dish.components ?? []) {
       const bound = boundStandard(Object.hasOwn(ingredients, component.ingredientRef) ? ingredients[component.ingredientRef] : undefined);
       if (!bound) continue;
-      if (!cache.has(bound.key)) cache.set(bound.key, optional<StandardRevision>(readKnowledge(ctx, `/ingredients/${bound.id}/revisions/${bound.version}?translations=1`)));
+      if (!cache.has(bound.key)) cache.set(bound.key, optional<StandardRevision>(readKnowledge(ctx, `/ingredients/${bound.id}/revisions/${bound.version}?translations=1`, signal)));
       out[bound.key] = await cache.get(bound.key)!;
     }
     return out;
@@ -65,6 +65,34 @@ async function frozenIngredients(dish: AnyDish, read: (path: string) => Promise<
   return ingredients;
 }
 
+function packReader(ctx: Ctx, read: (path: string) => Promise<string | null>, signal?: AbortSignal) {
+  const standards = standardReader(ctx, signal);
+  return async (ref: string, dish: AnyDish) => {
+    const revision = await knowledgeRevision(ctx, ref, signal);
+    if (!revision) return null;
+    const ingredients = await frozenIngredients(dish, read);
+    return buildTranslationPack(ref, dish, revision, ingredients, await standards(ingredients, dish));
+  };
+}
+
+/** Same projection as the chef preview, but checked against the files about to be committed. A single
+ * short deadline covers the optional reads for the recipe and all its bound standard ingredients. */
+export async function initialTranslationPack(ctx: Ctx, ref: string, files: { path: string; text: string }[]) {
+  const texts = new Map(files.map(file => [file.path, file.text]));
+  const path = `data/dishes/${ref}.json`;
+  const dish = parseSource(texts.get(path)!, 'dish', path) as AnyDish;
+  const controller = new AbortController();
+  const read = packReader(ctx, async name => texts.get(name) ?? null, controller.signal);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>(resolve => {
+    timer = setTimeout(() => { controller.abort(); resolve(null); }, 1500);
+  });
+  try {
+    const pack = await Promise.race([read(ref, dish), deadline]);
+    return pack?.entries.length && isTranslationPack(pack) ? new TextEncoder().encode(stableSerialize(pack)) : null;
+  } finally { clearTimeout(timer); }
+}
+
 export async function handleTranslationPacksRead(ctx: Ctx): Promise<unknown> {
   const query = ctx.url.searchParams;
   let unknown = false;
@@ -75,14 +103,12 @@ export async function handleTranslationPacksRead(ctx: Ctx): Promise<unknown> {
   const gh = githubClient(ctx);
   const head = await resolveRevision(gh, await gh.getHeadSha(), query.get('revision'));
   const read = async (path: string) => (await gh.getFile(path, head))?.text ?? null;
-  const standards = standardReader(ctx);
+  const packFor = packReader(ctx, read);
   const packs: Record<string, unknown> = {}, unavailable: string[] = [];
   for (const ref of refs) {
     const text = await read(`data/dishes/${ref}.json`);
     const dish = text === null ? null : parseSource(text, 'dish', `data/dishes/${ref}.json`) as AnyDish;
-    const revision = dish ? await knowledgeRevision(ctx, ref) : null;
-    const ingredients = dish && revision ? await frozenIngredients(dish, read) : {};
-    const pack = dish && revision ? buildTranslationPack(ref, dish, revision, ingredients, await standards(ingredients, dish)) : null;
+    const pack = dish ? await packFor(ref, dish) : null;
     if (!pack) unavailable.push(ref);
     else if (pack.entries.length) packs[ref] = pack;
   }
@@ -98,7 +124,7 @@ async function packChanges(ctx: Ctx): Promise<PackPlan> {
   const tree = (await gh.getTree(head, true)).filter(entry => entry.type === 'blob');
   const byPath = new Map(tree.map(entry => [entry.path, entry]));
   const read = async (path: string) => { const file = byPath.get(path); return file ? gh.getBlobText(file.sha) : null; };
-  const standards = standardReader(ctx);
+  const packFor = packReader(ctx, read);
   const files: PackChange[] = [];
   const dishes: PackPlan['dishes'] = [];
   const wanted = new Set<string>();
@@ -107,9 +133,7 @@ async function packChanges(ctx: Ctx): Promise<PackPlan> {
     if (!ref) continue;
     const dish = parseSource(await gh.getBlobText(entry.sha), 'dish', entry.path) as AnyDish;
     if (dish.provenance?.source !== 'knowledge') continue;
-    const ingredients = await frozenIngredients(dish, read);
-    const revision = await knowledgeRevision(ctx, ref);
-    const pack = revision ? buildTranslationPack(ref, dish, revision, ingredients, await standards(ingredients, dish)) : null;
+    const pack = await packFor(ref, dish);
     const path = `data/translations/${ref}.json`, old = byPath.get(path);
     wanted.add(path);
     if (!pack) { dishes.push({ dishRef: ref, entries: 0, changed: false, unavailable: true }); continue; }

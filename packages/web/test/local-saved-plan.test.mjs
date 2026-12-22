@@ -48,7 +48,7 @@ test('Mac menu and prep login links only forward the validated plan after sign-i
   });
   sessionStorage.setItem = (k, v) => session.set(k, v);
   globalThis.history = { replaceState(_, __, url) { location.hash = url; } };
-  for (const page of ['menu', 'prep']) {
+  for (const page of ['menu', 'prep', 'prep/2026-12-24/dinner']) {
     pages.clearToken();
     const rest = 't/' + 'T'.repeat(43) + '/' + page;
     globalThis.location = { hash: '#/admin/' + rest, replace(url) { seen.push(url); } };
@@ -58,7 +58,7 @@ test('Mac menu and prep login links only forward the validated plan after sign-i
     assert.equal(location.hash, '#/admin/' + page);
     assert.equal(el.textContent, '');
   }
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 3);
 });
 
 const meals = ['2026-12-14', '2026-12-15'].map(date => ({ date, mealType:'lunch', dishRef:'cabbage' }));
@@ -194,6 +194,14 @@ test('empty saved plan remains visible without an invented date or meal', async(
   assert.match(selectedPlanLabel(root),/团队菜单/);
   assert.match(el.textContent,/没有已录餐食/);
   assert.equal(el.querySelector('[data-date]'),null);
+  root.remove();
+});
+
+test('on the prep page the visible plan picker already supplies the week and status',async()=>{
+  const {el,root,done}=await open('prep',{withShell:true});
+  await done;
+  assert.match(selectedPlanLabel(root),/团队菜单.*计划中/);
+  assert(!el.querySelector('.menu-plan-context'));
   root.remove();
 });
 

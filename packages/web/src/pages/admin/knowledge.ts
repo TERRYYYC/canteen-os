@@ -8,12 +8,14 @@ import { createTeamDraftRows, recipeTable, renderTeamDrafts } from './knowledge/
 import { h, replace } from '../../dom';
 import type { PageCtx } from '../../types';
 import { getAuthSessionVersion, onAuthSessionChange } from '../../admin/token';
-import { canAccessFavorites } from '../../admin/local-access';
+import { canAccessFavorites, canAssignPrep } from '../../admin/local-access';
 import { onRoute } from '../../router';
 import { getKnowledgeApi, KnowledgeError, createAttempt, machineText, originalWords, sourceText, withMachine, type I18n, type MachineLangs, type RecipeDetail, type RecipeList, type Revision, type SourceIllustrationLinks } from '../../api/knowledge';
 import { registerAuxiliaryEdits } from '../../view-models/reload-safety';
 import { words, button, field, input, select, multilingual, recipeLanguage, section, order, jsonEvidence, safeExternal, type Words } from './knowledge/ui';
-import { fresh, editable, dirty, pending, validate, removeStep, saveBody, canteenFormat, perServing, servingsHeld, type Draft } from './knowledge/model';
+import { fresh, editable, dirty, invalidCut, pending, validate, removeStep, saveBody, canteenFormat, changesOnlyCuts, perServing, servingsHeld, type Draft } from './knowledge/model';
+import { cutEditor } from './knowledge/cut-editor';
+import { originalPreparation, savedCutText } from './knowledge/recipe-view';
 import { originalLine, unknownsPanel } from './knowledge/canteen';
 import { mediaEditor, readonlyDetail, type MediaView } from './knowledge/media';
 import { markContent } from '../content-language';
@@ -126,8 +128,8 @@ export async function render(el: HTMLElement, ctx: PageCtx, rest: string): Promi
   }
   const key = rest;
   let draft = drafts.get(key);
-  // A draft kept from an earlier visit in this tab keeps its unsaved input, but its machine translations may have
-  // been withdrawn since: hide its hints until the editor has read the same version again (ADR-0013 §3).
+  // Keep unsaved input between visits. A translation batch may have been withdrawn, so hide its hints
+  // until the editor has re-read the revision being displayed (ADR-0013 §3).
   if (draft?.detail) draft.hintsReady = false;
   if (!draft) {
     root.append(status(t('正在读取菜谱…', 'Loading recipe…', 'Завантаження рецепта…')));
@@ -352,9 +354,10 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   function updateStatus() {
     if (compact) root.classList.toggle('kb-edit-idle', !!draft.detail && !draft.unknown && !draft.busy && !draft.error && !dirty(draft));
     if (statusLabel) statusLabel.textContent = draft.unknown ? t('保存结果待确认', 'Save result unconfirmed', 'Результат збереження не підтверджено')
+      : invalidCut(draft.recipe) ? t('请检查切法里的尺寸。', 'Check the cut size.', 'Перевірте розмір нарізання.')
       : dirty(draft) ? t('有内容尚未保存', 'Unsaved changes', 'Є незбережені зміни')
       : compact && !draft.detail ? t('尚未保存', 'Unsaved', 'Не збережено') : t('内容已保存', 'Saved', 'Збережено');
-    if (saveButton) saveButton.disabled = draft.busy || workflowBlocked(draft) || !!draft.detail?.archivedAt || (!draft.unknown && !!draft.detail && !(JSON.stringify(draft.recipe)!==draft.baseline||pending(draft)||draft.rightsChanged));
+    if (saveButton) saveButton.disabled = draft.busy || workflowBlocked(draft) || !!draft.detail?.archivedAt || invalidCut(draft.recipe) || (!draft.unknown && !!draft.detail && !(JSON.stringify(draft.recipe)!==draft.baseline||pending(draft)||draft.rightsChanged));
     syncWorkflow(draft);
   }
   const view: MediaView = { t, lang: ctx.lang, current, changed, paint, error: error => message(error, t, ctx.lang), image(url, target) {
@@ -438,6 +441,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
         const invalid = validate(draft.recipe);
         if (pending(draft) || invalid) {
           const problem: Record<string, string> = {
+            'cut-size': t('请检查切法里的尺寸。', 'Check the cut size.', 'Перевірте розмір нарізання.'),
             qty: t('食堂用量要写正数，并选单位。', 'A canteen amount needs a positive number and a unit.', 'Кількість для їдальні: додатне число й одиниця.'),
             'qty-source': t('用量和出处要一起填：实称、指定写谁和哪天，按规则写规则编号。', 'Fill in the amount and its source together: who and when for weighed or set, the rule ID for a rule.', 'Заповніть кількість і джерело разом: хто й коли — для зваженого чи заданого, номер — для правила.'),
             'lead-time': t('提前多久要写正数。', 'How far ahead needs a positive number.', '«За скільки наперед» — додатне число.'),
@@ -446,12 +450,12 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
           draft.error = pending(draft) ? t('还有来源或外链素材未添加。请先添加，或清空这些输入。', 'Add the pending source or asset, or clear its fields first.', 'Спочатку додайте джерело чи матеріал або очистіть їхні поля.') : (invalid && problem[invalid]) || t('请检查菜名、食材、数量、步骤及片段；至少一种语言有内容，精确用量是正数，片段结束晚于开始。', 'Check the title, ingredients, amounts, steps and clips. Required text needs one language; exact quantities must be positive and clips must end after they start.', 'Перевірте назву, інгредієнти, кількості, кроки та фрагменти. Обов’язковий текст потрібен хоча б однією мовою; кількості мають бути додатними.'); paint(); return;
         }
       }
-      const held = archive ? null : servingsHeld(draft.recipe, draft.detail?.recipe);
+      const held = archive || changesOnlyCuts(draft.recipe, draft.detail?.recipe) ? null : servingsHeld(draft.recipe, draft.detail?.recipe);
       if (held !== null) { draft.error = heldServings(held); paint(); return; }
       if (draft.detail && !draft.etag) { draft.error = t('服务未返回保存版本，请重新读取后再保存。', 'The server did not return a version tag. Reload before saving.', 'Сервер не повернув позначку версії. Завантажте знову.'); paint(); return; }
       if (archive && !window.confirm(t('归档会从列表收起这款菜谱，保留历史；未保存修改不会被保存。继续？', 'Archive this recipe and keep its history? Unsaved edits will not be saved.', 'Архівувати рецепт зі збереженням історії? Незбережені зміни не збережуться.'))) return;
       const id = draft.detail?.id;
-      draft.attempt = createAttempt(id ? `/recipes/${id}${archive ? '/archive' : ''}` : '/recipes', id && !archive ? 'PUT' : 'POST', archive ? {} : saveBody(draft.recipe), draft.etag);
+      draft.attempt = createAttempt(id ? `/recipes/${id}${archive ? '/archive' : ''}` : '/recipes', id && !archive ? 'PUT' : 'POST', archive ? {} : saveBody(draft.recipe, draft.detail?.recipe), draft.etag);
       draft.ticket = draft.registration.beginOperation('write');
     }
     if (!draft.attempt) return;
@@ -481,7 +485,7 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   }
   // A write response carries no machine translations, so its receipt replays byte for byte (ADR-0013 §3). Read the
   // saved revision once more for the hints; if that fails the save still stands and only the hints wait.
-  // Shares its order with reloadTranslations: only the newest read of the hints is applied, so a slow reply from before
+  // Shares its order with reloadOnReturn: only the newest read of the hints is applied, so a slow reply from before
   // a withdrawal cannot bring withdrawn hints back after a newer read has dropped them.
   async function refreshTranslations(id: string, version: number) {
     const request = draft.hintsRequest = (draft.hintsRequest ?? 0) + 1;
@@ -495,16 +499,28 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       paint();
     } catch { /* hints are optional */ }
   }
-  // Back on a kept draft: read the same version once more and keep only its current machine translations. The
-  // unsaved input is untouched; a reply for another version, or after a save or reload, is dropped.
-  async function reloadTranslations() {
+  // A chef may have just saved a newer revision from the prep page. Refresh a clean editor on return.
+  // A draft with edits or a pending write reads translations for its own exact version as before.
+  async function reloadOnReturn() {
     const detail = draft.detail;
     if (!detail) return;
     const { id, version } = detail, request = draft.hintsRequest = (draft.hintsRequest ?? 0) + 1;
+    const generation = draft.generation;
+    const clean = () => !draft.busy && !draft.unknown && !draft.conflict && !draft.error && !workflowBlocked(draft) && !dirty(draft);
+    const latest = canAssignPrep() && clean();
     try {
-      const response = await api.request<RecipeDetail>(`/recipes/${id}/revisions/${version}`);
+      const response = await api.request<RecipeDetail>(latest ? `/recipes/${id}` : `/recipes/${id}/revisions/${version}`);
       if (!current() || request !== draft.hintsRequest || draft.detail?.id !== id || draft.detail.version !== version) return;
-      if (response.data.id !== id || response.data.version !== version) return;
+      if (response.data.id !== id) return;
+      if (response.data.version !== version) {
+        if (!latest || !Number.isSafeInteger(response.data.version) || response.data.version < version ||
+            response.etag !== '"v' + response.data.version + '"' || draft.generation !== generation ||
+            !root.isConnected || draft.mount !== root || !clean()) return;
+        adopt(response.data, response.etag);
+        draft.notice = '';
+        paint();
+        return;
+      }
       const { translations: _previous, ...kept } = draft.detail;
       draft.detail = response.data.translations ? { ...kept, translations: response.data.translations } : kept;
       draft.hintsReady = true;
@@ -600,9 +616,18 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     const workflow=workflowPanel(draft,ctx,current,paint,()=>changed(),language);
     // ADR-0012 §2: canteen use is per serving, so servings are 1 (saveBody writes it); amounts already saved for another count wait for the chef.
     const held = servingsHeld(recipe, draft.detail?.recipe), counted = perServing(recipe) && held === null;
-    const servings = input(counted ? '1' : recipe.baseServings === undefined ? '' : String(recipe.baseServings), value => { if (!value.trim()) delete recipe.baseServings; else recipe.baseServings = Number(value); changed(); });
+    const canSeeCuts = compact && canAssignPrep(), cutsEnabled = canSeeCuts && !draft.detail?.archivedAt;
+    const savedCountUnknown = cutsEnabled && saved && perServing(saved) && saved.baseServings === undefined && recipe.baseServings === undefined;
+    const servings = input(counted && !savedCountUnknown ? '1' : recipe.baseServings === undefined ? '' : String(recipe.baseServings), value => { if (!value.trim()) delete recipe.baseServings; else recipe.baseServings = Number(value); changed(); });
     servings.disabled = counted;
     const basis = counted ? [h('p', { class: 'kb-muted', 'data-testid': 'servings-basis' }, t('份数按每份记：填了食堂用量，份数就是 1。', 'Counted per serving: with canteen amounts, servings are 1.', 'Рахують на одну порцію: з кількостями для їдальні порцій — 1.'))] : held !== null ? [h('p', { class: 'kb-muted', 'data-testid': 'servings-basis' }, heldServings(held))] : [];
+    if (counted && savedCountUnknown) basis[0]!.textContent = t('原份数未录。只改切法会保留空白，其他修改按每份记。',
+      'Servings are unknown. Editing only cuts keeps this blank. Other edits use one serving.',
+      'Кількість порцій невідома. Якщо змінити лише нарізання, поле лишиться порожнім. Інші зміни розраховуються на одну порцію.');
+    if (cutsEnabled && held !== null) basis[0]!.textContent = t(
+      `只改切法会保留原来的 ${held} 份。修改其他内容前，先换算每份用量并把份数改成 1。`,
+      `Editing only cuts keeps ${held} servings. For other edits, convert quantities to one serving and set servings to 1.`,
+      `Зміна лише нарізання збереже кількість порцій (${held}). Для інших змін перерахуйте кількості на одну порцію та вкажіть 1.`);
     const base = section(t('基本信息', 'Basics', 'Основне'),
       multilingual(t('菜名（至少一种语言）', 'Title (at least one language)', 'Назва (хоча б однією мовою)'), recipe.title, value => { recipe.title = value; changed(); }, false, language, hintFor(recipe.title, saved?.title, machine?.title), () => same(recipe.title, saved?.title)),
       multilingual(t('说明与备注', 'Description and notes', 'Опис і примітки'), recipe.description, value => { if (Object.keys(value).length) recipe.description = value; else delete recipe.description; changed(); }, true, language, hintFor(recipe.description, saved?.description, machine?.description), () => same(recipe.description, saved?.description)),
@@ -617,9 +642,10 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
     const prepLabel = t('预处理', 'Preparation', 'Підготовка');
     const originalLabel = t('原方参考', 'Original', 'За рецептом');
     const perLabel = t('每份净料', 'Per serving', 'На порцію');
-    const headings = ['#', t('食材名称', 'Ingredient', 'Інгредієнт'), roleLabel, originalLabel, perLabel, prepLabel, t('操作', 'Actions', 'Дії')];
+    const headings = ['#', t('食材名称', 'Ingredient', 'Інгредієнт'), roleLabel, originalLabel, perLabel,
+      canSeeCuts ? t('切法与预处理', 'Cut and prep', 'Нарізання й підготовка') : prepLabel, t('操作', 'Actions', 'Дії')];
     const table = compact && recipe.ingredients?.length
-      ? h('table', { class: 'kb-ingredients-table', 'aria-label': group },
+      ? h('table', { class: 'kb-ingredients-table', 'aria-label': group, 'data-has-cuts': canSeeCuts },
         h('thead', {}, h('tr', {}, ...headings.map(title => h('th', { scope: 'col' }, title))))) : null;
     if (table) ingredients.append(table);
     const glossary = table ? import('./knowledge/ingredient-tags.js') : null;
@@ -638,18 +664,23 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
       const updateHint = () => void glossary?.then(({ editorSuggestion }) => {
         if (!hint.isConnected) return;
         const record = canAccessFavorites() && sameName() ? ingredientHint(draft, row) : { name: row.name };
-        replace(hint, editorSuggestion(record, language ?? ctx.lang, words(language ?? ctx.lang)));
+        replace(hint, editorSuggestion(record, language ?? ctx.lang, words(language ?? ctx.lang), row.prepCut));
       }).catch(() => { if (hint.isConnected) replace(hint); });
       updateHint();
+      const cut = cutsEnabled ? cutEditor(row, index, headings.length, ctx.lang, () => { updateHint(); changed(); }) : undefined;
+      const savedCut = canSeeCuts && !cut && row.prepCut ? h('small', { 'data-recipe-cut': '' }, savedCutText(row, ctx.lang, t)) : null;
       const name = multilingual(t('食材名称', 'Ingredient name', 'Назва інгредієнта'), row.name,
-        value => { row.name = value; updateHint(); changed(); }, false, language, hintFor(row.name, savedRow?.name, rowMachine?.name), sameName);
+        value => { if (cut) cut.rename(value); else row.name = value; updateHint(); changed(); }, false, language, hintFor(row.name, savedRow?.name, rowMachine?.name), sameName);
       const role = field(roleLabel, select(row.role || 'unspecified', [['unspecified', t('未分类', 'Unspecified', 'Не визначено')], ['main', t('食材', 'Ingredient', 'Інгредієнт')], ['seasoning', t('调料', 'Seasoning', 'Приправа')]], value => { row.role = value as typeof row.role; changed(); }));
       // The original line is source material: a restricted team view never receives it (the Worker restores it on save),
       // so only someone who may see sources gets the field; an empty box there would invite text that is then replaced.
       const raw = sourcesVisible ? field(t('配料原文', 'Original ingredient text', 'Оригінальний текст інгредієнта'), input(row.rawText || '', value => { row.rawText = value; changed(); }, true)) : null;
-      const prep = multilingual(prepLabel, row.preparation, value => {
+      // A disabled one-line editor clips longer original instructions in the archived view.
+      const archivedPrep = savedCut && row.preparation ? label(withMachine(row.preparation, rowMachine?.preparation), language ?? ctx.lang) : '';
+      const prep = savedCut ? archivedPrep && h('small', { 'data-original-preparation': '' }, originalPreparation(t) + ' · ',
+        markContent(h('span', {}, archivedPrep), archivedPrep, language ?? ctx.lang)) : multilingual(prepLabel, row.preparation, value => {
         if (Object.keys(value).length) row.preparation = value; else delete row.preparation;
-        if (compact && row.preparation) prep.parentElement?.removeAttribute('data-empty');
+        if (compact && row.preparation && prep) prep.parentElement?.removeAttribute('data-empty');
         changed();
       }, true, language, sameName() ? hintFor(row.preparation, savedRow?.preparation, rowMachine?.preparation) : undefined,
         () => sameName() && same(row.preparation, savedRow?.preparation));
@@ -714,9 +745,9 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
         h('td', { class: 'kb-ingredient-name' }, name, bindingBadge(draft, row, ctx), hint), h('td', { class: 'kb-ingredient-role' }, role),
         h('td', { class: 'kb-original-qty', 'data-label': originalLabel }, original),
         h('td', { class: 'kb-net-qty', 'data-label': perLabel }, net),
-        h('td', { class: 'kb-ingredient-prep', 'data-empty': !row.preparation }, prep),
+        h('td', { class: 'kb-ingredient-prep', 'data-empty': !row.preparation && !savedCut }, cut?.toggle, savedCut, prep),
         h('td', { class: 'kb-ingredient-actions' }, h('div', {}, more, position)));
-      table.append(h('tbody', {}, summary, extras));
+      table.append(h('tbody', {}, summary, cut?.panel, extras));
     });
     ingredients.append(button(t('＋ 添加食材或调料', '＋ Add ingredient or seasoning', '＋ Додати інгредієнт чи приправу'), () => { (recipe.ingredients ??= []).push({ id: crypto.randomUUID(), name: {}, role: 'unspecified', ...(recipe.recipeFormatVersion === '3' ? {} : { amount: { kind: 'unknown' as const } }) }); changed(true); }));
     if (explainLegacy) ingredients.append(h('details', { class: 'kb-amount-help' },
@@ -757,5 +788,5 @@ function editor(root: HTMLElement, ctx: PageCtx, draft: Draft, auth: number) {
   // After a decision recorded on the saved version (a clean draft only), take the saved recipe as it now is.
   draft.refresh = async () => { if (!draft.detail) return; const response = await api.request<RecipeDetail>(`/recipes/${draft.detail.id}`); if (current()) adopt(response.data, response.etag); };
   paint();
-  if (draft.detail && draft.hintsReady === false) void reloadTranslations();
+  if (draft.detail && draft.hintsReady === false) void reloadOnReturn();
 }

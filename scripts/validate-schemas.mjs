@@ -36,8 +36,20 @@ const error = (keyword,message,params={},instancePath='') => ({instancePath,keyw
  * dishes whose baseServings is not 1 are old data (e.g. the demo dish at 50) and stay unconstrained. */
 function semanticErrors(kind,value) {
   const out = [];
+  if (kind === 'prep-board') value.rows.forEach(({task},i) => {
+    for (const [field,n] of [['sizeMm',task.sizeMm],['quantity/value',task.quantity?.value]]) {
+      if (n !== undefined && Number(n.toFixed(3)) !== n) out.push(error('precision',
+        '切配尺寸和本餐量最多保留三位小数', {precision:3}, `/rows/${i}/task/${field}`));
+    }
+  });
   if (kind === 'dish' && value.schemaVersion === '3') {
     const components = value.components ?? [], steps = value.steps ?? [];
+    // Match the Worker and reader without rejecting decimal values like 1.001 in a multipleOf check.
+    components.forEach((c,i) => {
+      const mm = c.prepCut?.sizeMm;
+      if (mm !== undefined && Number(mm.toFixed(3)) !== mm) out.push(error('precision',
+        '切配尺寸最多保留三位小数', {precision:3}, `/components/${i}/prepCut/sizeMm`));
+    });
     if (value.baseServings === 1) components.forEach((c,i) => {
       if (c.qty?.value !== undefined && !c.qtySource) out.push(error('missingQtySource',
         '份数按每份记的菜，每个用量都要写明出处',{missingProperty:'qtySource'},`/components/${i}`));

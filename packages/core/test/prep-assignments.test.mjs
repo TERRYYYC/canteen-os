@@ -29,6 +29,10 @@ test('closed schema keeps guesses, free text and original amounts out of helper 
   const {validateEntity}=createSchemaValidators();
   const accepts=task=>validateEntity('prep-board',{...board,rows:[{...board.rows[0],task}]}).valid;
   assert(accepts(helper));
+  assert(accepts({...helper,action:'diagonal-segments',sizeMm:1.001}));
+  assert(!accepts({...helper,action:'grate',sizeMm:1}));
+  assert(!accepts({...helper,action:'segments',sizeMm:2.4444}));
+  assert(!accepts({...helper,quantity:{unit:'g',value:2.4444}}));
   const chef = {owner:'chef',mealIndex:0,dishRef:'soup',componentIndex:0,ingredientRef:'onion'};
   assert(accepts(chef));
   assert(!accepts({...chef,owner:'helper'}));assert(!accepts({...chef,quantity:helper.quantity}));

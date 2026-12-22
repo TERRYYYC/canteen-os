@@ -1,4 +1,4 @@
-import { favoriteDouyinUrl, recipeDouyinUrl } from "@canteenos/core";
+import { favoriteDouyinUrl, isRecipeCut, recipeDouyinUrl } from "@canteenos/core";
 import { publicSource } from "../knowledge-materialization.js";
 import { stableSerialize } from "../serialize.js";
 import type { Ctx } from "../context.js";
@@ -135,6 +135,8 @@ export function validateTeamRequest(ctx: Ctx): void {
     if (body.decision !== "approve") throw fail("forbidden");
     return;
   }
+  if (Array.isArray(body.ingredients) && body.ingredients.some(item =>
+    item && typeof item === "object" && Object.hasOwn(item, "prepCut"))) throw fail("forbidden");
   for (const key of ["sources", "assets", "unknowns"]) {
     const rows = body[key];
     if (rows !== undefined && (!Array.isArray(rows) || rows.length)) throw fail("forbidden");
@@ -190,7 +192,17 @@ export function restorePrivateFields(ctx: Ctx, value: unknown, version: number):
   // (a new row has none); a value source the team left as shown gets its saved original back.
   // A Mac purchase account edits recipes but never their standard-ingredient bindings (ADR-0013 §6, bc59641): each
   // row keeps the binding of the revision it edited, so a client that drops the field cannot drop a binding either.
-  const savedRows = new Map((Array.isArray(saved.ingredients) ? saved.ingredients : []).map(item => [fields(item).id, fields(item)]));
+  // Buyers can reorder rows. A chef's cut must stay on the same row, name and standard ingredient.
+  const savedRows = new Map<unknown, Fields>(), protectedRows = new Set<unknown>();
+  for (const item of Array.isArray(saved.ingredients) ? saved.ingredients : []) {
+    const row = fields(item);
+    if (savedRows.has(row.id)) throw fail("upstream_error");
+    savedRows.set(row.id, row);
+    if (row.prepCut !== undefined) {
+      if (!isRecipeCut(row.prepCut)) throw fail("upstream_error");
+      protectedRows.add(row.id);
+    }
+  }
   // Compared by value: the same fields in another key order are still the source the team member was shown.
   const sameSource = (shown: unknown, original: unknown) => {
     try { return original !== undefined && stableSerialize(shown) === stableSerialize(publicSource(original)); } catch { return false; }
@@ -202,8 +214,14 @@ export function restorePrivateFields(ctx: Ctx, value: unknown, version: number):
     const kept: Fields = typeof words === "string" ? { ...rest, rawText: words } : rest;
     if (before && rest.qtySource !== undefined && sameSource(rest.qtySource, before.qtySource)) kept.qtySource = before.qtySource;
     if (before?.ingredientId !== undefined) kept.ingredientId = before.ingredientId;
+    if (before?.prepCut !== undefined) {
+      if (!protectedRows.delete(rest.id) || stableSerialize(rest.name) !== stableSerialize(before.name) ||
+          (_binding !== undefined && _binding !== before.ingredientId)) throw fail("forbidden");
+      kept.prepCut = before.prepCut;
+    }
     return kept;
   }) : body.ingredients;
+  if (protectedRows.size) throw fail("forbidden");
   const restored = { ...body, ...(ingredients === undefined ? {} : { ingredients }), sources:saved.sources, assets };
   if (saved.unknowns === undefined) return JSON.stringify(restored);
   if (!Array.isArray(saved.unknowns)) throw fail("upstream_error");

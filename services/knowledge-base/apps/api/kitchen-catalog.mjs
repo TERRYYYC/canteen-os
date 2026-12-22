@@ -610,7 +610,7 @@ export class KitchenCatalog {
     }
     // An authorized write by this module is not a person's per-row decision, so the binding hook is not called.
     const saved = this.repo.write({ method: 'PUT', path: `/api/v1/recipes/${recipeId}`, headers: { actor, key, match: `"v${version}"`, version },
-      recipe: recipeBody(recipe), id: recipeId, unknownsSent: true }, { inTransaction: true, bindingHook: false });
+      recipe: recipeBody(recipe), id: recipeId, unknownsSent: true }, { inTransaction: true, catalogRevision: true });
     return { recipeId, version: saved.body.version };
   }
 

@@ -24,6 +24,16 @@ const all = [task, { ...task, componentIndex: 1, action: 'dice', quantity: { val
 const create = { 'If-None-Match': '*' };
 const match = view => ({ 'If-Match': '"' + view.blobSha + '"' });
 const change = (view, tasks = [task]) => ({ planBlobSha: view.planBlobSha, planRevision: view.revision, tasks });
+
+test('static board validation rejects inapplicable dimensions and excess decimal places before dispatch', async () => {
+  const {validateEntity}=await import('../dist/validate.js');
+  const valid=overrides=>validateEntity('prep-board',{prepVersion:'1',planId:'week',planBlobSha:'a'.repeat(40),rows:[{
+    dishBlobSha:'b'.repeat(40),ingredientBlobSha:'c'.repeat(40),task:{...task,...overrides}}]}).valid;
+  assert.equal(valid({action:'segments',sizeMm:1.001}),true);
+  assert.equal(valid({action:'grate',sizeMm:1}),false);
+  assert.equal(valid({action:'segments',sizeMm:2.4444}),false);
+  assert.equal(valid({quantity:{value:3.2222,unit:'g'}}),false);
+});
 const read = (env, query = '', role = 'chef') => call(worker, env, 'GET', PATH + query, { headers: bearer(role) });
 const save = (env, body, condition = create, role = 'chef') =>
   call(worker, env, 'POST', PATH, { body, headers: { ...bearer(role), ...condition } });
@@ -69,6 +79,27 @@ test('同餐重复用料和另一顿独立保存。重开、历史、幂等和�
   for (const [path, text] of Object.entries(source)) assert.equal(repo.fileText(path), text);
   assert.doesNotMatch(JSON.stringify(logs), /onion|soup|shred|garlic/);
   assert.match(repo.commits.get(view.revision).message, /\[skip ci\]/);
+});
+
+test('菜谱切法不自动派工。确认分工可另选切法，熟切与主厨专用不能转给帮厨', async () => {
+  const fixed = structuredClone(dish);
+  fixed.components[0].prepCut = { action: 'rings', sizeMm: 2 };
+  fixed.components[1].prepCut = { action: 'dice', stage: 'after-cooking' };
+  fixed.components[2].prepCut = { action: 'mince', stage: 'chef-only' };
+  const files = { ...source, [DISH]: JSON.stringify(fixed) };
+  const { env, repo, initial } = setup(files);
+  assert.deepEqual((await read(env)).body.tasks, []);
+  for (const blocked of [{ ...task, componentIndex: 1 }, { ...task, componentIndex: 2, ingredientRef: 'garlic' }]) {
+    assert.equal((await save(env, change(initial, [blocked]))).status, 400);
+  }
+  assert.equal(repo.writeCalls().length, 0);
+  const chosen = { ...task, action: 'half-rings', sizeMm: 1.001 };
+  const before = await saved(env, initial, [chosen]);
+  assert.deepEqual((await read(env)).body.tasks, [chosen]);
+  assert.equal(repo.fileText(DISH), files[DISH]);
+  repo.commit({ ...files, [BOARD]: repo.fileText(BOARD), 'data/dishes/next.json': source[DISH] });
+  assert.deepEqual((await read(env)).body.tasks, [chosen]);
+  assert.deepEqual((await read(env, '?revision=' + before.revision)).body.tasks, [chosen]);
 });
 
 test('托管环境拒绝所有人。本机仅主厨和管理员有权接触分工，拒绝请求不访问仓库', async () => {
@@ -181,6 +212,26 @@ test('保存第一项不会悄悄把旧页面上还没选过的食材升级到�
   assert.equal((await save(env,{...next,...original},match(second))).status,409);
   assert.deepEqual((await read(env)).body.tasks,[update]);
   assert.equal((await save(env,next,match(second))).status,200);
+});
+
+test('a valid old task no longer eligible for advance prep must be suspended and explicitly replaceable',async()=>{
+  const old=structuredClone(dish);
+  old.components[0].originalPreparation={zh:'焯软后卷起剪段'};
+  const dishText=JSON.stringify(old);
+  const row={task:{...task,action:'segments'},dishBlobSha:sha(dishText),ingredientBlobSha:sha(source[ONION])};
+  const raw=JSON.stringify({prepVersion:'1',planId:'week',planBlobSha:sha(source[MENU]),rows:[row]});
+  const {env}=setup({...source,[DISH]:dishText,[BOARD]:raw});
+  const response=await read(env);
+  assert.equal(response.status,200,response.text);
+  const pending=response.body;
+  assert.equal(pending.stale,true);
+  assert.deepEqual(pending.tasks,[]);
+  assert.equal((await save(env,change(pending,[]),match(pending))).status,409);
+  const keep=await save(env,{...change(pending,[row.task]),replaceStale:true},match(pending));
+  assert(![200,201].includes(keep.status));
+  const cleared=await save(env,{...change(pending,[]),replaceStale:true},match(pending));
+  assert.equal(cleared.status,200,cleared.text);
+  assert.equal((await read(env)).body.stale,false);
 });
 
 test('拒绝损坏、错计划和引用错位的已存分工，不允许覆盖坏文件', async () => {

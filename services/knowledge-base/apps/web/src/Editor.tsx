@@ -15,9 +15,29 @@ const storageKey = (id?: string) => `shiwèi:draft:${id || 'new'}`;
 function readDraft(id?: string): Draft | null { try { const raw = sessionStorage.getItem(storageKey(id)); const draft = raw ? JSON.parse(raw) : null; return draft?.recipe?.title && Array.isArray(draft.media) && Array.isArray(draft.sources) ? draft : null; } catch { return null; } }
 function clearDraft(id?: string) { try { sessionStorage.removeItem(storageKey(id)); } catch { /* Saving still works when browser storage is unavailable. */ } }
 
+// Check the actual outgoing body, including a pending request recovered from an older editor.
+// Use the source language from the saved row so adding a translation cannot change its identity.
+function cutProblem(body: string, saved: Recipe): string | null {
+  let next: Recipe;
+  try { next = JSON.parse(body); } catch { return '上次的保存请求无法读取，请重新加载最新版本。'; }
+  if (!Array.isArray(next?.ingredients)) return null;
+  const prior = new Map(saved.ingredients?.map(row => [row.id, row]));
+  for (const [index, row] of next.ingredients.entries()) {
+    const before = prior.get(row.id);
+    if (before?.prepCut === undefined && row.prepCut === undefined) continue;
+    const source = (['zh', 'en', 'uk'] as const).find(lang => before?.name[lang]?.trim());
+    if (!before || !source || row.name[source]?.trim() !== before.name[source]?.trim() ||
+        row.ingredientId !== before.ingredientId || JSON.stringify(row.prepCut) !== JSON.stringify(before.prepCut)) {
+      return `第 ${index + 1} 项食材的切法需要重新确认。请保留原食材，或在 CanteenOS 菜谱中更换食材并重选切法。`;
+    }
+  }
+  return null;
+}
+
 export function Editor({ id, guard, onBack, onSaved, onArchived }: { id?: string; guard: MutableRefObject<(() => boolean) | null>; onBack: () => void; onSaved: (id: string, created: boolean) => void; onArchived: () => void }) {
   const [recipe, setRecipe] = useState<Recipe>(newRecipe);
   const [baseline, setBaseline] = useState('');
+  const savedVersion = useRef<number | undefined>(undefined);
   const [version, setVersion] = useState<number | undefined>();
   const [updatedAt, setUpdatedAt] = useState<string>();
   const [archived, setArchived] = useState(false);
@@ -43,6 +63,7 @@ export function Editor({ id, guard, onBack, onSaved, onArchived }: { id?: string
   const held = servingsHeld(recipe, saved), counted = perServing(recipe) && held === null;
 
   function adopt(detail: RecipeDetail) {
+    savedVersion.current = detail.version;
     setMediaDraft(newMediaDraft());
     setRecipe(structuredClone(detail.recipe)); setBaseline(JSON.stringify(detail.recipe)); setVersion(detail.version); setUpdatedAt(detail.updatedAt || detail.createdAt); setArchived(Boolean(detail.archivedAt)); setMedia(detail.media || []); setSources(detail.sourceRecords || detail.sources || []);
   }
@@ -93,6 +114,14 @@ export function Editor({ id, guard, onBack, onSaved, onArchived }: { id?: string
     return null;
   }
   async function runSave(operation: Attempt) {
+    // Earlier versions can only replay a receipt or conflict under If-Match. Never compare them to a later recipe.
+    if (operation.method === 'PUT' && saved && operation.version === savedVersion.current) {
+      const problem = cutProblem(operation.body, saved);
+      if (problem) {
+        attempt.current = undefined; setUnknown(false); setConflict(true); setNotice(''); setError(problem);
+        return;
+      }
+    }
     attempt.current = operation; setBusy(true); setError(''); setNotice('');
     // Persist the exact request before dispatch: reloading during a response loss must reuse its key.
     try { sessionStorage.setItem(storageKey(id), JSON.stringify({ recipe, version, media, sources, mediaDraft, attempt: operation } satisfies Draft)); } catch { /* optional recovery */ }
@@ -139,7 +168,9 @@ export function Editor({ id, guard, onBack, onSaved, onArchived }: { id?: string
     {historyOpen && id && <History key={`${id}-${conflict}`} id={id} version={version || 1} />}
     <div className="editor-layout"><aside className="editor-index"><span>这份菜谱</span><a href="#basic" onClick={e => { e.preventDefault(); document.getElementById('basic')?.scrollIntoView({ behavior: 'smooth' }); }}>01 基本信息</a><a href="#ingredients" onClick={e => { e.preventDefault(); document.getElementById('ingredients')?.scrollIntoView({ behavior: 'smooth' }); }}>02 食材与调料</a><a href="#steps" onClick={e => { e.preventDefault(); document.getElementById('steps')?.scrollIntoView({ behavior: 'smooth' }); }}>03 做法步骤</a>{(isFormatThree(recipe) || recipe.unknowns) && <a href="#unknowns" onClick={e => { e.preventDefault(); document.getElementById('unknowns')?.scrollIntoView({ behavior: 'smooth' }); }}>没说清的地方</a>}<p>不确定的用量<br />可以先留空。</p></aside><div className="editor-content"><fieldset disabled={disabled} className="editor-fields">
     <section className="panel" id="basic"><div className="section-heading"><span className="section-number">01</span><div><h2>基本信息</h2><p>给这款做法一个名字，同名也没有关系。</p></div></div><I18nField title="菜名" required value={recipe.title} onChange={title => change({ ...recipe, title })} /><I18nField title="一句话描述 / 备注" multiline value={recipe.description} onChange={description => { const next = { ...recipe }; if (Object.keys(description).length) next.description = description; else delete next.description; change(next); }} /><div className="two-col"><label className="field"><span>标签（用逗号分隔）</span><input value={(recipe.tags || []).join('，')} onChange={e => change({ ...recipe, tags: [...new Set(e.target.value.split(/[,，]/).map(v => v.trim()))] })} onBlur={() => change({ ...recipe, tags: recipe.tags?.filter(Boolean) })} placeholder="家常菜，收藏，周末" /></label><label className="field"><span>份量（可留空）</span><input type="number" min="1" step="1" disabled={counted} value={counted ? 1 : recipe.baseServings ?? ''} onChange={e => { const next = { ...recipe }; if (e.target.value === '') delete next.baseServings; else next.baseServings = Number(e.target.value); change(next); }} placeholder="未知" /></label></div>{counted && <p className="muted small" data-testid="servings-basis">份数按每份记：填了食堂用量，份数就是 1。</p>}{held !== null && <p className="notice" data-testid="servings-basis">{heldServingsText(held)}</p>}</section>
-    <section className="panel" id="ingredients"><div className="section-heading"><span className="section-number">02</span><div><h2>食材与调料</h2><p>按原方记录，少许、适量和未知各自保留。</p></div></div>{recipe.ingredients?.map((ingredient, index) => <div className="ingredient-row" key={ingredient.id}><div className="row-top"><strong>食材 {index + 1}</strong><OrderButtons index={index} count={recipe.ingredients!.length} onMove={by => change({ ...recipe, ingredients: move(recipe.ingredients!, index, by) })} onRemove={() => { const kept = unknownsWithout('ingredientRowId', ingredient.id, '项食材'); if (kept) change({ ...recipe, ...kept, ingredients: recipe.ingredients?.filter((_, i) => i !== index) }); }} /></div><div className="ingredient-name"><I18nField title="食材名称" value={ingredient.name} onChange={name => ingredientChange(index, { ...ingredient, name })} /><label className="field"><span>类型</span><select value={ingredient.role || 'unspecified'} onChange={e => ingredientChange(index, { ...ingredient, role: e.target.value as Ingredient['role'] })}><option value="unspecified">未分类</option><option value="main">食材</option><option value="seasoning">调料</option></select></label></div>{isFormatThree(recipe) ? <QuantityFields row={ingredient} onChange={row => ingredientChange(index, row)} /> : ingredient.amount && <AmountField amount={ingredient.amount} onChange={amount => ingredientChange(index, { ...ingredient, amount })} />}<details className="ingredient-notes"><summary>原文与预处理{ingredient.rawText || ingredient.preparation ? ' · 已填写' : '（可选）'}</summary><label className="field"><span>配料原文</span><textarea value={ingredient.rawText || ''} onChange={e => ingredientChange(index, { ...ingredient, rawText: e.target.value })} /></label><I18nField title="预处理" value={ingredient.preparation} onChange={preparation => { const next = { ...ingredient }; if (Object.keys(preparation).length) next.preparation = preparation; else delete next.preparation; ingredientChange(index, next); }} /></details></div>)}<button className="add-row" onClick={() => change({ ...recipe, ingredients: [...(recipe.ingredients || []), newRow(recipe)] })}>＋ 添加食材或调料</button></section>
+    <section className="panel" id="ingredients"><div className="section-heading"><span className="section-number">02</span><div><h2>食材与调料</h2><p>按原方记录，少许、适量和未知各自保留。</p></div></div>{recipe.ingredients?.map((ingredient, index) => <div className="ingredient-row" key={ingredient.id}><div className="row-top"><strong>食材 {index + 1}</strong><OrderButtons index={index} count={recipe.ingredients!.length} onMove={by => change({ ...recipe, ingredients: move(recipe.ingredients!, index, by) })} onRemove={() => { const kept = unknownsWithout('ingredientRowId', ingredient.id, '项食材'); if (kept) change({ ...recipe, ...kept, ingredients: recipe.ingredients?.filter((_, i) => i !== index) }); }} /></div>
+      {ingredient.prepCut !== undefined && <p className="muted small">这项食材已有切法。请在 CanteenOS 菜谱中更换食材或修改切法。</p>}
+      <div className="ingredient-name"><I18nField title="食材名称" value={ingredient.name} onChange={name => ingredientChange(index, { ...ingredient, name })} /><label className="field"><span>类型</span><select value={ingredient.role || 'unspecified'} onChange={e => ingredientChange(index, { ...ingredient, role: e.target.value as Ingredient['role'] })}><option value="unspecified">未分类</option><option value="main">食材</option><option value="seasoning">调料</option></select></label></div>{isFormatThree(recipe) ? <QuantityFields row={ingredient} onChange={row => ingredientChange(index, row)} /> : ingredient.amount && <AmountField amount={ingredient.amount} onChange={amount => ingredientChange(index, { ...ingredient, amount })} />}<details className="ingredient-notes"><summary>原文与预处理{ingredient.rawText || ingredient.preparation ? ' · 已填写' : '（可选）'}</summary><label className="field"><span>配料原文</span><textarea value={ingredient.rawText || ''} onChange={e => ingredientChange(index, { ...ingredient, rawText: e.target.value })} /></label><I18nField title="预处理" value={ingredient.preparation} onChange={preparation => { const next = { ...ingredient }; if (Object.keys(preparation).length) next.preparation = preparation; else delete next.preparation; ingredientChange(index, next); }} /></details></div>)}<button className="add-row" onClick={() => change({ ...recipe, ingredients: [...(recipe.ingredients || []), newRow(recipe)] })}>＋ 添加食材或调料</button></section>
     <section className="panel" id="steps"><div className="section-heading"><span className="section-number">03</span><div><h2>做法步骤</h2><p>把每一步的火候、时间和小诀窍都留下。</p></div></div>{recipe.steps?.map((step, index) => <div className="step-row" key={step.id}><div className="row-top"><strong>步骤 {index + 1}</strong><OrderButtons index={index} count={recipe.steps!.length} onMove={by => change({ ...recipe, steps: move(recipe.steps!, index, by) })} onRemove={() => { const linked = recipe.assets?.some(a => a.role === 'step' && a.stepId === step.id); if (linked && !window.confirm('这一步关联了素材。移除步骤后，素材将保留为参考资料。继续？')) return; const kept = unknownsWithout('stepId', step.id, '一步'); if (!kept) return; change({ ...recipe, ...kept, steps: recipe.steps?.filter((_, i) => i !== index), assets: recipe.assets?.map(a => { if (a.role !== 'step' || a.stepId !== step.id) return a; const next = { ...a, role: 'reference' as const }; delete next.stepId; return next; }) }); }} /></div><I18nField title="步骤说明" multiline value={step.text} onChange={text => change({ ...recipe, steps: recipe.steps?.map((s, i) => i === index ? { ...s, text } : s) })} /></div>)}<button className="add-row" onClick={() => change({ ...recipe, steps: [...(recipe.steps || []), { id: crypto.randomUUID(), text: {} }] })}>＋ 添加一个步骤</button></section>
     {(isFormatThree(recipe) || recipe.unknowns) && <section className="panel" id="unknowns"><div className="section-heading"><span className="section-number">注</span><div><h2>没说清的地方</h2><p>原方里没说清的地方，原话只在这里看得到。问清一条就删掉一条，保存成新版本。</p></div></div><UnknownsPanel recipe={recipe} onChange={change} /></section>}
     <MediaPanel recipe={recipe} media={media} sources={sources} onChange={change} onMedia={item => { setMedia(prev => [...prev.filter(m => m.assetId !== item.assetId), item]); setRecipe(prev => ({ ...prev, assets: [...(prev.assets || []), { assetId: item.assetId, role: 'reference' }] })); }} onSource={item => { setSources(prev => [...prev.filter(s => s.id !== item.id), item]); setRecipe(prev => ({ ...prev, sources: [...(prev.sources || []), { sourceId: item.id }] })); }} onBusy={setAssetBusy} draft={mediaDraft} onDraftChange={setMediaDraft} />

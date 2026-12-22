@@ -73,14 +73,25 @@ export function normalize(): boolean {
 
 type Listener = (page: Route, rest: string, planId?:string,mealType?:RouteState['mealType']) => void;
 const listeners = new Set<Listener>();
+const beforeChange=new Set<(event:HashChangeEvent)=>boolean>();
 let bound = false;
+
+/** Ask active editors before any route listener can replace the current outlet. */
+export function beforeRouteChange(check:(event:HashChangeEvent)=>boolean):()=>void {
+  beforeChange.add(check);
+  return ()=>{beforeChange.delete(check)};
+}
 
 /** 订阅路由变化；立即以当前路由调用一次（immediate=true，默认）。返回取消函数。 */
 export function onRoute(fn: Listener, immediate = true): () => void {
   listeners.add(fn);
   if (!bound) {
     bound = true;
-    window.addEventListener("hashchange", () => {
+    window.addEventListener("hashchange", event => {
+      for(const check of beforeChange)if(!check(event)){
+        event.stopImmediatePropagation();
+        return;
+      }
       if (normalize()) return; // replace 会再触发一次 hashchange
       const { page, rest,planId,mealType } = routeState();
       for (const l of listeners) l(page, rest,planId,mealType);
