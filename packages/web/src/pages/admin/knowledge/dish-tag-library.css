@@ -53,6 +53,7 @@
   .kb .kb-tag-preview .kb-full-recipe-grid > section { padding: 10px; }
   .kb .kb-tag-preview .kb-recipe-ingredient { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 560px) {
-  .kb .kb-tag-search input { font-size: 16px; }
+@media (max-width: 820px) {
+  /* The library-wide .kb select sets font: inherit after a visit to the plan editor. */
+  .kb .kb-tag-body :is(select, input[type="search"]) { font-size: 16px; }
 }
