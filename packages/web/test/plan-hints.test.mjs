@@ -59,7 +59,7 @@ test('repeat turns: same day by meal order, across days, and a third time; the d
   const el=await f.mount('en');
   // soup in time order: 10-05 breakfast (row 2), 10-05 lunch (row 1), 10-06 dinner (row 0)
   assert.equal(turn(el,2),'1st time in this plan');
-  assert.equal(turn(el,1),'2nd time in this plan · Last: Mon, Oct 5');
+  assert.equal(turn(el,1),'2nd time in this plan · Last: Breakfast');
   assert.equal(turn(el,0),'3rd time in this plan · Last: Mon, Oct 5');
   assert.equal(turn(el,4),'1st time in this plan');
   assert.equal(turn(el,5),'2nd time in this plan · Last: Wed, Oct 7');
@@ -98,7 +98,8 @@ test('day filter changes the rows shown but not the overview or the turn numbers
 });
 test('repeat wording in zh and uk',async()=>{
  const f=await setup();try{
-  assert.match(turn(await f.mount('zh'),1),/^本计划第 2 次 · 上次 10月5日周一$/);
+  assert.match(turn(await f.mount('zh'),1),/^本计划第 2 次 · 上次 早餐$/);
+  assert.equal(turn(await f.mount('uk'),1),'2-й раз у цьому плані · Минулого разу: Сніданок');
   const uk=turn(await f.mount('uk'),0);assert.match(uk,/^3-й раз у цьому плані · Минулого разу: /);assert.doesNotMatch(uk,/Oct|10月/);
  }finally{f.cleanup();}
 });
@@ -137,7 +138,7 @@ test('one click fills only visible blanks in the draft, without erasing edits or
  const f=await setup(content);try{
   const el=await f.mount('zh');
   const fill=()=>focus(el,'fill-servings');
-  assert.match(el.textContent,/新加的菜默认 1 份/);
+  assert.doesNotMatch(el.textContent,/新加的菜默认 1 份/);
   assert.match(fill().textContent,/2 道/);
   const stale=fill();
   input(el,'filter-date','2026-10-05','change');
@@ -150,6 +151,7 @@ test('one click fills only visible blanks in the draft, without erasing edits or
   input(el,'servings-2','7');
   fill().click();
   assert.equal(fill(),undefined);
+  assert.equal(cls(el,'tm-servings-note').length,0);
   assert.equal(focus(el,'servings-1').value,'1');
   assert.equal(focus(el,'servings-2').value,'7');
   assert.equal(f.writes.length,0);

@@ -21,6 +21,8 @@ class Element{
 const walk=n=>[n,...n.children.flatMap(walk)],cls=(n,c)=>walk(n).filter(x=>(x.attrs.class??'').split(' ').includes(c)),focus=(n,key)=>walk(n).find(x=>x.attrs['data-focus']===key),tick=()=>new Promise(r=>setImmediate(r));
 const save=el=>cls(el,'tm-actions')[0].querySelector('button'),remove=(el,index)=>walk(el).find(x=>x.attrs['data-meal-index']===String(index)).querySelector('button');
 const input=(el,key,value,type='input')=>{const node=focus(el,key);node.value=value;node.dispatch(type);};
+const mealButton=(el,key)=>el.querySelector(`[data-add-meal="${key}"]`);
+const shownDates=el=>el.querySelectorAll('time').map(day=>day.getAttribute('datetime'));
 const A='a'.repeat(40),B='b'.repeat(40),raw='2.0000000000000001';
 const frozenDishRef=`kb-${'1'.repeat(32)}-v1`;
 const seed=()=>({schemaVersion:'3',margin:1.13,meals:[{date:'2026-09-14',mealType:'lunch',dishRef:'soup',plannedServings:8},{date:'2026-09-15',mealType:'dinner',dishRef:'stew',plannedServings:12,serviceWindow:'18:00-19:00'},{date:'2026-09-16',mealType:'lunch',dishRef:'soup'}]});
@@ -58,7 +60,25 @@ test('raw metadata is stable per document through language/plan return; read-onl
  const f=await setup();try{let el=await f.mount();assert.equal(typeof f.render.readAuxiliary,'function');const initial=f.render.readAuxiliary('week-a');assert.equal(initial.dirty,false);input(el,'filter-date','2026-09-16','change');input(el,'range','day','change');assert.deepEqual(f.render.readAuxiliary('week-a'),initial);input(el,'range','all','change');input(el,'servings-1',raw);const edited=f.render.readAuxiliary('week-a');assert.equal(edited.dirty,true);assert.equal(edited.generation>initial.generation,true);await f.mount('week-b');assert.equal(f.render.readAuxiliary('week-a').dirty,true);assert.equal(f.render.readAuxiliary('week-b').dirty,false);el=await f.mount('week-a','uk');assert.equal(focus(el,'servings-1').value,raw);assert.deepEqual(f.render.readAuxiliary('week-a'),edited);}finally{f.cleanup();}
 });
 test('unapplied Add date/meal/dish survive language and plan return, and only a successful Add consumes pending',async()=>{
- const f=await setup();try{let el=await f.mount();input(el,'add-date','2026-10-03');input(el,'add-meal','dinner','change');input(el,'add-dish','stew','change');el=await f.mount('week-a','uk');assert.equal(focus(el,'add-date').value,'2026-10-03');assert.equal(focus(el,'add-meal').value,'dinner');assert.equal(focus(el,'add-dish').value,'stew');assert.equal(f.render.readAuxiliary('week-a').dirty,true);await f.mount('week-b');el=await f.mount();assert.equal(focus(el,'add-date').value,'2026-10-03');input(el,'add-date','');cls(el,'tm-add-form')[0].dispatch('submit');assert.equal(f.render.readAuxiliary('week-a').dirty,true);assert.equal(walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,3);input(el,'add-date','2026-10-03');cls(el,'tm-add-form')[0].dispatch('submit');assert.equal(f.render.readAuxiliary('week-a').dirty,false);save(el).click();await f.flush();assert.equal(f.writes.length,1);assert.deepEqual(f.writes[0].body.meals[3],{date:'2026-10-03',mealType:'dinner',dishRef:'stew',plannedServings:1});}finally{f.cleanup();}
+ const f=await setup();try{
+  let el=await f.mount();
+  input(el,'add-date','2026-10-03');mealButton(el,'dinner').click();input(el,'add-dish','stew','change');
+  el=await f.mount('week-a','uk');
+  assert.equal(focus(el,'add-date').value,'2026-10-03');
+  assert.equal(mealButton(el,'dinner').getAttribute('aria-pressed'),'true');
+  assert.equal(focus(el,'add-dish').value,'stew');
+  assert.equal(f.render.readAuxiliary('week-a').dirty,true);
+  await f.mount('week-b');el=await f.mount();
+  assert.equal(focus(el,'add-date').value,'2026-10-03');
+  assert.equal(mealButton(el,'dinner').getAttribute('aria-pressed'),'true');
+  input(el,'add-date','');cls(el,'tm-add-form')[0].dispatch('submit');
+  assert.equal(f.render.readAuxiliary('week-a').dirty,true);
+  assert.equal(walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,3);
+  input(el,'add-date','2026-10-03');cls(el,'tm-add-form')[0].dispatch('submit');
+  assert.equal(f.render.readAuxiliary('week-a').dirty,false);
+  save(el).click();await f.flush();assert.equal(f.writes.length,1);
+  assert.deepEqual(f.writes[0].body.meals[3],{date:'2026-10-03',mealType:'dinner',dishRef:'stew',plannedServings:1});
+ }finally{f.cleanup();}
 });
 
 test('removal shifts only later raw indices, preserves earlier ones, and consumes only the explicitly removed row',async()=>{
@@ -99,8 +119,21 @@ test('a known Source error releases its read and page coverage without clearing 
 });
 
 // Reference-v3 presentation: these checks use the existing renderer and real TeamMealsApi.
-test('compact Plan keeps three direct count inputs, day navigation and first-screen actions ahead of secondary editing',async()=>{
- const f=await setup();try{const el=await f.mount();assert.equal(cls(el,'tm-plan').length,1);assert.equal(cls(el,'tm-plan-day').length,7);assert.equal(cls(el,'tm-plan-row-main').length,3);assert.equal(focus(el,'servings-2').value,'');assert.equal(cls(el,'tm-plan-edit').length,3);const nodes=walk(el);assert(nodes.indexOf(cls(el,'tm-actions')[0])<nodes.indexOf(cls(el,'tm-add-form')[0]));const before=f.render.readAuxiliary('week-a');cls(el,'tm-plan-day')[1].click();assert.equal(cls(el,'tm-plan-row-main').length,1);assert.equal(focus(el,'servings-1').value,'12');assert.deepEqual(f.render.readAuxiliary('week-a'),before);assert.equal(f.writes.length,0);}finally{f.cleanup();}
+test('compact Plan shows the dated rows and Add destination before Save, with filters read-only',async()=>{
+ const f=await setup();try{
+  const el=await f.mount();
+  assert.equal(cls(el,'tm-plan').length,1);assert.equal(cls(el,'tm-plan-day').length,7);
+  assert.equal(cls(el,'tm-plan-row-main').length,3);assert.equal(focus(el,'servings-2').value,'');
+  assert.equal(cls(el,'tm-plan-edit').length,3);
+  assert.deepEqual(shownDates(el),['2026-09-14','2026-09-15','2026-09-16']);
+  const nodes=walk(el),add=cls(el,'tm-add-form')[0];
+  assert.ok(nodes.indexOf(focus(el,'servings-2'))<nodes.indexOf(add));
+  assert.ok(nodes.indexOf(add)<nodes.indexOf(save(el)));
+  const before=f.render.readAuxiliary('week-a');cls(el,'tm-plan-day')[1].click();
+  assert.deepEqual(shownDates(el),['2026-09-15']);
+  assert.equal(cls(el,'tm-plan-row-main').length,1);assert.equal(focus(el,'servings-1').value,'12');
+  assert.deepEqual(f.render.readAuxiliary('week-a'),before);assert.equal(f.writes.length,0);
+ }finally{f.cleanup();}
 });
 test('inbox selection opens the newly frozen version in an already visited plan',async()=>{
  const recipeId='12345678-1234-4234-8234-123456789abc',dishRef=`kb-${recipeId.replaceAll('-','')}-v2`;
@@ -193,7 +226,7 @@ test('selected dish in an expired plan requires an explicit old date and cannot 
    document.body.replaceChildren();const el=new Element('main');document.body.append(el);
    await f.render(el,{lang:'zh',planId:'team-week',route:'admin',rest,setReloadCoverage(){}},rest);
    assert.equal(focus(el,'add-dish').value,dishRef);
-   assert.match(el.textContent,/2026-09-12.*2026-09-13/);
+   assert.equal(el.querySelector('.tm-plan-heading').querySelector('h2').textContent,'9月12日–13日');
    const date=focus(el,'add-date');assert.equal(date.value,'','an expired plan must not silently schedule the dish in the past');
    assert.equal(date.getAttribute('min'),'2026-09-12');assert.equal(date.getAttribute('max'),'2026-09-13');
    assert.match(el.textContent,/已过期.*手动选择/);
@@ -202,6 +235,7 @@ test('selected dish in an expired plan requires an explicit old date and cannot 
    assert.equal(f.writes.length,0);
    input(el,'add-date','2026-09-13');cls(el,'tm-add-form')[0].dispatch('submit');
    assert.equal(walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).length,1);
+   assert.deepEqual(shownDates(el),['2026-09-13']);
    save(el).click();await f.flush();assert.equal(f.writes[0].body.meals[0].date,'2026-09-13');
  }finally{f.cleanup();}
 });
@@ -215,8 +249,10 @@ test('new year-specific current-week plan preselects the frozen dish for today a
    document.body.replaceChildren();const el=new Element('main');document.body.append(el);
    await f.render(el,{lang:'zh',planId:'week-2026-40',route:'admin',rest,setReloadCoverage(){}},rest);
    assert.equal(focus(el,'add-dish').value,dishRef);
-   assert.equal(focus(el,'add-date').value,'2026-10-04');
-   assert.match(el.textContent,/2026-09-28.*2026-10-04/);
+   const date=focus(el,'add-date');
+   assert.equal(date.value,'2026-10-04');
+   assert.equal(date.getAttribute('min'),'2026-09-28');assert.equal(date.getAttribute('max'),'2026-10-04');
+   assert.equal(el.querySelector('.tm-plan-heading').querySelector('h2').textContent,'9月28日–10月4日');
    assert.equal(f.writes.length,0,'navigation and preselection do not create a plan');
    cls(el,'tm-add-form')[0].dispatch('submit');save(el).click();await f.flush();
    assert.equal(f.writes.length,1);assert.equal(f.writes[0].id,'/plan/week-2026-40');
@@ -353,7 +389,7 @@ for(const [scenario,date,edit,expectedDates,consumed] of [
   try{
    location.hash=link;
    const el=await f.mount(rest);
-   input(el,'add-date',date);input(el,'add-meal','lunch','change');
+   input(el,'add-date',date);mealButton(el,'lunch').click();
    cls(el,'tm-add-form')[0].dispatch('submit');
    edit(el);input(el,'servings-1','15');save(el).click();await f.flush();
    assert.equal(f.writes.length,1);

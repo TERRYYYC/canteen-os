@@ -12,6 +12,17 @@ export function toSavePlan(s: { plan: AnyMenuPlan }): MenuPlanV3 { return upgrad
 const MEAL_ORDER: Record<MealType, number> = { breakfast: 0, lunch: 1, dinner: 2 };
 const DEFAULT_PLANNED_SERVINGS = 1;
 
+/** Use kitchen order for both display and repeat hints. Never reorder the saved rows. */
+type Slot = Pick<AnyMenuPlan['meals'][number], 'date' | 'mealType'>;
+export function compareMealTime(a: Slot, b: Slot): number {
+  return a.date.localeCompare(b.date) || MEAL_ORDER[a.mealType] - MEAL_ORDER[b.mealType];
+}
+
+interface PlanTurn {
+  readonly nth: number;
+  readonly previous?: Slot;
+}
+
 export interface PlanHints {
   /** Rows that have a dish. */
   readonly dishes: number;
@@ -19,25 +30,25 @@ export interface PlanHints {
   readonly different: number;
   /** dishRef values that appear more than once. */
   readonly repeated: number;
-  /** Row index -> this row's turn in the plan, and the date of the turn before it. */
-  readonly turns: ReadonlyMap<number, { readonly nth: number; readonly previous?: string }>;
+  /** A repeat on the same day is identified by the previous meal, not just the date. */
+  readonly turns: ReadonlyMap<number, PlanTurn>;
 }
 
 /** Recomputed from the plan being edited, saved or not. It never reads another plan. */
 export function planHints(plan: AnyMenuPlan): PlanHints {
   const byDish = new Map<string, number[]>();
   plan.meals.forEach((meal, index) => { if (meal.dishRef) byDish.set(meal.dishRef, [...(byDish.get(meal.dishRef) ?? []), index]); });
-  const turns = new Map<number, { nth: number; previous?: string }>();
+  const turns = new Map<number, PlanTurn>();
   let repeated = 0, dishes = 0;
   for (const indices of byDish.values()) {
     dishes += indices.length;
     if (indices.length < 2) continue;
     repeated++;
-    const ordered = [...indices].sort((a, b) => {
-      const x = plan.meals[a]!, y = plan.meals[b]!;
-      return x.date.localeCompare(y.date) || MEAL_ORDER[x.mealType] - MEAL_ORDER[y.mealType] || a - b;
+    const ordered = [...indices].sort((a, b) => compareMealTime(plan.meals[a]!, plan.meals[b]!) || a - b);
+    ordered.forEach((index, at) => {
+      const previous = at > 0 ? plan.meals[ordered[at - 1]!] : undefined;
+      turns.set(index, { nth: at + 1, previous });
     });
-    ordered.forEach((index, at) => turns.set(index, { nth: at + 1, ...(at > 0 ? { previous: plan.meals[ordered[at - 1]!]!.date } : {}) }));
   }
   return { dishes, different: byDish.size, repeated, turns };
 }

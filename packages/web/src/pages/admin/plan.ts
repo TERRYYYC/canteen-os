@@ -12,9 +12,9 @@ import { pick } from '../../i18n';
 import type { PageCtx } from '../../types';
 import { adminHref } from '../admin';
 import { text, action, field, status, onDetached } from '../team-ui';
-import { createPlanForm, toSavePlan, planHints } from './plan-form';
+import { compareMealTime, createPlanForm, toSavePlan, planHints } from './plan-form';
 import {archivedRecipe} from './plan-refusals';
-import { displayDate } from '../../display-date';
+import { displayDate, displayDateRange } from '../../display-date';
 import {hrefOf} from '../../router';
 import {planHref} from '../../plan-selection';
 import {registerAuxiliaryEdits,type AuxiliaryEditHandle,type AuxiliaryOperation} from '../../view-models/reload-safety';
@@ -68,10 +68,11 @@ interface View { /** The cook picked a day (calendar or date field): the first r
   /** Reading archive states before a save. */
   saveChecking?:boolean;
   /** A swap refused on the draft revision it was tried on (an archived recipe, or its state could not be read). */
-  swapRefused?:{index:number;error:unknown;generation:number}; preview?:boolean; weeklyOpen?:boolean; weekly?:WeeklyState; weeklyNotice?:number; editing?:number; addExpanded?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
+  swapRefused?:{index:number;error:unknown;generation:number}; preview?:boolean; weeklyOpen?:boolean; weekly?:WeeklyState; weeklyNotice?:number; editing?:number; addExpanded?:boolean; moreOpen?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
 export interface PlanAuxiliaryState { readonly ownerId:string; readonly identity:{readonly kind:'plan';readonly id:string}; readonly generation:number; readonly dirty:boolean; readonly phase:'idle'|'busy' }
-const placePending=(view:View)=>view.addDate!==view.addBaseline[0]||view.addMeal!==view.addBaseline[1];
-const addPending=(view:View)=>placePending(view)||view.addDish!==view.addBaseline[2];
+// A destination alone is a way to browse. Only a chosen dish can be waiting to be added.
+const addPending=(view:View)=>!!view.addDish&&(view.addDate!==view.addBaseline[0]||
+  view.addMeal!==view.addBaseline[1]||view.addDish!==view.addBaseline[2]);
 /** #202: besides catalog dishes, Add offers saved recipes and inbox candidates and fixes them on the way in with existing calls. */
 type KnowledgeClient=Pick<ReturnType<typeof createKnowledgeApi>,'request'|'send'|'materializationAttempt'>;
 /** `source` names the inbox source a candidate belongs to (item id, or the Douyin link the Mac purchase view keeps). */
@@ -114,13 +115,17 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
   const touch=(view:View)=>{view.generation=++rawGeneration;};
   const createForm=()=>createPlanForm(api,{remapRows(id,order,named){
     const view=views.get(id);if(!view)return ()=>{};
-    const previous=view.invalid,swaps=view.swaps;
+    const previous=view.invalid,swaps=view.swaps,editing=view.editing;
+    if(editing!==undefined){
+      const index=order.indexOf(editing);
+      view.editing=index<0||named?.[index]?undefined:index;
+    }
     view.invalid=new Map(order.flatMap<[number,string]>((old,index)=>previous.has(old)?[[index,previous.get(old)!]]:[]));
     // A choice still checked follows its row through the import's sort. A row an import line names takes the import's dish,
     // the newer choice, so its check ends there, even when the row keeps its place and its content (Astra's review of fd975c8).
     if(swaps)view.swaps=new Map(order.flatMap<[number,Swap]>((old,index)=>!named?.[index]&&swaps.has(old)?[[index,swaps.get(old)!]]:[]));
     touch(view);
-    return ()=>{view.invalid=previous;view.swaps=swaps;touch(view);};
+    return ()=>{view.invalid=previous;view.swaps=swaps;view.editing=editing;touch(view);};
   },beginRead(id){
     const view=views.get(id),handle=view&&auxiliary.get(view);
     if(!view||!handle)throw new Error('Plan read owner is not registered');
@@ -183,7 +188,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
      * for the rows of the draft it replaces goes with it. A swap still checked for one of those rows is ended, so its late
      * answer, allowed or refused, never reaches the new draft (Astra's review of 1481f91).
      */
-    const draftReplaced=()=>{view.addedSelection=undefined;view.swapRefused=undefined;if(view.swaps?.size){view.swaps=undefined;touch(view);}};
+    const draftReplaced=()=>{view.editing=undefined;view.addedSelection=undefined;view.swapRefused=undefined;if(view.swaps?.size){view.swaps=undefined;touch(view);}};
     const imported=()=>{draftReplaced();drafts.clearDraftPlan(id);};
     // Adding a dish holds the page from its first request until the dish is in the plan or definitely not (fixAndAdd).
     // A save in between wrote the plan without it and said it was saved, so Save and the save itself both wait.
@@ -265,37 +270,44 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       if(initialized&&!catalog&&requestedKey!==sourceKey()){requestedKey=sourceKey();void reloadCatalog(false);}
       const active=document.activeElement instanceof HTMLElement?document.activeElement.dataset.focus:undefined;
       const documentStatus=status(s,lang),output:HTMLElement[]=[];
-      if(ctx.refreshLocalPublication&&s.phase==='saved-but-unpublished'){
-        documentStatus.firstChild!.textContent=L('已保存 · 团队已可查看和备料','Saved · Ready for the team to view and prep','Збережено · Команда може переглядати і готувати');
-      }
+      const compactStatus=!!ctx.refreshLocalPublication&&!!s.source&&!!s.draft&&
+        (s.phase==='clean'||s.phase==='saved-but-unpublished');
+      if(compactStatus)documentStatus.firstChild!.textContent=L('已保存','Saved','Збережено');
+      const tools:HTMLElement[]=[];
       const version=documentStatus.querySelector('details');
       if(version){version.remove();version.classList.add('tm-plan-version');}
       if(s.draft){
         selectPlan(api,id,s.draft.name);
         ctx.planSelection?.select(id,s.draft.name);
         const dateRange=planRange(s.draft);
-        output.push(h('h2',{},pick(s.draft.name,lang)||tr('plan')));
-        if(dateRange)output.push(h('p',{class:'tm-plan-note'},`${lang==='zh'?'计划日期':lang==='en'?'Plan dates':'Дати плану'}：${dateRange.start} — ${dateRange.end}`));
         const overview=hints=planHints(s.draft);
-        output.push(h('p',{class:'tm-plan-overview'},L(`${overview.dishes} 道菜 · ${overview.different} 种 · 重复 ${overview.repeated} 种`,
+        const title=pick(s.draft.name,lang)||(dateRange?displayDateRange(dateRange.start,dateRange.end,lang):tr('plan'));
+        // On the Mac the plan switcher above already names this week.
+        const localRange=ctx.refreshLocalPublication&&dateRange&&!s.draft.name;
+        output.push(h('header',{class:'tm-plan-heading'},h('h2',{class:localRange?'tm-plan-sr':undefined},title),
+          dateRange&&s.draft.name?h('span',{},displayDateRange(dateRange.start,dateRange.end,lang)):null,
+          h('p',{class:'tm-plan-overview'},L(`${overview.dishes} 道菜 · ${overview.different} 种 · 重复 ${overview.repeated} 种`,
           `${overview.dishes} ${overview.dishes===1?'dish':'dishes'} · ${overview.different} different · ${overview.repeated} repeated`,
           // Label-number pairs keep Ukrainian free of numeral agreement (1 страва / 2 страви / 5 страв).
-          `Страв: ${overview.dishes} · різних: ${overview.different} · повторів: ${overview.repeated}`)));
+          `Страв: ${overview.dishes} · різних: ${overview.different} · повторів: ${overview.repeated}`)),
+          compactStatus?documentStatus:null));
         output.push(filters());
       }
       const starting=!s.source&&s.draft?.meals.length===0&&s.phase==='dirty';
-      if(starting)documentStatus.firstChild!.textContent=L('先选日期和菜品，点「加一道菜」后保存计划。','Choose a day and dish. Add the dish before saving the plan.','Виберіть день і страву. Додайте страву перед збереженням плану.');
-      output.push(documentStatus);
+      if(starting)documentStatus.firstChild!.textContent=L('先选餐次，再加菜。','Choose a meal, then add a dish.','Виберіть прийом їжі та додайте страву.');
+      if(!compactStatus)output.push(documentStatus);
       // An adopted weekly suggestion is in the draft until the next save.
       if(view.weeklyNotice&&!s.dirty)view.weeklyNotice=undefined;
       if(view.weeklyNotice)output.push(h('p',{class:'tm-plan-note',role:'status','data-weekly-result':''},L(`已把 ${view.weeklyNotice} 道菜加进草稿，计划还没保存。`,
         `Added ${view.weeklyNotice} ${view.weeklyNotice===1?'dish':'dishes'} to the draft. The plan is not saved yet.`,`До чернетки додано страв: ${view.weeklyNotice}. План ще не збережено.`)));
       if(rawPending(view)){
         // C1 may be unchanged while page-owned inputs are still unapplied.
-        if(s.phase==='clean'){
-          documentStatus.firstChild!.textContent=tr('dirty');documentStatus.classList.add('dirty');
+        if(s.phase==='clean'||s.phase==='saved-but-unpublished'){
+            documentStatus.firstChild!.textContent=compactStatus&&!view.invalid.size
+              ?L('待加菜','Dish pending','Страву ще не додано'):tr('dirty');
+            documentStatus.classList.add('dirty');
         }
-        // The Add choices are explained under the Add form itself: a line added up here would push its button away (#202).
+        // Explain unapplied choices below the Add button so the target stays put (#202).
         if(view.invalid.size>0)documentStatus.append(h('div',{'data-plan-raw-pending':'true'},h('p',{},tr('invalidServings'))));
       }
       if(loadError)output.push(h('div',{class:'tm-error',role:'alert'},apiMessage(loadError,lang),action(tr('retry'),()=>void reloadCatalog())));
@@ -319,9 +331,6 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           const key=`${meal.date}|${meal.mealType}`;groups.set(key,[...(groups.get(key)??[]),index]);
         });
         const blanks=[...groups.values()].flat().filter(index=>plan.meals[index]!.plannedServings===undefined);
-        const note=h('div',{class:'tm-plan-note tm-servings-note'},h('span',{},L(
-          '新加的菜默认 1 份，可修改或清空。','New dishes start at 1 serving. You can change or clear it.',
-          'Для нової страви вказано 1 порцію. Кількість можна змінити або стерти.')));
         if(blanks.length){
           const fill=action(L(`补为 1 份（当前 ${blanks.length} 道空白）`,
             `Set visible blanks to 1 (${blanks.length})`,`Вказати 1 порцію в порожніх полях на екрані (${blanks.length})`),()=>{
@@ -331,12 +340,37 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           fill.setAttribute('data-focus','fill-servings');
           fill.disabled=!!s.operationId||s.phase==='conflict'||s.phase==='outcome-unknown'||!!view.saveChecking||
             !!view.invalid.size||adding()||swapping()||!!view.weekly?.adopting;
-          note.append(fill);
+          output.push(h('div',{class:'tm-servings-note'},fill));
         }
-        output.push(note);
-        for(const [key,indices] of [...groups].sort(([a],[b])=>a.localeCompare(b))){
-          const [date,meal]=key.split('|');
-          output.push(h('section',{class:'tm-plan-group'},h('h3',{class:'tm-plan-sr'},`${date} · ${tr(meal as MealType)}`),...indices.map(index=>row(index))));
+        // Sort slot headings only. Edit, preview and save still use the original draft indices.
+        const slots=[...groups.values()].map(indices=>({first:plan.meals[indices[0]!]!,indices}))
+          .sort((a,b)=>compareMealTime(a.first,b.first));
+        const showYear=slots[0]?.first.date.slice(0,4)!==slots.at(-1)?.first.date.slice(0,4);
+        let day='';
+        for(const {first:{date,mealType},indices} of slots){
+          const label=displayDate(date,lang,{weekday:true,year:showYear});
+          if(day!==date){
+            day=date;
+            output.push(h('h2',{class:'tm-plan-day-title'},h('time',{datetime:date},label)));
+          }
+          const size=indices.length;
+          const count=L(`${size} 道`,`${size} ${size===1?'dish':'dishes'}`,`Страв: ${size}`);
+          const headingId=`meal-${date}-${mealType}`;
+          const button=action(L('加菜','Add','Додати'),()=>{
+            if(!isLive()||!button.isConnected||adding()||!catalog)return;
+            chooseSlot(date,mealType);
+            addParts?.form.scrollIntoView?.({block:'center'});
+            addParts?.dish.focus({preventScroll:true});
+          });
+          button.setAttribute('data-add-to',`${date}|${mealType}`);
+          button.setAttribute('data-focus',`add-to-${date}-${mealType}`);
+          button.setAttribute('aria-label',`${button.textContent} · ${label} · ${tr(mealType)}`);
+          button.disabled=!catalog||adding();
+          output.push(h('section',{class:'tm-plan-group','data-meal':mealType,'aria-labelledby':headingId},
+            h('div',{class:'tm-meal-head'},h('h3',{id:headingId},h('span',{class:'tm-plan-sr'},label+' '),tr(mealType)),
+              h('span',{class:'tm-meal-count'},count),
+              h('span',{class:'tm-meal-servings','aria-hidden':'true'},L('份数','Servings','Порції')),button),
+            ...indices.map(index=>row(index))));
         }
         if(!starting&&groups.size===0)output.push(h('p',{class:'tm-card'},tr('empty')));
         const save=action(tr('save'),()=>void persist(s.contextId,'save'),true);
@@ -349,11 +383,11 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           ?h('a',{class:'tm-button primary',href:planHref('admin','publish',id)},tr('publish'))
           :h('a',{class:'tm-button',role:'link','aria-disabled':'true'},tr('publish'));
         const purchase=s.source?h('a',{class:'tm-plan-purchase',href:hrefOf('purchase',`new/${id}/${view.range}${view.range==='all'?'':`/${view.date}`}`)},
-          L('从已保存计划建立采购清单','Create shopping list from saved plan','Створити список покупок зі збереженого плану')):null;
-        // A new week has nothing to publish. Keep Add first until the cook has scheduled a dish.
-        if(starting&&catalog)output.push(addForm());
+          L('从已存计划建采购单','Shopping list from saved plan','Список закупів за збереженим планом')):null;
+        // Choose the destination and add a dish before saving the plan.
+        if(catalog)output.push(addForm());
         const viewMenu=ctx.refreshLocalPublication&&readyToPublish
-          ?h('a',{class:'tm-button primary',href:planHref('menu','',id)},L('查看菜单','View menu','Переглянути меню')):null;
+          ?h('a',{class:'tm-button primary',href:planHref('menu','',id)},L('查看菜单','View menu','До меню')):null;
         if(viewMenu)publish.classList.remove('primary');
         output.push(h('div',{class:'tm-actions'},save,viewMenu,publish));
         if(view.saveChecking)output.push(h('p',{class:'tm-plan-note',role:'status'},L('正在核对新加入的菜谱状态……','Checking the newly added recipes…','Перевіряємо щойно додані рецепти…')));
@@ -362,27 +396,32 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           h('ul',{},...view.saveHeld.rows.map(row=>h('li',{},`${pick(catalog?.dishes[row.dishRef]?.name as I18n|undefined,lang)||row.dishRef} · ${refusalText(row.error)}`))),
           h('p',{},L('删掉这些行，或等菜谱状态能读到后再保存；计划里原有的行不受影响。','Remove these rows, or save once the recipe state can be read; rows already in the plan are not affected.','Видаліть ці рядки або збережіть, коли стан рецепта можна буде прочитати; наявні рядки не зачеплено.'))));
         if(catalog){
-          if(!starting)output.push(addForm());
           // Weekly suggestions read saved recipes, so they need the knowledge service (08).
           const weekly=knowledge?action(L('一周建议','Weekly suggestions','Пропозиції на тиждень'),()=>{
             if(!isLive()||view.weekly?.adopting)return;
             view.weeklyOpen=!view.weeklyOpen;if(!view.weeklyOpen)view.weekly=undefined;weeklyError=null;paint();
           }):null;
           if(weekly){weekly.setAttribute('data-focus','weekly-open');weekly.setAttribute('aria-expanded',String(!!view.weeklyOpen));}
-          output.push(h('div',{class:'tm-plan-secondary'},action(tr('preview'),()=>{if(!isLive())return;view.preview=previewError?true:!view.preview;previewError=null;paint();}),weekly,purchase));
+          tools.push(h('div',{class:'tm-plan-secondary'},action(L('预览用料','Preview ingredients','Переглянути інгредієнти'),()=>{if(!isLive())return;view.preview=previewError?true:!view.preview;previewError=null;paint();}),weekly,purchase));
           if(weekly&&view.weeklyOpen){
-            if(weeklyModule){view.weekly??=weeklyModule.createWeeklyState(planDays(plan));output.push(weeklyModule.renderWeekly(weeklyHost(),view.weekly,planDays(plan)));}
-            else if(weeklyError)output.push(h('p',{class:'tm-error',role:'alert'},apiMessage(weeklyError,lang)));
-            else{output.push(h('p',{role:'status'},tr('loading')));if(!weeklyLoading)void loadWeekly();}
+            if(weeklyModule){view.weekly??=weeklyModule.createWeeklyState(planDays(plan));tools.push(weeklyModule.renderWeekly(weeklyHost(),view.weekly,planDays(plan)));}
+            else if(weeklyError)tools.push(h('p',{class:'tm-error',role:'alert'},apiMessage(weeklyError,lang)));
+            else{tools.push(h('p',{role:'status'},tr('loading')));if(!weeklyLoading)void loadWeekly();}
           }
           if(view.preview){
-            if(previewModule)output.push(previewModule.render(id,plan,catalog,lang,[...groups.values()].flat()));
-            else if(previewError)output.push(h('p',{class:'tm-error',role:'alert'},apiMessage(previewError,lang)));
-            else{output.push(h('p',{role:'status'},tr('loading')));if(!previewLoading)void loadPreview();}
+            if(previewModule)tools.push(previewModule.render(id,plan,catalog,lang,slots.flatMap(slot=>slot.indices)));
+            else if(previewError)tools.push(h('p',{class:'tm-error',role:'alert'},apiMessage(previewError,lang)));
+            else{tools.push(h('p',{role:'status'},tr('loading')));if(!previewLoading)void loadPreview();}
           }
         }
       }
-      if(version)output.push(version);
+      if(version)tools.push(version);
+      if(tools.length){
+        const more=h('details',{class:'tm-plan-more',open:view.moreOpen},
+          h('summary',{'data-focus':'more-actions'},L('更多操作','More actions','Інші дії')),...tools);
+        more.addEventListener('toggle',()=>{if(isLive()&&more.isConnected)view.moreOpen=more.open;});
+        output.push(more);
+      }
       // Unsaved means the session's draft or page-owned inputs not yet applied (the status line above says the same).
       // A lost response is not a failed save: while the outcome is unknown the reminder repeats the verify-first status instead.
       // That sentence is already the live status line above, so here it is plain text, not a second role=status announcement.
@@ -494,10 +533,21 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         }
       }
     }
+    /** A fresh Add must not carry over the last dish already added. A pending choice follows the cook. */
+    function chooseSlot(date:string,meal:MealType){
+      if(!addPending(view)){
+        view.addDish='';
+        view.addBaseline=[date,meal,''];
+      }
+      view.addDate=date;view.addMeal=meal;touch(view);paint();
+    }
     function selectDate(date:string):void {
       view.dateChosen=true;
-      // Choosing a dish first leaves the default day movable. Keep an explicitly entered Add date.
-      if(view.addDate===view.addBaseline[0]){
+      // Only pin an explicitly entered day while there is an unapplied choice for it.
+      if(!addPending(view)){
+        if(view.addDate!==date)view.addDish='';
+        view.addDate=date;view.addBaseline=[date,view.addMeal,view.addDish];
+      }else if(view.addDate===view.addBaseline[0]){
         view.addDate=date;view.addBaseline=[date,view.addBaseline[1],view.addBaseline[2]];
       }
       view.date=date;
@@ -509,16 +559,20 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const periods=h('div',{class:'tm-plan-periods',role:'group','aria-label':tr('filter')});
       for(const key of ['day','week','all'] as const){
         const button=action(tr(key),()=>{if(!isLive())return;view.range=key;paint();});
+        button.setAttribute('data-focus',`range-${key}`);
         button.setAttribute('aria-pressed',String(view.range===key));periods.append(button);
       }
       const date=h('input',{type:'date',value:view.date,'data-focus':'filter-date','aria-label':tr('date')});
-      date.addEventListener('change',()=>{if(!isLive())return;if(date.value)selectDate(date.value);paint();});
+      date.disabled=adding();
+      date.addEventListener('change',()=>{if(!isLive()||adding())return;if(date.value)selectDate(date.value);paint();});
       const start=shift(view.date,-((new Date(`${view.date}T12:00:00Z`).getUTCDay()+6)%7));
       const days=h('div',{class:'tm-plan-dates',role:'group','aria-label':tr('date')});
       const weekday=new Intl.DateTimeFormat(lang==='zh'?'zh-CN':lang==='uk'?'uk-UA':'en-GB',{weekday:'short',timeZone:'UTC'});
       for(let offset=0;offset<7;offset++){
         const value=shift(start,offset),button=h('button',{type:'button',class:'tm-plan-day','aria-pressed':String(value===view.date),'aria-label':value},h('span',{},weekday.format(new Date(`${value}T12:00:00Z`))),h('b',{},String(Number(value.slice(8)))));
-        button.addEventListener('click',()=>{if(!isLive())return;selectDate(value);view.range='day';paint();});days.append(button);
+        button.disabled=adding();
+        button.setAttribute('data-focus',`day-${value}`);
+        button.addEventListener('click',()=>{if(!isLive()||adding())return;selectDate(value);view.range='day';paint();});days.append(button);
       }
       return h('div',{class:'tm-plan-calendar'},periods,h('div',{class:'tm-plan-date-picker'},date,range),days);
     }
@@ -529,7 +583,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         ?lang==='zh'?'原片参考图仅师傅可见；菜单图片待授权或补录':lang==='en'?'Source frames are chef-only; menu image needs rights or upload':'Кадри джерела доступні лише кухарю; фото меню потребує дозволу або завантаження'
         :lang==='zh'?'图片未录':lang==='en'?'No image':'Без фото';
       const pending=lang==='zh'?'待授权/补图':lang==='en'?'Image pending':'Фото очікується';
-      const box=h('div',{class:'tm-plan-photo',role:'img','aria-label':missing},h('span',{class:fromKnowledge?'tm-plan-photo-state':undefined,'aria-hidden':'true'},fromKnowledge?pending:'♧'));
+      const box=h('div',{class:'tm-plan-photo',role:'img','aria-label':missing},h('span',{class:'tm-plan-photo-state','aria-hidden':'true'},fromKnowledge?pending:missing));
       if(!record?.image||!revision)return box;
       const key=`${revision}/${dishRef}`;
       let state=photos.get(key);
@@ -647,13 +701,14 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       });
       const remove=action(tr('remove'),()=>{
         if(!isLive()||owner.session.getState().contextId!==captured)return;
-        const previous=view.invalid,swaps=view.swaps;
+        const previous=view.invalid,swaps=view.swaps,editing=view.editing;
+        if(editing!==undefined&&editing>=index)view.editing=editing===index?undefined:editing-1;
         // Preserve the original row's raw text when earlier rows change its index.
         view.invalid=new Map([...previous].filter(([row])=>row!==index).map(([row,raw])=>[row>index?row-1:row,raw]));
         // A choice still checked stays with its row: rows after this one move up, and this row's own choice goes with it.
         if(swaps)view.swaps=new Map([...swaps].filter(([row])=>row!==index).map(([row,swap])=>[row>index?row-1:row,swap]));
         if([...previous.keys(),...(swaps?.keys()??[])].some(row=>row>=index))touch(view);
-        if(!owner.remove(index,captured)){view.invalid=previous;view.swaps=swaps;}
+        if(!owner.remove(index,captured)){view.invalid=previous;view.swaps=swaps;view.editing=editing;}
         else if(view.addedSelection){
           const removed=selectedRow(s.draft!.meals,index);
           view.addedSelection.rows=view.addedSelection.rows.flatMap(row=>{
@@ -667,16 +722,33 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       // Only the other language's own text; no fallback chain stands in for it.
       const otherText=(lang==='zh'?dishName?.uk:dishName?.zh)?.trim()||'';
       const turn=hints?.turns.get(index);
+      const previous=turn?.previous;
       const turnText=turn?[L(`本计划第 ${turn.nth} 次`,`${ordinalEn(turn.nth)} time in this plan`,`${turn.nth}-й раз у цьому плані`),
-        ...(turn.previous?[L('上次 ','Last: ','Минулого разу: ')+displayDate(turn.previous,lang,{weekday:true})]:[])].join(' · '):'';
+        ...(previous?[L('上次 ','Last: ','Минулого разу: ')+(previous.date===meal.date
+          ?tr(previous.mealType):displayDate(previous.date,lang,{weekday:true}))]:[])].join(' · '):'';
       const servingsMissing=meal.plannedServings===undefined&&!view.invalid.has(index);
       const servings=field(L('份数','Servings','Порції'),input);
       if(servingsMissing)servings.append(h('small',{class:'tm-plan-missing'},L('份数没填','servings missing','порції не вказано')));
-      const edit=h('details',{class:'tm-plan-edit',open:view.editing===index},h('summary',{'aria-label':`${tr('dish')}: ${name}`},lang==='zh'?'编辑':lang==='en'?'Edit':'Змінити'),h('div',{},field(tr('dish'),dish),remove));
-      edit.addEventListener('toggle',()=>{if(isLive()&&edit.isConnected){if(edit.open)view.editing=index;else if(view.editing===index)view.editing=undefined;}});
-      const node=h('div',{class:'tm-meal-row','data-meal-index':index},h('div',{class:'tm-plan-row-main'},photo(meal.dishRef,name),h('div',{class:'tm-plan-dish-name'},h('b',{},name),otherText&&otherText!==name?h('small',{class:'tm-plan-other'},otherText):null,turnText?h('small',{class:'tm-plan-turn'},turnText):null,h('small',{},`${meal.date.slice(5)} · ${tr(meal.mealType)}${meal.serviceWindow?` · ${meal.serviceWindow}`:''}`)),servings),edit);
+      const slot=`${displayDate(meal.date,lang,{year:true})} · ${tr(meal.mealType)} · ${name}`;
+      const editText=L('编辑','Edit','Змінити');
+      input.setAttribute('aria-label',`${tr('servings')} · ${slot}`);
+      remove.setAttribute('aria-label',`${tr('remove')} · ${slot}`);
       const tagged=choiceTags(meal.dishRef);
-      if(tagged)node.querySelector('.tm-plan-dish-name')?.append(tagChips(tagged,lang));
+      const picture=photo(meal.dishRef,name);
+      const hasPhoto=!!catalog?.dishes[meal.dishRef]?.image;
+      const edit=h('details',{class:'tm-plan-edit',open:view.editing===index},
+        h('summary',{'aria-label':`${editText} · ${slot}`,'data-focus':`edit-${index}`},editText),
+        h('div',{class:'tm-plan-edit-info'},tagged?tagChips(tagged,lang,['cuisine','methods']):null,hasPhoto?null:picture),
+        h('div',{class:'tm-plan-edit-fields'},field(tr('dish'),dish),remove));
+      edit.addEventListener('toggle',()=>{if(isLive()&&edit.isConnected){if(edit.open)view.editing=index;else if(view.editing===index)view.editing=undefined;}});
+      const node=h('div',{class:'tm-meal-row','data-meal-index':index},
+        h('div',{class:'tm-plan-row-main'},
+          hasPhoto?picture:null,
+          h('div',{class:'tm-plan-dish-name'},h('b',{title:name},name),
+            otherText&&otherText!==name?h('small',{class:'tm-plan-other',title:otherText},otherText):null,
+            meal.serviceWindow?h('small',{class:'tm-service-window'},meal.serviceWindow):null,
+            turnText?h('small',{class:'tm-plan-turn'},turnText):null),
+          tagged?tagChips(tagged,lang,['category','heat']):null,servings),edit);
       if(view.invalid.has(index))node.append(h('p',{class:'tm-error'},tr('invalidServings')));
       if(view.swaps?.has(index))node.append(h('p',{class:'tm-plan-note',role:'status'},L('正在核对这道菜谱的状态……','Checking the recipe…','Перевіряємо рецепт…')));
       if(view.swapRefused?.index===index&&view.swapRefused.generation===s.generation)node.append(h('div',{class:'tm-plan-add-result tm-error',role:'alert'},
@@ -750,39 +822,57 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       finally{handle.settleOperation(ticket,failed?'failed':'completed');}
     }
     function createAddForm() {
-      const date=h('input',{type:'date',required:true,'data-focus':'add-date'});
-      const meal=h('select',{'data-focus':'add-meal'});for(const key of meals)meal.append(h('option',{value:key},tr(key)));
+      const date=h('input',{type:'date',required:true,'data-focus':'add-date',
+        'aria-label':L('加菜日期','Date for new dish','Дата для страви')});
+      const mealButtons=meals.map(key=>{
+        const button=action(tr(key),()=>{
+          if(!current()||adding()||view.addMeal===key)return;
+          chooseSlot(view.addDate,key);
+        });
+        button.setAttribute('data-add-meal',key);
+        button.setAttribute('data-focus',`add-${key}`);
+        return button;
+      });
+      const meal=h('div',{class:'tm-add-meals',role:'group','aria-label':tr('meal')},...mealButtons);
       const dish=h('select',{'data-focus':'add-dish',required:true});
       const hint=ctx.refreshLocalPublication ? L('搜菜名','Find a dish','Знайти страву') : L('按菜名筛选可排菜品和草稿','Filter dishes and drafts by name','Фільтр страв і чернеток за назвою');
       const filter=h('input',{type:'search','data-focus':'add-search','aria-label':hint,placeholder:hint,autocomplete:'off'});
       filter.addEventListener('input',()=>{
-        if(!current())return;
+        if(!current()||adding())return;
         nameFilter=filter.value.trim().toLowerCase();
         addForm();
       });
       // Enter in a search field must never save a candidate or submit an Add.
       filter.addEventListener('keydown',event=>{if(event.key==='Enter')event.preventDefault();});
-      const add=h('button',{type:'submit',class:'tm-button'},tr('add'));
-      const summary=h('summary',{}),extra=h('details',{class:'tm-plan-add-extra'},summary,h('div',{},field(tr('date'),date),field(tr('meal'),meal)));
+      const add=h('button',{type:'submit',class:'tm-button','data-focus':'add-submit'});
       const notes=h('div',{class:'tm-plan-add-notes'});
-      const tagSummary=h('summary',{}),tagBody=h('div',{}),tagPanel=h('details',{class:'tm-plan-tags'},tagSummary,tagBody);
-      const parts={form:h('form',{class:'tm-card tm-add-form'},tagPanel,filter,field(tr('dish'),dish),add,extra,notes),
-        date,meal,dish,add,extra,summary,notes,tagSummary,tagBody,tagPanel,options:'',contextId:owner.session.getState().contextId};
+      const tagBody=h('div',{}),tagPanel=h('div',{class:'tm-plan-tags',id:'plan-filters'},filter,tagBody);
+      const toggle=action('',()=>{
+        if(!current()||adding())return;
+        view.addExpanded=!view.addExpanded;addForm();
+      });
+      toggle.setAttribute('data-focus','toggle-filters');
+      toggle.setAttribute('aria-controls','plan-filters');
+      const destination=h('div',{class:'tm-add-destination'},date,meal,toggle);
+      const parts={form:h('form',{class:'tm-card tm-add-form','aria-label':tr('add')},
+          destination,tagPanel,field(tr('dish'),dish),add,notes),
+        date,mealButtons,dish,add,filter,notes,toggle,tagBody,tagPanel,options:'',contextId:owner.session.getState().contextId};
       const current=()=>isLive()&&owner.session.getState().contextId===parts.contextId;
       const update=()=>{
-        if(!current())return;
+        if(!current()||adding())return;
         if(dish.value!==view.addDish){view.addRenewed=undefined;view.renewFailed=undefined;}
-        view.addDate=date.value;view.addMeal=meal.value as MealType;view.addDish=dish.value;touch(view);paint();
+        view.addDate=date.value;view.addDish=dish.value;
+        if(!view.addDish&&view.addBaseline[2])view.addBaseline=[view.addDate,view.addMeal,''];
+        touch(view);paint();
       };
-      date.addEventListener('input',update);meal.addEventListener('change',update);dish.addEventListener('change',update);
-      extra.addEventListener('toggle',()=>{if(isLive()&&extra.isConnected)view.addExpanded=extra.open;});
+      date.addEventListener('input',update);dish.addEventListener('change',update);
       parts.form.addEventListener('submit',event=>{
         event.preventDefault();if(!current()||add.disabled||fixing.get(view)?.busy)return;
         const dateRange=planRange(owner.session.getState().draft),choice=dish.value,captured=parts.contextId;
         if(!date.value||!choice||!matchesChoice(choice)||(dateRange&&!inPlanRange(date.value,dateRange)))return;
-        if(knowledgeChoice(choice)){void fixAndAdd(choice,date.value,meal.value as MealType,captured);return;}
+        if(knowledgeChoice(choice)){void fixAndAdd(choice,date.value,view.addMeal,captured);return;}
         if(!addable(choice))return;
-        void addFromCatalog(choice,date.value,meal.value as MealType,captured);
+        void addFromCatalog(choice,date.value,view.addMeal,captured);
       });
       return parts;
     }
@@ -806,7 +896,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           const added=view.addedSelection??={dish:choice,navigationId:ctx.navigationId,rows:[]};
           added.rows=[...added.rows,selectedRow(list,list.length-1)];
         }
-        view.addBaseline=[view.addDate,view.addMeal,view.addDish];touch(view);
+        view.addBaseline=[date,meal,choice];touch(view);
       }
       paint();
     }
@@ -814,12 +904,22 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     /** Built once per render and updated in place (#202): choosing a dish keeps the same button where it was and leaves the date and meal folded. */
     function addForm():HTMLElement {
       const s=owner.session.getState(),parts=addParts??=createAddForm();parts.contextId=s.contextId;
-      const {date,meal,dish,add,extra,summary,notes}=parts;
+      const {date,mealButtons,dish,add,filter,toggle,notes}=parts;
       const dateRange=planRange(s.draft);
       const invalidDate=!!dateRange&&!!view.addDate&&!inPlanRange(view.addDate,dateRange);
       if(date.value!==view.addDate)date.value=view.addDate;
       attr(date,'min',dateRange?.start);attr(date,'max',dateRange?.end);attr(date,'aria-invalid',invalidDate?'true':undefined);
-      meal.value=view.addMeal;
+      const busy=adding();
+      for(const button of mealButtons){
+        button.disabled=busy;
+        button.setAttribute('aria-pressed',String(button.getAttribute('data-add-meal')===view.addMeal));
+      }
+      date.disabled=filter.disabled=toggle.disabled=busy;
+      add.textContent=({
+        breakfast:L('加入早餐','Add to breakfast','Додати до сніданку'),
+        lunch:L('加入午餐','Add to lunch','Додати до обіду'),
+        dinner:L('加入晚餐','Add to dinner','Додати до вечері'),
+      })[view.addMeal];
       const named=new Set<TaggedDish>();
       const groups=addChoices(named),options=JSON.stringify([groups,!!nameFilter||filtered()]);
       // Rebuilding the list closes an open picker, so it is rebuilt only when the choices themselves change.
@@ -831,13 +931,11 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         }));
       }
       dish.value=view.addDish;
-      const busy=!!fixing.get(view)?.busy;
       const outside=!!view.addDish&&(!matchesChoice(view.addDish)||(!!nameFilter&&!groups.some(([,list])=>list.some(([key,label])=>key===view.addDish&&label.toLowerCase().includes(nameFilter)))));
       const available=[...named],count=groups.reduce((n,[,list])=>n+list.length,0)-(outside?1:0);
-      parts.tagPanel.hidden=!indexed.size&&!tagFailed&&!filtered();
-      parts.tagSummary.textContent=filtered()
-        ?L(`按标签选菜 · 匹配 ${count} 道`,`Dish filters · ${count} matching`,`Фільтри страв · знайдено ${count}`)
-        :L('按标签选菜 · 菜系、辣度、菜型、做法','Filter by cuisine, heat, dish type and method','Вибрати за кухнею, гостротою, типом і способом приготування');
+      parts.tagPanel.hidden=!view.addExpanded;
+      toggle.setAttribute('aria-expanded',String(!!view.addExpanded));
+      toggle.textContent=L('搜菜与筛选','Search & filter','Пошук і фільтри')+(filtered()||nameFilter?` · ${count}`:'');
       const controls=tagFilters(lang,facets,next=>{
         if(!isLive()||!controls.isConnected||adding())return;
         facets=next;paint();
@@ -846,8 +944,6 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       replace(parts.tagBody,tagFailed?h('p',{class:'tm-plan-note',role:'status'},L('标签暂时读不到。','Tags are unavailable.','Мітки недоступні.'),' ',
         action(tr('retry'),()=>void loadPlanTags())):null,indexed.size||filtered()?controls:null);
       dish.disabled=busy;add.disabled=busy||outside||!view.addDish||!view.addDate||invalidDate||!addable(view.addDish);
-      attr(extra,'open',view.addExpanded||placePending(view)?'':undefined);
-      summary.textContent=`${view.addDate.slice(5)} · ${tr(view.addMeal)} · ${L('修改日期和餐次','Change day and meal','Змінити день і прийом їжі')}`;
       replace(notes,outside?h('p',{class:'tm-plan-note',role:'status'},L('之前选的菜不符合筛选条件。请重新选菜或清空搜索。','Choose a matching dish or clear the search to keep your previous choice.','Виберіть страву зі списку або очистьте пошук, щоб залишити попередній вибір.')):null,...addNotes(busy),
         dateRange&&dateRange.end<today?h('p',{class:'tm-plan-note',role:'status'},lang==='zh'?'此计划已过期；若要补排，请手动选择计划范围内的旧日期。':lang==='en'?'This plan has expired. To backfill it, explicitly choose a past date within its range.':'Цей план завершився. Для доповнення вручну виберіть минулу дату в його межах.'):null,
         invalidDate?h('p',{class:'tm-error',role:'alert'},lang==='zh'?'日期超出计划范围，请选择范围内的日期。':lang==='en'?'Choose a date within the plan dates.':'Виберіть дату в межах плану.'):null);
@@ -860,17 +956,18 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       return [
         tagged?tagChips(tagged,lang):null,
         // While a dish is being added the line below says so; "not yet added, use Add a dish" would contradict it.
-        !busy&&addPending(view)?h('p',{class:'tm-plan-note','data-plan-raw-pending':'true'},`${view.addDate||tr('date')} · ${tr(view.addMeal)} — `,lang==='zh'?'添加栏的选择尚未加入计划；点击“加一道菜”后才会应用。':lang==='en'?'The Add choices have not been added to the plan. Use “Add a dish” to apply them.':'Вибір для додавання ще не внесено в план. Натисніть «Додати страву», щоб застосувати його.'):null,
+        !busy&&addPending(view)&&!fix?.error&&!fix?.fixed?h('p',{class:'tm-plan-note','data-plan-raw-pending':'true'},
+          view.addDate!==view.date?`${view.addDate||tr('date')} · ${tr(view.addMeal)} · `:'',
+          L('尚未加入','Not added yet','Ще не додано')):null,
         !busy&&view.renewFailed?.choice===choice?h('p',{class:'tm-plan-note',role:'status'},L('没读到这条做法的新版本，可以再读一次收件箱和菜谱库。','The newer version of this recipe could not be read; read the inbox and recipes again.','Новішу версію цього рецепта не прочитано; прочитайте вхідні й рецепти ще раз.'),' ',
           (()=>{const again=action(L('再读一次','Read again','Прочитати ще раз'),()=>{const failed=view.renewFailed;if(isLive()&&failed)void renew(failed.choice,failed.info);});again.setAttribute('data-plan-add-reread','');return again;})()):null,
-        !busy&&view.addRenewed?.to===choice?h('p',{class:'tm-plan-note',role:'status','data-plan-add-renewed':''},L('你选的那条做法在保存前有了新版本，现已换成新版本。看过后再点“加一道菜”。',
-          'The recipe you chose got a newer version before it was saved; the newer version is selected now. Look at it, then use Add a dish.',
-          'Рецепт, який ви вибрали, отримав новішу версію ще до збереження; тепер вибрано новішу. Перегляньте її, тоді натисніть «Додати страву».')):null,
+        !busy&&view.addRenewed?.to===choice?h('p',{class:'tm-plan-note',role:'status','data-plan-add-renewed':''},
+          L('已选中新版本，请核对后再加入。','A newer version is selected. Check it before adding.','Вибрано новішу версію. Перевірте її перед додаванням.')):null,
         busy?h('p',{class:'tm-plan-note',role:'status'},fixing.get(view)?.checking?L('正在核对这道菜谱的状态……','Checking the recipe…','Перевіряємо рецепт…'):L('正在排进菜单，请稍候……','Putting it on a menu…','Додаємо в меню…'))
           :fix?.error?fixNotice(choice,fix)
-          :fix?.fixed?h('p',{class:'tm-plan-note',role:'status'},L('这一版已排进菜单，还没加进计划。点“加一道菜”会再读一次菜品目录，然后加进计划。','This version is on a menu now but not in the plan yet. Add a dish reads the dish list again, then adds it.','Цю версію вже додано в меню, але ще не в план. «Додати страву» ще раз прочитає список страв і додасть її.'))
-          :choice.startsWith('candidate:')?h('p',{class:'tm-plan-note'},L('点“加一道菜”会先存为菜谱，再排进菜单（固定这一版），然后加进计划。','Add a dish saves it as a recipe, puts this version on a menu, then adds it to the plan.','«Додати страву» збереже її як рецепт, додасть цю версію в меню, а потім — у план.'))
-          :choice.startsWith('recipe:')?h('p',{class:'tm-plan-note'},L('点“加一道菜”会先把这一版排进菜单（固定这一版），再加进计划。','Add a dish puts this version on a menu, then adds it to the plan.','«Додати страву» додасть цю версію в меню, а потім — у план.')):null,
+          :fix?.fixed?h('p',{class:'tm-plan-note',role:'status'},L('版本已固定，尚未加入。再试一次即可刷新菜品。','Version pinned but not added. Retry to refresh the list.','Версію зафіксовано, але страву ще не додано. Повторіть, щоб оновити список.'))
+          :choice.startsWith('candidate:')?h('p',{class:'tm-plan-note'},L('加入时会保存菜谱并固定这一版。','Adding saves the recipe and pins this version.','Під час додавання рецепт буде збережено, а версію зафіксовано.'))
+          :choice.startsWith('recipe:')?h('p',{class:'tm-plan-note'},L('加入时会固定这一版菜谱。','Adding pins this recipe version.','Під час додавання цю версію рецепта буде зафіксовано.')):null,
         choicesError&&!live?h('p',{class:'tm-plan-note',role:'status'},L('收件箱和菜谱库没读到，只列出已排进菜单的菜。','The inbox and recipe library could not be read; only dishes ready for menus are listed.','Не вдалося прочитати вхідні й бібліотеку рецептів; показано лише страви, готові для меню.'),' ',action(tr('retry'),()=>void loadChoices())):null,
         live?.truncated?h('p',{class:'tm-plan-note'},L(`收件箱和菜谱库各只列出前 ${CHOICE_PAGES*100} 条。`,`Only the first ${CHOICE_PAGES*100} inbox items and recipes are listed.`,`Показано лише перші ${CHOICE_PAGES*100} позицій вхідних і рецептів.`)):null,
       ];
@@ -880,7 +977,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const support=h('details',{},h('summary',{},L('技术支持详情','Support details','Деталі для підтримки')),
         h('pre',{},JSON.stringify(known?{status:known.status,code:known.code,message:known.message,details:known.details,key:fix.attempt?.key}:{message:String(fix.error)},null,2)));
       if(fix.unknown)return h('div',{class:'tm-plan-add-result',role:'status'},
-        h('p',{},L('结果还没确认。再点“加一道菜”会用原来的请求确认，不会重复写。','The result is not confirmed yet. Use Add a dish again to check it with the original request; nothing is written twice.','Результат ще не підтверджено. Натисніть «Додати страву» ще раз, щоб перевірити тим самим запитом; нічого не запишеться двічі.')),support);
+        h('p',{},L('结果待核实。请再点一次，用原请求核对。','The result is not confirmed yet. Retry with the same request to check.','Результат ще не підтверджено. Повторіть запит для перевірки.')),support);
       // Registered words say what to do; the Worker's own lines add what exactly, unless they repeat it (as on the recipe page).
       const primary=(known&&contractErrorText(known.code,lang))||said[0]||known?.message||L('没能排进菜单。','It could not be put on a menu.','Не вдалося додати в меню.'),more=said.filter(line=>!primary.includes(line));
       const recipe=/^recipe:([0-9a-f-]{36}):/.exec(choice)?.[1];

@@ -16,14 +16,38 @@ async function paint(){document.documentElement.lang=$('#lang').value;const el=d
 async function reset(){connect();await paint();}function leave(){$('#app').textContent='Fixture page detached; pending raw inputs remain owned by their plan.';report();}
 $('#lang').onchange=paint;$('#plan').onchange=paint;$('#reset').onclick=reset;$('#away').onclick=leave;$('#back').onclick=paint;$('#inspect').onclick=report;$('#release').onclick=()=>{held.splice(0).forEach(fn=>fn());};
 const pause=()=>new Promise(r=>setTimeout(r,25)),field=key=>$(`[data-focus="${key}"]`),save=()=>$('.tm-actions button');
+const dinner=()=>$('[data-add-meal="dinner"]');
+const choseDinner=()=>dinner().getAttribute('aria-pressed')==='true';
 function input(key,value,type='input'){const el=field(key);el.value=value;el.dispatchEvent(new Event(type,{bubbles:true}));}
 const check=(name,pass)=>{checks.push({name,pass:!!pass});report();if(!pass)throw new Error(name);};
 async function fresh(){$('#plan').value='week-a';$('#lang').value='en';$('#scenario').value='success';await reset();}
 $('#run').onclick=async()=>{checks.length=0;calls.length=0;$('#run').disabled=true;try{
  await fresh();input('servings-1',raw);$('[data-meal-index="0"] button').click();check('remove earlier row preserves exact original row raw value and blocks save',field('servings-0').value===raw&&field('servings-0').getAttribute('aria-invalid')==='true'&&save().disabled);$('#lang').value='uk';await paint();check('language repaint retains remapped invalid raw',field('servings-0').value===raw&&save().disabled);
  const original=renderer.readAuxiliary('week-a');$('#plan').value='week-b';await paint();check('another plan does not consume original raw owner',renderer.readAuxiliary('week-a').dirty&&!renderer.readAuxiliary('week-b').dirty);$('#plan').value='week-a';await paint();check('return keeps original identity and generation',JSON.stringify(renderer.readAuxiliary('week-a'))===JSON.stringify(original)&&field('servings-0').value===raw);
- await fresh();const clean=renderer.readAuxiliary('week-a');input('filter-date','2026-09-16','change');input('range','day','change');check('read-only range/date filters do not mark raw dirty',JSON.stringify(renderer.readAuxiliary('week-a'))===JSON.stringify(clean));input('range','all','change');input('add-date','2026-10-03');input('add-meal','dinner','change');input('add-dish','stew','change');$('#lang').value='uk';await paint();check('Add choices retain date meal and dish across language',field('add-date').value==='2026-10-03'&&field('add-meal').value==='dinner'&&field('add-dish').value==='stew'&&renderer.readAuxiliary('week-a').dirty);check('unapplied choices do not present the page as unchanged',!$('#app').textContent.includes('Loaded; unchanged')&&!$('#app').textContent.includes('Завантажено; без змін'));$('#plan').value='week-b';await paint();$('#plan').value='week-a';await paint();check('unapplied Add survives cross-plan return',field('add-date').value==='2026-10-03'&&renderer.readAuxiliary('week-a').dirty);
- input('add-date','');$('.tm-add-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));check('failed incomplete Add does not consume pending',renderer.readAuxiliary('week-a').dirty&&document.querySelectorAll('[data-meal-index]').length===3);input('add-date','2026-10-03');$('.tm-add-form').requestSubmit();check('successful Add consumes auxiliary pending and appends exactly one C1 row',!renderer.readAuxiliary('week-a').dirty&&document.querySelectorAll('[data-meal-index]').length===4);save().click();await pause();check('Save serializes full plan only through C1',calls.filter(x=>x.method==='POST').at(-1)?.body.meals.length===4&&calls.filter(x=>x.method==='POST').at(-1)?.ifMatch==='before');
+ await fresh();
+ const clean=renderer.readAuxiliary('week-a');
+ input('filter-date','2026-09-16','change');input('range','day','change');
+ check('read-only range/date filters do not mark raw dirty',
+  JSON.stringify(renderer.readAuxiliary('week-a'))===JSON.stringify(clean)&&$('.tm-plan-day-title time')?.dateTime==='2026-09-16');
+ input('range','all','change');input('add-date','2026-10-03');dinner().click();input('add-dish','stew','change');
+ $('#lang').value='uk';await paint();
+ check('Add choices retain date meal and dish across language',
+  field('add-date').value==='2026-10-03'&&choseDinner()&&field('add-dish').value==='stew'&&renderer.readAuxiliary('week-a').dirty);
+ check('unapplied choices do not present the page as unchanged',
+  !$('#app').textContent.includes('Loaded; unchanged')&&!$('#app').textContent.includes('Завантажено; без змін'));
+ $('#plan').value='week-b';await paint();$('#plan').value='week-a';await paint();
+ check('unapplied Add survives cross-plan return',field('add-date').value==='2026-10-03'&&choseDinner()&&renderer.readAuxiliary('week-a').dirty);
+ input('add-date','');$('.tm-add-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+ check('failed incomplete Add does not consume pending',renderer.readAuxiliary('week-a').dirty&&document.querySelectorAll('[data-meal-index]').length===3);
+ input('add-date','2026-10-03');$('.tm-add-form').requestSubmit();
+ check('successful Add consumes auxiliary pending and appends exactly one C1 row',
+  !renderer.readAuxiliary('week-a').dirty&&document.querySelectorAll('[data-meal-index]').length===4&&
+  !!$('.tm-plan-day-title time[datetime="2026-10-03"]')&&!!$('[data-meal="dinner"] [data-meal-index="3"]'));
+ save().click();await pause();
+ const post=calls.filter(x=>x.method==='POST').at(-1),added=post?.body.meals.at(-1);
+ check('Save serializes full plan only through C1',
+  post?.body.meals.length===4&&post.ifMatch==='before'&&added.date==='2026-10-03'&&
+  added.mealType==='dinner'&&added.dishRef==='stew'&&added.plannedServings===1);
  await fresh();input('servings-0','9');input('add-date','2026-10-03');input('add-dish','stew','change');$('#scenario').value='lost';save().click();await pause();leave();await paint();check('unknown JSON save does not consume unapplied Add',!!$('[data-phase="outcome-unknown"]')&&renderer.readAuxiliary('week-a').dirty&&field('add-date').value==='2026-10-03'&&field('add-dish').value==='stew');
  $('#result').textContent=`PASS ${checks.length}/${checks.length} · actual page + C1, explicit local fixture only`;
  }catch(e){$('#result').textContent='FAIL · '+e.message;}finally{$('#run').disabled=false;report();}};

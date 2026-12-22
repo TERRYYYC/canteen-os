@@ -88,8 +88,8 @@ export function tagLabel(dim: Dimension, key: string, lang: Lang) {
   return known(dim, key) ? translations(dim)[key]![lang] : vocab.heat.values.unknown[lang];
 }
 
-export function tagChips(dish: TaggedDish, lang: Lang): HTMLElement {
-  const chips = dimensions.flatMap(dim => values(dish.tags, dim).map(key => {
+export function tagChips(dish: TaggedDish, lang: Lang, show: readonly Dimension[] = dimensions): HTMLElement {
+  const chips = show.flatMap(dim => values(dish.tags, dim).map(key => {
     const label = tagLabel(dim, key, lang), title = vocab[dim].label[lang] + ' · ' + label;
     return h('span', { class: 'dish-tag', 'data-dimension': dim, 'data-tag': key, title },
       key === 'unknown' ? title : label);

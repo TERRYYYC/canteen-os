@@ -115,7 +115,7 @@ test('an inbox candidate is saved, fixed and added in order, and the plan can be
  const f=await setup();try{
   const el=await f.mount();
   input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
-  assert.match(notes(el).textContent,/saves it as a recipe, puts this version on a menu, then adds it to the plan/);
+  assert.match(notes(el).textContent,/Adding saves the recipe and pins this version/);
   press(addButton(el));await f.flush();
   assert.deepEqual(f.kbWrites.map(w=>w.path),[`/knowledge/favorites/candidates/${CANDIDATE}/review`,`/knowledge-materializations/recipes/${NEW}`]);
   assert.deepEqual(f.kbWrites[0].body,{decision:'approve',reviewer:REVIEWER,note:NOTE},'the same fixed system label as the inbox (ADR-0011)');
@@ -137,7 +137,7 @@ test('a saved recipe is fixed at its listed version and added, without saving it
  const f=await setup();try{
   const el=await f.mount();
   input(el,'add-dish',`recipe:${SAVED}:2`,'change');
-  assert.match(notes(el).textContent,/puts this version on a menu, then adds it to the plan/);
+  assert.match(notes(el).textContent,/Adding pins this recipe version/);
   press(addButton(el));await f.flush();
   assert.deepEqual(f.kbWrites.map(w=>[w.path,w.body]),[[`/knowledge-materializations/recipes/${SAVED}`,{recipeVersion:2}]]);
   assert.equal(rows(el).at(-1).textContent.includes('Recipe 2222'),true);
@@ -191,7 +191,7 @@ test('repeated clicks while fixing write once; an unconfirmed result is checked 
   assert.equal(f.page.inspectReloadSafety().reason,'saving');
   release(Response.json({error:{code:'upstream_error',message:'lost'}},{status:502}));await f.flush();
   assert.equal(rows(el).length,3);
-  assert.match(notes(el).textContent,/The result is not confirmed yet\. Use Add a dish again to check it with the original request/);
+  assert.match(notes(el).textContent,/The result is not confirmed yet\. Retry with the same request/);
   assert.equal(f.page.inspectReloadSafety().reason,'unknown','leaving the page now warns');
   assert.equal(addButton(el),button);assert.equal(button.disabled,false);
   press(button);await f.flush();
@@ -216,12 +216,12 @@ test('when the knowledge base cannot be read, Add still lists and adds dishes re
  }finally{f.cleanup();}
 });
 
-test('choosing a dish keeps the same Add button in place and the date and meal folded; pressing it right away adds the dish',async()=>{
+test('choosing a dish keeps the same Add button in place and the destination visible; pressing it right away adds the dish',async()=>{
  // The field trial: choose a dish, then press where the button was. Catalog only, as on that day.
  const f=await setup({knowledge:false});try{
   const el=await f.mount();
-  const form=addForm(el),button=addButton(el),extra=cls(el,'tm-plan-add-extra')[0];
-  // Everything laid out before the button in document order; the date and meal fields come after it.
+  const form=addForm(el),button=addButton(el),destination=cls(el,'tm-add-destination')[0];
+  // Everything laid out before the button in document order; date and meal stay visible above the dish list.
   // Tags only: the status line's text and class may change, but no box may be added or removed above the button.
   const before=node=>{const all=walk(el);return all.slice(0,all.indexOf(node)).map(n=>n.tagName);};
   const layout=before(button);
@@ -231,9 +231,10 @@ test('choosing a dish keeps the same Add button in place and the date and meal f
   assert.equal(addForm(el),form,'the same form');
   assert.equal(addButton(el),button,'the same button element');
   assert.equal(button.isConnected,true);
-  assert.equal(Object.hasOwn(extra.attrs,'open'),false,'choosing a dish does not unfold the date and meal');
+  assert.equal(destination.isConnected,true);
+  assert.equal(cls(destination,'tm-add-meals')[0].children.length,3);
   assert.deepEqual(before(button),layout,'nothing above or before the button was added or removed');
-  assert.match(notes(el).textContent,/The Add choices have not been added to the plan/,'the reminder is below the button');
+  assert.match(notes(el).textContent,/Not added yet/,'the reminder is below the button');
   assert.equal(cls(el,'tm-plan-unsaved').length,0,'no bar sticks to the bottom over the button for a choice alone');
   assert.equal(document.activeElement,focus(el,'add-dish'),'focus stays on the list');
   assert.deepEqual(document.focusOptions,{preventScroll:true},'and restoring it does not scroll the page under the pointer');
@@ -244,7 +245,7 @@ test('choosing a dish keeps the same Add button in place and the date and meal f
   assert.equal(save(el).disabled,false,'Save plan is available right away');
   assert.equal(cls(el,'tm-plan-unsaved').length,1,'the plan itself changed, so the unsaved bar shows now');
   input(el,'add-date','2026-09-16');
-  assert.equal(Object.hasOwn(extra.attrs,'open'),true,'changing the date still shows the date and meal');
+  assert.equal(focus(destination,'add-date').value,'2026-09-16','changing the date updates the visible destination');
   assert.equal(addButton(el),button);
  }finally{f.cleanup();}
 });
@@ -264,7 +265,7 @@ test('R1: a fix that ends after leaving the plan updates the plan page opened si
   assert.equal(addButton(el).disabled,false,'the page in front hears that the fix ended');
   assert.equal(focus(el,'add-dish').disabled,false);
   assert.doesNotMatch(notes(el).textContent,/Putting it on a menu/);
-  assert.match(notes(el).textContent,/This version is on a menu now but not in the plan yet/);
+  assert.match(notes(el).textContent,/Version pinned but not added/);
   assert.equal(rows(el).length,3,'the page that was left writes nothing into this one');
   press(addButton(el));await f.flush();
   assert.equal(f.kbWrites.length,1,'not fixed a second time');
@@ -313,7 +314,7 @@ test('R3: after a confirmed fix, a failed dish-list read is what Add retries; it
   const el=await f.mount();
   input(el,'add-dish',`recipe:${SAVED}:2`,'change');press(addButton(el));await f.flush();
   assert.equal(rows(el).length,3,'nothing is added before the dish list has the fixed dish');
-  assert.match(notes(el).textContent,/This version is on a menu now but not in the plan yet/);
+  assert.match(notes(el).textContent,/Version pinned but not added/);
   assert.equal(focus(el,'add-dish').value,`recipe:${SAVED}:2`,'the choice stays at the fixed stage');
   const before=reads;
   press(addButton(el));await f.flush();
@@ -748,14 +749,14 @@ test(`while a dish is being added (${phase}), the Add form says only that, not a
   input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
   const choice=phase==='checking'?dishRefOf(FIXED,1):`recipe:${SAVED}:2`;
   input(el,'add-dish',choice,'change');
-  assert.match(notes(el).textContent,/have not been added to the plan/,'before Add, the choice is said to be not yet in the plan');
+  assert.match(notes(el).textContent,/Not added yet/,'before Add, the choice is said to be not yet in the plan');
   hold=true;press(addButton(el));await f.flush();
   assert.equal(typeof release,'function',`held while ${phase}`);
   assert.match(notes(el).textContent,phase==='checking'?/Checking the recipe/:/Putting it on a menu/);
-  assert.doesNotMatch(notes(el).textContent,/have not been added to the plan/,'not while it is being added');
+  assert.doesNotMatch(notes(el).textContent,/Not added yet/,'not while it is being added');
   release();await f.flush();
   assert.equal(rows(el).length,5);
-  assert.doesNotMatch(notes(el).textContent,/Checking the recipe|Putting it on a menu|have not been added to the plan/);
+  assert.doesNotMatch(notes(el).textContent,/Checking the recipe|Putting it on a menu|Not added yet/);
  }finally{release?.();f.cleanup();}
 });
 

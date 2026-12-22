@@ -55,6 +55,14 @@ class Element{
 }
 const walk=n=>[n,...n.children.flatMap(walk)],cls=(n,c)=>walk(n).filter(x=>(x.attrs.class??'').split(' ').includes(c)),focus=(n,key)=>walk(n).find(x=>x.attrs['data-focus']===key),tick=()=>new Promise(r=>setImmediate(r));
 const rows=el=>walk(el).filter(x=>x.attrs['data-meal-index']!==undefined),save=el=>cls(el,'tm-actions')[0].querySelector('button');
+// The same dish can be present on two dates. Its slot is identified by the group heading.
+function soleMealRow(el,date,meal){
+ const group=cls(el,'tm-plan-group').find(section=>section.attrs['aria-labelledby']===`meal-${date}-${meal}`);
+ assert.ok(group,`expected a group for ${date} ${meal}`);
+ const found=rows(group);
+ assert.equal(found.length,1,`expected one dish for ${date} ${meal}`);
+ return found[0];
+}
 const addForm=el=>cls(el,'tm-add-form')[0],addButton=el=>addForm(el).children.find(x=>x.tagName==='BUTTON'),notes=el=>cls(el,'tm-plan-add-notes')[0];
 const input=(el,key,value,type='input')=>{const node=focus(el,key);node.value=value;node.dispatch(type);};
 const press=button=>{if(button.disabled||!button.isConnected)return;let form=button.parentNode;while(form&&form.tagName!=='FORM')form=form.parentNode;form?.dispatch('submit');};
@@ -586,7 +594,7 @@ for(const role of ['chef','buyer']){
   assert.ok(held,'the held dishes are listed');assert.match(held.textContent,/醋溜土豆丝/);assert.match(held.textContent,/archived/);
   assert.ok(f.reads.includes(`/knowledge/recipes/${gone.id}/revisions/${gone.version}/adoption`),'read through the Worker with this role');
   // Removing the imported row, the plan with its earlier archived row saves other edits.
-  const removeImported=walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).find(x=>x.textContent.includes('12-14'));
+  const removeImported=soleMealRow(el,'2026-12-14','lunch');
   walk(removeImported).find(x=>x.tagName==='BUTTON'&&/Remove|删除|Видалити/.test(x.textContent)).click();await f.flush();
   input(el,'servings-0','30');save(el).click();await f.flush();
   assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals.map(meal=>[meal.dishRef,meal.plannedServings??null]),[[goneRef,30]],'the archived row stays and its servings are saved');
@@ -664,14 +672,15 @@ test('chef: an archived dish kept in its saved row cannot move to another day; t
  assert.ok(held,'the Worker’s refusal is listed');assert.match(held.textContent,/炒土豆丝/);assert.match(held.textContent,/archived/);
  assert.notEqual(f.page.inspectReloadSafety().reason,'unknown','a definite refusal, not an unknown outcome');
  assert.ok(!/someone|有人刚改过/i.test(el.textContent),'not shown as someone else’s edit');
- const thursday=walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).find(x=>x.textContent.includes('12-17'));
+ const thursday=soleMealRow(el,'2026-12-17','lunch');
  walk(thursday).find(x=>x.tagName==='BUTTON'&&/Remove|删除|Видалити/.test(x.textContent)).click();await f.flush();
  // 2. Moved: the archived dish imported for Wednesday and its saved Tuesday row removed. Held by the page, nothing sent.
  await f.importRows('2026-12-16 午 醋溜土豆丝 20');
  el=await f.mount();
- const tuesday=walk(el).filter(x=>x.attrs['data-meal-index']!==undefined).find(x=>x.textContent.includes('12-15'));
+ const tuesday=soleMealRow(el,'2026-12-15','lunch');
  walk(tuesday).find(x=>x.tagName==='BUTTON'&&/Remove|删除|Видалити/.test(x.textContent)).click();await f.flush();
- assert.deepEqual(rows(el).map(x=>x.textContent.includes('12-16')),[true],'only the moved row is left');
+ assert.equal(rows(el).length,1,'only the moved row is left');
+ assert.equal(rows(el)[0],soleMealRow(el,'2026-12-16','lunch'));
  writes=f.sent.filter(w=>w.path.startsWith('/plan/')).length;
  save(el).click();await f.flush();
  assert.equal(f.sent.filter(w=>w.path.startsWith('/plan/')).length,writes,'the move is not sent');

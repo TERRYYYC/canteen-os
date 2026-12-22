@@ -2,83 +2,206 @@
 .tm-page{max-width:1080px;margin:0 auto;padding:8px 0 50px}.tm-page h2,.tm-page h3{font-family:var(--slab);margin:8px 0 14px}.tm-head,.tm-tools,.tm-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0}.tm-head h2{flex:1}.tm-head a{color:var(--accent)}.tm-page a{overflow-wrap:anywhere}.tm-status{padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--surface);overflow-wrap:anywhere}.tm-status p{margin:6px 0}.tm-status small{color:var(--muted)}.tm-status.conflict,.tm-status.outcome-unknown,.tm-status.error{background:var(--warn-bg);color:var(--warn)}.tm-status.saved-but-unpublished{background:var(--ok-bg);color:var(--ok)}.tm-card{padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--surface);margin:14px 0}.tm-field{display:flex;flex-direction:column;gap:6px;min-width:0}.tm-field>span{font-size:13px;color:var(--muted)}.tm-page input,.tm-page select,.tm-page textarea{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:9px 10px;max-width:100%;min-width:0}.tm-button{font:inherit;min-height:44px;border:1px solid var(--line);border-radius:12px;padding:10px 16px;background:var(--surface);color:var(--ink);cursor:pointer}.tm-button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}.tm-button:disabled{opacity:.5;cursor:default}.tm-button:focus-visible,.tm-page input:focus-visible,.tm-page select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.tm-meal-row{display:grid;grid-template-columns:minmax(150px,1fr) 180px auto;align-items:end;gap:12px;padding:14px 0;border-top:1px solid var(--line)}.tm-add-form{display:grid;grid-template-columns:1fr 1fr 2fr auto;align-items:end;gap:12px}.tm-error{color:var(--warn);padding:8px 0}.tm-compare{display:grid;grid-template-columns:1fr 1fr;gap:16px}.tm-compare pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);padding:12px;border-radius:8px;max-height:280px;overflow:auto}.tm-page [aria-invalid=true]{border-color:var(--warn)}@media(max-width:650px){.tm-meal-row{grid-template-columns:1fr 100px}.tm-meal-row>.tm-button{grid-column:1/-1;justify-self:start}.tm-add-form{grid-template-columns:1fr 1fr}.tm-add-form>.tm-field:nth-child(3){grid-column:1/-1}.tm-compare{grid-template-columns:1fr}.tm-card{padding:14px}.tm-head h2{flex-basis:70%}.tm-tools>.tm-field{flex:1;min-width:120px}}
 .tm-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px;margin:20px 0}.tm-fact dt{color:var(--muted);font-size:13px}.tm-fact dd{margin:4px 0;overflow-wrap:anywhere}.tm-detail-image{margin:16px 0}.tm-detail-image img{display:block;width:100%;max-height:420px;object-fit:contain;border-radius:16px;background:var(--surface-2)}.tm-detail-image figcaption{font-size:12px;color:var(--muted);overflow-wrap:anywhere;margin-top:8px}.tm-page h4{margin:0 0 10px}.tm-page small{overflow-wrap:anywhere}@media(max-width:480px){.tm-facts{grid-template-columns:1fr}}
 
-/* Reference v3 Plan presentation; all overrides stay inside the real Plan page. */
-.tm-plan{max-width:820px;padding:0 20px 50px}
+/* The plan shows each date once, with a separate heading for every meal. */
+.tm-plan{max-width:920px;padding:0 20px 38px}
 .tm-plan-sr{position:absolute!important;width:1px;height:1px;padding:0!important;margin:-1px!important;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.tm-plan .tm-head{justify-content:space-between;margin:20px 0 0;padding-top:12px;border-top:1px solid var(--line);font-size:12px;min-height:24px}
+.tm-plan .tm-head{justify-content:space-between;margin:20px 0 0;padding-top:12px;border-top:1px solid var(--line);font-size:13px;min-height:44px}
 .tm-plan .tm-head a{text-decoration:none}
-.tm-plan-calendar{margin-bottom:12px}
-.tm-plan-periods{display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--surface-2)}
-.tm-plan-periods .tm-button{flex:1;border:0;background:transparent;min-height:36px;padding:7px 5px;border-radius:9px;color:var(--muted);font-size:13px}
-.tm-plan-periods .tm-button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink)}
-.tm-plan-date-picker{display:flex;align-items:center;justify-content:space-between;margin:8px 0}
-.tm-plan-date-picker input{min-height:30px;padding:2px 0;border:0;background:transparent;font-size:12px;color:var(--muted)}
+.tm-plan-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 14px;margin:18px 0 12px;overflow-wrap:anywhere}
+.tm-plan-heading h2{font-size:19px;margin:0}
+.tm-plan-heading>span,.tm-plan-overview{font-size:13px;color:var(--muted);margin:0}
+.tm-plan .tm-plan-heading .tm-status{margin:0 0 0 auto;padding:0;border:0;background:none;font-size:13px;color:var(--ok)}
+.tm-plan .tm-plan-heading .tm-status.dirty{color:var(--warn)}
+.tm-plan-heading .tm-status p{margin:0}
+.tm-plan-calendar{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 14px;align-items:center;margin:0 0 10px}
+.tm-plan-periods,.tm-add-meals{display:flex;align-items:stretch;padding:3px;gap:2px;background:var(--surface-2);border-radius:12px}
+.tm-plan-periods{grid-column:2;grid-row:1;justify-self:end}
+.tm-plan-periods .tm-button,.tm-add-meals .tm-button{
+  flex:1 1 auto;min-width:0;min-height:44px;border:0;border-radius:9px;
+  padding:6px 15px;line-height:1.25;font-size:14px;background:transparent;color:var(--ink)
+}
+.tm-plan-periods .tm-button[aria-pressed=true],.tm-add-meals .tm-button[aria-pressed=true]{
+  background:var(--accent);color:var(--accent-ink);font-weight:600
+}
+.tm-plan-date-picker{min-width:0;grid-column:1;grid-row:1}
+.tm-plan-date-picker input{color:var(--ink);background:transparent;border:0;padding:4px 0;font-size:16px;min-height:44px}
 .tm-plan .tm-plan-range-select{position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0;pointer-events:none}
-.tm-plan-dates{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
-.tm-plan-day{font:inherit;display:flex;flex-direction:column;align-items:center;gap:5px;min-height:58px;padding:8px 0;border:1px solid transparent;border-radius:10px;background:var(--surface-2);color:var(--muted);cursor:pointer}
-.tm-plan-day span{font-size:10px}.tm-plan-day b{font-size:16px;font-weight:600}
+.tm-plan-dates{grid-column:1/-1;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.tm-plan-day{font:inherit;display:flex;flex-direction:column;align-items:center;min-height:50px;padding:6px 0;line-height:1.35;border:1px solid transparent;border-radius:10px;background:var(--surface);color:var(--muted);cursor:pointer}
+.tm-plan-day span{font-size:12px}
+.tm-plan-day b{font-size:16px;font-weight:600}
 .tm-plan-day[aria-pressed=true]{background:var(--ok-bg);border-color:var(--accent);color:var(--accent)}
-.tm-plan .tm-status{padding:8px 11px;border-radius:10px;font-size:12px;line-height:1.5;margin:0 0 8px}
-.tm-plan .tm-status p{margin:3px 0;font-size:11px}.tm-plan .tm-status details{font-size:10px;color:var(--muted)}
-.tm-plan-note{margin:6px 0;color:var(--muted);font-size:11px;line-height:1.5}
-.tm-plan-group{margin:0;background:var(--surface);border-radius:12px;padding:0 12px}
-.tm-plan .tm-meal-row{position:relative;display:block;border-top:0;border-bottom:1px solid var(--line);padding:0}
+.tm-plan-day:focus-visible,.tm-plan summary:focus-visible,.tm-plan a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tm-plan .tm-status{padding:8px 11px;border-radius:10px;font-size:13px;line-height:1.5;margin:0 0 8px}
+.tm-plan .tm-status p{margin:3px 0;font-size:12px}
+.tm-plan>div>.tm-status.clean{border:0;background:transparent;padding:0;color:var(--muted);margin:0}
+.tm-plan-note{margin:6px 0;color:var(--muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.tm-plan .tm-error{font-size:13px;margin:0;padding:4px 0 10px;overflow-wrap:anywhere}
+.tm-servings-note{margin:4px 0}
+.tm-servings-note .tm-button{color:var(--accent);padding:8px 12px;font-size:14px}
+
+.tm-plan .tm-plan-day-title{margin:21px 0 8px;font-size:19px;letter-spacing:-.01em;line-height:1.4}
+.tm-plan .tm-plan-day-title:first-of-type{margin-top:10px}
+.tm-plan-group{
+  --gutter:16px;--meal-bg:var(--surface-2);--edit-width:82px;--serving-width:74px;
+  margin:0 0 14px;border-radius:15px;border:1px solid var(--line);
+  padding:0 var(--gutter);background:var(--surface)
+}
+.tm-plan-group[data-meal=lunch]{--meal-bg:color-mix(in srgb,var(--warn-bg) 61%,var(--surface))}
+.tm-plan-group[data-meal=dinner]{--meal-bg:var(--ok-bg)}
+.tm-meal-head{
+  display:grid;grid-template-columns:auto minmax(0,1fr) var(--serving-width) var(--edit-width);align-items:center;min-height:52px;padding:4px var(--gutter);
+  margin:0 calc(-1 * var(--gutter));border-radius:14px 14px 0 0;background:var(--meal-bg)
+}
+.tm-meal-head h3{font-size:18px;font-weight:700;margin:0;line-height:1.25}
+.tm-meal-servings{text-align:center;font-size:13px}
+.tm-meal-count{padding-inline-start:9px;font-size:13px;color:color-mix(in srgb,var(--ink) 75%,var(--muted))}
+.tm-meal-head .tm-button{justify-self:end;background:var(--surface);border:1px solid var(--line);color:var(--accent);font-size:14px;font-weight:600;padding:6px;min-width:58px;border-radius:10px}
+.tm-meal-head .tm-button:hover,.tm-plan-edit>summary:hover{text-decoration:underline}
+@media(min-height:570px){
+  /* Keep the destination in sight while scanning a long meal under the app bar. */
+  .tm-meal-head{position:sticky;top:53px;z-index:1}
+  .tm-plan :is(button,summary,input,select,a){scroll-margin-top:114px}
+}
+.tm-plan .tm-meal-row{position:relative;display:block;border:0;border-bottom:1px solid var(--line);padding:0}
 .tm-plan .tm-meal-row:last-child{border-bottom:0}
-.tm-plan-row-main{display:grid;grid-template-columns:50px minmax(0,1fr) 76px;gap:10px;align-items:center;min-height:76px;padding:11px 0}
-.tm-plan-photo{width:50px;height:50px;border-radius:10px;background:var(--surface-2);display:grid;place-items:center;color:var(--muted);overflow:hidden;font-size:24px}
-.tm-plan-photo-state{font-size:10px;line-height:1.3;text-align:center;padding:4px;overflow-wrap:anywhere}
+.tm-plan-row-main{
+  display:grid;grid-template-columns:minmax(0,1fr) auto var(--serving-width);align-items:center;
+  gap:4px 14px;min-height:66px;margin-inline-end:var(--edit-width);padding:10px 0
+}
+.tm-plan-photo{width:50px;height:50px;border-radius:10px;background:var(--surface-2);display:grid;place-items:center;color:var(--muted);overflow:hidden;font-size:22px}
+.tm-plan-photo-state{font-size:11px;line-height:1.3;text-align:center;padding:4px;overflow-wrap:anywhere}
 .tm-plan-photo img{width:100%;height:100%;object-fit:cover}
-.tm-plan-dish-name{min-width:0;padding-right:20px}
-.tm-plan-dish-name b{font-size:14px;line-height:1.45;font-weight:600;display:block;overflow-wrap:anywhere}
-.tm-plan-dish-name small{display:block;margin-top:4px;font-size:10px;color:var(--muted);line-height:1.4}
-.tm-plan-row-main>.tm-field{gap:3px;text-align:center}
-.tm-plan-row-main>.tm-field>span{font-size:10px;white-space:nowrap}
-.tm-plan-row-main input{width:100%;min-height:32px;height:32px;padding:4px;text-align:center;font-size:15px;font-variant-numeric:tabular-nums;background:var(--surface-2);border-color:transparent;appearance:textfield;-moz-appearance:textfield}
+.tm-plan-row-main:has(>.tm-plan-photo){grid-template-columns:auto minmax(0,1fr) auto var(--serving-width)}
+.tm-plan-dish-name{min-width:0;grid-column:-4/-3}
+.tm-plan-dish-name b{font-size:16px;line-height:1.35;font-weight:600;display:block;overflow-wrap:anywhere}
+.tm-plan-dish-name small{display:block;margin-top:2px;font-size:13px;color:var(--muted);line-height:1.4;overflow-wrap:anywhere}
+.tm-plan-dish-name .tm-plan-turn{font-size:12px}
+.tm-plan-dish-name .tm-service-window{font-weight:600;color:var(--ink)}
+.tm-meal-row:not(:has(.tm-plan-edit[open])) .tm-plan-other{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tm-plan-row-main>.dish-tag-list{grid-column:-3/-2;justify-content:end;max-width:220px;margin:0}
+.tm-plan-row-main>.dish-tag-list .dish-tag{font-size:12px;padding:3px 8px}
+.tm-plan-row-main>.tm-field{grid-column:-2/-1;gap:3px;text-align:center}
+.tm-plan-row-main>.tm-field>span{display:none}
+.tm-plan-row-main input{
+  width:100%;min-height:44px;padding:6px;text-align:center;font-size:16px;
+  font-variant-numeric:tabular-nums;background:var(--surface-2);border-color:transparent;appearance:textfield;-moz-appearance:textfield
+}
 .tm-plan-row-main input::-webkit-inner-spin-button,.tm-plan-row-main input::-webkit-outer-spin-button{appearance:none;margin:0}
-.tm-plan-edit>summary{position:absolute;right:85px;top:25px;font-size:10px;list-style:none;color:var(--accent);cursor:pointer;padding:7px 0}
+.tm-plan-missing{font-size:12px;line-height:1.3;color:var(--warn);overflow-wrap:anywhere}
+.tm-plan-edit>summary{
+  position:absolute;inset-inline-end:0;top:11px;display:flex;align-items:center;justify-content:end;
+  min-height:44px;min-width:44px;max-width:var(--edit-width);font-size:14px;
+  list-style:none;color:var(--accent);cursor:pointer;font-weight:500
+}
 .tm-plan-edit>summary::-webkit-details-marker{display:none}
-.tm-plan-edit>div{display:flex;gap:8px;align-items:end;padding:0 0 12px}
-.tm-plan-edit>div>.tm-field{flex:1}.tm-plan-edit .tm-button{font-size:12px;padding:8px 12px}
-.tm-plan .tm-error{font-size:12px;margin:0;padding:0 0 10px}
-.tm-plan .tm-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:9px;margin:14px 0 0}
-.tm-plan .tm-actions .tm-button{display:flex;justify-content:center;align-items:center;text-align:center;text-decoration:none;min-height:46px;font-size:13px;font-weight:600;padding:10px 8px}
-.tm-plan .tm-actions button{background:var(--surface);border-color:var(--accent);color:var(--accent)}
-.tm-plan .tm-add-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end;margin:14px 0 8px;padding:0;border:0;background:transparent}
-.tm-plan .tm-add-form>.tm-field{grid-column:auto}.tm-plan .tm-add-form>.tm-field>span{display:none}
-.tm-plan .tm-add-form>.tm-button{font-size:12px;min-height:40px;padding:8px 12px}
-.tm-plan .tm-add-form select{font-size:12px;min-height:40px}
-.tm-plan-add-extra{grid-column:1/-1;font-size:11px;color:var(--muted)}
-.tm-plan-add-extra>summary{cursor:pointer;width:fit-content;padding:4px 0}
-.tm-plan-add-extra>div{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:8px 0}
-/* #202: what changes with a choice is shown below the Add row, so the button never moves under the pointer. */
-.tm-plan-add-notes{grid-column:1/-1;font-size:11px}.tm-plan-add-notes:empty{display:none}.tm-plan-add-notes>*{margin:4px 0}
-.tm-plan-add-result ul{margin:4px 0;padding-left:18px}.tm-plan-add-result details{font-size:10px;color:var(--muted)}.tm-plan-add-result pre{white-space:pre-wrap;overflow-wrap:anywhere}
-.tm-plan-secondary{display:flex;align-items:center;gap:20px;justify-content:space-between;font-size:11px}
-.tm-plan-secondary .tm-button{padding:4px 0;min-height:32px;border:0;background:transparent;color:var(--accent);font-size:11px}
-.tm-plan-secondary a{color:var(--muted)}
-@media(min-width:700px){.tm-plan-group{padding:0 18px}.tm-plan-row-main{grid-template-columns:56px minmax(0,1fr) 110px;min-height:86px}.tm-plan-photo{width:56px;height:56px}.tm-plan-dish-name b{font-size:16px}.tm-plan-row-main>.tm-field>span{font-size:11px}.tm-plan-edit>summary{right:130px;top:29px}.tm-plan .tm-status{display:flex;gap:12px;flex-wrap:wrap;align-items:center}.tm-plan .tm-status p{margin:0}.tm-plan .tm-actions{margin-top:20px}.tm-plan .tm-add-form{grid-template-columns:minmax(0,1fr) auto minmax(240px,1fr);align-items:start}.tm-plan-add-extra{grid-column:auto}.tm-plan-add-extra>summary{margin:0 auto;line-height:32px}.tm-plan-add-extra>div{grid-template-columns:1fr 1fr}}
+.tm-plan-edit-info,.tm-plan-edit-fields{display:flex;gap:10px;align-items:end;padding:0 0 12px}
+.tm-plan-edit-info{flex-wrap:wrap;align-items:center}
+.tm-plan-edit-info:empty{display:none}
+.tm-plan-edit-info .tm-plan-photo{width:auto;height:auto;font-size:13px;border-radius:6px}
+.tm-plan-edit-info .tm-plan-photo-state{font-size:12px}
+.tm-plan-edit-info .dish-tag-list{margin:0}
+.tm-plan-edit-fields>.tm-field{flex:1}
+.tm-plan-edit-fields select{width:100%;font-size:16px}
+.tm-plan-edit .tm-button{font-size:14px;padding:8px 12px}
 
-/* Quiet acknowledged state; exceptional states keep their existing emphasis. */
-.tm-plan .tm-status.clean{border:0;background:transparent;padding:2px 0;margin:0;color:var(--muted)}
-/* Repeat hints, overview and the unsaved reminder (line 2 of the 2026-10-15 batch). */
-.tm-plan-overview{margin:6px 0 10px;font-size:13px;line-height:1.5;color:var(--ink);overflow-wrap:anywhere}
-.tm-plan-dish-name small.tm-plan-other{margin-top:2px;font-size:12px;color:var(--muted)}
-.tm-plan-dish-name small.tm-plan-turn{margin-top:3px;font-size:12px;color:var(--accent);font-weight:600}
-.tm-plan-row-main>.tm-field>small.tm-plan-missing{font-size:10px;line-height:1.3;color:var(--warn);overflow-wrap:anywhere}
-/* Sticky in flow, a direct child of the page outlet after the footer links (like .adm-dish-bottom inside its form): the outlet is its containing block, so it has the whole page to stick in, keeps its real localized height and never covers the links once scrolled to the end. */
-.tm-plan-unsaved{position:sticky;bottom:var(--core-nav-height,0px);z-index:1;box-sizing:border-box;margin:16px 0 0;padding:10px 16px;min-height:44px;display:flex;align-items:center;background:var(--warn-bg);color:var(--warn);border:1px solid var(--line);border-radius:10px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
-.tm-plan-version{font-size:11px;color:var(--muted);margin-top:12px;overflow-wrap:anywhere}
-.tm-plan-version>summary{display:list-item;min-height:44px;padding:12px 0;cursor:pointer}
-
-.tm-plan .tm-add-form input[type=search]{grid-column:1/-1;width:100%;min-width:0;min-height:40px;font-size:14px;padding:8px 12px;background:var(--surface);border:1px solid var(--line);color:inherit;border-radius:10px}
-.tm-plan .tm-plan-secondary a{color:var(--accent);font-size:13px;text-align:end;padding:10px 0}
-.tm-plan .tm-actions button.primary:not(:disabled),.tm-plan .tm-add-form>.tm-button:enabled{background:var(--accent);color:var(--surface)}
-.tm-plan .tm-plan-add-extra>summary{font-size:13px;color:var(--accent);padding:8px 0}
+/* Date and meal stay visible together. Searching and four tag filters are optional. */
+.tm-plan .tm-add-form{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:end;
+  margin:18px 0 12px;padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:15px
+}
+.tm-add-destination{grid-column:1/-1;display:grid;grid-template-columns:minmax(145px,auto) minmax(0,1fr) auto;align-items:center;gap:12px}
+.tm-add-destination>input,.tm-plan .tm-add-form select,.tm-plan .tm-add-form input[type=search]{width:100%;font-size:16px;min-height:46px}
+.tm-add-destination>[data-focus=toggle-filters]{
+  color:var(--accent);min-height:46px;padding:8px 12px;font-size:14px;border-radius:10px
+}
+.tm-add-destination>[aria-expanded=true]{background:var(--ok-bg);border-color:var(--accent)}
+.tm-plan .tm-add-form>.tm-field{grid-column:1}
+.tm-plan .tm-add-form>.tm-field>span{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden}
+.tm-plan .tm-add-form>.tm-button{min-height:46px;font-size:15px;font-weight:600;min-width:148px;padding:8px 17px}
+.tm-plan .tm-add-form>.tm-button:enabled,.tm-plan .tm-actions button.primary:not(:disabled){background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.tm-plan .tm-plan-tags{grid-column:1/-1;min-width:0}
+.tm-plan .tm-plan-tags .dish-tag-filters{margin-top:10px}
+.tm-plan .tm-plan-tags .dish-tag-filters select{padding-inline:8px}
+.tm-plan-add-notes{grid-column:1/-1;min-width:0;font-size:13px;overflow-wrap:anywhere}
+.tm-plan-add-notes:empty{display:none}
+.tm-plan-add-notes>*{margin:4px 0}
+.tm-plan-add-result ul{margin:4px 0;padding-left:18px}
+.tm-plan-add-result details{font-size:12px;color:var(--muted)}
+.tm-plan-add-result pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.tm-plan .tm-actions{display:flex;align-items:stretch;flex-wrap:wrap;gap:10px;margin:14px 0 0}
+.tm-plan .tm-actions .tm-button{
+  flex:1;display:flex;justify-content:center;align-items:center;text-align:center;
+  text-decoration:none;min-height:46px;font-size:15px;font-weight:600;padding:9px 8px
+}
+.tm-plan .tm-actions button{background:var(--surface);border-color:var(--line);color:var(--accent)}
 .tm-plan .tm-actions [aria-disabled=true]{opacity:.55;cursor:default}
-.tm-servings-note{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}.tm-servings-note .tm-button{color:var(--accent);min-height:40px;padding:8px 12px;font-size:14px}
-.tm-plan .tm-plan-tags{grid-column:1/-1;min-width:0;color:var(--muted);font-size:13px}
-.tm-plan .tm-plan-tags>summary{cursor:pointer;line-height:1.5;color:var(--accent);padding:8px 0}
-.tm-plan .tm-plan-tags[open]{padding:4px 12px 12px;background:var(--surface);border:1px solid var(--line);border-radius:13px}
-.tm-plan .tm-plan-tags .dish-tag-filters select{font-size:16px;min-height:44px}
-@media(min-width:821px){.tm-plan .tm-plan-tags .dish-tag-filters select{font-size:14px}}
-.tm-plan .tm-plan-dish-name .dish-tag{font-size:11px}
+.tm-plan-more{margin-top:8px}
+.tm-plan-more>summary{display:list-item;width:fit-content;min-height:44px;padding:12px 0;cursor:pointer;font-size:14px;font-weight:500;color:var(--accent)}
+.tm-plan-secondary{display:flex;align-items:center;flex-wrap:wrap;gap:0 24px;margin:0}
+.tm-plan-secondary .tm-button,.tm-plan-secondary a{
+  display:flex;align-items:center;padding:6px 0;min-height:44px;border:0;
+  background:transparent;color:var(--accent);font-size:14px;text-decoration:none
+}
+.tm-plan-version{font-size:12px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.tm-plan-version>summary{display:list-item;min-height:44px;padding:12px 0;cursor:pointer}
+/* This remains in flow so it clears the app navigation, even in longer translations. */
+.tm-plan-unsaved{
+  position:sticky;bottom:var(--core-nav-height,0px);z-index:1;box-sizing:border-box;
+  margin:16px 0 0;padding:10px 16px;min-height:44px;display:flex;align-items:center;
+  background:var(--warn-bg);color:var(--warn);border:1px solid var(--line);
+  border-radius:10px;font-size:13px;line-height:1.4;overflow-wrap:anywhere
+}
+@media(max-width:760px){
+  .tm-plan{padding-inline:14px}
+  .tm-plan-group{--gutter:12px;--edit-width:68px;--serving-width:60px}
+  .tm-plan-row-main{grid-template-columns:minmax(0,1fr) var(--serving-width);gap:4px 8px}
+  .tm-plan-row-main:has(>.tm-plan-photo){grid-template-columns:42px minmax(0,1fr) var(--serving-width)}
+  .tm-plan-row-main>.tm-plan-photo{grid-column:1;grid-row:1/3;width:42px;height:42px}
+  .tm-plan-row-main>.tm-plan-dish-name{grid-column:-3/-2;grid-row:1}
+  .tm-plan-row-main>.dish-tag-list{grid-column:-3/-2;grid-row:2;justify-content:start;max-width:100%}
+  .tm-plan-row-main>.tm-field{grid-column:-2/-1;grid-row:1/3;align-self:start}
+  .tm-plan-dish-name b{font-size:15px}
+  .tm-meal-row:not(:has(.tm-plan-edit[open])) .tm-plan-dish-name b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+  .tm-plan-dish-name small{font-size:12px}
+  .tm-plan-row-main{padding:8px 0}
+  .tm-plan .tm-add-form{padding:12px;gap:10px}
+  .tm-add-destination{gap:10px;grid-template-columns:minmax(0,1fr) auto}
+  .tm-add-destination>.tm-add-meals{grid-row:2;grid-column:1/-1}
+  .tm-add-destination>input{max-width:192px}
+  .tm-add-destination>[data-focus=toggle-filters]{padding-inline:9px;max-width:155px;justify-self:end}
+  .tm-plan-periods .tm-button,.tm-add-meals .tm-button{padding-inline:7px}
+  .tm-plan .tm-add-form>.tm-button{min-width:0;padding-inline:12px}
+}
+@media(max-width:560px){
+  .tm-plan-heading{margin:6px 0 4px}
+  .tm-plan-heading h2{font-size:16px}
+  .tm-plan-overview{font-size:12px}
+  .tm-plan-calendar{gap:6px}
+  .tm-plan-periods .tm-button{font-size:13px;padding-inline:7px}
+  .tm-plan-date-picker input{width:142px}
+  .tm-plan-dates{gap:3px}
+  .tm-plan-calendar{margin-bottom:6px}
+  .tm-plan-day span{font-size:11px}
+  .tm-plan .tm-plan-day-title{font-size:17px}
+  .tm-meal-head h3{font-size:17px}
+  .tm-plan-row-main>.dish-tag-list .dish-tag{padding:2px 6px}
+  .tm-plan .tm-add-form>.tm-field,.tm-plan .tm-add-form>.tm-button{grid-column:1/-1}
+  .tm-plan .tm-actions .tm-button{font-size:14px;line-height:1.3}
+  .tm-plan-secondary{flex-direction:column;align-items:start}
+}
+@media(max-width:375px){
+  .tm-plan{padding-inline:10px}
+  .tm-plan-group{--gutter:10px;--serving-width:54px}
+  .tm-meal-count,.tm-meal-servings{font-size:12px}
+  .tm-meal-head .tm-button{font-size:13px;padding-inline:4px;min-width:50px}
+  .tm-plan-date-picker input{width:134px;font-size:16px}
+  .tm-plan-periods .tm-button{padding-inline:4px}
+  .tm-plan-row-main,.tm-plan-row-main:has(>.tm-plan-photo){grid-template-columns:minmax(0,1fr) var(--serving-width)}
+  .tm-plan-row-main:has(>.tm-plan-photo) .tm-plan-photo{grid-row:1;grid-column:1}
+  .tm-plan-row-main:has(>.tm-plan-photo) .tm-plan-dish-name{grid-row:2}
+  .tm-plan-row-main:has(>.tm-plan-photo) .dish-tag-list{grid-row:3}
+  .tm-plan-edit-fields{flex-wrap:wrap}
+  .tm-plan .tm-add-form .tm-button{font-size:13px}
+  .tm-plan .tm-actions .tm-button{padding-inline:5px;font-size:13px}
+}
