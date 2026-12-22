@@ -244,7 +244,7 @@ test('Mac shared and locked pages keep every private action out of the entire na
  assert.match(bar.textContent,/只读/);
  assert.doesNotMatch(e.root.textContent,/后台/);
  assert.equal(bar.querySelectorAll('a').length,0);
- assert.deepEqual(e.root.querySelector('.core-nav').children.map(c=>c.textContent),['菜单','菜品','备料','采购']);
+ assert.deepEqual(e.root.querySelector('.core-nav').children.map(c=>c.textContent),['菜单','菜品','备料','采购','信息']);
  const privateLinks=()=>e.root.querySelectorAll('a').filter(a=>a.getAttribute('href')?.startsWith('#/admin'));
  assert.equal(privateLinks().length,0);
  e.session.set('canteenos.token',chefToken);e.shell.setActive('menu');e.shell.setPlanSelection(plan,()=>{});
@@ -258,7 +258,7 @@ test('A limited session keeps shopping and published dishes only, including afte
  const show=()=>{e.shell.setActive('menu');e.shell.setPlanSelection(sharedPlan('week-41'),assert.fail);};
  const checkReader=()=>{
    show();
-   assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜品','备料','采购']);
+   assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜品','备料','采购','信息']);
    assert.equal(nav.children[1].getAttribute('href'),'#/dishes?plan=week-41');
    assert.ok(e.byHref('#/dishes?plan=week-41'));
    assert.ok(e.byHref('#/purchase?plan=week-41'));
@@ -303,8 +303,8 @@ test('one Mac navigation groups browsing, planning and publishing, preserving th
  e.shell.setPlanSelection(sharedPlan('week-41'),assert.fail);
  const visit=(route,rest,tab,sub)=>{
    e.shell.setActive(route,rest);e.shell.setTitle(route==='admin'?'师傅后台':'用餐安排');
-   assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜谱','备料','采购']);
-   assert.deepEqual(nav.children.map(a=>a.getAttribute('href')),['#/menu?plan=week-41','#/admin/knowledge','#/prep?plan=week-41','#/purchase?plan=week-41']);
+   assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜谱','备料','采购','信息']);
+   assert.deepEqual(nav.children.map(a=>a.getAttribute('href')),['#/menu?plan=week-41','#/admin/knowledge','#/prep?plan=week-41','#/purchase?plan=week-41','#/guide']);
    assert.equal(nav.querySelector('[aria-current="page"]')?.textContent,tab);
    assert.equal(bar.querySelector('[aria-current="page"]')?.textContent,sub);
    assert.doesNotMatch(e.root.textContent,/后台/);
@@ -340,9 +340,27 @@ test('Mac kitchen members share the same routes and saved menu selector without 
  e.shell.setActive('admin','knowledge');
  e.shell.setPlanSelection(sharedPlan('week-41'),assert.fail);
  const nav=e.root.querySelector('.core-nav');
- assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜谱','备料','采购']);
+ assert.deepEqual(nav.children.map(a=>a.textContent),['菜单','菜谱','备料','采购','信息']);
  assert.equal(nav.children[1].getAttribute('href'),'#/admin/knowledge');
  assert.equal(e.root.querySelector('a[href="#/admin/knowledge/drafts"]').textContent,'待整理');
  e.shell.setActive('menu');
  assert.ok(e.root.querySelector('a[href="#/admin/plan/week-41?plan=week-41"]'));
 });
+
+for(const [lang,title] of Object.entries({zh:'信息',en:'Info',uk:'Довідка'})){
+ test('Mac picture guide is public and independent of the selected meal ('+lang+')',async()=>{
+   for(const token of [null,chefToken]){
+     const e=await setup(lang,token,true);
+     e.shell.setPlanSelection(sharedPlan('week-41'),assert.fail);
+     e.shell.setActive('guide','meat/lamb-ribs');e.shell.setTitle('title');
+     const nav=e.root.querySelector('.core-nav'),bar=e.root.querySelector('.plan-selection');
+     assert.equal(nav.children.at(-1).textContent,title);
+     assert.equal(nav.querySelector('[aria-current="page"]')?.getAttribute('href'),'#/guide');
+     assert.equal(e.byHref('#/guide').textContent,title);
+     assert.equal(bar.hidden,true);
+     assert.equal(e.root.querySelector('.plan-import').hidden,true);
+     assert.equal(nav.children[0].getAttribute('href'),'#/menu?plan=week-41');
+     e.shell.setActive('prep');assert.equal(bar.querySelector('select').value,'week-41');
+   }
+ });
+}

@@ -2,8 +2,8 @@
 import type {I18nString} from '@canteenos/core';
 import {h} from '../dom';
 import {chefOnly} from './chef-only';
-import {type Lang,LANG_TAG} from '../i18n';
-export const word=(lang:Lang,zh:string,en:string,uk:string)=>lang==='zh'?zh:lang==='en'?en:uk;
+import {type Lang,LANG_TAG,word} from '../i18n';
+export {word};
 const labels:Record<string,readonly [string,string,string]>={
  active:['已入库','In library','У бібліотеці'],
  draft:['草稿，资料待完善','Draft; information needs completing','Чернетка; дані слід доповнити'],

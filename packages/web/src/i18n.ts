@@ -13,6 +13,7 @@ import type { I18nString } from "@canteenos/core";
 
 export type Lang = "uk" | "zh" | "en";
 
+export const word=(lang:Lang,zh:string,en:string,uk:string)=>lang==='zh'?zh:lang==='en'?en:uk;
 export const LANGS: readonly Lang[] = ["uk", "zh", "en"];
 /** 下拉里的短标签（设计稿 .dd：UA / 中 / EN） */
 export const LANG_CHIP: Record<Lang, string> = { uk: "UA", zh: "中", en: "EN" };
@@ -40,6 +41,7 @@ const DICT = {
   "page.dishes": { uk: "Страви", zh: "菜品", en: "Dishes" },
   "page.admin": { uk: "Кабінет шефа", zh: "师傅后台", en: "Back office" },
   "page.qr": { uk: "QR-коди", zh: "二维码", en: "QR codes" },
+  "page.guide": { uk: "Довідка", zh: "信息", en: "Info" },
 
   // 抽屉条目（screens-v2.html .drawer .di：l1 名字 / l2 角色，乌/中双写照稿）
   "drawer.prep": { uk: "Підготовка", zh: "备料单", en: "Prep" },

@@ -153,6 +153,7 @@ export function mountIosHint(root: HTMLElement, env: { ios: boolean; standalone:
 // ---------------------------------------------------------------------------
 
 export function initPwa(shell: Shell, hooks: {
+  usesPublication?(): boolean;
   refreshPublication(): Promise<void>;
   appliedPublication?(): Publication | null;
 } = { refreshPublication: async () => {} }): PwaHandle {
@@ -266,7 +267,7 @@ export function initPwa(shell: Shell, hooks: {
       // Workbox captures initial control during register; a first document may never
       // receive the plugin reload callback even when its approved update takes over.
       finishActivation();
-      void hooks.refreshPublication();
+      if (hooks.usesPublication?.() !== false) void hooks.refreshPublication();
     });
   }
   window.addEventListener('beforeunload', event => {
@@ -282,6 +283,8 @@ export function initPwa(shell: Shell, hooks: {
     // Check for a waiting worker on every throttled visibility check, even before
     // comparing the network-only probe with that installed manifest.
     void registration?.update().catch(() => undefined);
+    // A public guide link alone needs the application shell, not the menu projections.
+    if (hooks.usesPublication?.() === false) return;
     // A reader cache can be newer than the page after a failed adoption.
     // Loopback is reachable even when navigator reports no external connection.
     if (local) {

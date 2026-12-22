@@ -27,9 +27,10 @@ const PAGES: Record<Route, () => Promise<{ render: PageRender }>> = {
   dishes: () => import('./pages/dishes'),
   admin: () => import('./pages/admin'),
   qr: () => import('./pages/qr'),
+  guide: () => import('./pages/guide'),
 };
 /** 顶栏标题键 */
-const TITLE = { prep: "page.prep", purchase: "page.purchase", menu: "page.menu", dishes: "page.dishes", admin: "page.admin", qr: "page.qr" } as const;
+const TITLE = { prep: "page.prep", purchase: "page.purchase", menu: "page.menu", dishes: "page.dishes", admin: "page.admin", qr: "page.qr", guide: "page.guide" } as const;
 
 function boot(): void {
   applyTheme();
@@ -42,6 +43,7 @@ function boot(): void {
   let publicationError: PublishedDataError | null = null;
   let publicationRequest = 0;
   initPwa(shell, {
+    usesPublication: () => publicationRequest > 0,
     refreshPublication: () => refreshPublication(true),
     appliedPublication() {
       // A failed plan read leaves the picker incomplete even when build.json loaded.
@@ -50,7 +52,7 @@ function boot(): void {
     },
   });
   const reloadCoverage = createPageReloadCoverage();
-  let ready = false; // build.json 读完（成功或失败）之前不画页面，只画「加载中…」
+  let ready = false; // 菜单相关页面等待 build.json。通用图卡不依赖发布资料。
   let current: { route: Route; rest: string; navigationId: symbol } | null = null;
   let renderGeneration = 0;
   let pageStarted = false;
@@ -89,9 +91,10 @@ function boot(): void {
     loading.textContent = t("data.loading");
     el.append(loading);
     // No renderer has started: do not create coverage or retire an earlier unresolved page.
-    if (!ready) return;
+    if (!ready && route !== 'guide') return;
     function isCurrent(): boolean {
       if (generation !== renderGeneration || !el.isConnected) return false;
+      if(route==='guide')return getLang()===lang;
       if(planId!==selection.id)return false;
       if (peekAuthSessionVersion() !== auth || getLang() !== lang || publication !== source || publicationError !== failure) {
         renderPage();
@@ -101,7 +104,12 @@ function boot(): void {
     }
     async function loadPage(): Promise<void> {
       try {
-        if (import.meta.env?.VITE_LOCAL_MODE === '1' && peekToken()) {
+        if (route === 'guide') {
+          // Restore signed-in links in the background. The public card needs neither a role nor a plan.
+          if (import.meta.env?.VITE_LOCAL_MODE === '1' && peekToken() && kitchenAccess() === undefined) {
+            void ensureKitchenAccess().then(() => { if (isCurrent()) updateSelection(); });
+          }
+        } else if (import.meta.env?.VITE_LOCAL_MODE === '1' && peekToken()) {
           if (kitchenAccess() === undefined) {
             await ensureKitchenAccess();
             if (!isCurrent()) return;
@@ -219,10 +227,16 @@ function boot(): void {
   onRoute((route, rest,linkedPlan,linkedMeal) => {
     // Never retain a credential-bearing route in page identity, PageCtx, or language redraw state.
     current = { route, rest: route === 'admin' ? consumeTokenFromRest(rest) : rest, navigationId:Symbol() };
-    const chosen=routePlanId(route,current.rest)??linkedPlan;
+    const chosen=route==='guide'?undefined:routePlanId(route,current.rest)??linkedPlan;
     if(chosen)selection.select(chosen);
+    if (import.meta.env?.VITE_LOCAL_MODE === '1' && route === 'admin' && current.rest === 'guide') {
+      // The local launcher may pick a week, but the resulting card link is public.
+      current = { route: 'guide', rest: '', navigationId: current.navigationId };
+      history.replaceState(null, '', '#/guide');
+    }
     if(linkedMeal&&(route==='menu'||route==='prep'))selection.selectSlot(current.rest.split('/')[0]??'',linkedMeal);
     renderPage();
+    if (current.route !== 'guide' && publicationRequest === 0) void refreshPublication();
   });
   onLangChange(() => {
     shell.refresh();
@@ -244,10 +258,10 @@ function boot(): void {
     ready = true;
     shell.setBuild(next?.manifest ?? null, next?.kind);
     updateSelection();
+    if (current?.route === 'guide') return;
     // Reader updates must not replace an active editor DOM or its pending operations.
     if (initial || !pageStarted || readOnlyPurchase || (current?.route !== 'admin' && current?.route !== 'purchase' && !editingPrep())) renderPage();
   }
-  void refreshPublication();
 }
 
 boot();

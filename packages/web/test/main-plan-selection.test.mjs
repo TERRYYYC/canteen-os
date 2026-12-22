@@ -32,6 +32,21 @@ function boot({route='menu',rest='',plan,records={'team-week':old,'week-2026-41'
  runInNewContext(bundle.outputFiles[0].text+';probe.runtime=runtime;',{probe:g,Date:FixedDate,URLSearchParams,structuredClone,console,location:g.location={hash:'#/'+route},history:{state:null,replaceState(_s,_t,hash){g.hash=hash;}},document:{getElementById:()=>({}),createElement:()=>({remove(){}})},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
  return g;
 }
+test('a standalone guide does not select a week or block on the first publication read',async()=>{
+ const storage=new Map([['canteenos.selected-plan','team-week']]);
+ let reads=0;
+ const g=boot({route:'guide',rest:'meat/lamb-ribs',storage,load:async(p,id)=>{
+  reads++;
+  return {planId:id,projection:{menuPlans:{[id]:id==='team-week'?old:fresh}}};
+ }});
+ await flush();assert.equal(g.renders.at(-1)?.ctx.route,'guide');
+ assert.equal(reads,0);
+ g.route('guide','cut','unrelated-plan');await flush();
+ assert.equal(storage.get('canteenos.selected-plan'),'team-week');
+ g.route('menu','');await flush();
+ assert.equal(reads,2);assert.equal(g.renders.at(-1)?.ctx.planId,'team-week');
+ assert.equal(g.renders.at(-1)?.ctx.route,'menu');
+});
 test('ordinary entry resolves real current dates while the lexically first old demo remains published',async()=>{
  const g=boot();await flush();assert.equal(g.renders.at(-1).ctx.planId,'week-2026-41');
 });

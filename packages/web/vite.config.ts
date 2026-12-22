@@ -37,6 +37,13 @@ export default defineConfig(({mode}) => ({
     reportCompressedSize: true,
   },
   plugins: [
+    // Local kitchen screens use the system font stack and should not contact a font CDN on launch.
+    mode === "mac-local" && {
+      name: "local-system-fonts",
+      transformIndexHtml(html) {
+        return html.replace(/<link\b[^>]*href="https:\/\/fonts\.(?:googleapis|gstatic)\.com[^"]*"[^>]*>/gi, "");
+      },
+    },
     VitePWA({
       selfDestroying: mode === "mac-local",
       registerType: "prompt",
@@ -65,7 +72,8 @@ export default defineConfig(({mode}) => ({
       },
       workbox: {
         // manifest.webmanifest 由插件自己加进清单，不放进 glob（否则同一 URL 出现两次）
-        globPatterns: ["**/*.{js,css,html,svg,png}", "data/**/*.json"],
+        // Static guide artwork shares a version with its crop coordinates. User photos stay out.
+        globPatterns: ["**/*.{js,css,html,svg,png}", "guide/*.webp", "data/**/*.json"],
         // 数据目录里将来的菜品/食材图片不进预缓存（只 precache 应用壳），走下面的运行时 CacheFirst
         // data/build.json 回到预缓存（issue #110 方案 B，撤回 #98/#103 的 NetworkFirst 方向）：
         // 清单与投影必须同代换版，否则每次发版都把装过应用的客户端首屏变成 revision_mismatch 错误页。

@@ -136,6 +136,17 @@ for(const boundary of ['generation','pending','unknown','timeout','cancel'])test
  } finally {off();env.close();}
 });
 
+test('no menu probe for a guide-only visit, but resume checks once a menu consumer is mounted',async()=>{
+ let used=false,probes=0,refreshes=0;
+ const env=await setup({local:true,hooks:{usesPublication:()=>used,async refreshPublication(){refreshes++}}});
+ const {probePublication}=m.dataApi;
+ try{
+  m.dataApi.probePublication=async()=>{probes++;return {kind:'team-meals',manifest:{commit:'b'.repeat(40)}}};
+  await env.pwa.checkVersion();assert.deepEqual([probes,refreshes],[0,0]);
+  used=true;
+  await env.pwa.checkVersion();assert.deepEqual([probes,refreshes],[1,1]);
+ }finally{m.dataApi.probePublication=probePublication;env.close()}
+});
 test('Mac probes compare with the adopted publication, recovering after a transient read failure even offline',async()=>{
  const old={kind:'team-meals',manifest:{commit:'a'.repeat(40)}};
  const next={kind:'team-meals',manifest:{commit:'b'.repeat(40)}};

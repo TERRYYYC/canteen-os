@@ -1,0 +1,258 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 320 240" stroke-linecap="round" stroke-linejoin="round">
+<defs>
+<linearGradient id="ct" x2="0.75" y2="1">
+<stop offset="0%" stop-color="#ffc960"/>
+<stop offset="50%" stop-color="#ff9734"/>
+<stop offset="100%" stop-color="#f87313"/>
+</linearGradient>
+<linearGradient id="cs" x2="0" y2="1">
+<stop offset="0%" stop-color="#ec5d12"/>
+<stop offset="50%" stop-color="#cd3908"/>
+<stop offset="100%" stop-color="#aa2c0b"/>
+</linearGradient>
+<linearGradient id="cl" x2="0.75" y2="1">
+<stop offset="0%" stop-color="#ff9425"/>
+<stop offset="50%" stop-color="#ff7712"/>
+<stop offset="100%" stop-color="#de4207"/>
+</linearGradient>
+<linearGradient id="csk" x2="0.75" y2="1">
+<stop offset="0%" stop-color="#f58a28"/>
+<stop offset="50%" stop-color="#f46010"/>
+<stop offset="100%" stop-color="#bf390e"/>
+</linearGradient>
+<radialGradient id="contact" cx="50%" cy="50%" r="50%">
+<stop offset="0%" stop-color="#513618" stop-opacity=".28"/>
+<stop offset="55%" stop-color="#604212" stop-opacity=".15"/>
+<stop offset="100%" stop-color="#775324" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<rect x="0" y="0" width="320" height="240" rx="0" fill="#fbf8ef"/>
+<g transform="translate(12.5 16.5) scale(0.9763)">
+<ellipse cx="152" cy="120" rx="145" ry="73" fill="url(#contact)" opacity="0.6" transform="rotate(-3 152 120)"/>
+<ellipse cx="74" cy="47.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(12 74 47.9)"/>
+<g transform="translate(72 37) rotate(12)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.7Q16.8 7.3 15.4 8.1L2.4 16.1Q1.1 16.9 1.1 15.3Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.4Q1.1 16.9 -0.3 16.3L-14.8 10Q-16.2 9.4 -16.2 7.9Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.2" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="110" cy="39.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(2.2 110 39.9)"/>
+<g transform="translate(108 29) rotate(2.2)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.9Q16.8 7.5 15.4 8.4L2.4 16.4Q1.1 17.2 1.1 15.6Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.7Q1.1 17.2 -0.3 16.6L-14.8 10.2Q-16.2 9.6 -16.2 8.1Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.5" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="148" cy="45.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-5.3 148 45.9)"/>
+<g transform="translate(146 35) rotate(-5.3)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.4Q16.8 8 15.4 8.8L2.4 16.8Q1.1 17.6 1.1 16Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16.1Q1.1 17.6 -0.3 17L-14.8 10.7Q-16.2 10.1 -16.2 8.6Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.9" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="192" cy="45.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-4 192 45.9)"/>
+<g transform="translate(190 35) rotate(-4)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.4Q16.8 8 15.4 8.8L2.4 16.8Q1.1 17.7 1.1 16.1Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16.2Q1.1 17.7 -0.3 17.1L-14.8 10.7Q-16.2 10.1 -16.2 8.6Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 16" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="235" cy="56.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-5.5 235 56.9)"/>
+<g transform="translate(233 46) rotate(-5.5)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.6Q16.8 7.2 15.4 8L2.4 16Q1.1 16.8 1.1 15.2Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.3Q1.1 16.8 -0.3 16.2L-14.8 9.9Q-16.2 9.3 -16.2 7.8Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.2" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="41" cy="74.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-8.3 41 74.9)"/>
+<g transform="translate(39 64) rotate(-8.3)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.5Q16.8 8.1 15.4 8.9L2.4 16.9Q1.1 17.7 1.1 16.1Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16.2Q1.1 17.7 -0.3 17.1L-14.8 10.8Q-16.2 10.2 -16.2 8.7Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 16.1" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="85" cy="76.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(11.4 85 76.9)"/>
+<g transform="translate(83 66) rotate(11.4)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.6Q16.8 7.2 15.4 8L2.4 16Q1.1 16.9 1.1 15.3Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.4Q1.1 16.9 -0.3 16.2L-14.8 9.9Q-16.2 9.3 -16.2 7.8Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.2" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="124" cy="73.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-12.3 124 73.9)"/>
+<g transform="translate(122 63) rotate(-12.3)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.6Q16.8 7.2 15.4 8L2.4 16Q1.1 16.8 1.1 15.2Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.3Q1.1 16.8 -0.3 16.2L-14.8 9.9Q-16.2 9.3 -16.2 7.8Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.1" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="165" cy="82.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-0.9 165 82.9)"/>
+<g transform="translate(163 72) rotate(-0.9)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.7Q16.8 7.3 15.4 8.1L2.4 16.1Q1.1 17 1.1 15.4Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.5Q1.1 17 -0.3 16.4L-14.8 10Q-16.2 9.4 -16.2 7.9Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.3" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="205" cy="75.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(2.8 205 75.9)"/>
+<g transform="translate(203 65) rotate(2.8)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.2Q16.8 7.8 15.4 8.6L2.4 16.6Q1.1 17.5 1.1 15.9Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16Q1.1 17.5 -0.3 16.9L-14.8 10.5Q-16.2 9.9 -16.2 8.4Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.8" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="255" cy="89.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-6.8 255 89.9)"/>
+<g transform="translate(253 79) rotate(-6.8)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.5Q16.8 7.1 15.4 7.9L2.4 15.9Q1.1 16.7 1.1 15.1Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.2Q1.1 16.7 -0.3 16.1L-14.8 9.8Q-16.2 9.2 -16.2 7.7Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.1" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="67" cy="102.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-9.6 67 102.9)"/>
+<g transform="translate(65 92) rotate(-9.6)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.9Q16.8 7.5 15.4 8.3L2.4 16.3Q1.1 17.2 1.1 15.6Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.7Q1.1 17.2 -0.3 16.6L-14.8 10.2Q-16.2 9.6 -16.2 8.1Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.5" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="105" cy="110.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-7.8 105 110.9)"/>
+<g transform="translate(103 100) rotate(-7.8)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.6Q16.8 7.2 15.4 8L2.4 16Q1.1 16.9 1.1 15.3Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.4Q1.1 16.9 -0.3 16.3L-14.8 9.9Q-16.2 9.3 -16.2 7.8Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.2" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="145" cy="109.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-10.4 145 109.9)"/>
+<g transform="translate(143 99) rotate(-10.4)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.6Q16.8 7.2 15.4 8L2.4 16Q1.1 16.8 1.1 15.2Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.3Q1.1 16.8 -0.3 16.2L-14.8 9.9Q-16.2 9.3 -16.2 7.8Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.1" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="188" cy="107.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-1.1 188 107.9)"/>
+<g transform="translate(186 97) rotate(-1.1)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.2Q16.8 7.8 15.4 8.7L2.4 16.7Q1.1 17.5 1.1 15.9Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16Q1.1 17.5 -0.3 16.9L-14.8 10.5Q-16.2 9.9 -16.2 8.4Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.8" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="224" cy="111.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(3.6 224 111.9)"/>
+<g transform="translate(222 101) rotate(3.6)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.3Q16.8 7.9 15.4 8.7L2.4 16.7Q1.1 17.6 1.1 16Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16.1Q1.1 17.6 -0.3 17L-14.8 10.6Q-16.2 10 -16.2 8.5Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.9" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="270" cy="128.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-12 270 128.9)"/>
+<g transform="translate(268 118) rotate(-12)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.2Q16.8 7.8 15.4 8.6L2.4 16.6Q1.1 17.5 1.1 15.9Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16Q1.1 17.5 -0.3 16.9L-14.8 10.5Q-16.2 9.9 -16.2 8.4Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.8" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="25" cy="123.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-2.4 25 123.9)"/>
+<g transform="translate(23 113) rotate(-2.4)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.9Q16.8 7.5 15.4 8.3L2.4 16.3Q1.1 17.2 1.1 15.6Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.7Q1.1 17.2 -0.3 16.6L-14.8 10.2Q-16.2 9.6 -16.2 8.1Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.5" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="86" cy="143.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(4.3 86 143.9)"/>
+<g transform="translate(84 133) rotate(4.3)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6Q16.8 7.6 15.4 8.4L2.4 16.4Q1.1 17.3 1.1 15.7Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.8Q1.1 17.3 -0.3 16.6L-14.8 10.3Q-16.2 9.7 -16.2 8.2Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.6" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="128" cy="138.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(6.8 128 138.9)"/>
+<g transform="translate(126 128) rotate(6.8)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.4Q16.8 8 15.4 8.8L2.4 16.8Q1.1 17.7 1.1 16.1Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16.2Q1.1 17.7 -0.3 17.1L-14.8 10.7Q-16.2 10.1 -16.2 8.6Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 16" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="164" cy="149.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(9.1 164 149.9)"/>
+<g transform="translate(162 139) rotate(9.1)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.6Q16.8 7.2 15.4 8L2.4 16Q1.1 16.9 1.1 15.3Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.4Q1.1 16.9 -0.3 16.3L-14.8 9.9Q-16.2 9.3 -16.2 7.8Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.2" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="208" cy="144.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(3.3 208 144.9)"/>
+<g transform="translate(206 134) rotate(3.3)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.3Q16.8 7.9 15.4 8.8L2.4 16.7Q1.1 17.6 1.1 16Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16.1Q1.1 17.6 -0.3 17L-14.8 10.6Q-16.2 10 -16.2 8.5Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.9" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="244" cy="159.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-10.4 244 159.9)"/>
+<g transform="translate(242 149) rotate(-10.4)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 5.8Q16.8 7.4 15.4 8.2L2.4 16.2Q1.1 17 1.1 15.4Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 15.5Q1.1 17 -0.3 16.4L-14.8 10.1Q-16.2 9.5 -16.2 8Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.3" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="135" cy="178.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-14.5 135 178.9)"/>
+<g transform="translate(133 168) rotate(-14.5)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.2Q16.8 7.8 15.4 8.7L2.4 16.7Q1.1 17.5 1.1 15.9Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16Q1.1 17.5 -0.3 16.9L-14.8 10.5Q-16.2 9.9 -16.2 8.4Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 15.8" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+<ellipse cx="183" cy="185.9" rx="23.1" ry="9.5" fill="url(#contact)" opacity="0.87" transform="rotate(-10.7 183 185.9)"/>
+<g transform="translate(181 175) rotate(-10.7)">
+<path d="M1.1 1.8Q1.1 0.2 2.4 -0.7L15.5 -9Q16.8 -9.9 16.8 -8.3L16.8 6.5Q16.8 8.1 15.4 8.9L2.4 16.9Q1.1 17.7 1.1 16.1Z" fill="url(#cs)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-16.2 -5.8Q-16.2 -7.3 -14.8 -6.7L-0.3 -0.4Q1.1 0.2 1.1 1.7L1.1 16.2Q1.1 17.7 -0.3 17.1L-14.8 10.8Q-16.2 10.2 -16.2 8.7Z" fill="url(#cl)" stroke="#bd470e" stroke-width="0.7"/>
+<path d="M-1.3 -16.4Q0 -17.2 1.4 -16.6L15.4 -10.5Q16.8 -9.9 15.5 -9.1L2.3 -0.6Q1.1 0.2 -0.3 -0.4L-14.8 -6.7Q-16.2 -7.3 -14.9 -8.1Z" fill="url(#ct)" stroke="#bd470e" stroke-width="0.5"/>
+<path d="M-15.1 -7.3L1.1 0.2L15.3 -9" fill="none" stroke="#ffe399" stroke-width="0.9" opacity="0.82"/>
+<path d="M1.1 0.8L0.8 16" fill="none" stroke="#ffe399" stroke-width="0.7" opacity="0.42"/>
+<path d="M-7.6 -9.2l5.9 2.5M-3.1 -12.4l5.3 2.1" fill="none" stroke="#ffe399" stroke-width="0.8" opacity="0.5"/>
+</g>
+</g>
+</svg>

@@ -2,15 +2,16 @@
  * hash 路由（无后端、静态托管；execution-brief §1.4）。
  *
  *   #/prep  #/purchase  #/menu  #/dishes  #/admin  #/qr  默认 #/prep（#/qr = 三张码的 A4 打印页，不进抽屉，师傅从链接进）
+ *   #/guide/<kind>/<id>                       三语速查图卡，不依赖菜单版本
  *   #/dishes/<dishId>                          本计划里的一道菜（菜品页，读所选计划同一次发布）
  *   #/prep/<rest>                            页面段之后的部分原样交给页面（onRoute 的第二个参数），
  *                                              路由器不解释；#9 备料单 B 版详情等可用它做子状态。
  *
  * 未知 / 空 hash → location.replace 到默认页（不产生历史记录）。
  */
-export type Route = "prep" | "purchase" | "menu" | "dishes" | "admin" | "qr";
+export type Route = "prep" | "purchase" | "menu" | "dishes" | "admin" | "qr" | "guide";
 
-export const ROUTES: readonly Route[] = ["prep", "purchase", "menu", "dishes", "admin", "qr"];
+export const ROUTES: readonly Route[] = ["prep", "purchase", "menu", "dishes", "admin", "qr", "guide"];
 export const DEFAULT_ROUTE: Route = "prep";
 
 export interface RouteState {
@@ -39,6 +40,7 @@ export function parseHash(hash: string): RouteState | null {
   } catch {
     /* 保留原样 */
   }
+  if (page === 'guide') return { page, rest };
   const plan=new URLSearchParams(query).get('plan');
   const meal=new URLSearchParams(query).get('meal');
   return { page, rest, ...(/^[a-z][a-z0-9-]*$/.test(plan??'')?{planId:plan!}:{}),...(['breakfast','lunch','dinner'].includes(meal??'')?{mealType:meal as RouteState['mealType']}:{}) };

@@ -58,8 +58,17 @@
 .kp-edit.kp-rc{width:min(584px,calc(100% - 24px))}
 .kp-rc .kp-rc-name{font-size:15px}
 .kp-rc [data-recipe-cut-row]{width:100%;font-weight:650}
-.kp-rc [data-recipe-cut-save]{width:100%;position:sticky;bottom:0;box-shadow:0 12px var(--surface)}
+.kp-edit.kp-rc summary{min-height:44px;align-content:center}
+/* Keep Save after the translated preview and warning as the dialog scrolls. */
+.kp-rc [data-recipe-cut-save]{width:100%}
 .kp-rc [data-recipe-cut-save]:disabled{background:var(--surface-2);color:var(--muted);opacity:1}
+@media(max-width:640px){
+  .kp-edit.kp-rc{padding:12px}
+  .kp-rc .kp-fields{gap:8px}
+  .kp-rc h2{line-height:1.2}
+  .kp-rc [data-cut-common]:not(:lang(zh)){display:flex}
+  .kp-rc [data-cut-common]:not(:lang(zh)) button{flex-basis:6.5em}
+}
 @container (max-width:650px){
   .kp-row-actions{max-width:150px}
   .kp-row-actions button{padding-inline:8px}

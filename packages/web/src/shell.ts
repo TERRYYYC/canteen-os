@@ -125,6 +125,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
         label:editing?localized('菜谱','Recipes','Рецепти'):t('page.dishes'),current:recipes},
       {key:'prep',href:sharedHref('prep'),label:t('page.prep'),current:active==='prep'},
       {key:'purchase',href:sharedHref('purchase'),label:localized('采购','Shopping','Закупівлі'),current:active==='purchase'},
+      {key:'guide',href:hrefOf('guide'),label:t('page.guide'),current:active==='guide'},
     ] as const;
     const id=currentId()??weekPlanId();
     const inbox=activeRest==='knowledge/inbox'||activeRest==='knowledge/drafts';
@@ -142,7 +143,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
     return {primary,steps,heading,tools,editing,showPicker:section!=='knowledge'&&active!=='qr'&&(active!=='admin'||editing)};
   }
   function renderPlanSelection():void {
-    if(!selected){replace(planBar);planBar.hidden=true;return;}
+    if(!selected||active==='guide'){replace(planBar);planBar.hidden=true;return;}
     const nav=local?localNavigation():null;
     const steps=nav?.steps.length ? h('nav',{class:'local-collections','aria-label':nav.heading},
       ...nav.steps.map(step=>step.current
@@ -184,6 +185,7 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
         'Лише перегляд опублікованих меню. Для змін відкрийте CanteenOS на робочому столі Mac.')));
   }
   const iconPaths = {
+    guide:'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
     prep:'M4 8h16M6 8v10a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8M9 4h6M3 12h3m12 0h3',
     menu:'M5 5h14v15H5zM8 3v4m8-4v4M8 11h8m-8 4h5',
     purchase:'M3 4h2l3 12h10l3-9H6M9 20h.01M18 20h.01',
@@ -395,9 +397,11 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
       document.title = text ? `${text} · ${t("app.name")}` : t("app.name");
     },
     setActive(route, rest = "") {
+      const guideChanged = (active === 'guide') !== (route === 'guide');
       active = route;
       activeRest = rest;
       if(local){renderPlanSelection();renderDrawer();return;}
+      if(guideChanged)renderPlanSelection();
       renderCoreNav();
       for (const a of drawer.querySelectorAll<HTMLAnchorElement>("a.di")) {
         const isActive = isCurrent(a.getAttribute("href") ?? "");
