@@ -79,5 +79,6 @@
 .tm-plan .tm-plan-tags{grid-column:1/-1;min-width:0;color:var(--muted);font-size:13px}
 .tm-plan .tm-plan-tags>summary{cursor:pointer;line-height:1.5;color:var(--accent);padding:8px 0}
 .tm-plan .tm-plan-tags[open]{padding:4px 12px 12px;background:var(--surface);border:1px solid var(--line);border-radius:13px}
-.tm-plan .tm-plan-tags .dish-tag-filters select{font-size:14px;min-height:44px}
+.tm-plan .tm-plan-tags .dish-tag-filters select{font-size:16px;min-height:44px}
+@media(min-width:821px){.tm-plan .tm-plan-tags .dish-tag-filters select{font-size:14px}}
 .tm-plan .tm-plan-dish-name .dish-tag{font-size:11px}
