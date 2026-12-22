@@ -347,6 +347,33 @@ test('a dish chosen before a day follows that day until an Add date is set',asyn
  }finally{f.cleanup();}
 });
 
+test('changing language after adding a linked lunch does not preselect it for dinner',async()=>{
+ const f=await setup(),calls=[],rest='week-a/select/'+frozenDishRef,visit=Symbol();
+ async function mount(lang,navigationId=visit){
+  const el=new Element('main');document.body.replaceChildren(el);
+  await f.render(el,{lang,planId:'week-a',route:'admin',rest,navigationId,
+   planSelection:{select(){},consumeDish(ref){calls.push(ref);}},setReloadCoverage(){}},rest);
+  return el;
+ }
+ try{
+  location.hash='#/admin/plan/'+rest+'?plan=week-a';
+  const en=await mount('en');
+  cls(en,'tm-add-form')[0].dispatch('submit');
+  mealButton(en,'dinner').click();
+  assert.equal(focus(en,'add-dish').value,'');
+  const uk=await mount('uk');
+  assert.equal(mealButton(uk,'dinner').getAttribute('aria-pressed'),'true');
+  assert.equal(focus(uk,'add-dish').value,'');
+  assert.equal(focus(uk,'add-submit').disabled,true);
+  save(uk).click();await f.flush();
+  assert.equal(f.writes.length,1);
+  assert.deepEqual(f.writes[0].body.meals.slice(3).map(m=>[m.mealType,m.dishRef,m.plannedServings]),[['lunch',frozenDishRef,1]]);
+  assert.deepEqual(calls,[frozenDishRef]);
+  assert.equal(f.render.readAuxiliary('week-a').dirty,false);
+  assert.equal(focus(await mount('zh',Symbol()),'add-dish').value,frozenDishRef,'a new visit preselects the recipe');
+ }finally{f.cleanup();}
+});
+
 test('a confirmed selection survives a language redraw during save and consumes its link exactly once',async()=>{
  let release;const calls=[],rest='week-a/select/'+frozenDishRef;
  const f=await setup({post:()=>new Promise(resolve=>{release=()=>resolve(Response.json({ok:true,commit:B,blobSha:'after',unchanged:false,warnings:[]}));})});

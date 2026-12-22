@@ -362,7 +362,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
             // Keep the matches but make room for the picker above the unsaved reminder.
             view.addExpanded=false;
             chooseSlot(date,mealType);
-            addParts?.form.scrollIntoView?.({block:'center'});
+            addParts?.form.scrollIntoView?.({block:'start'});
             addParts?.dish.focus({preventScroll:true});
           });
           button.setAttribute('data-add-to',`${date}|${mealType}`);
@@ -1197,7 +1197,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         const latest=await owner.loadLatestCatalog();
         if(!isLive())return;
         catalog=latest;view.freshCatalog={base,value:latest};
-        if(Object.hasOwn(latest.dishes,selectedDish)){
+        // A language redraw keeps the visit and its already-added rows until the save is confirmed.
+        if(!view.addedSelection&&Object.hasOwn(latest.dishes,selectedDish)){
           if(!addPending(view)||view.addDish===selectedDish){view.addDish=selectedDish;view.pendingSelection=undefined;touch(view);}
           else view.pendingSelection=selectedDish;
         }
