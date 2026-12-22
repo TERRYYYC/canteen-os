@@ -14,6 +14,7 @@ after(() => rm(temp, { recursive: true, force: true }));
 const bundle = await esbuild.build({
   stdin: { contents: `export {render as menu} from './src/pages/menu';
     export {mountShell} from './src/shell';
+    export {render as login} from './src/pages/admin';
     export {createPlanSelection} from './src/plan-selection';
     export {getTeamMealsApi} from './src/api/team-meals';
     export {projectTeamMeals} from '@canteenos/core';
@@ -35,6 +36,31 @@ globalThis.document = { documentElement:new Element('html'), body: new Element('
 globalThis.window = { addEventListener(){}, removeEventListener(){} };
 globalThis.location = { hash:'#/menu' };
 const revision = 'a'.repeat(40), planId = 'week-new';
+
+test('Mac menu and prep login links only forward the validated plan after sign-in', async t => {
+  const oldLocation = globalThis.location, oldHistory = globalThis.history;
+  const seen = [];
+  t.after(() => {
+    globalThis.location = oldLocation;
+    globalThis.history = oldHistory;
+    delete sessionStorage.setItem;
+    pages.clearToken();
+  });
+  sessionStorage.setItem = (k, v) => session.set(k, v);
+  globalThis.history = { replaceState(_, __, url) { location.hash = url; } };
+  for (const page of ['menu', 'prep']) {
+    pages.clearToken();
+    const rest = 't/' + 'T'.repeat(43) + '/' + page;
+    globalThis.location = { hash: '#/admin/' + rest, replace(url) { seen.push(url); } };
+    const el = new Element('section');
+    await pages.login(el, { rest, lang: 'zh', planId, refreshLocalPublication: async () => {} });
+    assert.equal(seen.at(-1), '#/' + page + '?plan=' + planId);
+    assert.equal(location.hash, '#/admin/' + page);
+    assert.equal(el.textContent, '');
+  }
+  assert.equal(seen.length, 2);
+});
+
 const meals = ['2026-12-14', '2026-12-15'].map(date => ({ date, mealType:'lunch', dishRef:'cabbage' }));
 const plan = { schemaVersion:'3', name:{zh:'团队菜单'}, meals };
 const catalog = {

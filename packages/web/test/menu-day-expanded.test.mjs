@@ -157,3 +157,19 @@ test('closing the dinner recipe restores focus to the dinner link, past the iden
   await open(location.hash);
   assert.equal(document.activeElement.getAttribute('data-recipe-index'), '0');
 });
+
+test('browser Back to the same day also returns to the dinner occurrence', async t => {
+  const oldWindow = window;
+  globalThis.window = new EventTarget();
+  t.after(() => { globalThis.window = oldWindow; });
+  const { el, open } = await mount(t, 'zh', 'lunch');
+  const day = location.hash;
+  const dinner = el.querySelector('a.mr[data-recipe-index="0"]');
+  dinner.focus();
+  dinner.click();
+  await open(dinner.getAttribute('href'));
+  location.hash = day;
+  window.dispatchEvent(new Event('popstate'));
+  await open(day);
+  assert.equal(document.activeElement.getAttribute('data-recipe-index'), '0');
+});

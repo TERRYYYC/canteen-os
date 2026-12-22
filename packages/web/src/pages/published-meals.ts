@@ -16,6 +16,7 @@ import { PublishedDataError } from '../view-models/published';
 import { h, replace } from '../dom';
 import { pick, type Lang } from '../i18n';
 import { planChoiceLabel, publishedPlanChoice } from '../plan-selection';
+import { parseHash } from '../router';
 import type { PageCtx } from '../types';
 import type { FrozenMealSource, FrozenMealRenderOptions, FrozenMealRow } from './prep';
 import { renderPrepList } from './prep-list';
@@ -154,7 +155,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     const state = selected?.pending ? word(lang,'计划中','In planning','У плануванні') : word(lang,'已确定','Confirmed','Підтверджено');
     root.append(h('p',{class:'menu-plan-context'},label,' · ',state));
   } else if (!saved && page==='menu') {
-    if (!dayMenu || !ctx.planSelection?.choices.some(choice=>choice.id===plan.planId))
+    if (!dayMenu || !ctx.planSelection?.choices?.some(choice=>choice.id===plan.planId))
       root.append(h('p',{class:'menu-plan-context'},label));
     publicationInfo.append(h('p',{'data-published-plan-id':''},`${word(lang,'计划标识','Plan ID','Ідентифікатор плану')}: ${plan.planId}`));
   } else if (!saved) publicationInfo.append(h('p',{},pick(record.name,lang)||plan.planId),h('p',{class:'muted',role:'status'},recipeLabel));
@@ -327,8 +328,13 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     const scrim = h('div', { class: 'dsheet-scrim' });
     root.setAttribute('inert', ''); const overflow = document.body.style.overflow; document.body.style.overflow = 'hidden'; el.append(scrim, dialog);
     children.push(showRecipe(content, requestedDish));
+    const rememberRow = () => { focusDish = {planId:plan.planId,revision:plan.sourceRevision,index:requestedDish.mealIndex}; };
+    const onBack = () => {
+      const next = parseHash(location.hash);
+      if (next?.page === 'menu' && (!next.planId || next.planId === plan.planId) && (!next.rest || next.rest === date)) rememberRow();
+    };
     const dismiss = () => {
-      focusDish = {planId:plan.planId,revision:plan.sourceRevision,index:requestedDish.mealIndex};
+      rememberRow();
       if (openedByLink === location.hash) { openedByLink = null; history.back(); }
       else location.replace(href('menu', date));
     };
@@ -342,7 +348,12 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
       }
     });
-    const teardown = () => { root.removeAttribute('inert'); document.body.style.overflow = overflow; scrim.remove(); dialog.remove(); window.removeEventListener('hashchange', teardown); };
+    const teardown = () => {
+      root.removeAttribute('inert'); document.body.style.overflow = overflow; scrim.remove(); dialog.remove();
+      window.removeEventListener('hashchange', teardown);
+      window.removeEventListener('popstate', onBack);
+    };
+    window.addEventListener('popstate', onBack);
     children.push(teardown); window.addEventListener('hashchange', teardown);
     if (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected) dialog.focus();
   }
