@@ -21,6 +21,32 @@ const choseDinner=()=>dinner().getAttribute('aria-pressed')==='true';
 function input(key,value,type='input'){const el=field(key);el.value=value;el.dispatchEvent(new Event(type,{bubbles:true}));}
 const check=(name,pass)=>{checks.push({name,pass:!!pass});report();if(!pass)throw new Error(name);};
 async function fresh(){$('#plan').value='week-a';$('#lang').value='en';$('#scenario').value='success';await reset();}
+async function checkServingDigits(){
+ await fresh();
+ const start=calls.length,expected=['27','30','145'],afterBlur=[];
+ // Browser editing commands use the current caret. Assigning .value would hide a caret reset on repaint.
+ for(const [index,digits] of expected.entries()){
+  const key='servings-'+index;
+  field(key).focus();field(key).select();
+  if(index===1){
+   document.execCommand('delete');
+   check('clear the second serving count before retyping',field(key).value==='');
+  }
+  for(const digit of digits){
+   if(!document.execCommand('insertText',false,digit))throw new Error('Browser did not insert a digit');
+   if(document.activeElement!==field(key))throw new Error('Serving field lost focus while typing '+digits);
+  }
+  field('edit-'+index).focus();
+  afterBlur.push(field(key).value);
+ }
+ const visible=expected.map((_,index)=>field('servings-'+index).value);
+ save().click();await pause();
+ const posts=calls.slice(start).filter(call=>call.method==='POST');
+ const savedCounts=posts[0]?.body.meals.map(meal=>meal.plannedServings);
+ check('typed 27, 30, 145 stay in order after blur, repaint and save · '+JSON.stringify({afterBlur,visible,savedCounts}),
+  posts.length===1&&savedCounts.length===expected.length&&expected.every((digits,i)=>
+   afterBlur[i]===digits&&visible[i]===digits&&savedCounts[i]===Number(digits)));
+}
 $('#run').onclick=async()=>{checks.length=0;calls.length=0;$('#run').disabled=true;try{
  await fresh();input('servings-1',raw);$('[data-meal-index="0"] button').click();check('remove earlier row preserves exact original row raw value and blocks save',field('servings-0').value===raw&&field('servings-0').getAttribute('aria-invalid')==='true'&&save().disabled);$('#lang').value='uk';await paint();check('language repaint retains remapped invalid raw',field('servings-0').value===raw&&save().disabled);
  const original=renderer.readAuxiliary('week-a');$('#plan').value='week-b';await paint();check('another plan does not consume original raw owner',renderer.readAuxiliary('week-a').dirty&&!renderer.readAuxiliary('week-b').dirty);$('#plan').value='week-a';await paint();check('return keeps original identity and generation',JSON.stringify(renderer.readAuxiliary('week-a'))===JSON.stringify(original)&&field('servings-0').value===raw);
@@ -48,6 +74,7 @@ $('#run').onclick=async()=>{checks.length=0;calls.length=0;$('#run').disabled=tr
  check('Save serializes full plan only through C1',
   post?.body.meals.length===4&&post.ifMatch==='before'&&added.date==='2026-10-03'&&
   added.mealType==='dinner'&&added.dishRef==='stew'&&added.plannedServings===1);
+ await checkServingDigits();
  await fresh();input('servings-0','9');input('add-date','2026-10-03');input('add-dish','stew','change');$('#scenario').value='lost';save().click();await pause();leave();await paint();check('unknown JSON save does not consume unapplied Add',!!$('[data-phase="outcome-unknown"]')&&renderer.readAuxiliary('week-a').dirty&&field('add-date').value==='2026-10-03'&&field('add-dish').value==='stew');
  $('#result').textContent=`PASS ${checks.length}/${checks.length} · actual page + C1, explicit local fixture only`;
  }catch(e){$('#result').textContent='FAIL · '+e.message;}finally{$('#run').disabled=false;report();}};

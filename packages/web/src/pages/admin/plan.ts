@@ -262,13 +262,14 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     function paint() {
       catalogNames.load(catalog);
       if(!isLive())return;
-      const s=owner.session.getState();contextId=s.contextId;
+      const s=owner.session.getState(),sameContext=contextId===s.contextId;contextId=s.contextId;
       if(s.identity?.id!==id){reminder.remove();replace(body,h('p',{role:'status'},tr('loading')),...(loadError?[h('p',{role:'alert'},apiMessage(loadError,lang)),action(tr('retry'),()=>void reloadCatalog())]:[]));return;}
       if(view.freshCatalog&&view.freshCatalog.base!==sourceKey())view.freshCatalog=undefined;
       if(view.freshCatalog){catalog=view.freshCatalog.value;boundKey=requestedKey=view.freshCatalog.base;}
       if(boundKey!==sourceKey()){catalog=null;disposePhotos();}
       if(initialized&&!catalog&&requestedKey!==sourceKey()){requestedKey=sourceKey();void reloadCatalog(false);}
-      const active=document.activeElement instanceof HTMLElement?document.activeElement.dataset.focus:undefined;
+      const focused=document.activeElement;
+      const active=focused instanceof HTMLElement?focused.dataset.focus:undefined;
       const documentStatus=status(s,lang),output:HTMLElement[]=[];
       const compactStatus=!!ctx.refreshLocalPublication&&!!s.source&&!!s.draft&&
         (s.phase==='clean'||s.phase==='saved-but-unpublished');
@@ -358,6 +359,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           const headingId=`meal-${date}-${mealType}`;
           const button=action(L('加菜','Add','Додати'),()=>{
             if(!isLive()||!button.isConnected||adding()||!catalog)return;
+            // Keep the matches but make room for the picker above the unsaved reminder.
+            view.addExpanded=false;
             chooseSlot(date,mealType);
             addParts?.form.scrollIntoView?.({block:'center'});
             addParts?.dish.focus({preventScroll:true});
@@ -434,7 +437,19 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           L('有改动没保存 · 保存后还要发布，帮厨和采购才看得到','Changes not saved · after saving, publish too so the prep cooks and the buyer can see them','Є незбережені зміни · після збереження план ще треба опублікувати, щоб його побачили помічники кухаря й закупівельник');
         if(reminder.parentNode!==el)el.append(reminder);
       }else reminder.remove();
-      replace(body,...output);
+      if(sameContext&&active?.startsWith('servings-')&&typeof HTMLInputElement!=='undefined'&&
+        focused instanceof HTMLInputElement&&body.contains(focused)){
+        const tree=document.createDocumentFragment();
+        tree.append(...output);
+        const next=tree.querySelector<HTMLInputElement>(`[data-focus="${active}"]`);
+        if(next&&(next.value===focused.value||next.valueAsNumber===focused.valueAsNumber)&&
+          repaintAroundInput(body,focused,next)){
+          attr(focused,'aria-invalid',next.getAttribute('aria-invalid')??undefined);
+          attr(focused,'aria-label',next.getAttribute('aria-label')??undefined);
+          return;
+        }
+        body.replaceChildren(tree);
+      }else replace(body,...output);
       // Same control, same place: the page's scroll padding for the bottom bars would otherwise scroll a control near the bottom (#202).
       if(active)body.querySelector<HTMLElement>(`[data-focus="${active}"]`)?.focus({preventScroll:true});
     }
@@ -533,9 +548,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         }
       }
     }
-    /** A fresh Add must not carry over the last dish already added. A pending choice follows the cook. */
+    /** Changing just the date can repeat a dish. Switching meals carries only a fresh choice. */
     function chooseSlot(date:string,meal:MealType){
-      if(!addPending(view)){
+      if(!view.addDish||view.addDish===view.addBaseline[2]){
         view.addDish='';
         view.addBaseline=[date,meal,''];
       }
@@ -860,9 +875,12 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const current=()=>isLive()&&owner.session.getState().contextId===parts.contextId;
       const update=()=>{
         if(!current()||adding())return;
-        if(dish.value!==view.addDish){view.addRenewed=undefined;view.renewFailed=undefined;}
+        if(dish.value!==view.addDish){
+          view.addRenewed=undefined;view.renewFailed=undefined;
+          // Forget the consumed dish, but keep a manually entered date distinct from the calendar.
+          view.addBaseline=[view.addBaseline[0],view.addBaseline[1],''];
+        }
         view.addDate=date.value;view.addDish=dish.value;
-        if(!view.addDish&&view.addBaseline[2])view.addBaseline=[view.addDate,view.addMeal,''];
         touch(view);paint();
       };
       date.addEventListener('input',update);dish.addEventListener('change',update);
@@ -901,7 +919,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       paint();
     }
     let addParts:ReturnType<typeof createAddForm>|undefined;
-    /** Built once per render and updated in place (#202): choosing a dish keeps the same button where it was and leaves the date and meal folded. */
+    /** Built once per render and updated in place (#202) so choosing a dish keeps the submit button in place. */
     function addForm():HTMLElement {
       const s=owner.session.getState(),parts=addParts??=createAddForm();parts.contextId=s.contextId;
       const {date,mealButtons,dish,add,filter,toggle,notes}=parts;
@@ -1217,6 +1235,26 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       return Object.freeze({ownerId:`plan-buffer/${id}`,identity:Object.freeze({kind:'plan' as const,id}),generation:view.generation,dirty:rawPending(view),phase:view.reads?'busy' as const:'idle' as const});
     },
   });
+}
+/**
+ * Number inputs have no selectionStart/setSelectionRange. Detaching one between
+ * keystrokes moves the caret to the start (27 becomes 72). Keep its DOM path
+ * connected and refresh the siblings at each level, including validation and
+ * save controls. A different meal group or row layout gets a normal redraw.
+ */
+function repaintAroundInput(root:HTMLElement,current:HTMLElement,next:HTMLElement):boolean {
+  const parent=current.parentElement,other=next.parentElement;
+  if(!parent)return false;
+  if(parent===root){
+    if(other)return false;
+  }else if(!other||!parent.cloneNode(false).isEqualNode(other.cloneNode(false))||
+    !repaintAroundInput(root,parent,other))return false;
+  while(current.previousSibling)current.previousSibling.remove();
+  while(current.nextSibling)current.nextSibling.remove();
+  const siblings=Array.from(next.parentNode!.childNodes),index=siblings.indexOf(next);
+  current.before(...siblings.slice(0,index));
+  current.after(...siblings.slice(index+1));
+  return true;
 }
 function shift(date:string,days:number):string {return new Date(Date.parse(`${date}T12:00:00Z`)+days*86400000).toISOString().slice(0,10);}
 function attr(node:Element,name:string,value:string|undefined):void {if(value===undefined)node.removeAttribute(name);else node.setAttribute(name,value);}

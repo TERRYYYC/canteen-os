@@ -108,6 +108,7 @@
 /* Date and meal stay visible together. Searching and four tag filters are optional. */
 .tm-plan .tm-add-form{
   display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:end;
+  scroll-margin-top:96px;
   margin:18px 0 12px;padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:15px
 }
 .tm-add-destination{grid-column:1/-1;display:grid;grid-template-columns:minmax(145px,auto) minmax(0,1fr) auto;align-items:center;gap:12px}
@@ -192,6 +193,9 @@
 }
 @media(max-width:375px){
   .tm-plan{padding-inline:10px}
+  .tm-add-destination{grid-template-columns:minmax(139px,1fr) minmax(0,auto);gap:8px}
+  .tm-add-destination>input{padding-inline:5px}
+  .tm-add-destination>[data-focus=toggle-filters]{padding-inline:5px;line-height:1.15}
   .tm-plan-group{--gutter:10px;--serving-width:54px}
   .tm-meal-count,.tm-meal-servings{font-size:12px}
   .tm-meal-head .tm-button{font-size:13px;padding-inline:4px;min-width:50px}

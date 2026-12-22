@@ -134,6 +134,38 @@ test('Add from another day’s dinner targets that exact group and survives a la
   assert.deepEqual(f.written, [[...meals, { date: '2026-10-06', mealType: 'dinner', dishRef: 'stew', plannedServings: 1 }]]);
 });
 
+test('a meal shortcut folds long filters without dropping a pending choice', async t => {
+  const f = await setup(t);
+  f.field('toggle-filters').click();
+  const search = f.field('add-search');
+  search.value = 'stew';
+  search.dispatchEvent({ type: 'input' });
+  f.choose('stew');
+  f.find('[data-add-to="2026-10-06|dinner"]').click();
+  assert.equal(f.field('toggle-filters').getAttribute('aria-expanded'), 'false');
+  assert.equal(f.field('add-search').value, 'stew');
+  assert.equal(f.field('add-dish').value, 'stew');
+  assert.equal(document.activeElement, f.field('add-dish'));
+  assert.equal(f.written.length, 0);
+});
+
+test('repeating a dish by date does not carry the last applied dish into another meal', async t => {
+  const f = await setup(t);
+  f.choose('stew');
+  f.submit();
+  await f.save();
+  const date = f.field('add-date');
+  date.value = '2026-10-06';
+  date.dispatchEvent({ type: 'input' });
+  assert.equal(f.field('add-dish').value, 'stew', 'can schedule the same dish on another day');
+  assert.equal(f.render.readAuxiliary('week-a').dirty, true);
+  f.meal('dinner').click();
+  assert.equal(f.field('add-date').value, '2026-10-06');
+  assert.equal(f.field('add-dish').value, '');
+  assert.equal(f.render.readAuxiliary('week-a').dirty, false);
+  assert.equal(f.written.length, 1);
+});
+
 test('an empty quick-add follows the next day chosen in the calendar', async t => {
   const f = await setup(t);
   f.find('[data-add-to="2026-10-06|dinner"]').click();
@@ -144,6 +176,19 @@ test('an empty quick-add follows the next day chosen in the calendar', async t =
   f.submit();
   await f.save();
   assert.deepEqual(f.written, [[...meals, { date: '2026-10-05', mealType: 'dinner', dishRef: 'stew', plannedServings: 1 }]]);
+});
+
+test('explicitly reselecting the last dish is a fresh choice that can follow a different meal', async t => {
+  const f = await setup(t);
+  f.choose('stew');
+  f.submit();
+  f.choose('soup');
+  f.choose('stew');
+  f.meal('dinner').click();
+  assert.equal(f.field('add-dish').value, 'stew');
+  f.submit();
+  await f.save();
+  assert.deepEqual(f.written[0].slice(-2).map(m => [m.mealType, m.dishRef]), [['lunch', 'stew'], ['dinner', 'stew']]);
 });
 
 test('switching to another meal after saving does not re-select a dish already added', async t => {
