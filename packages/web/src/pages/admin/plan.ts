@@ -67,6 +67,8 @@ interface View { /** The cook picked a day (calendar or date field): the first r
   saveHeld?:{generation:number;rows:{dishRef:string;error:unknown}[]};
   /** Reading archive states before a save. */
   saveChecking?:boolean;
+  /** The incoming recipe link was handled once on this visit, even if save has since cleared addedSelection. */
+  handledLink?:Pick<AddedSelection,'navigationId'|'dish'>;
   /** A swap refused on the draft revision it was tried on (an archived recipe, or its state could not be read). */
   swapRefused?:{index:number;error:unknown;generation:number}; preview?:boolean; weeklyOpen?:boolean; weekly?:WeeklyState; weeklyNotice?:number; editing?:number; addExpanded?:boolean; moreOpen?:boolean; freshCatalog?:{base:string;value:TeamCatalog}; pendingSelection?:string; addedSelection?:AddedSelection; range:'all'|'day'|'week'; date:string; invalid:Map<number,string>; addDate:string; addMeal:MealType; addDish:string; addBaseline:readonly [string,MealType,string]; initialized:boolean; generation:number; reads:number }
 export interface PlanAuxiliaryState { readonly ownerId:string; readonly identity:{readonly kind:'plan';readonly id:string}; readonly generation:number; readonly dirty:boolean; readonly phase:'idle'|'busy' }
@@ -174,6 +176,9 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
     const defaultDate=weekStart&&/^week-\d{4}-\d{1,2}$/.test(id)&&today>=weekStart&&today<=shift(weekStart,6)?today:weekStart??today;
     const view:View=views.get(id)??{range:'all',date:defaultDate,invalid:new Map(),addDate:defaultDate,addMeal:'lunch',addDish:'',addBaseline:[defaultDate,'lunch',''],initialized:false,generation:++rawGeneration,reads:0};views.set(id,view);
     // The draft survives navigation. A new visit owns a different one-time link.
+    if(view.handledLink&&(view.handledLink.navigationId!==ctx.navigationId||view.handledLink.dish!==selectedDish)){
+      view.handledLink=undefined;view.pendingSelection=undefined;
+    }
     if(view.addedSelection&&(view.addedSelection.navigationId!==ctx.navigationId||view.addedSelection.dish!==selectedDish))view.addedSelection=undefined;
     if(!auxiliary.has(view))auxiliary.set(view,registerAuxiliaryEdits({ownerId:`plan-buffer/${id}`,identity:{kind:'plan',id},boundary:api,operationTracking:'tickets',
       read:()=>({generation:view.generation,dirty:rawPending(view),phase:view.reads?'busy':'idle'})}));
@@ -322,7 +327,7 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         if(view.pendingSelection)output.push(h('div',{class:'tm-card',role:'status'},
           h('p',{},lang==='zh'?'添加栏已有尚未加入的选择；新菜暂未覆盖它。':lang==='en'?'The Add form has an unfinished choice; the new dish has not replaced it.':'У формі вже є незавершений вибір.'),
           action(lang==='zh'?'改选新菜':lang==='en'?'Choose new dish':'Вибрати нову страву',()=>{
-            view.addDish=view.pendingSelection!;view.pendingSelection=undefined;touch(view);paint();
+            chooseDish(view.pendingSelection!);touch(view);paint();
           })));
         const plan=s.draft;
         const groups=new Map<string,number[]>();
@@ -547,6 +552,14 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
           state.fixes.delete(other);
         }
       }
+    }
+    /** An explicit selection (including a new recipe link) can repeat the last dish on purpose. */
+    function chooseDish(dish:string){
+      view.addDish=dish;
+      view.addRenewed=undefined;view.renewFailed=undefined;
+      if(view.pendingSelection===dish)view.pendingSelection=undefined;
+      // Forget the consumed dish, but keep a manually entered date distinct from the calendar.
+      view.addBaseline=[view.addBaseline[0],view.addBaseline[1],''];
     }
     /** Changing just the date can repeat a dish. Switching meals carries only a fresh choice. */
     function chooseSlot(date:string,meal:MealType){
@@ -875,12 +888,8 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
       const current=()=>isLive()&&owner.session.getState().contextId===parts.contextId;
       const update=()=>{
         if(!current()||adding())return;
-        if(dish.value!==view.addDish){
-          view.addRenewed=undefined;view.renewFailed=undefined;
-          // Forget the consumed dish, but keep a manually entered date distinct from the calendar.
-          view.addBaseline=[view.addBaseline[0],view.addBaseline[1],''];
-        }
-        view.addDate=date.value;view.addDish=dish.value;
+        if(dish.value!==view.addDish)chooseDish(dish.value);
+        view.addDate=date.value;
         touch(view);paint();
       };
       date.addEventListener('input',update);dish.addEventListener('change',update);
@@ -1197,9 +1206,10 @@ export function createPlanRenderer(api:TeamMealsApi,knowledge?:()=>KnowledgeClie
         const latest=await owner.loadLatestCatalog();
         if(!isLive())return;
         catalog=latest;view.freshCatalog={base,value:latest};
-        // A language redraw keeps the visit and its already-added rows until the save is confirmed.
-        if(!view.addedSelection&&Object.hasOwn(latest.dishes,selectedDish)){
-          if(!addPending(view)||view.addDish===selectedDish){view.addDish=selectedDish;view.pendingSelection=undefined;touch(view);}
+        // A save can consume the link while a language redraw is still reading this catalog.
+        if(!view.handledLink&&Object.hasOwn(latest.dishes,selectedDish)){
+          view.handledLink={dish:selectedDish,navigationId:ctx.navigationId};
+          if(!addPending(view)||view.addDish===selectedDish){chooseDish(selectedDish);touch(view);}
           else view.pendingSelection=selectedDish;
         }
       }

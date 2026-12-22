@@ -374,6 +374,65 @@ test('changing language after adding a linked lunch does not preselect it for di
  }finally{f.cleanup();}
 });
 
+test('reopening the same recipe after saving is a fresh choice even on the same date',async()=>{
+ const f=await setup(),rest='week-a/select/'+frozenDishRef;
+ async function visit(){
+  location.hash='#/admin/plan/'+rest+'?plan=week-a';
+  const el=new Element('main');document.body.replaceChildren(el);
+  await f.render(el,{lang:'en',planId:'week-a',route:'admin',rest,navigationId:Symbol(),
+   planSelection:{select(){},consumeDish(){location.hash='#/admin/plan/week-a?plan=week-a';}},setReloadCoverage(){}},rest);
+  return el;
+ }
+ try{
+  const first=await visit();
+  cls(first,'tm-add-form')[0].dispatch('submit');save(first).click();await f.flush();
+  assert.equal(f.render.readAuxiliary('week-a').dirty,false);
+  const next=await visit();
+  mealButton(next,'dinner').click();
+  assert.equal(focus(next,'add-dish').value,frozenDishRef);
+  assert.equal(f.render.readAuxiliary('week-a').dirty,true);
+  cls(next,'tm-add-form')[0].dispatch('submit');save(next).click();await f.flush();
+  assert.deepEqual(f.writes[1].body.meals.slice(3).map(m=>[m.mealType,m.dishRef]),[['lunch',frozenDishRef],['dinner',frozenDishRef]]);
+ }finally{f.cleanup();}
+});
+
+for(const late of ['catalog','page'])test('a late language '+late+' cannot reapply a link consumed by a successful save',async()=>{
+ let releaseSave,releaseRead,hold=false;
+ const rest='week-a/select/'+frozenDishRef,navigationId=Symbol(),calls=[];
+ const f=await setup({
+  post:()=>new Promise(resolve=>{releaseSave=()=>resolve(Response.json({ok:true,commit:B,blobSha:'after',unchanged:false,warnings:[]}));}),
+  read:u=>{
+   if(hold&&u.pathname==='/catalog'&&!u.searchParams.has('revision')){
+    hold=false;return new Promise(resolve=>{releaseRead=()=>resolve(undefined);});
+   }
+  },
+ });
+ async function mount(lang){
+  const el=new Element('main');document.body.replaceChildren(el);
+  await f.render(el,{lang,planId:'week-a',route:'admin',rest,navigationId,
+   planSelection:{select(){},consumeDish(ref){calls.push(ref);location.hash='#/admin/plan/week-a?plan=week-a';}},setReloadCoverage(){}},rest);
+  return el;
+ }
+ try{
+  location.hash='#/admin/plan/'+rest+'?plan=week-a';
+  const en=await mount('en');
+  cls(en,'tm-add-form')[0].dispatch('submit');mealButton(en,'dinner').click();
+  save(en).click();await f.flush();
+  hold=late==='catalog';
+  const loading=hold?mount('uk'):null;
+  if(loading){await f.flush();assert.ok(releaseRead,'latest catalog requested');}
+  releaseSave();await f.flush();assert.deepEqual(calls,[frozenDishRef]);
+  releaseRead?.();
+  const uk=await (loading??mount('uk'));await f.flush();
+  assert.equal(f.writes.length,1);
+  assert.equal(f.writes[0].body.meals.at(-1).mealType,'lunch');
+  assert.equal(focus(uk,'add-dish').value,'');
+  assert.equal(focus(uk,'add-submit').disabled,true);
+  assert.equal(f.render.readAuxiliary('week-a').dirty,false);
+  assert.ok(walk(uk).some(n=>n.getAttribute('href')==='#/admin/publish?plan=week-a'));
+ }finally{releaseRead?.();f.cleanup();}
+});
+
 test('a confirmed selection survives a language redraw during save and consumes its link exactly once',async()=>{
  let release;const calls=[],rest='week-a/select/'+frozenDishRef;
  const f=await setup({post:()=>new Promise(resolve=>{release=()=>resolve(Response.json({ok:true,commit:B,blobSha:'after',unchanged:false,warnings:[]}));})});
