@@ -26,6 +26,33 @@ test('page adapter saves complete plan, preserving true values and omitting clea
  assert.equal(writes[0][1].schemaVersion,'3');assert.equal(Object.hasOwn(writes[0][1].meals[0],'plannedServings'),false);
  assert.equal(writes[0][1].meals[1].plannedServings,12);assert.deepEqual(writes[0][2],{ifMatch:'blob-a'});
 });
+test('filling blanks edits only selected missing rows in one draft change and waits for Save',async()=>{
+ const {form,writes,setCurrent}=setup();
+ const lunch={date:'2026-10-05',mealType:'lunch',dishRef:'soup',serviceWindow:'12:00-13:00'};
+ const original={schemaVersion:'3',meals:[lunch,{...lunch,plannedServings:7},{...lunch,dishRef:'stew'},{...lunch,date:'2026-10-06'}]};
+ setCurrent(src(original));await form.load('week-41');
+ const before=form.session.getState();
+ assert.equal(form.fillMissingServings([0,1,2,2,-1,20],before.contextId),true);
+ const after=form.session.getState();
+ assert.equal(after.generation,before.generation+1);
+ assert.equal(after.phase,'dirty');assert.equal(writes.length,0);
+ assert.deepEqual(after.source.content,original);
+ assert.deepEqual(after.draft.meals,[{...lunch,plannedServings:1},original.meals[1],{...original.meals[2],plannedServings:1},original.meals[3]]);
+ assert.equal(form.fillMissingServings([0,1,2]),false);
+ assert.equal(form.session.getState().generation,after.generation);
+ form.servings(0,'');await form.session.save();
+ assert.deepEqual(writes[0][1].meals,[lunch,...after.draft.meals.slice(1)]);
+});
+test('a stale or empty fill selection cannot dirty a plan',async()=>{
+ const {form,writes,setCurrent}=setup();
+ setCurrent(src({schemaVersion:'3',meals:[{date:'2026-10-05',mealType:'lunch',dishRef:'soup'},plan.meals[1]]}));
+ await form.load('week-41');const stale=form.session.getState().contextId;
+ form.session.refreshView();const before=form.session.getState();
+ assert.equal(form.fillMissingServings([0],stale),false);
+ assert.equal(form.fillMissingServings([],before.contextId),false);
+ assert.equal(form.fillMissingServings([1,2,-1,0.5]),false);
+ assert.deepEqual(form.session.getState(),before);assert.equal(writes.length,0);
+});
 test('page adapter retains edits through saving, language refresh and late acknowledgement',async()=>{
  let resolve;const {form,writes}=setup(()=>new Promise(r=>resolve=r));await form.load('week-41');form.servings(0,'220');
  const pending=form.session.save();form.session.refreshView();form.servings(0,'230');resolve(done());await pending;

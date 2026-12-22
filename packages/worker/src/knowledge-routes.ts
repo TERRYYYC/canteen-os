@@ -33,6 +33,8 @@ export const KNOWLEDGE_ROUTES = [
   // ADR-0013 §2: dish classes for weekly planning (08) and a person's class, which AI never overwrites.
   ["GET", "/knowledge/kitchen/catalog"],
   ["GET", "/knowledge/kitchen/ingredient-index"],
+  ["GET", "/knowledge/kitchen/dish-tags"],
+  ["PUT", "/knowledge/kitchen/dish-tags"],
   // ADR-0013 §6: a chef or admin previews and adopts new mappings, or gives a row back to automatic matching.
   ["GET", "/knowledge/kitchen/proposals"],
   ["POST", "/knowledge/kitchen/adoptions"],

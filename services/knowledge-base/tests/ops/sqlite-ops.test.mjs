@@ -39,12 +39,16 @@ test('actual SQLite runtime meets deployment minimum', () => {
 test('backup includes committed WAL, same names, exact/unknown amounts and historical media; restore survives reopen', async t => {
   const f = await fixture(t);
   assert.ok((await fs.stat(path.join(f.data, 'knowledge.sqlite-wal'))).size > 0);
+  const tags = JSON.stringify({ cuisine: 'sichuan', heat: 'spicy', category: 'hot', methods: ['stir_fry'] });
+  f.db.prepare(`INSERT INTO dish_tag_revisions(kind,subject_id,subject_version,revision,basis,origin,tags)
+    VALUES('recipe',?,'1',1,?,'chef',?)`).run(f.recipeId, 'a'.repeat(64), tags);
   await fs.writeFile(path.join(f.data, '.env'), 'DO_NOT_BACK_UP=secret');
   await fs.writeFile(path.join(f.data, 'uploads', 'orphan.tmp'), 'not in committed DB');
   const manifest = await createBackup({ dataDir: f.data, targetDir: f.out, releaseId: 'test-release' });
   assert.equal(manifest.database.counts.recipes, 2);
-  assert.equal(manifest.database.schemaVersion, 9);
-  assert.equal(manifest.database.migrations.length, 9);
+  assert.equal(manifest.database.schemaVersion, 10);
+  assert.equal(manifest.database.migrations.length, 10);
+  assert.equal(manifest.database.counts.dish_tag_revisions, 1);
   assert.equal(manifest.database.counts.legacy_imports, 0);
   assert.equal(manifest.database.counts.techniques, 0);
   assert.equal(manifest.assets.length, 1);
@@ -62,6 +66,7 @@ test('backup includes committed WAL, same names, exact/unknown amounts and histo
     assert.equal(restoredDb.prepare('SELECT amount_value FROM recipe_ingredients WHERE position=0').get().amount_value, '0.12345678901234567890123456789');
     assert.deepEqual({ ...restoredDb.prepare('SELECT amount_kind,amount_value,amount_unit FROM recipe_ingredients WHERE position=1').get() }, { amount_kind: 'unknown', amount_value: null, amount_unit: null });
     assert.equal(restoredDb.prepare('SELECT count(*) n FROM recipe_revisions').get().n, 1);
+    assert.equal(restoredDb.prepare('SELECT tags FROM dish_tag_revisions WHERE subject_id=?').get(f.recipeId).tags, tags);
     assert.equal(restoredDb.prepare('SELECT count(*) n FROM sources').get().n, 1);
   } finally { restoredDb.close(); }
   const reopened = new DatabaseSync(path.join(restored, 'knowledge.sqlite'), { readOnly: true });

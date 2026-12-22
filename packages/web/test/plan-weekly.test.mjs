@@ -453,10 +453,14 @@ test('adopt fixes each new version once, fills the draft in one change, then sav
   assert.equal(f.teamWrites.length,1);
   const plan=f.teamWrites[0].body;
   assert.equal(plan.meals.length,20);
+  assert.equal(Object.hasOwn(plan.meals[0],'plannedServings'),false,'the existing meal stays unspecified');
+  assert.ok(plan.meals.slice(1).every(m=>m.plannedServings===1),'all newly adopted dishes start at one serving');
   assert.equal(new Set(plan.meals.map(m=>m.dishRef.replace(/-v\d+$/,''))).size,20);
   assert.deepEqual([...new Set(plan.meals.map(m=>m.date))].sort(),['2026-12-14','2026-12-15','2026-12-16','2026-12-17','2026-12-18']);
   // Reopen: a fresh page reads the saved plan. A new suggestion for the weekend keeps all 20 and repeats none.
   await f.reopen();el=await f.mount('zh');
+  assert.equal(focus(el,'servings-0').value,'');
+  assert.equal(focus(el,'servings-1').value,'1');
   await openWeekly(f,el);
   for(const day of ['2026-12-14','2026-12-15','2026-12-16','2026-12-17','2026-12-18'])by(el,'data-weekly-day',day).click();
   by(el,'data-weekly-day','2026-12-19').click();by(el,'data-weekly-day','2026-12-20').click();await f.flush();

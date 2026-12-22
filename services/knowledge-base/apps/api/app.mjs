@@ -12,6 +12,7 @@ import { StandardTechniques, techniqueBody } from './standard-techniques.mjs';
 import { RecipeAdoption } from './recipe-adoption.mjs';
 import { KitchenCatalog } from './kitchen-catalog.mjs';
 import { ingredientIndex } from './ingredient-index.mjs';
+import { dishTagPage, setDishTags } from './dish-tags.mjs';
 import { FavoritesRepository, prepareFavorites } from './favorites.mjs';
 import { ContentTranslations } from './content-translations.mjs';
 import { fail, handleError } from './errors.mjs';
@@ -147,6 +148,16 @@ export async function buildApp(input = {}) {
     });
     app.get('/api/v1/kitchen/batches/:id', async request => kitchen.batch(uuid(request.params.id)));
     app.get('/api/v1/kitchen/catalog', async request => kitchen.catalog(request.query));
+    app.get('/api/v1/kitchen/dish-tags', async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      return dishTagPage(kitchen, plain(request.query), optIn(request.query) ? translations : null);
+    });
+    app.put('/api/v1/kitchen/dish-tags', async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      if (Object.keys(request.query).length) fail(400, 'INVALID_QUERY', '修改标签时不接受查询参数。');
+      const result = setDishTags(kitchen, request.body, writeHeaders(request, false));
+      return reply.header('Idempotency-Replayed', String(result.replayed)).send(result.item);
+    });
     app.get('/api/v1/kitchen/ingredient-index', async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
       return ingredientIndex(kitchen, plain(request.query), optIn(request.query) ? translations : null);

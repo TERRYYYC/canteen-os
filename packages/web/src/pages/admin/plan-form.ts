@@ -10,6 +10,7 @@ import { localDateIso } from '../../local-date';
 export function toSavePlan(s: { plan: AnyMenuPlan }): MenuPlanV3 { return upgradeMenuPlan(s.plan); }
 
 const MEAL_ORDER: Record<MealType, number> = { breakfast: 0, lunch: 1, dinner: 2 };
+const DEFAULT_PLANNED_SERVINGS = 1;
 
 export interface PlanHints {
   /** Rows that have a dish. */
@@ -90,12 +91,20 @@ export function createPlanForm(api: TeamMealsApi, options: { beginRead?(id: stri
     catalogs.set(catalog.commit,catalog);
     return catalog;
   };
-  const mutate = (fn: (draft: MenuPlanV3) => void, contextId = session.getState().contextId) => {
+  const mutate = (fn: (draft: MenuPlanV3) => void | boolean, contextId = session.getState().contextId) => {
     const state = session.getState();
     if (!state.draft || state.contextId !== contextId) return false;
-    const next = toSavePlan({plan: state.draft}); fn(next);
+    const next = toSavePlan({plan: state.draft});
+    if (fn(next) === false) return false; // A no-op must not mark the plan dirty.
     return session.edit(next, contextId);
   };
+  /** Add and weekly adoption start each new row at one serving. Imported, saved and cleared counts stay as given. */
+  function addRows(rows: readonly {date: string; mealType: MealType; dishRef: string}[], contextId?: number) {
+    if (!rows.length) return false;
+    return mutate(plan => {
+      for (const {date, mealType, dishRef} of rows) plan.meals.push({date, mealType, dishRef, plannedServings: DEFAULT_PLANNED_SERVINGS});
+    }, contextId);
+  }
   return {
     session, api,
     async load(id: string, isCurrent: () => boolean = () => true, imported?: AnyMenuPlan, consumed?: () => void): Promise<TeamCatalog | null> {
@@ -128,14 +137,22 @@ export function createPlanForm(api: TeamMealsApi, options: { beginRead?(id: stri
       const {value} = parsed;
       return mutate(plan => {const meal=plan.meals[index]; if(!meal)return; if(value===undefined) delete meal.plannedServings; else meal.plannedServings=value;},contextId);
     },
+    fillMissingServings(indices: readonly number[], contextId?: number) {
+      return mutate(plan => {
+        let changed = false;
+        for (const index of indices) {
+          const meal = plan.meals[index];
+          if (!meal || meal.plannedServings !== undefined) continue;
+          meal.plannedServings = DEFAULT_PLANNED_SERVINGS;
+          changed = true;
+        }
+        return changed;
+      }, contextId);
+    },
     add(date: string, mealType: MealType, dishRef: string, contextId?: number) {
-      return mutate(plan => {plan.meals.push({date,mealType,dishRef});},contextId);
+      return addRows([{date, mealType, dishRef}], contextId);
     },
-    /** Several rows as one draft change (an adopted weekly suggestion), in the order given. */
-    addRows(rows: readonly {date: string; mealType: MealType; dishRef: string}[], contextId?: number) {
-      if (!rows.length) return false;
-      return mutate(plan => {for (const {date,mealType,dishRef} of rows) plan.meals.push({date,mealType,dishRef});},contextId);
-    },
+    addRows,
     changeDish(index: number, dishRef: string, contextId?: number) {
       return mutate(plan => {const meal=plan.meals[index]; if(meal)meal.dishRef=dishRef;},contextId);
     },

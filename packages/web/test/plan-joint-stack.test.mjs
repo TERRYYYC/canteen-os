@@ -181,7 +181,7 @@ for(const role of ['chef','buyer']){
   assert.equal(rows(el).length,1);
   save(el).click();await f.flush();
   const dishRef=dishRefOf(receipt.recipeId,2);
-  assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals,[{date:'2026-12-14',mealType:'lunch',dishRef}],'the plan saves the v2 dish');
+  assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals,[{date:'2026-12-14',mealType:'lunch',dishRef,plannedServings:1}],'the plan saves the v2 dish with one planned serving');
   const dish=f.json(`data/dishes/${dishRef}.json`);
   assert.deepEqual([dish.provenance.source,dish.provenance.recipeId,dish.provenance.recipeVersion],['knowledge',receipt.recipeId,2]);
   assert.deepEqual(dish.components.map(c=>c.originalPreparation??null),[{zh:'切丝'},null],'each row keeps its own cut');
@@ -528,7 +528,7 @@ test('05’s official record with 丙’s swapped version judged a soup: the pla
  let el=await f.mount();
  input(el,'add-date','2026-12-14');input(el,'add-dish',oldRef,'change');press(addButton(el));await f.flush();
  save(el).click();await f.flush();
- assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals,[{date:'2026-12-14',mealType:'lunch',dishRef:oldRef}]);
+ assert.deepEqual(f.json(`data/menu-plans/${PLAN}.json`).meals,[{date:'2026-12-14',mealType:'lunch',dishRef:oldRef,plannedServings:1}]);
  // Two rows' ids swapped, then the recorded rejudge with the course changed to soup.
  await r.edit('bing',swap.swappedDocument);
  await r.judge(item=>({...item,dish:{...item.dish,course:'soup'}}));

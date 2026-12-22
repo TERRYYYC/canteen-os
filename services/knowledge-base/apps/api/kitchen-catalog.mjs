@@ -9,6 +9,7 @@ import { fail } from './errors.mjs';
 import { hash, recipeBody } from './validation.mjs';
 import { transaction } from './database.mjs';
 import { currentCandidateOf } from './candidate-order.mjs';
+import { transferDishTags } from './dish-tags.mjs';
 import { ingredientBody } from './standard-ingredients.mjs';
 import { dishFingerprint, answerContext, identityKey, ingredientFields, normalizeName, rowFingerprint, sourceText, translatableFields } from './kitchen-locator.mjs';
 import { MAX_DISH_CHARS, contentRow, dishContent, dishInput, inputDigest, inputSize } from './kitchen-input.mjs';
@@ -653,6 +654,7 @@ export class KitchenCatalog {
     }
     const revision = updates.size ? this.writeRevision(target, updates, `kitchen-transfer-${candidateId}`) : null;
     if (revision) target = this.recipeTarget(recipeId, revision.version);
+    transferDishTags(this.db, candidateId, digest, target);
     // The candidate was judged as it would be saved; the saved version has the same basis and the same row ids, so the
     // judgment made on those very rows moves along, class and composition together (not another candidate's of the
     // same source item that happens to share the words).

@@ -237,7 +237,7 @@ test('translation rows and batches are append-only in SQLite', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'kb-translations-'));
   const app = await buildApp({ dataDir });
   t.after(async () => { await app.close(); await rm(dataDir, { recursive: true, force: true }); });
-  assert.equal((await request(app, 'GET', '/health')).json().schemaVersion, 9);
+  assert.equal((await request(app, 'GET', '/health')).json().schemaVersion, 10);
   await candidate(app);
   const item = (await request(app, 'GET', '/translations/inventory')).json().items[0];
   await write(app, 'en', { job: job('b1'), entries: entries(item, EN, 'en') });

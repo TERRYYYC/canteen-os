@@ -125,7 +125,7 @@ test('an inbox candidate is saved, fixed and added in order, and the plan can be
   assert.equal(f.render.readAuxiliary('week-a').dirty,false,'nothing is left pending in the Add form');
   assert.deepEqual(groups(el).map(([label,values])=>[label,values.includes(dishRefOf(NEW,1))]),[['Ready for menus',true],['Saved recipes · not on a menu yet',false]],'the inbox is re-read: the candidate left it');
   assert.equal(save(el).disabled,false);save(el).click();await f.flush();
-  assert.deepEqual(f.writes.at(-1).body.meals.at(-1),{date:'2026-09-14',mealType:'lunch',dishRef:dishRefOf(NEW,1)});
+  assert.deepEqual(f.writes.at(-1).body.meals.at(-1),{date:'2026-09-14',mealType:'lunch',dishRef:dishRefOf(NEW,1),plannedServings:1});
   const publish=()=>walk(cls(el,'tm-actions')[0]).find(node=>node.attrs.href==='#/admin/publish?plan=week-a');
   assert.ok(publish(),'the saved plan has a direct publish action for this week');
   input(el,'servings-0','6');
@@ -141,6 +141,7 @@ test('a saved recipe is fixed at its listed version and added, without saving it
   press(addButton(el));await f.flush();
   assert.deepEqual(f.kbWrites.map(w=>[w.path,w.body]),[[`/knowledge-materializations/recipes/${SAVED}`,{recipeVersion:2}]]);
   assert.equal(rows(el).at(-1).textContent.includes('Recipe 2222'),true);
+  assert.equal(focus(el,'servings-3').value,'1');
   assert.equal(save(el).disabled,false);
  }finally{f.cleanup();}
 });
@@ -350,6 +351,82 @@ test('Mac Add finds recorded names across languages, including fixed versions, s
  }finally{f.cleanup();}
 });
 
+test('tag facets compose with name search, preserve the existing selection, and follow exact dish versions',async()=>{
+ const digest='a'.repeat(64);
+ const make=(id,version,heat,category,methods)=>({kind:typeof version==='number'?'recipe':'candidate',id,title:{zh:'测试'},version,
+   origin:'curated',revision:1,tags:{cuisine:'chinese',heat,category,methods}});
+ const items=[make(SAVED,2,'optional','hot',['stir_fry']),make(CANDIDATE,digest,'none','soup',['boil']),make(FIXED,2,'none','hot',['pan_fry'])];
+ const f=await setup({kbRead:u=>{
+  if(u.pathname==='/knowledge/kitchen/dish-tags')return Response.json({items,total:items.length,nextCursor:null});
+  if(u.pathname==='/knowledge/favorites/items')return Response.json({items:[{id:'item-1',candidateSummary:{
+   candidateId:CANDIDATE,digest,status:'needs_review',title:{zh:'番茄蛋汤',en:'Tomato and egg soup'}}}],nextCursor:null});
+ }});
+ try{
+  const el=await f.mount('week-a','zh',true);
+  const options=()=>groups(el).flatMap(([,entries])=>entries);
+  assert.ok(focus(el,'facet-heat'));
+  input(el,'facet-heat','optional','change');
+  assert.match(addForm(el).textContent,/蘸料/);
+  input(el,'facet-heat','none','change');
+  assert.doesNotMatch(addForm(el).textContent,/蘸料/);
+  assert.deepEqual(options(),[`candidate:${CANDIDATE}`],'an older fixed version is not tagged by name or latest recipe ID');
+  input(el,'facet-category','soup','change');
+  input(el,'add-search','番茄');
+  input(el,'add-dish',`candidate:${CANDIDATE}`,'change');
+  assert.match(notes(el).textContent,/不辣/);
+  assert.equal(addButton(el).disabled,false);
+  focus(el,'facet-reset').click();
+  input(el,'facet-methods','stir_fry','change');
+  assert.equal(addButton(el).disabled,true);
+  assert.equal(focus(el,'add-dish').value,`candidate:${CANDIDATE}`);
+  press(addButton(el));assert.equal(f.writes.length+f.kbWrites.length,0);
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');
+  assert.equal(addButton(el).disabled,false);
+  press(addButton(el));await f.flush();
+  assert.match(rows(el).find(row=>row.attrs['data-meal-index']==='3').textContent,/小炒/);
+  assert.equal(focus(el,'servings-3').value,'1');
+ }finally{f.cleanup();}
+});
+
+test('tag filter counts follow the name search, excluding a retained nonmatching selection',async()=>{
+ const tags={cuisine:'chinese',heat:'none',category:'hot',methods:['pan_fry']};
+ const item={kind:'recipe',id:FIXED,version:1,title:{zh:'固定蛋饼'},tags,revision:1,origin:'chef'};
+ const items=[item,{...item,id:SAVED,version:2,tags:{...tags,heat:'spicy'}}];
+ const f=await setup({kbRead:u=>u.pathname==='/knowledge/kitchen/dish-tags'?Response.json({items,total:2,nextCursor:null}):undefined});
+ try{
+  const el=await f.mount('week-a','zh',true);
+  input(el,'add-dish',`recipe:${SAVED}:2`,'change');
+  input(el,'add-search','蛋饼');
+  assert.deepEqual(focus(el,'facet-heat').children.map(o=>o.attrs.value),['','none']);
+  assert.equal(addButton(el).disabled,true);
+  input(el,'add-search','');
+  assert.deepEqual(focus(el,'facet-heat').children.map(o=>o.attrs.value),['','none','spicy']);
+ }finally{f.cleanup();}
+});
+
+test('a late inbox page cannot swap the digest of a candidate already filtered in another language',async()=>{
+ const fresh='b'.repeat(64),stale='a'.repeat(64);
+ const item={kind:'candidate',id:CANDIDATE,version:fresh,title:{en:'Fresh soup'},revision:1,origin:'curated',
+  tags:{cuisine:'chinese',heat:'none',category:'soup',methods:['boil']}};
+ const inbox=digest=>Response.json({items:[{id:'item',candidateSummary:{candidateId:CANDIDATE,digest,
+  title:{en:digest===fresh?'Fresh soup':'Old dish'},status:'needs_review'}}],nextCursor:null});
+ let resolveOld;
+ const f=await setup({kbRead:u=>{
+  if(u.pathname==='/knowledge/kitchen/dish-tags')return Response.json({items:[item],total:1,nextCursor:null});
+  if(u.pathname==='/knowledge/favorites/items')return resolveOld?inbox(fresh):new Promise(resolve=>{resolveOld=resolve;});
+ }});
+ try{
+  await f.mount('week-a','zh',true);
+  const en=await f.mount('week-a','en',true);
+  input(en,'facet-heat','none','change');
+  input(en,'add-dish',`candidate:${CANDIDATE}`,'change');
+  resolveOld(inbox(stale));await f.flush();
+  assert.match(focus(en,'add-dish').textContent,/Fresh soup/);
+  press(addButton(en));await f.flush();
+  assert.equal(f.kbWrites[0].body.digest,fresh);
+ }finally{f.cleanup();}
+});
+
 test('filtering by title never adds, saves or replaces an unfinished choice',async()=>{
  const f=await setup();try{
   const el=await f.mount();
@@ -438,7 +515,7 @@ test('08: a candidate saved as v1 and organized as v2 is fixed at v2; after a lo
   assert.deepEqual(f.kbWrites[2].body,{recipeVersion:2});
   assert.equal(rows(el).length,4);
   save(el).click();await f.flush();
-  assert.deepEqual(f.writes.at(-1).body.meals.at(-1),{date:'2026-09-14',mealType:'lunch',dishRef:dishRefOf(NEW,2)});
+  assert.deepEqual(f.writes.at(-1).body.meals.at(-1),{date:'2026-09-14',mealType:'lunch',dishRef:dishRefOf(NEW,2),plannedServings:1});
  }finally{f.cleanup();}
 });
 
@@ -707,7 +784,7 @@ test(`a day chosen while the dish list is still being read stays the Add day, an
   assert.equal(focus(el,'add-date').value,'2027-01-08','the Add form takes the chosen day');
   input(el,'add-dish','stew','change');press(addButton(el));await f.flush();
   save(el).click();await f.flush();
-  assert.deepEqual(f.writes.at(-1)?.body.meals.at(-1),{date:'2027-01-08',mealType:'lunch',dishRef:'stew'});
+  assert.deepEqual(f.writes.at(-1)?.body.meals.at(-1),{date:'2027-01-08',mealType:'lunch',dishRef:'stew',plannedServings:1});
  }finally{release?.();f.cleanup();}
 });
 

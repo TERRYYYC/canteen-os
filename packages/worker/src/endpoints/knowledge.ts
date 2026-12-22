@@ -1,17 +1,21 @@
 import type { Ctx } from "../context.js";
-import { INDEX_CURSOR, INDEX_ENDPOINT, ingredientPage, validIndexTarget } from "./ingredient-index.js";
+import { INDEX_CURSOR, UUID } from "./kitchen-index.js";
+import { INDEX_ENDPOINT, ingredientPage, validIndexTarget } from "./ingredient-index.js";
+import { READ_DISH_TAGS, WRITE_DISH_TAGS, dishTagEdit, dishTagResponse } from "./dish-tags.js";
 import { BodyTooLarge, boundedBytes } from "../bounded-body.js";
 import { fail, HttpError } from "../http.js";
 import { restorePrivateFields, teamView, validateTeamRequest, withoutBindings } from "./local-team-knowledge.js";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 const FORWARD_RESPONSE_HEADERS = ["Content-Type", "ETag", "Idempotency-Replayed", "Retry-After", "Content-Disposition"];
 
+function projected(value: unknown, status = 200, replayed?: string | null): Response {
+  const headers = new Headers({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+  if (replayed === "true" || replayed === "false") headers.set("Idempotency-Replayed", replayed);
+  return new Response(JSON.stringify(value), { status, headers });
+}
 function error(status: number, code: string, message: string): Response {
-  return new Response(JSON.stringify({ error: { code, message } }), {
-    status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
-  });
+  return projected({ error: { code, message } }, status);
 }
 
 function targetPath(ctx: Ctx): string {
@@ -29,6 +33,7 @@ function targetPath(ctx: Ctx): string {
       : canonical === "/knowledge/favorites/items" ? new Map([["folder", 200], ["state", 40], ["q", 200], ["scope", 6], ["cursor", 1000], ["limit", 3]])
       : canonical === "/knowledge/kitchen/catalog" ? new Map([["cursor", 1000], ["limit", 3]])
       : ctx.endpoint === INDEX_ENDPOINT ? new Map([["cursor", 74], ["limit", 3], ["kind", 9], ["id", 36], ["version", 64]])
+      : ctx.endpoint === READ_DISH_TAGS ? new Map([["cursor", 74], ["limit", 3]])
       : ctx.endpoint === "GET /knowledge/recipes/:id/revisions/:version/eligibility" ? new Map([["fingerprint", 64]])
       : ["/knowledge/ingredients", "/knowledge/techniques"].includes(canonical)
         ? new Map([["q", 200], ["cursor", 1000], ["limit", 3]]) : new Map<string, number>();
@@ -36,7 +41,7 @@ function targetPath(ctx: Ctx): string {
   ctx.url.searchParams.forEach((value, key) => {
     const max = allowed.get(key);
     if (max === undefined || seen.has(key) || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) throw fail("bad_path", { message: "知识库查询参数不正确" });
-    if (key === "cursor" && ctx.endpoint === INDEX_ENDPOINT && !INDEX_CURSOR.test(value)) throw fail("bad_path", { message: "分页游标格式不正确" });
+    if (key === "cursor" && (ctx.endpoint === INDEX_ENDPOINT || ctx.endpoint === READ_DISH_TAGS) && !INDEX_CURSOR.test(value)) throw fail("bad_path", { message: "分页游标格式不正确" });
     if (key === "limit" && (!/^[1-9][0-9]{0,2}$/.test(value) || Number(value) > 100)) throw fail("bad_path", { message: "每页数量必须为 1 到 100" });
     if (key === "version" && ctx.endpoint !== INDEX_ENDPOINT && (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value)))) throw fail("bad_path", { message: "菜谱版本必须是正整数" });
     seen.add(key);
@@ -50,7 +55,7 @@ function targetPath(ctx: Ctx): string {
 // asks for them here, for display reads only; callers cannot. The fixer (knowledge-materializations.ts) reads without
 // them, so a translation never enters a snapshot hash, and write receipts stay byte-identical.
 const TRANSLATED_READS = new Set([
-  INDEX_ENDPOINT,
+  INDEX_ENDPOINT, READ_DISH_TAGS,
   "GET /knowledge/recipes", "GET /knowledge/recipes/:id", "GET /knowledge/recipes/:id/revisions/:version",
   "GET /knowledge/favorites/items", "GET /knowledge/favorites/candidates/:id",
   "GET /knowledge/ingredients/:id", "GET /knowledge/ingredients/:id/revisions/:version",
@@ -90,6 +95,13 @@ function requestHeaders(ctx: Ctx): Headers {
 export async function handleKnowledge(ctx: Ctx): Promise<Response> {
   const path = targetPath(ctx);
   const headers = requestHeaders(ctx);
+  let tagEdit: ReturnType<typeof dishTagEdit> | undefined;
+  if (ctx.endpoint === WRITE_DISH_TAGS) {
+    if (!headers.get("Idempotency-Key")) return error(400, "IDEMPOTENCY_KEY_REQUIRED", "修改菜品标签需要请求编号");
+    if (headers.has("If-Match")) throw fail("invalid_precondition");
+    try { tagEdit = dishTagEdit(ctx.body); }
+    catch { return error(400, "INVALID_DISH_TAGS", "请检查菜品版本和标签"); }
+  }
   const teamRecipe = ctx.env.LOCAL_REPOSITORY && ctx.role === "buyer" &&
     (ctx.url.pathname.startsWith("/knowledge/recipes") || ctx.url.pathname.startsWith("/knowledge/favorites"));
   if (teamRecipe) validateTeamRequest(ctx);
@@ -113,7 +125,7 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
       const send = ctx.env.__knowledgeFetch ?? fetch;
       const base = configured.replace(/\/$/, "") + path;
       const url = base + targetQuery(ctx, Boolean(teamRecipe));
-      let body: BodyInit = new Uint8Array(ctx.rawBody ?? []).buffer;
+      let body: BodyInit = tagEdit ? JSON.stringify(tagEdit) : new Uint8Array(ctx.rawBody ?? []).buffer;
       if (teamRecipe && ctx.endpoint === "PUT /knowledge/recipes/:id") {
         const match = headers.get("If-Match");
         if (!match) throw fail("precondition_required");
@@ -154,10 +166,10 @@ export async function handleKnowledge(ctx: Ctx): Promise<Response> {
       if (!isImage) {
         try {
           const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-          if (ctx.endpoint === INDEX_ENDPOINT) {
-            return new Response(JSON.stringify(ingredientPage(value, ctx.url.searchParams)), { headers: {
-              "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-            } });
+          if (ctx.endpoint === INDEX_ENDPOINT) return projected(ingredientPage(value, ctx.url.searchParams));
+          if (ctx.endpoint === READ_DISH_TAGS || tagEdit) {
+            return projected(dishTagResponse(value, upstream.status, ctx.url.searchParams, tagEdit), upstream.status,
+              tagEdit ? upstream.headers.get("Idempotency-Replayed") : undefined);
           }
           if (teamRecipe) responseBody = JSON.stringify(teamView(ctx.endpoint, value, upstream.ok));
         }

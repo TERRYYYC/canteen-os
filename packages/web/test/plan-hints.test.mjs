@@ -132,6 +132,31 @@ test('missing servings says so beside the box, stays empty and is saved without 
   input(el,'servings-1','');assert.equal(cls(rowOf(el,1),'tm-plan-missing')[0].textContent,'servings missing');
  }finally{f.cleanup();}
 });
+test('one click fills only visible blanks in the draft, without erasing edits or invalid input',async()=>{
+ const content=seed();delete content.meals[1].plannedServings;
+ const f=await setup(content);try{
+  const el=await f.mount('zh');
+  const fill=()=>focus(el,'fill-servings');
+  assert.match(el.textContent,/新加的菜默认 1 份/);
+  assert.match(fill().textContent,/2 道/);
+  const stale=fill();
+  input(el,'filter-date','2026-10-05','change');
+  input(el,'range','day','change');
+  stale.click();
+  assert.equal(focus(el,'servings-1').value,'');
+  assert.match(fill().textContent,/1 道/);
+  input(el,'servings-2','-3');
+  assert.ok(fill().disabled);
+  input(el,'servings-2','7');
+  fill().click();
+  assert.equal(fill(),undefined);
+  assert.equal(focus(el,'servings-1').value,'1');
+  assert.equal(focus(el,'servings-2').value,'7');
+  assert.equal(f.writes.length,0);
+  save(el).click();await f.flush();
+  assert.deepEqual(f.writes[0].body.meals.map(m=>m.plannedServings),[8,1,7,5,undefined,6]);
+ }finally{f.cleanup();}
+});
 test('unsaved reminder appears after an edit and disappears once saved; it adds no button',async()=>{
  const f=await setup();try{
   const el=await f.mount('en');assert.equal(cls(el,'tm-plan-unsaved').length,0);

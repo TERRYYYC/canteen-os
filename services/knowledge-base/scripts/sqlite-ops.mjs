@@ -90,6 +90,7 @@ function inspectDb(file) {
     for (const table of TABLES) if (!tables.has(table)) fail(`Missing knowledge-base table: ${table}`);
     const migrations = tables.has('schema_migrations') ? db.prepare('SELECT version,name,sha256 FROM schema_migrations ORDER BY version').all() : [];
     const includedTables = [...TABLES, ...(migrations.at(-1)?.version >= 2 ? INTEGRATION_TABLES : []), ...(migrations.at(-1)?.version >= 3 ? FAVORITES_TABLES : []), ...(migrations.at(-1)?.version >= 4 ? ['favorite_candidate_illustrations'] : []), ...(migrations.at(-1)?.version >= 5 ? ADOPTION_TABLES : []), ...(migrations.at(-1)?.version >= 6 ? ['technique_revisions'] : []), ...(migrations.at(-1)?.version >= 7 ? KITCHEN_TABLES : []), ...(migrations.at(-1)?.version >= 8 ? TRANSLATION_TABLES : [])];
+    if (migrations.at(-1)?.version >= 10) includedTables.push('dish_tag_revisions');
     for (const table of includedTables) if (!tables.has(table)) fail(`Missing knowledge-base table: ${table}`);
     const counts = Object.fromEntries(includedTables.map(table => [table, db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count]));
     const assets = db.prepare("SELECT id, object_key, sha256, byte_size FROM assets WHERE storage='local' AND status='ready' ORDER BY id").all();

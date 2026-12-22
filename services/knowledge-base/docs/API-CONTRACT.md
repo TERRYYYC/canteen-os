@@ -27,6 +27,7 @@ Recipe body使用contracts/import-batch.schema.json的$defs.recipe。title/descr
 ## 返回格式
 
 - GET /api/v1/health → {ok:true,sqliteVersion,schemaVersion,releaseId}；不得返回磁盘路径、凭据或业务内容。
+- GET /api/v1/kitchen/dish-tags 和 PUT /api/v1/kitchen/dish-tags 读写[菜品标签](KITCHEN-CATALOG.md#菜品标签)。标签修订独立于菜谱版本及原有手写 `recipe.tags`，同时覆盖已入库和待整理菜谱。
 - GET /api/v1/recipes?q=&tag=&cursor=&limit= → {items:[{id,title,description?,tags,version,updatedAt,cover?}],nextCursor:null|string}，默认20最多100。`cover` 仅在当前版本关联了可用图片封面时返回，形状为 `{assetId,kind:"image",url,status}`；本地图片需经鉴权图片接口读取，外链仅代表已登记，不保证可访问。授权与来源信息请读取菜谱详情中该版本的 `media` 快照，列表不返回可能变化的素材元数据。搜索标题和配料名；稳定updated_at,id降序游标。
 - GET /api/v1/recipes/:id → {id,version,recipe,createdAt,updatedAt,archivedAt:null|string,media:[{assetId,kind,url,status,role,stepId?,clip?}],sourceRecords:[{id,kind,title?,author?,url?,textContent?,assetId?,asset?}]}；ETag为"vN"。recipe.sources保存引用；sourceRecords保存此版本完整来源内容。
 - POST /api/v1/recipes body=Recipe → 201，返回与GET detail同结构。

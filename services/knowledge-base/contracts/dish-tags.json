@@ -1,0 +1,87 @@
+{
+  "cuisine": {
+    "label": {"zh":"菜系","en":"Cuisine","uk":"Кухня"},
+    "values": {
+      "chinese": {"zh":"中式","en":"Chinese","uk":"Китайська"},
+      "western": {"zh":"西式","en":"Western","uk":"Західна"},
+      "jiangsu": {"zh":"江苏菜","en":"Jiangsu cuisine","uk":"Кухня Цзянсу"},
+      "guizhou": {"zh":"贵州菜","en":"Guizhou cuisine","uk":"Кухня Гуйчжоу"},
+      "northeastern": {"zh":"东北菜","en":"Northeastern Chinese cuisine","uk":"Кухня Північно-Східного Китаю"},
+      "xinjiang": {"zh":"新疆菜","en":"Xinjiang cuisine","uk":"Кухня Сіньцзяну"},
+      "fujian": {"zh":"闽菜","en":"Fujian cuisine","uk":"Кухня Фуцзяні"},
+      "anhui": {"zh":"安徽地方菜","en":"Regional cuisine of Anhui","uk":"Регіональна кухня Аньхою"},
+      "hebei": {"zh":"河北菜","en":"Hebei cuisine","uk":"Кухня Хебею"},
+      "sichuan": {"zh":"川菜","en":"Sichuan cuisine","uk":"Кухня Сичуані"},
+      "taiwan": {"zh":"台湾菜","en":"Taiwanese cuisine","uk":"Тайванська кухня"},
+      "cantonese": {"zh":"粤菜","en":"Cantonese cuisine","uk":"Кантонська кухня"},
+      "shaanxi": {"zh":"陕西菜","en":"Shaanxi cuisine","uk":"Кухня Шеньсі"},
+      "shanxi": {"zh":"山西菜","en":"Shanxi cuisine","uk":"Кухня Шаньсі"},
+      "hunan": {"zh":"湘菜","en":"Hunan cuisine","uk":"Кухня Хунані"},
+      "zhejiang": {"zh":"浙菜","en":"Zhejiang cuisine","uk":"Кухня Чжецзяну"},
+      "shandong": {"zh":"鲁菜","en":"Shandong cuisine","uk":"Кухня Шаньдуну"},
+      "yunnan": {"zh":"云南菜","en":"Yunnan cuisine","uk":"Кухня Юньнані"},
+      "jiangxi": {"zh":"赣菜","en":"Jiangxi cuisine","uk":"Кухня Цзянсі"},
+      "beijing": {"zh":"京菜","en":"Beijing cuisine","uk":"Пекінська кухня"},
+      "shanghai": {"zh":"本帮菜","en":"Shanghainese cuisine","uk":"Шанхайська кухня"},
+      "henan": {"zh":"豫菜","en":"Henan cuisine","uk":"Кухня Хенані"},
+      "hubei": {"zh":"鄂菜","en":"Hubei cuisine","uk":"Кухня Хубею"},
+      "ukrainian": {"zh":"乌克兰菜","en":"Ukrainian cuisine","uk":"Українська кухня"},
+      "japanese": {"zh":"日料","en":"Japanese cuisine","uk":"Японська кухня"},
+      "korean": {"zh":"韩餐","en":"Korean cuisine","uk":"Корейська кухня"},
+      "thai": {"zh":"泰餐","en":"Thai cuisine","uk":"Тайська кухня"},
+      "italian": {"zh":"意大利菜","en":"Italian cuisine","uk":"Італійська кухня"},
+      "indian": {"zh":"印度菜","en":"Indian cuisine","uk":"Індійська кухня"},
+      "other": {"zh":"其他菜系","en":"Other cuisine","uk":"Інша кухня"},
+      "unknown": {"zh":"待确认","en":"Unconfirmed","uk":"Потребує уточнення"}
+    }
+  },
+  "heat": {
+    "label": {"zh":"辣度","en":"Spiciness","uk":"Гострота"},
+    "values": {
+      "none": {"zh":"不辣","en":"Not spicy","uk":"Негостре"},
+      "spicy": {"zh":"辣","en":"Spicy","uk":"Гостре"},
+      "optional": {"zh":"辣椒可选","en":"Chili optional","uk":"Чилі за бажанням"},
+      "unknown": {"zh":"待确认","en":"Unconfirmed","uk":"Потребує уточнення"}
+    }
+  },
+  "category": {
+    "label": {"zh":"菜型","en":"Dish type","uk":"Тип страви"},
+    "values": {
+      "hot": {"zh":"热菜","en":"Hot dish","uk":"Гаряча страва"},
+      "cold": {"zh":"凉菜","en":"Cold dish","uk":"Холодна страва"},
+      "soup": {"zh":"汤羹","en":"Soup","uk":"Суп"},
+      "staple": {"zh":"主食","en":"Staple dish","uk":"Страва з рису, локшини або тіста"},
+      "dessert": {"zh":"甜点","en":"Dessert","uk":"Десерт"},
+      "snack": {"zh":"小吃","en":"Snack","uk":"Перекуска"},
+      "sauce": {"zh":"酱料与调味料","en":"Sauces and condiments","uk":"Соуси та приправи"},
+      "topping": {"zh":"浇头","en":"Topping","uk":"Заправка до рису чи локшини"},
+      "prep": {"zh":"半成品","en":"Recipe component","uk":"Напівфабрикат"},
+      "collection": {"zh":"多种做法","en":"Recipe collection","uk":"Добірка рецептів"},
+      "unknown": {"zh":"待确认","en":"Unconfirmed","uk":"Потребує уточнення"},
+      "drink": {"zh":"饮品","en":"Drink","uk":"Напій"},
+      "other": {"zh":"其他菜型","en":"Other dish type","uk":"Інший тип страви"}
+    }
+  },
+  "methods": {
+    "label": {"zh":"主要做法","en":"Cooking methods","uk":"Способи приготування"},
+    "values": {
+      "stir_fry": {"zh":"小炒","en":"Stir-fry","uk":"Швидке обсмажування з помішуванням"},
+      "dry_fry": {"zh":"干煸","en":"Dry-fry","uk":"Обсмажування досуха"},
+      "pan_fry": {"zh":"煎","en":"Pan-fry","uk":"Смаження на пательні"},
+      "deep_fry": {"zh":"炸","en":"Deep-fry","uk":"Смаження у фритюрі"},
+      "steam": {"zh":"蒸","en":"Steam","uk":"Приготування на парі"},
+      "roast": {"zh":"烤","en":"Roast or bake","uk":"Запікання"},
+      "braise": {"zh":"烧焖炖","en":"Braise or stew","uk":"Тушкування"},
+      "boil": {"zh":"煮汆","en":"Boil or poach","uk":"Варіння або припускання"},
+      "spiced_braise": {"zh":"卤","en":"Braise in spiced stock","uk":"Тушкування у пряному бульйоні"},
+      "mix": {"zh":"拌","en":"Mix or toss","uk":"Змішування"},
+      "dress": {"zh":"浇汁或泼油","en":"Pour over sauce or hot oil","uk":"Поливання соусом або гарячою олією"},
+      "pickle": {"zh":"腌渍","en":"Pickle","uk":"Маринування овочів"},
+      "marinate": {"zh":"腌肉上浆","en":"Marinate and coat meat","uk":"Маринування м’яса з крохмалем"},
+      "cook_sauce": {"zh":"熬酱","en":"Cook down a sauce","uk":"Уварювання соусу"},
+      "fill": {"zh":"包馅或夹馅","en":"Fill or stuff","uk":"Начиняння"},
+      "cook_rice": {"zh":"焖饭","en":"Cook rice with toppings","uk":"Приготування рису з додатками"},
+      "simmer": {"zh":"慢煮","en":"Simmer","uk":"Варіння на слабкому вогні"}
+    }
+  }
+}

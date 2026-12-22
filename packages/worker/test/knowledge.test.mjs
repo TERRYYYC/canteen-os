@@ -1,14 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { WORKER, makeEnv, bearer } from './helpers.mjs';
 
 const worker = (await import(WORKER)).default;
 const { KNOWLEDGE_ROUTES, KNOWLEDGE_JSON_MAX_BYTES, KNOWLEDGE_UPLOAD_MAX_BYTES } = await import('../dist/knowledge-routes.js');
 const id = '3f4c6638-dcf8-4231-966c-1c5e2816c059';
+const tagPath = '/knowledge/kitchen/dish-tags';
+const tagSubject = { kind: 'recipe', id, version: 2 };
+const baseTags = { cuisine: 'unknown', heat: 'unknown', category: 'unknown', methods: [] };
+const tagEdit = { ...tagSubject, revision: 0, baseTags,
+  tags: { cuisine: 'sichuan', heat: 'spicy', category: 'hot', methods: ['stir_fry', 'simmer'] } };
+const tagReceipt = { ...tagSubject, tags: tagEdit.tags, title: { zh: '样例' }, revision: 1, origin: 'chef' };
+const tagRequest = { body: tagEdit, headers: { 'Idempotency-Key': 'tag-edit-first' } };
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6D4sAAAAASUVORK5CYII=', 'base64');
 const asJson = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
 
-function fixture(respond = async req => req.url.includes('/kitchen/ingredient-index?') ? asJson({ items: [], total: 0, nextCursor: null })
+function fixture(respond = async req => req.url.includes('/kitchen/ingredient-index?') || req.url.includes('/kitchen/dish-tags?') ? asJson({ items: [], total: 0, nextCursor: null })
+  : req.url.endsWith('/kitchen/dish-tags') ? asJson(tagReceipt)
   : req.url.endsWith('/content') ? new Response(png, { headers: { 'Content-Type': 'image/png' } }) : asJson({ id, version: 2 }, req.method === 'POST' ? 201 : 200), overrides = {}) {
   const seen = [];
   let gitCalls = 0;
@@ -40,7 +52,8 @@ test('all knowledge routes require Bearer; source and image bytes stay chef-priv
   for (const [method, template] of KNOWLEDGE_ROUTES) {
     const path = template.replace(':id', id).replace(':version', '1') + (template.endsWith('/source-illustrations') ? '?version=1' : '');
     const upload = path.endsWith('/upload');
-    const request = method === 'GET' ? {} : upload ? { raw: '--test--\r\n', headers: { 'Content-Type': 'multipart/form-data; boundary=test' } } : { body: {} };
+    const request = method === 'GET' ? {} : path === tagPath ? tagRequest
+      : upload ? { raw: '--test--\r\n', headers: { 'Content-Type': 'multipart/form-data; boundary=test' } } : { body: {} };
     for (const role of [null, 'buyer', 'chef', 'admin']) {
       const f = fixture();
       const response = await send(f, method, path, { ...request, role });
@@ -608,4 +621,186 @@ test('ingredient index only accepts a complete versioned lookup and rejects resp
   assert.equal(f.seen.length, 0);
   assert.equal((await send(f, 'GET', path + '&version=3')).status, 200);
   assert.equal((await send(f, 'GET', path + '&version=2')).status, 502);
+});
+
+test('dish tags stay private on Mac and expose only versioned names, tags and the next page', async () => {
+  const cursor = 'b'.repeat(64) + '_1';
+  const candidate = { ...tagReceipt, kind: 'candidate', version: 'a'.repeat(64), revision: 0, origin: 'curated',
+    title: { zh: '樣例', uk: 'Приклад' }, translatedTitle: { en: 'Example' } };
+  const page = { items: [candidate], total: 2, nextCursor: cursor };
+  const dirty = structuredClone(page);
+  const row = dirty.items[0];
+  dirty.batch = row.baseTags = row.source = row.steps = row.title.notes = row.translatedTitle.zh = row.tags.evidence = 'PRIVATE';
+  const f = fixture(async req => asJson(req.url.includes('cursor=') ? { items: [tagReceipt], total: 2, nextCursor: null } : dirty,
+    200, { 'Content-Disposition': 'PRIVATE', ETag: 'PRIVATE' }), { LOCAL_REPOSITORY: {} });
+  for (const role of [null, 'buyer']) {
+    for (const method of ['GET', 'PUT']) {
+      const denied = await send(f, method, tagPath, { ...(method === 'PUT' ? tagRequest : {}), role });
+      assert.equal(denied.status, role ? 403 : 401);
+    }
+  }
+  for (const query of ['q=x', 'kind=recipe', 'translations=1', 'limit=1&limit=2', 'limit=101', 'limit=00',
+    'cursor=x', 'cursor=' + cursor + '&cursor=' + cursor, 'cursor=' + 'b'.repeat(64) + '_0']) {
+    assert.equal((await send(f, 'GET', tagPath + '?' + query)).status, 400, query);
+  }
+  assert.equal((await send(f, 'PUT', tagPath + '?limit=1', tagRequest)).status, 400);
+  assert.equal((await send(f, 'POST', tagPath, tagRequest)).status, 404);
+  assert.equal(f.seen.length, 0);
+  const response = await send(f, 'GET', tagPath + '?limit=1');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.equal(response.headers.get('Content-Disposition'), null);
+  assert.equal(response.headers.get('ETag'), null);
+  assert.deepEqual(await response.json(), page);
+  const next = await send(f, 'GET', tagPath + '?cursor=' + cursor, { role: 'admin' });
+  assert.deepEqual(await next.json(), { items: [tagReceipt], total: 2, nextCursor: null });
+  assert.deepEqual(f.seen.map(req => req.url), ['limit=1', 'cursor=' + cursor].map(query =>
+    'http://127.0.0.1:4390/api/v1/kitchen/dish-tags?' + query + '&translations=1'));
+  assert.equal(f.gitCalls, 0);
+});
+
+test('dish tags forward only validated edits and resets with the original request key and a narrow receipt', async () => {
+  const reset = { kind: 'candidate', id, version: 'a'.repeat(64), revision: 4, baseTags: tagEdit.tags, tags: null };
+  for (const [role, body, receipt] of [
+    ['admin', tagEdit, tagReceipt],
+    ['chef', reset, { ...tagReceipt, kind: reset.kind, version: reset.version, tags: baseTags, revision: 5, origin: 'suggested' }],
+  ]) {
+    const f = fixture(async () => asJson({ ...receipt, baseTags: 'PRIVATE', rawText: 'PRIVATE', tags: { ...receipt.tags, capture: 'PRIVATE' } },
+      200, { 'Idempotency-Replayed': 'true', 'Content-Disposition': 'PRIVATE' }), { LOCAL_REPOSITORY: {} });
+    const response = await send(f, 'PUT', tagPath, { role, body, headers: { ...tagRequest.headers, Cookie: 'PRIVATE' } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('idempotency-replayed'), 'true');
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get('Content-Disposition'), null);
+    assert.deepEqual(await response.json(), receipt);
+    assert.equal(f.seen.length, 1);
+    const [request] = f.seen;
+    assert.equal(request.method, 'PUT');
+    assert.equal(request.url, 'http://127.0.0.1:4390/api/v1/kitchen/dish-tags');
+    assert.deepEqual(Object.fromEntries(request.headers), { 'content-type': 'application/json', 'idempotency-key': 'tag-edit-first', 'x-kb-client': 'web' });
+    assert.deepEqual(await request.json(), body);
+    assert.equal(f.gitCalls, 0);
+  }
+});
+
+test('dish tags reject invalid edit identities, fields and missing keys before reaching the KB', async () => {
+  const f = fixture();
+  assert.equal((await send(f, 'PUT', tagPath, { body: tagEdit })).status, 400);
+  assert.equal((await send(f, 'PUT', tagPath, { body: tagEdit, headers: { ...tagRequest.headers, 'If-Match': '"v2"' } })).status, 400);
+  for (const invalid of [
+    { kind: 'dish' }, { id: 'wrong' }, { version: '2' }, { version: 0 }, { kind: 'candidate' },
+    { kind: 'candidate', version: 'a'.repeat(63) }, { revision: -1 }, { revision: 0.5 }, { revision: Number.MAX_SAFE_INTEGER }, { revision: 2 ** 53 },
+    { title: 'PRIVATE' }, { origin: 'chef' }, { tags: undefined }, { tags: {} },
+    { baseTags: undefined }, { baseTags: undefined, tags: null }, { baseTags: null }, { baseTags: {} },
+    ...[{ methods: Array(17).fill('grill') }, { methods: ['a-b'] }, { heat: '' }, { category: 'a'.repeat(33) },
+      { cuisine: 'SECRET' }, { evidence: 'PRIVATE' }].flatMap(fields => [
+        { tags: { ...tagEdit.tags, ...fields } }, { baseTags: { ...baseTags, ...fields } },
+      ]),
+  ]) {
+    const response = await send(f, 'PUT', tagPath, { ...tagRequest, body: { ...tagEdit, ...invalid } });
+    assert.equal(response.status, 400, JSON.stringify(invalid));
+  }
+  assert.equal(f.seen.length, 0);
+});
+
+test('dish tags never forward malformed rows, mismatched receipts, cursor jumps or private conflict details', async () => {
+  const cursor = 'b'.repeat(64) + '_1';
+  const page = { items: [tagReceipt], total: 1, nextCursor: null };
+  for (const invalid of [
+    { total: 0 }, { nextCursor: 'PRIVATE' }, { total: 2, nextCursor: 'b'.repeat(64) + '_2' },
+    ...[{ id: 'PRIVATE' }, { kind: 'candidate' }, { version: '2' }, { revision: -1 }, { origin: 'PRIVATE' },
+      { title: { zh: { quote: 'PRIVATE' } } }, { translatedTitle: { en: ['PRIVATE'] } }, { tags: null },
+      { tags: { ...tagEdit.tags, methods: ['PRIVATE'] } }].map(fields => ({ items: [{ ...tagReceipt, ...fields }] })),
+  ]) {
+    const f = fixture(async () => asJson({ ...page, ...invalid }));
+    const response = await send(f, 'GET', tagPath + '?limit=1');
+    assert.equal(response.status, 502, JSON.stringify(invalid));
+    assert.doesNotMatch(await response.text(), /PRIVATE/);
+  }
+  const mixed = fixture(async () => asJson({ ...page, nextCursor: 'c'.repeat(64) + '_2', total: 3 }));
+  assert.equal((await send(mixed, 'GET', tagPath + '?limit=1&cursor=' + cursor)).status, 502);
+  const pastEnd = fixture(async () => asJson({ ...page, items: [] }));
+  assert.equal((await send(pastEnd, 'GET', tagPath + '?cursor=' + cursor)).status, 502);
+  for (const invalid of [{ version: 3 }, { revision: 0 }, { id: 'f'.repeat(8) + id.slice(8) }, { origin: 'suggested' },
+    { tags: { ...tagEdit.tags, heat: 'none' } }]) {
+    const f = fixture(async () => asJson({ ...tagReceipt, ...invalid }));
+    assert.equal((await send(f, 'PUT', tagPath, tagRequest)).status, 502);
+  }
+  for (const code of ['INDEX_CHANGED', 'TAG_REVISION_CONFLICT', 'VERSION_CONFLICT', 'IDEMPOTENCY_KEY_REUSED']) {
+    const f = fixture(async () => asJson({ error: { code, message: 'PRIVATE', details: 'PRIVATE' } }, 409));
+    const response = code === 'INDEX_CHANGED' ? await send(f, 'GET', tagPath) : await send(f, 'PUT', tagPath, tagRequest);
+    assert.equal(response.status, 409);
+    const result = await response.json();
+    assert.equal(result.error.code, code);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  }
+});
+
+test('dish tag errors retain only known codes with their matching status', async () => {
+  for (const [code, status, expected] of [
+    ['INVALID_DISH_TAGS', 400, 400], ['INVALID_BODY', 400, 400], ['INVALID_VERSION', 400, 400], ['INVALID_ID', 400, 400],
+    ['IDEMPOTENCY_KEY_REQUIRED', 400, 400],
+    ['DATABASE_BUSY', 503, 503], ['PERSON_ONLY', 403, 403], ['TAG_REVISION_CONFLICT', 503, 502], ['PRIVATE', 409, 502],
+  ]) {
+    const f = fixture(async () => asJson({ error: { code, message: 'PRIVATE', details: 'PRIVATE' } }, status));
+    const response = await send(f, 'PUT', tagPath, tagRequest);
+    assert.equal(response.status, expected, code);
+    const result = await response.json();
+    assert.equal(result.error.code, expected === 502 ? 'KNOWLEDGE_BAD_RESPONSE' : code);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  }
+});
+
+const companion = process.env.KB_SOURCE_ROOT;
+test('a Worker edit and replay against the local KB protect the original recipe and reject a stale tag edit', { skip: !companion }, async t => {
+  const { buildApp } = await import(pathToFileURL(join(companion, 'apps/api/app.mjs')));
+  const dataDir = await mkdtemp(join(tmpdir(), 'worker-tags-'));
+  let app;
+  t.after(async () => { await app?.close(); await rm(dataDir, { recursive: true, force: true }); });
+  app = await buildApp({ dataDir });
+  const f = fixture(async req => {
+    const url = new URL(req.url);
+    const answer = await app.inject({ method: req.method, url: url.pathname + url.search,
+      headers: { host: url.host, ...Object.fromEntries(req.headers) },
+      ...(req.method === 'GET' ? {} : { payload: await req.text() }) });
+    return new Response(answer.body, { status: answer.statusCode, headers: answer.headers });
+  }, { LOCAL_REPOSITORY: {} });
+  const created = await send(f, 'POST', '/knowledge/recipes', { headers: { 'Idempotency-Key': 'tag-recipe' },
+    body: { title: { zh: '试验菜' }, tags: ['PRIVATE'], ingredients: [], steps: [] } });
+  assert.equal(created.status, 201);
+  const recipe = await created.json();
+  const first = (await (await send(f, 'GET', tagPath)).json()).items[0];
+  assert.equal(first.id, recipe.id);
+  assert.doesNotMatch(JSON.stringify(first), /PRIVATE/);
+  const put = (key, { kind, id, version, revision, tags: baseTags }, tags = tagEdit.tags) =>
+    send(f, 'PUT', tagPath, { headers: { 'Idempotency-Key': key }, body: { kind, id, version, revision, baseTags, tags } });
+  const reclassified = await send(f, 'PUT', '/knowledge/recipes/' + first.id + '/classification', {
+    headers: { 'Idempotency-Key': 'reclassify', 'If-Match': '"v1"' }, body: { course: 'soup' },
+  });
+  assert.equal(reclassified.status, 200);
+  const current = (await (await send(f, 'GET', tagPath)).json()).items[0];
+  assert.equal(current.version, first.version);
+  assert.equal(current.revision, first.revision);
+  assert.notDeepEqual(current.tags, first.tags);
+  const outdated = await put('outdated', first);
+  assert.equal(outdated.status, 409);
+  assert.equal((await outdated.json()).error.code, 'TAG_REVISION_CONFLICT');
+  const changed = await put('change', current);
+  assert.equal(changed.status, 200);
+  assert.equal(changed.headers.get('Idempotency-Replayed'), 'false');
+  const receipt = await changed.json();
+  assert.deepEqual(receipt, { ...current, revision: 1, origin: 'chef', tags: tagEdit.tags });
+  const stale = await put('stale', current);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).error.code, 'TAG_REVISION_CONFLICT');
+  const reset = await put('reset', receipt, null);
+  assert.deepEqual(await reset.json(), { ...current, revision: 2 });
+  const replay = await put('change', current);
+  assert.equal(replay.headers.get('Idempotency-Replayed'), 'true');
+  assert.deepEqual(await replay.json(), receipt);
+  const reread = await send(f, 'GET', tagPath);
+  assert.deepEqual((await reread.json()).items, [{ ...current, revision: 2 }]);
+  const unchanged = await send(f, 'GET', '/knowledge/recipes/' + recipe.id);
+  assert.deepEqual((await unchanged.json()).recipe, recipe.recipe);
+  assert.equal(f.gitCalls, 0);
 });

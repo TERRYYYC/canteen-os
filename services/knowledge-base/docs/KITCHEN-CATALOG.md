@@ -207,6 +207,19 @@ node scripts/kitchen-classify.mjs report --api http://127.0.0.1:<知识库端口
 - 不改候选文档；不创建新的候选版本。
 - 不以浏览、搜索或预览触发归类或转存。
 
+## 菜品标签
+
+主厨和管理员通过 Worker 的 `/knowledge/kitchen/dish-tags` 查看和修改标签。知识库只在回环地址提供 `/api/v1/kitchen/dish-tags`。两端都禁止缓存。浏览、搜索和改标签都不会把候选转存为菜谱。
+
+- `GET` 与食材索引使用相同的当前主体、排序及分页方式。可传 `limit`（1–100，默认 50）和 `cursor`，网关可追加 `translations=1` 获取同版标题附译。响应为 `{items,total,nextCursor}`。主体、版本、规则、标签、归类批次或使用中的译文变化时，旧游标返回 `409 INDEX_CHANGED`。丢弃已读页后从头重读。
+- 每项仅含 `{kind,id,version,title,translatedTitle?,revision,tags,origin}`。已入库菜谱用 `kind=recipe` 和正整数版本。待整理候选用 `kind=candidate` 和 64 位小写十六进制摘要。标题按语言返回，附译只补缺译的英文和乌克兰文。响应不带食材、步骤、原片证据、备注或操作人。
+- `tags` 的菜系 `cuisine`、辣度 `heat`、菜型 `category` 各取一个[词表](../contracts/dish-tags.json)中的代码，主要做法 `methods` 取 0 至 16 个不重复代码。辣度有不辣、辣、辣椒可选和待确认四种。信息不足时保留 `unknown` 或空数组。
+- `origin` 标明当前值的出处。人工修改 `chef` 优先，其次是离线导入且依据仍相同的建议 `curated`，最后是按菜谱原文、手写标签和已有菜类生成的 `suggested`。读取不会写入数据库。浏览器不能指定出处。
+- `PUT` 的 JSON 请求体仅含 `{kind,id,version,revision,baseTags,tags}`。始终传读取时的修订号和四项原标签 `baseTags`，防止同版菜类调整导致建议变化时覆盖新结果。新标签放在 `tags`。带上 `X-KB-Client: web` 和 `Idempotency-Key`。成功返回该项，修订号加一，不带附译。`tags=null` 恢复当前可用的建议。失联重试使用相同请求键与内容，原回执可重放。
+- 服务在同一事务核对主体的当前版本和标签修订。主体换版、候选已处理或菜谱已归档时返回 `409 VERSION_CONFLICT`，同版标签已变时返回 `409 TAG_REVISION_CONFLICT`，请求键用于不同内容时返回 `409 IDEMPOTENCY_KEY_REUSED`。先核对当前值再决定是否重新提交。
+
+[迁移 010](../db/010_dish_tags.sql) 只增加独立的标签修订表。候选转存时在同一事务将该候选有效的建议和人工选择带到新菜谱。菜名、描述、食材或步骤的源文、手写标签等判断依据变更后，旧标签留在历史中，页面改用当前依据的建议。仅换封面、调整基础份数或绑定标准食材可沿用原标签。修改标签不改变菜谱版本、手写标签、旧菜单或已建清单。周排菜仍按第 5 节核对指定版本的判断和资格。
+
 ## 只读食材索引（菜谱库）
 
 主厨和管理员在本机菜谱库展开“按食材找菜”后，页面经 Worker 请求 `GET /knowledge/kitchen/ingredient-index`。沿用厨房目录的角色范围，未登录返回 401，采购账号（含本机）返回 403，两种情况都不访问知识库。知识库仅供本机回环访问，对应 `GET /api/v1/kitchen/ingredient-index`。两个入口都无写入，响应禁止缓存。
