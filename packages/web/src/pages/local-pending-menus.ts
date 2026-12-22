@@ -11,26 +11,12 @@ export async function renderPendingMenus(panel: HTMLElement, lang: Lang, publish
   const api = getTeamMealsApi();
   if (api.mode !== 'real') return;
   if (selection?.teamPlans) {
-    // The picker already holds every week. Keep just the selected plan's edit
-    // shortcut above the menu, including when the public menu is still empty.
-    const selected=selection.teamPlans.find(plan=>plan.id===selection.id);
-    if (selected) {
-      if(!selected.pending)return;
-      const id=selected.id;
-      const revision=selection.teamRevision;
-      const [source,catalog]=await Promise.all([api.getPlan(id,{revision}),api.getCatalog({revision})]);
-      if(!source||!active())return;
-      const names=[...new Set(source.content.meals.map(meal=>pick(catalog.dishes[meal.dishRef]?.name,lang)).filter(Boolean))];
-      panel.append(h('div',{class:'published-options'},h('a',{href:planHref('admin','plan/'+id,id)},
-        h('span',{},names.slice(0,3).join(lang==='zh'?'、':', ') || planChoiceLabel(selected,lang)),
-        h('span',{class:'local-continue'},word(lang,'继续排菜','Edit plan','До плану')))));
-    } else {
-      const options=selection.teamPlans.filter(plan=>plan.pending);
-      if(!options.length)return;
-      panel.append(h('h2',{},word(lang,'计划中','In planning','У плануванні')),
-        h('div',{class:'published-options'},...options.map(plan=>
-          h('a',{href:planHref('menu','',plan.id)},planChoiceLabel(plan,lang)))));
-    }
+    if(selection.teamPlans.some(plan=>plan.id===selection.id))return;
+    const options=selection.teamPlans.filter(plan=>plan.pending);
+    if(!options.length)return;
+    panel.append(h('h2',{},word(lang,'计划中','In planning','У плануванні')),
+      h('div',{class:'published-options'},...options.map(plan=>
+        h('a',{href:planHref('menu','',plan.id)},planChoiceLabel(plan,lang)))));
     panel.hidden=false;
     return;
   }

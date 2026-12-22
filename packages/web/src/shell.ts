@@ -159,7 +159,9 @@ export function mountShell(root: HTMLElement, local = import.meta.env?.VITE_LOCA
     if(editing)control.append(h('option',{value:'@current'},localized('本周计划 · 选择或创建','This week · choose or create','Цей тиждень · вибрати або створити')),
       h('option',{value:'@next'},localized('下周计划 · 选择或创建','Next week · choose or create','Наступний тиждень · вибрати або створити')));
     for(const choice of choices){
-      const state=choice.pending ? localized(' · 计划中',' · Planned',' · Заплановано') : '';
+      const state=choice.pending ? localized(' · 计划中',' · Planned',' · Заплановано')
+        : local&&active==='menu'&&editing&&selected.teamPlans&&choice.pending===false
+          ? localized(' · 已确定',' · Confirmed',' · Підтверджено') : '';
       control.append(h('option',{value:choice.id},planChoiceLabel(choice,lang)+state));
     }
     if(id&&!choices.some(choice=>choice.id===id)){

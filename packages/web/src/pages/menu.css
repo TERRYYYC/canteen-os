@@ -190,47 +190,70 @@
 .menu-publication [data-frozen-menu]>.raw-issues>summary{min-height:28px;padding:5px 0}
 .menu-publication .raw-source>summary{min-height:28px;padding:4px 0}
 
-/* The whole Mac row opens the recipe. Dates and meal labels belong to the selector. */
-[data-compact-menu] > .menu-recipe-row.mlist {
-  padding: 0;
-  min-height: 0;
-}
-[data-compact-menu] .menu-recipe-row .mr {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin: 0;
-  padding: 12px 0;
-}
-[data-compact-menu] .menu-recipe-row .mr .b { align-self: center; padding: 0; min-width: 0; }
-[data-compact-menu] .menu-recipe-row .menu-thumbnail {
-  position: relative;
-  inset: auto;
-  background: var(--ok-bg);
-}
-.menu-initial { font-size: 24px; font-weight: 600; color: var(--accent); }
-[data-compact-menu] .menu-chevron { position: static; margin-left: auto; height: auto; }
-[data-local-app] .menu-recipe-hero.food-preview { height: clamp(170px, 31vh, 280px); }
-[data-local-app] .menu-recipe-hero.food-preview > img { height: 100% !important; }
-
-/* A single scheduled day can share its line with the meal selector. */
-.menu-publication[data-single-menu-day] {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-}
-.menu-publication[data-single-menu-day] > :not(.days, .meals) { grid-column: 1 / -1; }
-.menu-publication[data-single-menu-day] > .days > a {
+/* Mac shows the selected day in service order. Only dates and dishes are links. */
+.menu-publication[data-menu-day] > .days { flex-wrap: wrap; }
+.menu-publication[data-menu-day] > .days > a {
+  flex: none;
   flex-direction: row;
   max-width: none;
   min-height: 44px;
   padding: 8px 12px;
 }
-.menu-publication[data-single-menu-day] > .meals { min-width: 0; }
-.menu-publication[data-single-menu-day] > .meals .chip {
-  min-height: 44px;
-  min-width: 0;
-  flex: none;
-  padding-inline: 18px;
-  justify-content: center;
+[data-compact-menu] [data-menu-meal] {
+  --menu-inset: 14px;
+  padding: 0 var(--menu-inset);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
 }
+[data-compact-menu] [data-menu-meal] + [data-menu-meal] { margin-top: 14px; }
+.menu-meal-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 0 calc(-1 * var(--menu-inset));
+  padding: 8px var(--menu-inset);
+  border-radius: 13px 13px 0 0;
+  background: var(--surface-2);
+}
+.menu-meal-heading h2 { font: 700 17px/1.35 var(--sans); margin: 0; }
+.menu-meal-heading span { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+[data-menu-meal=lunch] .menu-meal-heading { background: color-mix(in srgb, var(--warn-bg) 65%, var(--surface)); }
+[data-menu-meal=dinner] .menu-meal-heading { background: var(--ok-bg); }
+[data-compact-menu] .menu-recipe-row.mlist {
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  border-radius: 0;
+  background: transparent;
+}
+[data-compact-menu] .menu-recipe-row + .menu-recipe-row { border-top: 1px solid var(--line); }
+[data-compact-menu] .menu-recipe-row .mr {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+[data-compact-menu] .menu-recipe-row .mr .b { align-self: center; padding: 0; min-width: 0; }
+[data-compact-menu] .menu-recipe-row .menu-thumbnail {
+  position: relative;
+  inset: auto;
+  width: 80px;
+  height: 62px;
+  background: var(--ok-bg);
+}
+@media (min-width: 760px) and (max-height: 720px) {
+  [data-compact-menu] .menu-recipe-row .menu-thumbnail { width: 72px; height: 54px; }
+}
+@media (max-width: 600px) {
+  [data-compact-menu] [data-menu-meal] { --menu-inset: 10px; }
+  [data-compact-menu] .menu-recipe-row .menu-thumbnail { width: 68px; height: 56px; }
+  .menu-publication[data-menu-day] > .days > a { padding-inline: 8px; }
+}
+.menu-initial { font-size: 24px; font-weight: 600; color: var(--accent); }
+[data-compact-menu] .menu-chevron { position: static; margin-left: auto; height: auto; }
+[data-local-app] .menu-recipe-hero.food-preview { height: clamp(170px, 31vh, 280px); }
+[data-local-app] .menu-recipe-hero.food-preview > img { height: 100% !important; }

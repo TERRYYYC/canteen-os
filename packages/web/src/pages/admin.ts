@@ -106,9 +106,9 @@ export async function render(el: HTMLElement, ctx: PageCtx): Promise<void> {
     return;
   }
   // Mac login shortcut. Forward only the validated plan ID, never the credential-bearing URL.
-  if (rest === 'prep' && ctx.refreshLocalPublication) {
+  if ((rest === 'prep' || rest === 'menu') && ctx.refreshLocalPublication) {
     ctx.setReloadCoverage?.('read-only');
-    location.replace(planHref('prep','',ctx.planId));
+    location.replace(planHref(rest,'',ctx.planId));
     return;
   }
   const target = resolve(rest);

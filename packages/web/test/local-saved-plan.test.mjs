@@ -13,6 +13,9 @@ const temp = await mkdtemp(join(tmpdir(), 'team-saved-'));
 after(() => rm(temp, { recursive: true, force: true }));
 const bundle = await esbuild.build({
   stdin: { contents: `export {render as menu} from './src/pages/menu';
+    export {mountShell} from './src/shell';
+    export {createPlanSelection} from './src/plan-selection';
+    export {getTeamMealsApi} from './src/api/team-meals';
     export {projectTeamMeals} from '@canteenos/core';
     export {renderTeamDetails} from './src/pages/team-details';
     export {render as prep} from './src/pages/prep';
@@ -20,14 +23,15 @@ const bundle = await esbuild.build({
     export {ensureKitchenAccess} from './src/admin/local-access';
     export {clearToken} from './src/admin/token';`, resolveDir: new URL('..', import.meta.url).pathname },
   bundle: true, write: false, format: 'esm', platform: 'browser', loader: {'.css':'empty'},
-  define: { 'import.meta.env': JSON.stringify({BASE_URL: '/', VITE_LOCAL_MODE: '1', VITE_WORKER_URL: 'https://fixture.invalid'}) },
+  define: { __APP_VERSION__:'"test"', 'import.meta.env': JSON.stringify({BASE_URL: '/', VITE_LOCAL_MODE: '1', VITE_WORKER_URL: 'https://fixture.invalid'}) },
 });
 await writeFile(join(temp, 'pages.mjs'), bundle.outputFiles[0].text);
+Object.defineProperty(globalThis,'navigator',{configurable:true,value:{onLine:true,languages:['zh']}});
 const pages = await import(pathToFileURL(join(temp, 'pages.mjs')));
 const session = new Map();
 globalThis.sessionStorage = { getItem: k => session.get(k) ?? null, removeItem: k => session.delete(k) };
 globalThis.MutationObserver = class { observe() {} disconnect() {} };
-globalThis.document = { body: new Element('body'), createElement: t => new Element(t), createTextNode: t => new Element('',t) };
+globalThis.document = { documentElement:new Element('html'), body: new Element('body'), createElement: t => new Element(t), createTextNode: t => new Element('',t) };
 globalThis.window = { addEventListener(){}, removeEventListener(){} };
 globalThis.location = { hash:'#/menu' };
 const revision = 'a'.repeat(40), planId = 'week-new';
@@ -63,19 +67,35 @@ async function open(route, options={}) {
     session.set('canteenos.token', 'T'.repeat(43));
     await pages.ensureKitchenAccess();
   }
-  const el = new Element('section');
-  document.body.append(el);
+  const root = new Element('section');
+  document.body.append(root);
   const ctx = {
     lang:'zh', t:k=>k, route, rest:options.rest ?? (route === 'dishes' ? '' : '2026-12-15'), planId,
     refreshLocalPublication:async()=>{}, publication:options.publication ?? null, publicationError:null,
-    planSelection:{id:planId,teamRevision:revision,teamPlans:options.choices ?? [{id:planId,pending:options.pending ?? true}],href:(page,rest)=>'#/'+page+'/'+rest},
+    planSelection:{id:planId,teamRevision:revision,teamPlans:options.choices ?? [{id:planId,name:(options.plan??plan).name,pending:options.pending ?? true}],href:(page,rest)=>'#/'+page+'/'+rest},
     data:{loadPrep:options.loadPrep,loadPublishedTeamPlan(){
       calls.push('publication');
       if (options.publishedPlan) return options.publishedPlan;
       throw new Error('unexpected publication read');
     }},
   };
-  return {el,calls,done:pages[route](el,ctx)};
+  const shell = options.withShell ? pages.mountShell(root,true) : null;
+  if (shell) {
+    const selection = pages.createPlanSelection();
+    selection.setTeamPlans({revision,plans:ctx.planSelection.teamPlans});
+    selection.select(planId);
+    ctx.planSelection = selection.snapshot();
+    shell.setPlanSelection(ctx.planSelection,assert.fail);
+    shell.setActive(route,ctx.rest);
+  }
+  const el = shell?.newOutlet() ?? root;
+  return {el,root,calls,done:pages[route](el,ctx)};
+}
+
+function selectedPlanLabel(root) {
+  const picker=root.querySelector('#plan-selection');
+  assert.equal(picker.value,planId);
+  return picker.querySelector(`option[value="${planId}"]`).textContent;
 }
 
 for (const route of ['menu','prep','dishes']) {
@@ -143,12 +163,12 @@ test('a mismatched saved revision never silently reverts to a prior public menu'
 });
 
 test('empty saved plan remains visible without an invented date or meal', async()=>{
-  const {el,done}=await open('menu',{plan:{...plan,meals:[]}});
+  const {el,root,done}=await open('menu',{withShell:true,plan:{...plan,meals:[]}});
   await done;
-  assert.match(el.textContent,/团队菜单/);
+  assert.match(selectedPlanLabel(root),/团队菜单/);
   assert.match(el.textContent,/没有已录餐食/);
   assert.equal(el.querySelector('[data-date]'),null);
-  el.remove();
+  root.remove();
 });
 
 test('a newer save for the same week takes priority over the public menu, including technique assets', async()=>{
@@ -173,22 +193,32 @@ test('a newer save for the same week takes priority over the public menu, includ
 });
 
 test('a plan marked confirmed is still a team read, never a forged publication handle', async()=>{
-  const {el,done}=await open('menu',{pending:false});
+  const {el,root,done}=await open('menu',{withShell:true,pending:false});
   await done;
-  assert.match(el.textContent,/已确定/);
+  assert.match(selectedPlanLabel(root),/团队菜单.*已确定/);
+  assert.doesNotMatch(el.textContent,/团队菜单|已确定/);
   assert.equal(el.querySelector('[data-saved-plan]').getAttribute('data-saved-plan'),planId);
   assert.equal(el.querySelector('[data-published-plan]'),null);
-  el.remove();
+  root.remove();
 });
 
-test('a saved menu has an edit shortcut even when no publication manifest is available', async()=>{
-  const {el,done}=await open('menu');
+test('the Mac menu keeps one edit link and shows dishes only in the selected day, even before publication', async t=>{
+  // The HTTP cache hides duplicate catalog reads by a second, asynchronous menu summary.
+  const catalogRead = t.mock.method(pages.getTeamMealsApi(),'getCatalog');
+  const {el,root,done}=await open('menu',{withShell:true});
   await done;
   await new Promise(resolve=>setImmediate(resolve));
-  assert.match(el.querySelector('.local-pending-menus')?.textContent ?? '',/继续排菜/);
+  assert.match(selectedPlanLabel(root),/团队菜单.*计划中/);
+  const editLinks=root.querySelectorAll('a').filter(a=>a.getAttribute('href')===`#/admin/plan/${planId}?plan=${planId}`);
+  assert.deepEqual(editLinks.map(a=>a.textContent),['排菜']);
+  // Collapsed recipe warnings and version details may also name the dish.
+  const dishLinks=root.querySelectorAll('a').filter(a=>a.textContent.includes('酸辣白菜'));
+  assert.deepEqual(dishLinks.map(a=>a.getAttribute('data-recipe-link')),['cabbage']);
+  assert.doesNotMatch(el.textContent,/团队菜单|计划中|继续排菜/);
+  assert.equal(catalogRead.mock.callCount(),1);
   pages.clearToken();
   assert.doesNotMatch(el.textContent,/白菜|继续排菜/);
-  el.remove();
+  root.remove();
 });
 
 test('an expired team session is cleared if the plan request fails after discovery', async()=>{

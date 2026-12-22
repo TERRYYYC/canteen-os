@@ -61,9 +61,8 @@ function pageChoices(plan: PublishedTeamPlan | LocalSavedPlan, publication: Publ
   return state;
 }
 let openedByLink: string | null = null;
-let focusDish: string | null = null;
+let focusDish: {planId:string;revision:string;index:number} | null = null;
 onAuthSessionChange(() => { savedChoices = undefined; openedByLink = focusDish = null; });
-const href = (page: string, ...parts: string[]) => `#/${page}${parts.length ? '/' + parts.map(encodeURIComponent).join('/') : ''}`;
 const dayToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 /** Returns false only for a verified legacy publication. Never repairs or clones reader handles. */
@@ -131,13 +130,15 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     if (!current()) return true;
   }
   const saved = plan.kind === 'saved';
+  const dayMenu = page === 'menu' && !!ctx.refreshLocalPublication;
   const source: FrozenMealSource = { mode: plan.kind === 'saved' ? plan.mode : 'real', projection: plan.projection };
   const record = plan.projection.menuPlans[plan.planId]!;
   const root = h('div', { class: page === 'menu' ? 'menu-page menu-publication' : 'prep prep-publication',
     'data-publication-state': record.meals.length ? plan.kind : 'empty-plan',
     [saved ? 'data-saved-plan' : 'data-published-plan']: plan.planId });
   replace(el, root);
-  showPendingMenus();
+  // The Mac plan picker and Plan meals tab already identify and edit this saved plan.
+  if (!saved) showPendingMenus();
   const recipeLabel = t(saved ? 'saved' : 'published');
   const infoLabel = saved ? word(lang,'菜单版本','Menu version','Версія меню')
     : word(lang,'发布与支持用资料','Publication and support information','Дані публікації та підтримки');
@@ -149,13 +150,14 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     word(lang,'实做记录','Cooking log','Журнал приготування'))):null;
   if(cookingEntry)publicationInfo.append(cookingEntry);
   const label = pick(record.name,lang)||planChoiceLabel(publishedPlanChoice(plan.planId,record),lang);
-  if (saved) {
+  if (saved && page === 'prep') {
     const state = selected?.pending ? word(lang,'计划中','In planning','У плануванні') : word(lang,'已确定','Confirmed','Підтверджено');
     root.append(h('p',{class:'menu-plan-context'},label,' · ',state));
-  } else if (page==='menu') {
-    root.append(h('p',{class:'menu-plan-context'},label));
+  } else if (!saved && page==='menu') {
+    if (!dayMenu || !ctx.planSelection?.choices.some(choice=>choice.id===plan.planId))
+      root.append(h('p',{class:'menu-plan-context'},label));
     publicationInfo.append(h('p',{'data-published-plan-id':''},`${word(lang,'计划标识','Plan ID','Ідентифікатор плану')}: ${plan.planId}`));
-  } else publicationInfo.append(h('p',{},pick(record.name,lang)||plan.planId),h('p',{class:'muted',role:'status'},recipeLabel));
+  } else if (!saved) publicationInfo.append(h('p',{},pick(record.name,lang)||plan.planId),h('p',{class:'muted',role:'status'},recipeLabel));
   const issues = plan.kind === 'saved' ? plan.projection.collection.issues : plan.issues;
   const warning = saved ? word(lang,'菜单提示','Menu notices','Зауваження до меню') : t('warning');
   if (issues.length) publicationInfo.append(h('details', {class:'raw-issues', 'data-publication-issues': ''}, h('summary', {}, `${warning} · ${issues.length}`),
@@ -176,11 +178,12 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   const requestedDish = page === 'menu' ? linkedDishes.find(row => row.mealIndex === memory.menuRow) ?? linkedDishes.find(row => row.meal.mealType === memory.meal) ?? linkedDishes[0] : undefined;
   const rememberedMeal=slot?.mealType??memory.meal;
   let selectedMeal = page === 'menu' ? requestedDish?.meal.mealType ?? (mealTypes.includes(rememberedMeal!) ? rememberedMeal! : mealTypes[0]) : mealTypes.find(type => type === second) ?? (mealTypes.includes(rememberedMeal!)?rememberedMeal!:mealTypes[0]);
-  const href=(target:'menu'|'prep',...parts:string[])=>{
-    const targetMeal=target==='prep'&&order.includes(parts[1] as MealType)?parts[1] as MealType:selectedMeal;
+  const slotHref=(target:'menu'|'prep',parts:string[],targetMeal:MealType|undefined)=>{
     const displayedSlot=targetMeal?{date:parts[0]??date,mealType:targetMeal}:undefined;
     return ctx.planSelection?.href(target,parts.join('/'),displayedSlot)??`#/${target}${parts.length?'/'+parts.map(encodeURIComponent).join('/'):''}`;
   };
+  const href=(target:'menu'|'prep',...parts:string[])=>slotHref(target,parts,
+    target==='prep'&&order.includes(parts[1] as MealType)?parts[1] as MealType:selectedMeal);
   const datesNav = h('nav', { class: page === 'menu' ? 'days' : 'tabs dates', 'aria-label': t('dates') }, ...dates.map(d => h('a', { class: d === date ? 'chip accent' : 'chip', href: href(page, d), 'data-date': d, 'aria-current': d === date ? 'date' : null }, ...(page==='menu'?[h('span',{class:'menu-date-weekday'},new Intl.DateTimeFormat(lang==='zh'?'zh-CN':lang==='uk'?'uk-UA':'en-GB',{weekday:'short',timeZone:'UTC'}).format(new Date(`${d}T12:00:00Z`))),h('b',{class:'menu-date-number'},String(Number(d.slice(8))))]:[displayDate(d,lang,{weekday:true})]))));
   const mealsNav = h('nav', { class: 'tabs meals', 'aria-label': t('meals') });
   const dishNav = h('nav', { class: 'tabs', 'aria-label': t('dishes'), 'data-published-dishes': '' });
@@ -188,10 +191,10 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
   // Prep: the "what to prepare" list comes right after the date and meal, before the dish buttons and full recipes.
   const prepList = h('div', { class: 'prep-list-slot' });
   if (page==='prep') root.append(h('div',{class:'prep-context-controls'},datesNav,mealsNav),prepList,dishNav,body,publicationInfo);
-  else {
-    if (ctx.refreshLocalPublication && dates.length === 1) root.setAttribute('data-single-menu-day','');
-    root.append(datesNav, mealsNav, dishNav, body, publicationInfo);
-  }
+  else if (dayMenu) {
+    root.setAttribute('data-menu-day', date);
+    root.append(datesNav,body,publicationInfo);
+  } else root.append(datesNav, mealsNav, dishNav, body, publicationInfo);
   let stopBody: (() => void) | undefined;
   let stopBoard: (() => void) | undefined;
   // An in-place repaint changes the original recipe/timing only. Retain the last confirmed
@@ -244,13 +247,22 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     for(const link of datesNav.querySelectorAll<HTMLAnchorElement>('[data-date]'))link.setAttribute('href',href(page,link.getAttribute('data-date')!));
     stopBoard?.();stopBoard=undefined;
     stopBody?.(); replace(body); replace(dishNav); replace(prepList);
-    const rows = selectRows(source, { menuPlanRef: plan.planId, date, mealType: selectedMeal });
     if (page === 'menu') {
-      stopBody = withPreviews(present, body, { ...options(), recipeHref: row => href('menu', row.meal.date, row.meal.dishRef) });
+      // A day is one list. Keep the individual meal in each recipe link, including repeated dishes.
+      const menuOptions=options();
+      stopBody = withPreviews(present, body, { ...menuOptions,
+        selection: dayMenu ? {menuPlanRef:plan.planId,date} : menuOptions.selection,
+        recipeHref: row => slotHref('menu',[row.meal.date,row.meal.dishRef],row.meal.mealType) });
       for (const link of body.querySelectorAll<HTMLAnchorElement>('[data-recipe-link]')) link.addEventListener('click', () => { openedByLink = link.getAttribute('href'); memory.menuRow = Number(link.getAttribute('data-recipe-index')); });
-      if (focusDish) { const link = [...body.querySelectorAll<HTMLElement>('[data-recipe-link]')].find(node => node.getAttribute('data-recipe-link') === focusDish); if (link && (!document.activeElement || document.activeElement === document.body)) link.focus(); focusDish = null; }
+      if (focusDish) {
+        const back=focusDish;
+        focusDish=null;
+        if(back.planId===plan.planId&&back.revision===plan.sourceRevision&&(!document.activeElement||document.activeElement===document.body||!document.activeElement.isConnected))
+          body.querySelector<HTMLElement>(`[data-recipe-index="${back.index}"]`)?.focus();
+      }
       return;
     }
+    const rows = selectRows(source, { menuPlanRef: plan.planId, date, mealType: selectedMeal });
     const key = JSON.stringify([plan.planId, date, selectedMeal]);
     const candidates = ingredientRef ? rows.filter(item => item.dish?.components?.some(component => component.ingredientRef === ingredientRef)) : rows;
     const row = candidates.find(item => item.mealIndex === memory.dishes.get(key)) ?? (!ingredientRef || candidates.length === 1 ? candidates[0] : undefined);
@@ -296,7 +308,7 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     body.append(content);
     stopBody = showRecipe(content, row);
   }
-  for (const type of mealTypes) {
+  if (!dayMenu) for (const type of mealTypes) {
     const windows = [...new Set(all.filter(row => row.meal.date === date && row.meal.mealType === type).map(row => row.meal.serviceWindow).filter(Boolean))];
     const label = `${mealNames[type][lang]}${windows.length ? ` · ${windows.join(' · ')}` : ''}`;
     if (page === 'prep') mealsNav.append(h('a', { class: type === selectedMeal ? 'chip accent' : 'chip', href: href('prep', date, type), 'data-meal': type, 'aria-current': type === selectedMeal ? 'true' : null }, label));
@@ -315,7 +327,11 @@ export async function renderPublishedMeals(el: HTMLElement, ctx: PageCtx, page: 
     const scrim = h('div', { class: 'dsheet-scrim' });
     root.setAttribute('inert', ''); const overflow = document.body.style.overflow; document.body.style.overflow = 'hidden'; el.append(scrim, dialog);
     children.push(showRecipe(content, requestedDish));
-    const dismiss = () => { focusDish = requestedDish.meal.dishRef; if (openedByLink === location.hash) { openedByLink = null; history.back(); } else location.replace(href('menu', date)); };
+    const dismiss = () => {
+      focusDish = {planId:plan.planId,revision:plan.sourceRevision,index:requestedDish.mealIndex};
+      if (openedByLink === location.hash) { openedByLink = null; history.back(); }
+      else location.replace(href('menu', date));
+    };
     close.addEventListener('click', dismiss); scrim.addEventListener('click', dismiss);
     dialog.addEventListener('keydown', event => {
       if (event.key === 'Escape') { event.preventDefault(); dismiss(); }

@@ -556,11 +556,26 @@ export function renderFrozenMenu(el: HTMLElement, source: FrozenMealSource, opti
   const issuePanel = renderFrozenIssues(selectedIssues, lang, {}, source.projection);
   if (issuePanel) root.append(issuePanel);
   if (!rows.length) root.append(h("p", { class: "card", role: "status" }, t(hasFrozenSourceGap(selectedIssues) ? "missingSource" : "empty")));
+  // Group the day's rows for reading without changing the frozen plan or its recipe indexes.
+  const groups = new Map<MealType, HTMLElement>();
+  if (compact) {
+    for (const type of MEAL_ORDER) {
+      const items = rows.filter(row => row.meal.mealType === type);
+      if (!items.length) continue;
+      const windows = [...new Set(items.map(row => row.meal.serviceWindow).filter(Boolean))];
+      const title = MEAL[lang][type];
+      const group = h("section", { "data-menu-meal": type, "aria-label": title },
+        h("div", { class: "menu-meal-heading" }, h("h2", {}, title),
+          windows.length ? h("span", {}, windows.join(" · ")) : null));
+      groups.set(type, group);
+      root.append(group);
+    }
+  }
   for (const row of rows) {
     const { meal, dish, menuPlanRef, mealIndex } = row;
     const card = h("section", { class: "mlist menu-recipe-row", "data-menu-plan": menuPlanRef, "data-meal-index": mealIndex });
     const name=dish?pick(dish.name,lang):meal.dishRef,recipeHref=options.recipeHref?.(row);
-    const body=h("div",{class:"b"},markContent(h("h2",{class:"n1"},name),name,lang),!compact&&dish?.description?h("p",{class:"ds"},pick(dish.description,lang)):null);
+    const body=h("div",{class:"b"},markContent(h(compact?"h3":"h2",{class:"n1"},name),name,lang),!compact&&dish?.description?h("p",{class:"ds"},pick(dish.description,lang)):null);
     const coverState=knowledgeCoverState(dish);
     const missingCover=coverState==='needs-image'?t('imageNeedsImage'):coverState==='rights-pending'?t('imageRightsPending'):coverState==='external-unpinned'?t('external'):coverState==='unavailable'?t('imageMissing'):t('imageUnrecorded');
     const photo=h('div',{class:'menu-thumbnail','data-asset-state':dish?.image?(options.asset?'loading':'unavailable'):coverState},h('span',{},dish?.image?t(options.asset?'imageLoading':'imageMissing'):missingCover));
@@ -569,7 +584,7 @@ export function renderFrozenMenu(el: HTMLElement, source: FrozenMealSource, opti
       options.preview?.(photo, dish);
     }
     const line=recipeHref?.startsWith('#/')?h('a',{class:'mr',href:recipeHref,'aria-label':`${name} · ${t('original')}`,'data-recipe-link':meal.dishRef,'data-recipe-index':mealIndex},photo,body,h('span',{class:'menu-chevron','aria-hidden':'true'},'›')):h('div',{class:'mr'},photo,body);
-    card.append(line);root.append(card);
+    card.append(line);(groups.get(meal.mealType)??root).append(card);
     if (!dish) { body.append(h("p", { class: "issue", role: "status" }, t("missingDish"))); continue; }
     if (compact && !dish.image) continue;
     const ingredients = (dish.components ?? []).map(component => {
